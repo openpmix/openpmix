@@ -22,11 +22,13 @@
  */
 #include "pmix_config.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "pmix_common.h"
 
+#include "src/include/pmix_atomic.h"
 #include "src/include/pmix_globals.h"
 #include "src/threads/pmix_tsd.h"
 #include "src/util/pmix_error.h"
@@ -42,7 +44,14 @@
 #define PMIX_SCHEMA_INVALID_CHAR    '$'
 #define PMIX_SCHEMA_INVALID_STRING  "$"
 
-static bool fns_init = false;
+/* one-time creation of print_args_tsd_key is guarded by
+ * print_args_init_lock so that two threads racing the first call to
+ * get_print_name_buffer cannot both create the key (which would leak one
+ * of them). The fast path skips the lock once the key exists; a write
+ * barrier before setting fns_init and a read barrier after testing it
+ * order the key's publication against a concurrent reader. */
+static pmix_atomic_bool_t fns_init = false;
+static pthread_mutex_t print_args_init_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static pmix_tsd_key_t print_args_tsd_key;
 char *pmix_print_args_null = "NULL";
@@ -71,12 +80,24 @@ static pmix_print_args_buffers_t *get_print_name_buffer(void)
     int ret, i;
 
     if (!fns_init) {
-        /* setup the print_args function */
-        if (PMIX_SUCCESS != (ret = pmix_tsd_key_create(&print_args_tsd_key, buffer_cleanup))) {
-            PMIX_ERROR_LOG(ret);
-            return NULL;
+        /* setup the print_args function - serialize so only one thread
+         * creates the key, and re-check under the lock in case another
+         * thread won the race while we were blocked */
+        pthread_mutex_lock(&print_args_init_lock);
+        if (!fns_init) {
+            if (PMIX_SUCCESS != (ret = pmix_tsd_key_create(&print_args_tsd_key, buffer_cleanup))) {
+                pthread_mutex_unlock(&print_args_init_lock);
+                PMIX_ERROR_LOG(ret);
+                return NULL;
+            }
+            /* publish the key before the latch */
+            pmix_atomic_wmb();
+            fns_init = true;
         }
-        fns_init = true;
+        pthread_mutex_unlock(&print_args_init_lock);
+    } else {
+        /* read the key only after seeing the latch set */
+        pmix_atomic_rmb();
     }
 
     ret = pmix_tsd_getspecific(print_args_tsd_key, (void **) &ptr);
