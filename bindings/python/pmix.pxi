@@ -725,9 +725,16 @@ cdef dict pmix_unload_darray(pmix_data_array_t *array):
         boptr = <pmix_byte_object_t*>array[0].array
         list = []
         while n < array.size:
-            if not boptr[n].bytes:
-                return PMIX_ERR_NOMEM
-            d = {'bytes': boptr[n].bytes, 'size': boptr[n].size}
+            # a byte object payload is not a string - it can contain NUL
+            # bytes and need not be terminated by one, so it must be sliced
+            # to its recorded size. Letting Cython convert the bare char*
+            # runs strlen over it and returns whatever follows in memory.
+            # A zero-length object legitimately carries no payload at all
+            if NULL == boptr[n].bytes:
+                mybytes = b''
+            else:
+                mybytes = boptr[n].bytes[:boptr[n].size]
+            d = {'bytes': mybytes, 'size': boptr[n].size}
             list.append(d)
             PyMem_Free(boptr[n].bytes)
             n += 1
@@ -1295,7 +1302,10 @@ cdef dict pmix_unload_value(const pmix_value_t *value):
         pyns = (<bytes>value[0].data.proc[0].nspace).decode('UTF-8')
         return {'value':{'nspace':pyns, 'rank':value[0].data.proc[0].rank}, 'val_type':PMIX_PROC}
     elif PMIX_BYTE_OBJECT == value[0].type:
-        mybytes = <bytes>value[0].data.bo.bytes[:value[0].data.bo.size]
+        if NULL == value[0].data.bo.bytes:
+            mybytes = b''
+        else:
+            mybytes = value[0].data.bo.bytes[:value[0].data.bo.size]
         return {'value':{'bytes':mybytes, 'size':value[0].data.bo.size}, 'val_type':PMIX_BYTE_OBJECT}
     elif PMIX_PERSISTENCE == value[0].type:
         return {'value':value[0].data.persist, 'val_type':PMIX_PERSISTENCE}
@@ -1333,7 +1343,13 @@ cdef dict pmix_unload_value(const pmix_value_t *value):
         pyenvans = {'envar': pyenv, 'value': pyval, 'separator': pysep}
         return {'value':pyenvans, 'val_type':PMIX_ENVAR}
     elif PMIX_REGEX == value[0].type:
-        return {'value': value[0].data.bo.bytes, 'val_type': PMIX_REGEX}
+        # a regex is carried in a byte object and a compressed one is
+        # binary, so it gets the same length-respecting treatment
+        if NULL == value[0].data.bo.bytes:
+            mybytes = b''
+        else:
+            mybytes = value[0].data.bo.bytes[:value[0].data.bo.size]
+        return {'value': mybytes, 'val_type': PMIX_REGEX}
     else:
         print("Unload_value: provided type is unknown", value[0].type)
         return {'value': None, 'val_type': PMIX_UNDEF}
