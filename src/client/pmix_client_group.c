@@ -465,15 +465,19 @@ static void invite_handler(size_t evhdlr_registration_id, pmix_status_t status,
     /* find the object we asked to be returned with event */
     for (n = 0; n < ninfo; n++) {
         if (PMIX_CHECK_KEY(&info[n], PMIX_EVENT_RETURN_OBJECT)) {
-            if (PMIX_POINTER != info[n].value.type) {
-                /* this is an unrecoverable error - need to abort */
+            /* anything but a pointer leaves cb NULL, which is
+             * handled below */
+            if (PMIX_POINTER == info[n].value.type) {
+                cb = (pmix_group_tracker_t *) info[n].value.data.ptr;
             }
-            cb = (pmix_group_tracker_t *) info[n].value.data.ptr;
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_EVENT_AFFECTED_PROC)) {
-            if (PMIX_PROC != info[n].value.type) {
-                /* this is an unrecoverable error - need to abort */
+            /* this arrives over the wire from another process, so the
+             * directive's type is not ours to assume - a mistyped one
+             * used to become a garbage pointer that was then copied */
+            if (PMIX_PROC == info[n].value.type &&
+                NULL != info[n].value.data.proc) {
+                affected = info[n].value.data.proc;
             }
-            affected = info[n].value.data.proc;
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_GROUP_CONTEXT_ID)) {
             PMIX_VALUE_GET_NUMBER(rc, &info[n].value, contextid, size_t);
         }
