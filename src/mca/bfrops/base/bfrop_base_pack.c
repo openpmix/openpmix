@@ -734,8 +734,21 @@ pmix_status_t pmix_bfrops_base_pack_kval(pmix_pointer_array_t *regtypes, pmix_bu
         if (PMIX_SUCCESS != ret) {
             return ret;
         }
-        /* pack the value */
-        PMIX_BFROPS_PACK_TYPE(ret, buffer, ptr[i].value, 1, PMIX_VALUE, regtypes);
+        /* pack the value. The value member is a pointer, so it can be
+         * NULL - a freshly constructed kval, or an element of a kval
+         * array the caller has not filled in yet, is exactly that. Send
+         * an undefined value in its place rather than dereferencing it:
+         * the unpacker allocates a value and reads a type tag either
+         * way, so the stream stays symmetric. */
+        if (NULL == ptr[i].value) {
+            pmix_value_t undef;
+
+            memset(&undef, 0, sizeof(undef));
+            undef.type = PMIX_UNDEF;
+            PMIX_BFROPS_PACK_TYPE(ret, buffer, &undef, 1, PMIX_VALUE, regtypes);
+        } else {
+            PMIX_BFROPS_PACK_TYPE(ret, buffer, ptr[i].value, 1, PMIX_VALUE, regtypes);
+        }
         if (PMIX_SUCCESS != ret) {
             return ret;
         }

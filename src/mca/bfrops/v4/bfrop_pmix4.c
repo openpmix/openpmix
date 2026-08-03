@@ -496,6 +496,12 @@ static pmix_status_t pmix4_bfrops_base_unpack_general_int(pmix_pointer_array_t *
     /* unpack the data */
     for (i = 0; i < (*num_vals); ++i) {
         avail_size = buffer->pack_ptr - buffer->unpack_ptr;
+        /* the count came off the wire and may claim more values than
+         * the buffer holds - stop at its end rather than hand the
+         * decoder an empty region to read past */
+        if (0 == avail_size) {
+            return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+        }
         rc = (pmix_psquash.decode_int)(type, buffer->unpack_ptr, avail_size,
                                        (uint8_t *) dest + i * val_size, &unpack_size);
         if (PMIX_SUCCESS != rc) {

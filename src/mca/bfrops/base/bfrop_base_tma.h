@@ -84,21 +84,33 @@ char* pmix_bfrops_base_tma_buffer_extend(pmix_buffer_t *buffer,
     }
 
     if (NULL != buffer->base_ptr) {
+        char *newbase;
+
         pack_offset = ((char *) buffer->pack_ptr) - ((char *) buffer->base_ptr);
         unpack_offset = ((char *) buffer->unpack_ptr) - ((char *) buffer->base_ptr);
-        buffer->base_ptr = (char *) pmix_tma_realloc(tma, buffer->base_ptr, to_alloc);
+        /* check the reallocation *before* touching it - the old code
+         * memset through the result and only then tested it for NULL,
+         * so an allocation failure here was a NULL dereference rather
+         * than the out-of-resource return the callers all handle. Keep
+         * the original block on failure so the buffer is still valid
+         * (and still freeable) when we hand back NULL. */
+        newbase = (char *) pmix_tma_realloc(tma, buffer->base_ptr, to_alloc);
+        if (NULL == newbase) {
+            return NULL;
+        }
+        buffer->base_ptr = newbase;
         memset(buffer->base_ptr + pack_offset, 0, to_alloc - buffer->bytes_allocated);
     } else {
         pack_offset = 0;
         unpack_offset = 0;
         buffer->bytes_used = 0;
         buffer->base_ptr = (char *)pmix_tma_malloc(tma, to_alloc);
+        if (NULL == buffer->base_ptr) {
+            return NULL;
+        }
         memset(buffer->base_ptr, 0, to_alloc);
     }
 
-    if (NULL == buffer->base_ptr) {
-        return NULL;
-    }
     buffer->pack_ptr = ((char *) buffer->base_ptr) + pack_offset;
     buffer->unpack_ptr = ((char *) buffer->base_ptr) + unpack_offset;
     buffer->bytes_allocated = to_alloc;
@@ -3140,9 +3152,15 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
             // TODO(skg) Add TMA support when necessary.
             rc = pmix_hwloc_copy_cpuset(&pcpuset[n], &scpuset[n]);
             if (PMIX_SUCCESS != rc) {
-                // TODO(skg) Add TMA support when necessary.
-                pmix_hwloc_release_cpuset(pcpuset, src->size);
-                pmix_tma_free(tma, p->array);
+                /* release the elements *and* the block exactly once, and
+                 * through the allocator that produced it. The previous
+                 * code called pmix_hwloc_release_cpuset - which already
+                 * free()s the block - and then freed p->array again,
+                 * corrupting the heap on any source element that is not
+                 * a valid hwloc cpuset (an all-zero one, for instance,
+                 * which PMIx_Data_array_create hands back). */
+                pmix_bfrops_base_tma_cpuset_free(pcpuset, src->size, tma);
+                p->array = NULL;
                 break;
             }
         }
@@ -3724,10 +3742,17 @@ void pmix_bfrops_base_tma_data_array_construct(pmix_data_array_t *p,
                    PMIX_DATA_RANGE == type ||
                    PMIX_BYTE == type ||
                    PMIX_INT8 == type ||
-                   PMIX_UINT8 == type ||
-                   PMIX_POINTER == type) {
+                   PMIX_UINT8 == type) {
             p->array = pmix_tma_malloc(tma, num * sizeof(int8_t));
             memset(p->array, 0, num * sizeof(int8_t));
+
+        } else if (PMIX_POINTER == type) {
+            /* one pointer per element, not one byte: this array used to
+             * be sized as int8_t while copy_darray (correctly) reads
+             * sizeof(char*) per element, so copying one over-read the
+             * block by a factor of sizeof(void*) */
+            p->array = pmix_tma_malloc(tma, num * sizeof(void *));
+            memset(p->array, 0, num * sizeof(void *));
 
         } else if (PMIX_STRING == type) {
             p->array = pmix_tma_malloc(tma, num * sizeof(char*));
