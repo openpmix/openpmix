@@ -105,8 +105,14 @@ static pmix_status_t parse_map(const pmix_value_t *val,
 {
     switch (val->type) {
     case PMIX_REGEX:
+        if (NULL == val->data.bo.bytes) {
+            return PMIX_ERR_BAD_PARAM;
+        }
         return parser(val->data.bo.bytes, result);
     case PMIX_STRING:
+        if (NULL == val->data.string) {
+            return PMIX_ERR_BAD_PARAM;
+        }
         return parser(val->data.string, result);
     default:
         return PMIX_ERR_TYPE_MISMATCH;
