@@ -2136,21 +2136,33 @@ static void _check_cached_events(int sd, short args, void *cbdata)
     if (NULL != scd->info) {
         PMIX_INFO_FREE(scd->info, scd->ninfo);
     }
+    /* Answer the requestor with the status of its _registration_, not
+     * with whatever the replay above ran into. The only caller that
+     * leaves an opcbfunc on the caddy is the host-completed registration
+     * path, and the host said that succeeded - failing to hand a client a
+     * stale cached event does not undo it. Reporting the replay status
+     * would tell the client its handler was not registered while the
+     * server had in fact registered it, leaving a store entry the client
+     * would never deregister. The replay failure is logged above. */
     if (NULL != scd->opcbfunc) {
-        scd->opcbfunc(ret, scd->cbdata);
+        scd->opcbfunc(scd->status, scd->cbdata);
     }
     PMIX_RELEASE(scd);
 }
 
 /* provide a callback function for the host when it finishes
- * processing the registration */
+ * processing the registration. This may be called on the host's own
+ * thread, so the cached-event replay - which reads progress-thread
+ * state - is thread-shifted */
 static void regevopcbfunc(pmix_status_t status, void *cbdata)
 {
     pmix_setup_caddy_t *cd = (pmix_setup_caddy_t *) cbdata;
 
+    cd->status = status;
+
     /* if the registration succeeded, then check local cache */
     if (PMIX_SUCCESS == status) {
-        _check_cached_events(0, 0, cd);
+        PMIX_THREADSHIFT(cd, _check_cached_events);
         return;
     }
 
@@ -2195,6 +2207,18 @@ pmix_status_t pmix_server_register_events(pmix_peer_t *peer, pmix_buffer_t *buf,
         PMIX_ERROR_LOG(rc);
         return rc;
     }
+    /* The count arrives off the wire in a size_t while the unpack below
+     * consumes it through an int32_t, so screen the truncation here.
+     * Every loop in this function walks the array for "ncodes" entries
+     * while only "cnt" of them were ever unpacked into it - and unlike an
+     * info array, this one comes from a bare malloc, so the entries past
+     * the unpack are uninitialized rather than constructed */
+    cnt = ncodes;
+    if (0 > cnt || (size_t) cnt != ncodes) {
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_ERROR_LOG(rc);
+        return rc;
+    }
     /* unpack the array of codes */
     if (0 < ncodes) {
         codes = (pmix_status_t *) malloc(ncodes * sizeof(pmix_status_t));
@@ -2232,25 +2256,50 @@ pmix_status_t pmix_server_register_events(pmix_peer_t *peer, pmix_buffer_t *buf,
         }
     }
 
-    /* check the directives */
+    /* Check the directives. These came off the wire, so the type tag on
+     * each value is whatever the peer said it was - screen it before
+     * reading the union. A mistyped PMIX_EVENT_AFFECTED_PROC has us copy
+     * a pmix_proc_t out of whatever a scalar or a string pointer happens
+     * to be, and a mistyped PMIX_EVENT_AFFECTED_PROCS dereferences the
+     * same garbage as a pmix_data_array_t; even a correctly-typed array
+     * of some other element type would have us read past its end. The
+     * equivalent checks the client library makes run in the requestor's
+     * process, so they buy us nothing here. */
     for (n = 0; n < ninfo; n++) {
         if (PMIX_CHECK_KEY(&info[n], PMIX_EVENT_AFFECTED_PROC)) {
-            if (NULL != affected) {
+            if (NULL != affected ||
+                PMIX_PROC != info[n].value.type ||
+                NULL == info[n].value.data.proc) {
                 PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
                 rc = PMIX_ERR_BAD_PARAM;
                 goto cleanup;
             }
             naffected = 1;
             PMIX_PROC_CREATE(affected, naffected);
+            if (NULL == affected) {
+                naffected = 0;
+                rc = PMIX_ERR_NOMEM;
+                goto cleanup;
+            }
             memcpy(affected, info[n].value.data.proc, sizeof(pmix_proc_t));
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_EVENT_AFFECTED_PROCS)) {
-            if (NULL != affected) {
+            if (NULL != affected ||
+                PMIX_DATA_ARRAY != info[n].value.type ||
+                NULL == info[n].value.data.darray ||
+                PMIX_PROC != info[n].value.data.darray->type ||
+                NULL == info[n].value.data.darray->array ||
+                0 == info[n].value.data.darray->size) {
                 PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
                 rc = PMIX_ERR_BAD_PARAM;
                 goto cleanup;
             }
             naffected = info[n].value.data.darray->size;
             PMIX_PROC_CREATE(affected, naffected);
+            if (NULL == affected) {
+                naffected = 0;
+                rc = PMIX_ERR_NOMEM;
+                goto cleanup;
+            }
             memcpy(affected, info[n].value.data.darray->array, naffected * sizeof(pmix_proc_t));
         }
     }
@@ -2287,6 +2336,11 @@ pmix_status_t pmix_server_register_events(pmix_peer_t *peer, pmix_buffer_t *buf,
                 prev->peer = peer;
                 if (NULL != affected) {
                     PMIX_PROC_CREATE(prev->affected, naffected);
+                    if (NULL == prev->affected) {
+                        PMIX_RELEASE(prev);
+                        rc = PMIX_ERR_NOMEM;
+                        goto cleanup;
+                    }
                     prev->naffected = naffected;
                     memcpy(prev->affected, affected, naffected * sizeof(pmix_proc_t));
                 }
@@ -2321,6 +2375,11 @@ pmix_status_t pmix_server_register_events(pmix_peer_t *peer, pmix_buffer_t *buf,
             prev->peer = peer;
             if (NULL != affected) {
                 PMIX_PROC_CREATE(prev->affected, naffected);
+                if (NULL == prev->affected) {
+                    PMIX_RELEASE(prev);
+                    rc = PMIX_ERR_NOMEM;
+                    goto cleanup;
+                }
                 prev->naffected = naffected;
                 memcpy(prev->affected, affected, naffected * sizeof(pmix_proc_t));
             }
@@ -2344,6 +2403,11 @@ pmix_status_t pmix_server_register_events(pmix_peer_t *peer, pmix_buffer_t *buf,
             prev->peer = peer;
             if (NULL != affected) {
                 PMIX_PROC_CREATE(prev->affected, naffected);
+                if (NULL == prev->affected) {
+                    PMIX_RELEASE(prev);
+                    rc = PMIX_ERR_NOMEM;
+                    goto cleanup;
+                }
                 prev->naffected = naffected;
                 memcpy(prev->affected, affected, naffected * sizeof(pmix_proc_t));
             }
@@ -2374,6 +2438,15 @@ pmix_status_t pmix_server_register_events(pmix_peer_t *peer, pmix_buffer_t *buf,
         scd->ninfo = ninfo;
         scd->opcbfunc = cbfunc;
         scd->cbdata = cbdata;
+        /* hand the caddy the procs this registrant restricted its interest
+         * to, so the cached-event replay filters on them exactly as the
+         * two completed-locally paths below do. This has to happen before
+         * the up-call: the host is free to complete on another thread the
+         * moment it has the caddy, and the replay reads these */
+        scd->procs = affected;
+        scd->nprocs = naffected;
+        affected = NULL;
+        naffected = 0;
         if (PMIX_SUCCESS
             == (rc = pmix_host_server.register_events(scd->codes, scd->ncodes, scd->info,
                                                       scd->ninfo, regevopcbfunc, scd))) {
@@ -2381,9 +2454,6 @@ pmix_status_t pmix_server_register_events(pmix_peer_t *peer, pmix_buffer_t *buf,
             pmix_output_verbose(
                 2, pmix_server_globals.event_output,
                 "server register events: host server processing event registration");
-            if (NULL != affected) {
-                free(affected);
-            }
             return rc;
         } else if (PMIX_OPERATION_SUCCEEDED == rc) {
             /* we need to check cached notifications, but we want to ensure
@@ -2392,11 +2462,10 @@ pmix_status_t pmix_server_register_events(pmix_peer_t *peer, pmix_buffer_t *buf,
              * Setup an event to fire after we return as that means it will
              * occur after we send the registration response back to the client,
              * thus guaranteeing that the client will get their registration
-             * callback prior to delivery of an event notification */
-            PMIX_RETAIN(peer);
-            scd->peer = peer;
-            scd->procs = affected;
-            scd->nprocs = naffected;
+             * callback prior to delivery of an event notification.
+             * scd->peer and scd->procs were already set (with the peer's
+             * retain) above - taking a second reference here leaked one on
+             * every registration the host completed atomically */
             scd->opcbfunc = NULL;
             scd->cbdata = NULL;
             PMIX_THREADSHIFT(scd, _check_cached_events);
@@ -2419,6 +2488,10 @@ pmix_status_t pmix_server_register_events(pmix_peer_t *peer, pmix_buffer_t *buf,
          * thus guaranteeing that the client will get their registration
          * callback prior to delivery of an event notification */
         scd = PMIX_NEW(pmix_setup_caddy_t);
+        if (NULL == scd) {
+            rc = PMIX_ERR_NOMEM;
+            goto cleanup;
+        }
         PMIX_RETAIN(peer);
         scd->peer = peer;
         scd->codes = codes;
@@ -2436,7 +2509,8 @@ pmix_status_t pmix_server_register_events(pmix_peer_t *peer, pmix_buffer_t *buf,
 
 cleanup:
     pmix_output_verbose(2, pmix_server_globals.event_output,
-                        "server register events: ninfo =%lu rc =%d", ninfo, rc);
+                        "server register events: ninfo =%lu rc =%d",
+                        (unsigned long) ninfo, rc);
     if (NULL != info) {
         PMIX_INFO_FREE(info, ninfo);
     }
@@ -2455,7 +2529,7 @@ void pmix_server_deregister_events(pmix_peer_t *peer, pmix_buffer_t *buf)
     pmix_status_t rc, code;
     pmix_regevents_info_t *reginfo = NULL;
     pmix_regevents_info_t *reginfo_next;
-    pmix_peer_events_info_t *prev;
+    pmix_peer_events_info_t *prev, *prev_next;
 
     pmix_output_verbose(2, pmix_server_globals.event_output,
                         "%s recvd deregister events from %s",
@@ -2469,13 +2543,22 @@ void pmix_server_deregister_events(pmix_peer_t *peer, pmix_buffer_t *buf)
         PMIX_LIST_FOREACH_SAFE (reginfo, reginfo_next, &pmix_server_globals.events,
                                 pmix_regevents_info_t) {
             if (code == reginfo->code) {
-                /* found it - remove this peer from the list */
-                PMIX_LIST_FOREACH (prev, &reginfo->peers, pmix_peer_events_info_t) {
+                /* Found it - remove _every_ registration this peer holds
+                 * for the code, not just the first. A peer can hold more
+                 * than one: its library packs the whole code list of a
+                 * handler whenever any code in that list is new to us, so
+                 * a second handler naming an already-registered code adds
+                 * a second entry here. It sends the deregistration only
+                 * when its last handler for the code is gone, so anything
+                 * of this peer's still sitting on the list is stale -
+                 * stopping at the first left one behind, which kept us
+                 * forwarding the code to a peer that had no handler for it
+                 * and kept the reginfo from ever being pruned. */
+                PMIX_LIST_FOREACH_SAFE (prev, prev_next, &reginfo->peers,
+                                        pmix_peer_events_info_t) {
                     if (prev->peer == peer) {
-                        /* found it */
                         pmix_list_remove_item(&reginfo->peers, &prev->super);
                         PMIX_RELEASE(prev);
-                        break;
                     }
                 }
                 /* if all of the peers for this code are now gone, then remove it */
