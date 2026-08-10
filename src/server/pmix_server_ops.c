@@ -745,6 +745,14 @@ static pmix_status_t _collect_data(pmix_server_trkr_t *trk,
             pmix_strncpy(pcs.nspace, scd->peer->info->pname.nspace, PMIX_MAX_NSLEN);
             pcs.rank = scd->peer->info->pname.rank;
             pbkt = PMIX_NEW(pmix_buffer_t);
+            if (NULL == pbkt) {
+                /* the pack below screens a NULL buffer, but its error arm
+                 * then releases it - so catch this here */
+                PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+                rc = PMIX_ERR_NOMEM;
+                PMIX_LIST_DESTRUCT(&rank_blobs);
+                goto cleanup;
+            }
             /* calculate the throughout rank */
             rel_rank = 0;
             found = false;
@@ -762,7 +770,6 @@ static pmix_status_t _collect_data(pmix_server_trkr_t *trk,
             if (false == found) {
                 rc = PMIX_ERR_NOT_FOUND;
                 PMIX_ERROR_LOG(rc);
-                PMIX_DESTRUCT(&cb);
                 PMIX_LIST_DESTRUCT(&rank_blobs);
                 PMIX_RELEASE(pbkt);
                 goto cleanup;
@@ -773,7 +780,6 @@ static pmix_status_t _collect_data(pmix_server_trkr_t *trk,
             PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, pbkt, &rel_rank, 1, PMIX_PROC_RANK);
             if (PMIX_SUCCESS != rc) {
                 PMIX_ERROR_LOG(rc);
-                PMIX_DESTRUCT(&cb);
                 PMIX_LIST_DESTRUCT(&rank_blobs);
                 PMIX_RELEASE(pbkt);
                 goto cleanup;
@@ -820,8 +826,15 @@ static pmix_status_t _collect_data(pmix_server_trkr_t *trk,
         if (PMIX_MODEX_KEY_KEYMAP_FMT == kmap_type) {
             blob_info_byte |= PMIX_GDS_KEYMAP_BIT;
         }
-        /* pack the modex blob info byte */
+        /* pack the modex blob info byte - check it, as the blob packs
+         * below would otherwise overwrite the failure and ship a bucket
+         * whose first byte is a rank blob rather than the collect type */
         PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &bucket, &blob_info_byte, 1, PMIX_BYTE);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_ERROR_LOG(rc);
+            PMIX_LIST_DESTRUCT(&rank_blobs);
+            goto cleanup;
+        }
 
         if (PMIX_MODEX_KEY_KEYMAP_FMT == kmap_type) {
             /* pack node part of modex to `bucket` */
@@ -860,6 +873,10 @@ static pmix_status_t _collect_data(pmix_server_trkr_t *trk,
 #if PMIX_ENABLE_DEBUG
         /* pack the modex blob info byte */
         PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &bucket, &blob_info_byte, 1, PMIX_BYTE);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_ERROR_LOG(rc);
+            goto cleanup;
+        }
 #endif
     }
     if (!PMIX_BUFFER_IS_EMPTY(&bucket)) {
@@ -909,8 +926,15 @@ pmix_status_t pmix_server_fence(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
                         "recvd fence from %s with %d procs",
                         PMIX_PEER_PRINT(cd->peer), (int) nprocs);
     /* there must be at least one as the client has to at least provide
-     * their own namespace */
-    if (nprocs < 1) {
+     * their own namespace. Bound it from above as well, by the same
+     * round trip through the int32_t the unpack consumes it as: this
+     * count is multiplied by sizeof(pmix_proc_t) to size the allocation
+     * below, and a wire value large enough to wrap that product yields a
+     * short allocation whose element constructors then run off the end.
+     * It also keeps "cnt" from silently naming a different number of
+     * procs than the qsort and the free below walk. */
+    cnt = nprocs;
+    if (nprocs < 1 || 0 > cnt || (size_t) cnt != nprocs) {
         return PMIX_ERR_BAD_PARAM;
     }
 
@@ -932,7 +956,22 @@ pmix_status_t pmix_server_fence(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, cd->peer, buf, &ninf, &cnt, PMIX_SIZE);
     if (PMIX_SUCCESS != rc) {
-        return rc;
+        goto cleanup;
+    }
+    /* This count comes off the wire, so screen it before it is used to
+     * size an allocation and then to index that allocation. Two slots are
+     * seeded at info[ninf] and info[ninf+1] *before* anything is unpacked,
+     * so a count near SIZE_MAX wraps "ninf + 2" down to a one-element
+     * array and writes the seeds far outside it; the same wrap can happen
+     * inside the allocator's "ninfo * sizeof(pmix_info_t)". Requiring the
+     * count to survive the round trip through the int32_t that the unpack
+     * below consumes it as - the screen pmix_server_register_events
+     * uses - bounds it well clear of both. */
+    cnt = ninf;
+    if (0 > cnt || (size_t) cnt != ninf) {
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_ERROR_LOG(rc);
+        goto cleanup;
     }
     ninfo = ninf + 2;
     PMIX_INFO_CREATE(info, ninfo);
