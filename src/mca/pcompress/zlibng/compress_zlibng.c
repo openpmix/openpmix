@@ -185,6 +185,17 @@ static bool zlibng_decompress(uint8_t **outbytes, size_t *outlen, const uint8_t 
     /* set the default error answer */
     *outlen = 0;
 
+    /* Same screen decompress_string applies, and for the same reason: the
+     * length is a claim about bytes that generally came off a peer's wire -
+     * a byte object out of a modex, or whatever a caller handed
+     * PMIx_Data_decompress - and the four-byte prefix read below is the
+     * first thing to trust it, as is the subtraction that sizes the payload.
+     * Below four the subtraction underflows into roughly four billion bytes
+     * of "input" for the inflater to walk. */
+    if (NULL == inbytes || inlen < sizeof(uint32_t)) {
+        return false;
+    }
+
     /* the first 4 bytes contains the uncompressed size */
     memcpy(&len2, inbytes, sizeof(uint32_t));
 
