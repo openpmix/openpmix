@@ -9,7 +9,7 @@
  *                         All rights reserved.
  * Copyright (c) 2016-2018 IBM Corporation.  All rights reserved.
  * Copyright (c) 2018      Cisco Systems, Inc.  All rights reserved
- * Copyright (c) 2021-2024 Nanook Consulting  All rights reserved.
+ * Copyright (c) 2021-2026 Nanook Consulting  All rights reserved.
  * Copyright (c) 2022-2023 Triad National Security, LLC. All rights reserved.
  * $COPYRIGHT$
  *
@@ -782,8 +782,11 @@ PMIX_EXPORT pmix_status_t PMIx_server_init(pmix_server_module_t *module, pmix_in
         return rc;
     }
 
-    /* start listening for connections */
-    rc = pmix_ptl_base_start_listening(info, ninfo);
+    /* Bind our socket and publish how to reach it. We do NOT begin
+     * accepting yet - that happens at the foot of this function, once
+     * there is nothing left for this thread to do to shared state. See
+     * pmix_ptl_base_create_listener for why the two are separate. */
+    rc = pmix_ptl_base_create_listener(info, ninfo);
     if (PMIX_SUCCESS != rc) {
         if (PMIX_ERR_SILENT != rc) {
             pmix_show_help("help-pmix-server.txt", "listener-thread-start", true);
@@ -872,6 +875,12 @@ PMIX_EXPORT pmix_status_t PMIx_server_init(pmix_server_module_t *module, pmix_in
         PMIX_WAIT_THREAD(&releaselock);
         PMIX_DESTRUCT_LOCK(&releaselock);
     }
+
+    /* Everything this thread was going to do to shared state is done, so
+     * start answering the connections the kernel has been holding in the
+     * backlog since pmix_ptl_base_create_listener bound the socket. */
+    pmix_ptl_base_start_listening();
+
     return PMIX_SUCCESS;
 }
 
