@@ -161,6 +161,7 @@ pmix_status_t pmix_server_abort(pmix_peer_t *peer, pmix_buffer_t *buf,
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &cd->status, &cnt, PMIX_STATUS);
     if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
         PMIX_RELEASE(cd);
         return rc;
     }
@@ -168,6 +169,7 @@ pmix_status_t pmix_server_abort(pmix_peer_t *peer, pmix_buffer_t *buf,
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &cd->nspace, &cnt, PMIX_STRING);
     if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
         PMIX_RELEASE(cd);
         return rc;
     }
@@ -175,6 +177,21 @@ pmix_status_t pmix_server_abort(pmix_peer_t *peer, pmix_buffer_t *buf,
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &cd->nprocs, &cnt, PMIX_SIZE);
     if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        PMIX_RELEASE(cd);
+        return rc;
+    }
+    /* screen the count before it sizes an allocation: PMIx_Proc_create
+     * computes "n * sizeof(pmix_proc_t)" with no overflow guard and then
+     * constructs every one of the n elements, so a count large enough to
+     * wrap that product yields a short allocation whose constructor loop
+     * runs straight off the end - and scaddes walks the same size_t again
+     * when it frees. */
+    cnt = cd->nprocs;
+    if (0 > cnt || (size_t) cnt != cd->nprocs) {
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_ERROR_LOG(rc);
+        cd->nprocs = 0;
         PMIX_RELEASE(cd);
         return rc;
     }
@@ -184,12 +201,14 @@ pmix_status_t pmix_server_abort(pmix_peer_t *peer, pmix_buffer_t *buf,
     if (0 < cd->nprocs) {
         PMIX_PROC_CREATE(cd->procs, cd->nprocs);
         if (NULL == cd->procs) {
+            PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
             PMIX_RELEASE(cd);
             return PMIX_ERR_NOMEM;
         }
         cnt = cd->nprocs;
         PMIX_BFROPS_UNPACK(rc, peer, buf, cd->procs, &cnt, PMIX_PROC);
         if (PMIX_SUCCESS != rc) {
+            PMIX_ERROR_LOG(rc);
             PMIX_RELEASE(cd);
             return rc;
         }
@@ -1219,13 +1238,21 @@ pmix_status_t pmix_server_publish(pmix_peer_t *peer, pmix_buffer_t *buf,
         return PMIX_ERR_NOT_SUPPORTED;
     }
 
-    /* unpack the effective user id */
+    /* consume the effective user id the message carries, and discard what
+     * it says.  The host stores published data under this id and decides
+     * access by it, so it may not be a claim the requestor restates per
+     * command: the connection handshake already established the peer's
+     * uid, and the peer was refused at that point if it claimed one other
+     * than the one it was registered with, which makes peer->info the id
+     * the host itself vouched for.  The field stays on the wire because the
+     * message format is frozen. */
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &uid, &cnt, PMIX_UINT32);
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
         return rc;
     }
+    uid = peer->info->uid;
     /* unpack the number of info objects */
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &ninfo, &cnt, PMIX_SIZE);
@@ -1327,13 +1354,21 @@ pmix_status_t pmix_server_lookup(pmix_peer_t *peer, pmix_buffer_t *buf,
         return PMIX_ERR_NOT_SUPPORTED;
     }
 
-    /* unpack the effective user id */
+    /* consume the effective user id the message carries, and discard what
+     * it says.  The host stores published data under this id and decides
+     * access by it, so it may not be a claim the requestor restates per
+     * command: the connection handshake already established the peer's
+     * uid, and the peer was refused at that point if it claimed one other
+     * than the one it was registered with, which makes peer->info the id
+     * the host itself vouched for.  The field stays on the wire because the
+     * message format is frozen. */
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &uid, &cnt, PMIX_UINT32);
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
         return rc;
     }
+    uid = peer->info->uid;
     /* unpack the number of keys */
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &nkeys, &cnt, PMIX_SIZE);
@@ -1434,13 +1469,21 @@ pmix_status_t pmix_server_unpublish(pmix_peer_t *peer, pmix_buffer_t *buf,
         return PMIX_ERR_NOT_SUPPORTED;
     }
 
-    /* unpack the effective user id */
+    /* consume the effective user id the message carries, and discard what
+     * it says.  The host stores published data under this id and decides
+     * access by it, so it may not be a claim the requestor restates per
+     * command: the connection handshake already established the peer's
+     * uid, and the peer was refused at that point if it claimed one other
+     * than the one it was registered with, which makes peer->info the id
+     * the host itself vouched for.  The field stays on the wire because the
+     * message format is frozen. */
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &uid, &cnt, PMIX_UINT32);
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
         return rc;
     }
+    uid = peer->info->uid;
     /* unpack the number of keys */
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &nkeys, &cnt, PMIX_SIZE);
@@ -1701,13 +1744,23 @@ pmix_status_t pmix_server_spawn(pmix_peer_t *peer, pmix_buffer_t *buf,
             PMIX_ERROR_LOG(rc);
             goto cleanup;
         }
-        /* run a quick check of the directives to see if any IOF
-         * requests were included so we can set that up now - helps
-         * to catch any early output - and a request for notification
-         * of job termination so we can setup the event registration */
-        pmix_server_spawn_parser(peer, &cd->channels, &cd->flags,
-                                 cd->info, cd->ninfo);
     }
+    /* run a quick check of the directives to see if any IOF
+     * requests were included so we can set that up now - helps
+     * to catch any early output - and a request for notification
+     * of job termination so we can setup the event registration.
+     *
+     * This runs even when the request carried no directives at all,
+     * which is a legal spawn (PMIx_Spawn(NULL, 0, ...)) and NOT the
+     * same thing as a request that asked for no forwarding. Naming no
+     * channel is precisely what decides the default the parser
+     * exists to apply: a tool's child gets every output channel because
+     * a tool has no parent to inherit from. Skipping the parse left
+     * the caddy at its constructed state - forward nothing - so a tool
+     * that spawned without directives never saw a line of its job's
+     * output. */
+    pmix_server_spawn_parser(peer, &cd->channels, &cd->flags,
+                             cd->info, cd->ninfo);
 
     /* unpack the number of apps */
     cnt = 1;
