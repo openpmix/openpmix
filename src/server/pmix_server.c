@@ -4376,7 +4376,14 @@ static void fabric_cbfunc(pmix_status_t status, pmix_info_t *info, size_t ninfo,
     reply = PMIX_NEW(pmix_buffer_t);
     if (NULL == reply) {
         PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        /* we cannot answer the requestor, but we can at least give the
+         * host its data back and let go of both caddies - and the peer
+         * reference the server caddy holds - as the normal path does */
+        PMIX_RELEASE(qcd);
         PMIX_RELEASE(cd);
+        if (NULL != release_fn) {
+            release_fn(release_cbdata);
+        }
         return;
     }
     PMIX_BFROPS_PACK(rc, cd->peer, reply, &status, 1, PMIX_STATUS);
@@ -4432,7 +4439,12 @@ static void dist_cbfunc(pmix_status_t status, pmix_device_distance_t *dist, size
     reply = PMIX_NEW(pmix_buffer_t);
     if (NULL == reply) {
         PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        /* we cannot answer the requestor, but the host still needs its
+         * data back, as the normal path gives it */
         PMIX_RELEASE(cd);
+        if (NULL != release_fn) {
+            release_fn(release_cbdata);
+        }
         return;
     }
     PMIX_BFROPS_PACK(rc, cd->peer, reply, &status, 1, PMIX_STATUS);
