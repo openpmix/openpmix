@@ -158,8 +158,8 @@ PMIX_CLASS_DECLARATION(pmix_cli_result_t);
 #define PMIX_CLI_TERMINATE              "terminate"                 // none
 #define PMIX_CLI_PSET_NAME              "pset"                      // required
 #define PMIX_CLI_FWD_ENVAR              "x"                         // required
-#define PMIX_CLI_PREPEND_ENVAR          "prepend-env"               // required
-#define PMIX_CLI_APPEND_ENVAR           "append-env"                // required
+#define PMIX_CLI_PREPEND_ENVAR          "prepend-env"               // requires TWO
+#define PMIX_CLI_APPEND_ENVAR           "append-env"                // requires TWO
 #define PMIX_CLI_UNSET_ENVAR            "unset-env"                 // required
 
 typedef void (*pmix_cmd_line_store_fn_t)(const char *name, const char *option,
@@ -216,7 +216,8 @@ static inline char* pmix_cmd_line_get_nth_instance(pmix_cli_result_t *results,
         return NULL;
     }
     ninst = PMIx_Argv_count(opt->values);
-    if (ninst < idx) {
+    if (0 > idx || idx >= ninst) {
+        // bound it at both ends
         return NULL;
     }
     return opt->values[idx];
@@ -233,9 +234,17 @@ static inline bool pmix_check_cli_option(char *ain, char *bin)
     char **asplit, **bsplit;
     int match, acnt, bcnt;
 
+    if (NULL == ain || NULL == bin) {
+        return false;
+    }
     // protect the input
     a = strdup(ain);
     b = strdup(bin);
+    if (NULL == a || NULL == b) {
+        free(a);
+        free(b);
+        return false;
+    }
 
     /* if there is an '=' in the option, then we only
      * check up to that position in the option as
@@ -264,6 +273,16 @@ static inline bool pmix_check_cli_option(char *ain, char *bin)
         bsplit = PMIx_Argv_split(b, '-');
         acnt = PMIx_Argv_count(asplit);
         bcnt = PMIx_Argv_count(bsplit);
+        /* A string that is nothing but separators - "-", "--" - splits to
+         * nothing at all, and the walk below would read that NULL array.
+         * There are no segments, so nothing can match. */
+        if (NULL == asplit || NULL == bsplit) {
+            PMIx_Argv_free(asplit);
+            PMIx_Argv_free(bsplit);
+            free(a);
+            free(b);
+            return false;
+        }
         if (acnt > bcnt) {
             PMIx_Argv_free(asplit);
             PMIx_Argv_free(bsplit);
@@ -318,11 +337,20 @@ static inline bool pmix_check_cli_option(char *ain, char *bin)
 #define PMIX_CHECK_CLI_OPTION(a, b) \
     pmix_check_cli_option(a, b)
 
+/* Convert a "[[[days:]hours:]minutes:]seconds" string to a count of
+ * seconds. A string carrying no fields at all - empty, or nothing but
+ * colons - is no time, and answers zero; reading tmp[sz-1] on it
+ * dereferenced the NULL array that a field-less split returns. */
 static inline unsigned int pmix_convert_string_to_time(const char *t)
 {
     char **tmp = PMIx_Argv_split(t, ':');
     int sz = PMIx_Argv_count(tmp);
     unsigned int tm;
+
+    if (0 == sz) {
+        PMIx_Argv_free(tmp);
+        return 0;
+    }
 
     /* work upwards from the bottom, where the
      * bottom represents seconds, then minutes,
