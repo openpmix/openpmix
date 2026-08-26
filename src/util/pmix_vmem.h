@@ -30,6 +30,19 @@ typedef enum {
     VMEM_HOLE_CUSTOM = 5
 } pmix_vmem_hole_kind_t;
 
+/**
+ * Find a hole in this process's address space big enough for "size".
+ *
+ * Answers PMIX_ERR_BAD_PARAM for a hole kind this does not implement -
+ * VMEM_HOLE_NONE and VMEM_HOLE_CUSTOM are named in the enum above but
+ * have no search behind them, and are the caller's to screen or avoid.
+ * Answers PMIX_ERROR when there is no map to scan, which is every
+ * platform without /proc/self/maps.
+ *
+ * The address is only an observation about a moment: nothing holds it,
+ * and anything that maps - another thread, the loader, the allocator
+ * growing an arena - can take it before the caller does.
+ */
 PMIX_EXPORT pmix_status_t
 pmix_vmem_find_hole(
     pmix_vmem_hole_kind_t hkind,

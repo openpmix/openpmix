@@ -113,7 +113,7 @@ static pmix_status_t
 use_hole(
     unsigned long holebegin,
     unsigned long holesize,
-    unsigned long *addrp,
+    size_t *addrp,
     unsigned long size
 ) {
     unsigned long aligned;
@@ -156,6 +156,26 @@ pmix_vmem_find_hole(
     FILE *file;
     char line[96];
 
+    if (NULL == addrp) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+
+    /* Screen the kind before opening anything.  The scan has nothing to
+     * do for a kind it does not implement, and this used to be an
+     * assert(0) in the switch below - so VMEM_HOLE_NONE or
+     * VMEM_HOLE_CUSTOM, both of which a caller can name from the
+     * installed header, aborted the process in a debug build. */
+    switch (hkind) {
+        case VMEM_HOLE_BEGIN:
+        case VMEM_HOLE_AFTER_HEAP:
+        case VMEM_HOLE_BEFORE_STACK:
+        case VMEM_HOLE_IN_LIBS:
+        case VMEM_HOLE_BIGGEST:
+            break;
+        default:
+            return PMIX_ERR_BAD_PARAM;
+    }
+
     file = fopen("/proc/self/maps", "r");
     if (!file) {
         return PMIX_ERROR;
@@ -164,8 +184,10 @@ pmix_vmem_find_hole(
     while (fgets(line, sizeof(line), file) != NULL) {
         unsigned long begin = 0, end = 0;
         pmix_vmem_map_kind_t mkind = VMEM_MAP_OTHER;
+        bool parsed;
 
-        if (!parse_map_line(line, &begin, &end, &mkind)) {
+        parsed = (PMIX_SUCCESS == parse_map_line(line, &begin, &end, &mkind));
+        if (parsed) {
             switch (hkind) {
                 case VMEM_HOLE_BEGIN:
                     fclose(file);
@@ -211,14 +233,25 @@ pmix_vmem_find_hole(
                     break;
 
                 default:
-                    assert(0);
+                    /* unreachable: screened above */
+                    break;
             }
         }
 
+        /* the entry may be longer than our buffer - drain the rest of it
+         * before reading the next one */
         while (!strchr(line, '\n')) {
             if (!fgets(line, sizeof(line), file)) {
                 goto done;
             }
+        }
+
+        if (!parsed) {
+            /* Nothing was learned about this range, so it must not move
+             * prevend: carrying a zeroed end forward would put the next
+             * gap's start at address 0 and manufacture a "hole"
+             * spanning everything below the next mapping. */
+            continue;
         }
 
         if (mkind == VMEM_MAP_STACK) {
