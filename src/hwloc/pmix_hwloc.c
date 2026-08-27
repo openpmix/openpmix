@@ -261,6 +261,12 @@ static pmix_status_t setup_topology(pmix_info_t *info, size_t ninfo)
     bool share = false;
     bool found_dep = false;
     bool found_new = false;
+#if HWLOC_API_VERSION >= 0x20000
+    /* declared here, not with the shmem locals below: the external
+     * topology path jumps to sharetopo past those, and must find this
+     * already false */
+    bool adopted = false;
+#endif
     pmix_topology_t *topo;
     char *file;
     pmix_status_t rc;
@@ -291,6 +297,14 @@ static pmix_status_t setup_topology(pmix_info_t *info, size_t ninfo)
             found_new = true;
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_TOPOLOGY)) {
             if (!found_new) { // prefer PMIX_TOPOLOGY2
+                if (NULL == info[n].value.data.ptr) {
+                    /* nothing usable was handed to us, exactly as the
+                     * PMIX_TOPOLOGY2 arm above decides. Taking it anyway
+                     * would latch external_topology against a topology we
+                     * then discover for ourselves, and pmix_hwloc_finalize
+                     * would decline to release it */
+                    continue;
+                }
                 if (NULL != pmix_globals.topology.source) {
                     free(pmix_globals.topology.source);
                 }
@@ -327,7 +341,10 @@ static pmix_status_t setup_topology(pmix_info_t *info, size_t ninfo)
     /* try to get it ourselves */
 #if HWLOC_API_VERSION >= 0x20000
     int fd;
-    uint64_t addr, size;
+    /* size_t, not uint64_t: one becomes a void* and the other is hwloc's
+     * length parameter, so on a build where a pointer is narrower than 64
+     * bits the uint64_t spelling truncated silently at the cast */
+    size_t addr, size;
 
     pmix_output_verbose(2, pmix_hwloc_output, "%s:%s checking shmem",
                         __FILE__, __func__);
@@ -366,6 +383,17 @@ static pmix_status_t setup_topology(pmix_info_t *info, size_t ninfo)
     cb.key = NULL;
     PMIX_DESTRUCT(&cb);
 
+    /* Any of the three can come back empty - popstr/popsize report a
+     * missing or wrongly-typed value rather than failing the fetch - and
+     * the three are only meaningful together. Adopting at SIZE_MAX would
+     * hand hwloc a mapping request nothing can satisfy. */
+    if (NULL == file || SIZE_MAX == addr || SIZE_MAX == size) {
+        if (NULL != file) {
+            free(file);
+        }
+        goto tryxml;
+    }
+
     if (0 > (fd = open(file, O_RDONLY))) {
         free(file);
         /* it may be that a tool has connected to a remote
@@ -380,7 +408,7 @@ static pmix_status_t setup_topology(pmix_info_t *info, size_t ninfo)
     if (0 == rc) {
         pmix_output_verbose(2, pmix_hwloc_output, "%s:%s shmem adopted",
                             __FILE__, __func__);
-        /* got it - we are done */
+        /* got it */
 #    ifdef HWLOC_VERSION
         pmix_asprintf(&pmix_globals.topology.source, "hwloc:%s", HWLOC_VERSION);
 #    else
@@ -394,6 +422,18 @@ static pmix_status_t setup_topology(pmix_info_t *info, size_t ninfo)
         PMIX_GDS_STORE_KV(rc, pmix_globals.mypeer, &pmix_globals.myid, PMIX_INTERNAL, &kv);
         pmix_output_verbose(2, pmix_hwloc_output, "%s:%s stored", __FILE__,
                             __func__);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_ERROR_LOG(rc);
+        }
+        /* A directive to share applies however we came by the topology.
+         * This path used to return here instead, so a process told to share
+         * a topology it had adopted published nothing at all and every one
+         * of its clients fell through to discovering the machine for itself
+         * - which is the whole cost the sharing exists to avoid. */
+        if (share) {
+            adopted = true;
+            goto sharetopo;
+        }
         return PMIX_SUCCESS;
     }
 
@@ -628,6 +668,18 @@ sharetopo:
     if (VMEM_HOLE_NONE == hole_kind) {
         pmix_output_verbose(2, pmix_hwloc_output,
                             "%s:%s no shmem requested", __FILE__, __func__);
+        return PMIX_SUCCESS;
+    }
+    /* An adopted topology lives in someone else's mapping, and
+     * hwloc_shmem_topology_write() cannot re-export one: it reports a
+     * length like any other topology and then takes SIGBUS on the write.
+     * The XML above is what we can share, and it is enough - a client that
+     * finds no shmem keys reads the XML rather than discovering the machine
+     * itself. */
+    if (adopted) {
+        pmix_output_verbose(2, pmix_hwloc_output,
+                            "%s:%s adopted topology - sharing xml only",
+                            __FILE__, __func__);
         return PMIX_SUCCESS;
     }
 
@@ -924,6 +976,14 @@ pmix_status_t pmix_hwloc_generate_locality_string(const pmix_cpuset_t *cpuset, c
         return PMIX_SUCCESS;
     }
 
+    /* every question below is asked of the cached topology, and hwloc
+     * dereferences what it is handed - see the note in pmix_hwloc_get_cpuset
+     * on why the cache can be empty here */
+    if (NULL == pmix_globals.topology.topology) {
+        *loc = NULL;
+        return PMIX_ERR_NOT_AVAILABLE;
+    }
+
     /* we are going to use a bitmap to save the results so
      * that we can use a hwloc utility to print them */
     result = hwloc_bitmap_alloc();
@@ -953,7 +1013,14 @@ pmix_status_t pmix_hwloc_generate_locality_string(const pmix_cpuset_t *cpuset, c
         /* it should be impossible, but allow for the possibility
          * that we came up empty at this depth */
         if (!hwloc_bitmap_iszero(result)) {
-            hwloc_bitmap_list_asprintf(&tmp, result);
+            /* the return is the character count, with -1 signalling error -
+             * see the note in pmix_hwloc_pack_cpuset. On error tmp is not
+             * set, so it must not be printed or freed. Dropping the level
+             * instead would hand back a locality string that is silently
+             * missing a token, which reads as "these two do not share it" */
+            if (0 > hwloc_bitmap_list_asprintf(&tmp, result)) {
+                goto nomem;
+            }
             switch (type) {
                 case HWLOC_OBJ_NUMANODE:
                     pmix_asprintf(&t2, "%sNM%s:", (NULL == locality) ? "" : locality, tmp);
@@ -1047,7 +1114,9 @@ pmix_status_t pmix_hwloc_generate_locality_string(const pmix_cpuset_t *cpuset, c
         /* it should be impossible, but allow for the possibility
          * that we came up empty at this depth */
         if (!hwloc_bitmap_iszero(result)) {
-            hwloc_bitmap_list_asprintf(&tmp, result);
+            if (0 > hwloc_bitmap_list_asprintf(&tmp, result)) {
+                goto nomem;
+            }
             pmix_asprintf(&t2, "%sNM%s:", (NULL == locality) ? "" : locality, tmp);
             if (NULL != locality) {
                 free(locality);
@@ -1067,6 +1136,14 @@ pmix_status_t pmix_hwloc_generate_locality_string(const pmix_cpuset_t *cpuset, c
     }
     *loc = locality;
     return PMIX_SUCCESS;
+
+nomem:
+    hwloc_bitmap_free(result);
+    if (NULL != locality) {
+        free(locality);
+    }
+    *loc = NULL;
+    return PMIX_ERR_NOMEM;
 }
 
 pmix_status_t pmix_hwloc_get_relative_locality(const char *locality1,
@@ -1093,15 +1170,40 @@ pmix_status_t pmix_hwloc_get_relative_locality(const char *locality1,
 
     set1 = PMIx_Argv_split(loc1, ':');
     set2 = PMIx_Argv_split(loc2, ':');
+    /* PMIx_Argv_split drops empty fields, so a payload that is empty or all
+     * separators - "hwloc:", "hwloc:::" - splits to NOTHING and hands back a
+     * NULL array rather than an empty one. These strings arrive from a host
+     * environment's PMIX_LOCALITY_STRING or straight from the caller of
+     * PMIx_Get_relative_locality, so that is reachable input. Two processes
+     * with no locality tokens in common share the node and nothing else,
+     * which is the honest answer here. */
+    if (NULL == set1 || NULL == set2) {
+        PMIx_Argv_free(set1);
+        PMIx_Argv_free(set2);
+        *loc = locality;
+        return PMIX_SUCCESS;
+    }
     bit1 = hwloc_bitmap_alloc();
     bit2 = hwloc_bitmap_alloc();
 
     /* check each matching type */
     for (n1 = 0; NULL != set1[n1]; n1++) {
+        /* every token is "<2-letter type code><bitmap>", and the bitmap is
+         * read from offset 2 - so a token shorter than that would be read
+         * past the end of its own allocation. No token is vouched for:
+         * each is whatever the string carried */
+        if (2 > strlen(set1[n1])) {
+            rc = PMIX_ERR_BAD_PARAM;
+            continue;
+        }
         /* convert the location into bitmap */
         hwloc_bitmap_list_sscanf(bit1, &set1[n1][2]);
         /* find the matching type in set2 */
         for (n2 = 0; NULL != set2[n2]; n2++) {
+            if (2 > strlen(set2[n2])) {
+                rc = PMIX_ERR_BAD_PARAM;
+                continue;
+            }
             if (0 == strncmp(set1[n1], set2[n2], 2)) {
                 /* convert the location into bitmap */
                 hwloc_bitmap_list_sscanf(bit2, &set2[n2][2]);
@@ -1159,6 +1261,14 @@ pmix_status_t pmix_hwloc_get_cpuset(pmix_cpuset_t *cpuset, pmix_bind_envelope_t 
         flag = HWLOC_CPUBIND_THREAD;
     } else {
         return PMIX_ERR_BAD_PARAM;
+    }
+
+    /* topology acquisition is allowed to fail without being fatal - a server
+     * told not to share its topology carries on without one - so the cache
+     * can legitimately be empty here, and hwloc dereferences the topology it
+     * is handed */
+    if (NULL == testcpuset && NULL == pmix_globals.topology.topology) {
+        return PMIX_ERR_NOT_AVAILABLE;
     }
 
     cpuset->bitmap = hwloc_bitmap_alloc();
@@ -1278,7 +1388,12 @@ pmix_status_t pmix_hwloc_compute_distances(pmix_topology_t *topo, pmix_cpuset_t 
     bool found;
     pmix_status_t rc = PMIX_SUCCESS;
 
-    if (NULL == topo || NULL == cpuset || NULL == dist || NULL == ndist) {
+    /* topo->topology is handed to hwloc, which dereferences it, and this is
+     * a caller-supplied structure - PMIx_Compute_distances passes a
+     * non-NULL topology straight through. Its siblings in this file all
+     * screen the inner pointer as well as the outer one */
+    if (NULL == topo || NULL == topo->topology || NULL == cpuset
+        || NULL == dist || NULL == ndist) {
         return PMIX_ERR_BAD_PARAM;
     }
 
@@ -1298,8 +1413,10 @@ pmix_status_t pmix_hwloc_compute_distances(pmix_topology_t *topo, pmix_cpuset_t 
     /* determine number of types we support */
     ntypes = sizeof(table) / sizeof(pmix_type_conversion_t);
 
-    /* determine what they want us to look at */
-    if (NULL == info) {
+    /* determine what they want us to look at.  "No directives" is
+     * (NULL, 0) or (ptr, 0) indifferently - every other PMIx entry point
+     * reads the two the same way */
+    if (NULL == info || 0 == ninfo) {
         /* find everything */
         for (n = 0; n < ntypes; n++) {
             type |= table[n].pxtype;
@@ -1360,6 +1477,17 @@ pmix_status_t pmix_hwloc_compute_distances(pmix_topology_t *topo, pmix_cpuset_t 
         }
         device = hwloc_get_obj_by_type(topo->topology, HWLOC_OBJ_OS_DEVICE, 0);
         while (NULL != device) {
+            /* The name is not optional here: it is what we report as osname
+             * and what a GPU's uuid is built from, and both of those are
+             * strdup'd/printed straight from it. hwloc's XML importer accepts
+             * an OS device with no name at all, and a topology reaches this
+             * layer from wherever the XML came from, so this is
+             * caller-supplied data, not something discovery guarantees. A
+             * device we cannot name is not one we can report; skip it. */
+            if (NULL == device->name) {
+                device = hwloc_get_next_osdev(topo->topology, device);
+                continue;
+            }
             if (device->attr->osdev.type == table[n].hwtype) {
 
                 d = PMIX_NEW(pmix_devdist_item_t);
@@ -1622,12 +1750,15 @@ static size_t popsize(pmix_cb_t *cb)
     pmix_kval_t *kv;
     size_t sz;
 
+    /* SIZE_MAX, not UINT64_MAX: the return type is size_t, so the wider
+     * spelling is not the sentinel the caller can test for on a build where
+     * the two differ */
     if (1 != pmix_list_get_size(kvs)) {
-        return UINT64_MAX;
+        return SIZE_MAX;
     }
     kv = (pmix_kval_t *) pmix_list_get_first(kvs);
     if (PMIX_SIZE != kv->value->type) {
-        return UINT64_MAX;
+        return SIZE_MAX;
     }
     sz = kv->value->data.size;
     kv = (pmix_kval_t *) pmix_list_remove_first(kvs);
