@@ -67,6 +67,7 @@ static void lost_connection(pmix_peer_t *peer)
     pmix_status_t rc;
     bool flag;
     size_t n;
+    pmix_ptl_recv_t *msg;
 
     /* stop all events */
     if (peer->recv_ev_active) {
@@ -77,10 +78,23 @@ static void lost_connection(pmix_peer_t *peer)
         pmix_event_del(&peer->send_event);
         peer->send_ev_active = false;
     }
-    if (NULL != peer->recv_msg) {
-        PMIX_RELEASE(peer->recv_msg);
-        peer->recv_msg = NULL;
-    }
+    /* Detach the message this peer was part-way through reading, but do
+     * NOT release it here.
+     *
+     * That message holds a reference on this peer, taken in
+     * pmix_ptl_base_recv_handler when the message was created, and it can
+     * be the last one - a peer whose only remaining holder is the partial
+     * message it was reading is exactly the peer that turns up in a
+     * teardown.  Releasing it at this point would run rdes, drop that
+     * reference, and free the peer; the assignment that used to follow was
+     * then a write into freed memory, and so was every use of peer in the
+     * rest of this function.
+     *
+     * So let the message's reference do exactly what a reference is for:
+     * keep the peer alive until we are finished with it, and release it at
+     * the very end. */
+    msg = peer->recv_msg;
+    peer->recv_msg = NULL;
     CLOSE_THE_SOCKET(peer->sd);
     if (PMIX_PEER_IS_SERVER(pmix_globals.mypeer) &&
         !PMIX_PEER_IS_TOOL(pmix_globals.mypeer)) {
@@ -247,6 +261,14 @@ static void lost_connection(pmix_peer_t *peer)
                               pmix_client_globals.myserver,
                               PMIX_RANGE_PROC_LOCAL, _notify_complete);
         }
+    }
+
+    /* Now let the in-flight message go.  This is the last statement that can
+     * touch the peer: the release runs rdes, which drops the message's
+     * reference, and where that was the last one the peer is freed right
+     * here - which is why nothing below may use it. */
+    if (NULL != msg) {
+        PMIX_RELEASE(msg);
     }
 }
 
