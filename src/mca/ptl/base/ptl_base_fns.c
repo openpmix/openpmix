@@ -193,20 +193,45 @@ pmix_status_t pmix_ptl_base_check_directives(pmix_info_t *info, size_t ninfo)
             pmix_ptl_base.disable_ipv6_family = PMIX_INFO_TRUE(&info[n]);
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_TCP_URI)
                    || PMIX_CHECK_KEY(&info[n], PMIX_SERVER_URI)) {
+            /* a string directive must carry a string - one of any other
+             * type used to be read out of the union as a pointer */
+            if (PMIX_STRING != info[n].value.type || NULL == info[n].value.data.string) {
+                PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
+                return PMIX_ERR_BAD_PARAM;
+            }
             if (NULL != pmix_ptl_base.uri) {
                 free(pmix_ptl_base.uri);
             }
+            /* losing this copy would not fail, it would discover some
+             * other server instead */
             pmix_ptl_base.uri = strdup(info[n].value.data.string);
+            if (NULL == pmix_ptl_base.uri) {
+                return PMIX_ERR_NOMEM;
+            }
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_SERVER_TMPDIR)) {
+            if (PMIX_STRING != info[n].value.type || NULL == info[n].value.data.string) {
+                PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
+                return PMIX_ERR_BAD_PARAM;
+            }
             if (NULL != pmix_ptl_base.session_tmpdir) {
                 free(pmix_ptl_base.session_tmpdir);
             }
             pmix_ptl_base.session_tmpdir = strdup(info[n].value.data.string);
+            if (NULL == pmix_ptl_base.session_tmpdir) {
+                return PMIX_ERR_NOMEM;
+            }
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_SYSTEM_TMPDIR)) {
+            if (PMIX_STRING != info[n].value.type || NULL == info[n].value.data.string) {
+                PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
+                return PMIX_ERR_BAD_PARAM;
+            }
             if (NULL != pmix_ptl_base.system_tmpdir) {
                 free(pmix_ptl_base.system_tmpdir);
             }
             pmix_ptl_base.system_tmpdir = strdup(info[n].value.data.string);
+            if (NULL == pmix_ptl_base.system_tmpdir) {
+                return PMIX_ERR_NOMEM;
+            }
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_CONNECT_MAX_RETRIES)) {
             PMIX_VALUE_GET_NUMBER(rc, &info[n].value, pmix_ptl_base.max_retries, int);
             if (PMIX_SUCCESS != rc) {

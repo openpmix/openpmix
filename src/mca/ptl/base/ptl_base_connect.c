@@ -453,6 +453,35 @@ static pmix_status_t trysearch(pmix_peer_t *peer, char **nspace,
     return rc;
 }
 
+/* A string directive must carry a string. Its value comes from the caller,
+ * and one of any other type used to be read out of the union as a pointer
+ * - so a PMIX_SERVER_URI, PMIX_TCP_URI, PMIX_TOOL_ATTACHMENT_FILE,
+ * PMIX_SERVER_NSPACE or PMIX_CONNECTION_ORDER holding a bool took
+ * PMIx_tool_init down with SIGSEGV. */
+static bool is_string_value(const pmix_info_t *info)
+{
+    if (PMIX_STRING != info->value.type || NULL == info->value.data.string) {
+        PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
+        return false;
+    }
+    return true;
+}
+
+/* Queue an info for the connect-ack. The caddy borrows it - the caddy has
+ * no destructor - so the info must outlive the list. */
+static pmix_status_t add_info(pmix_list_t *list, pmix_info_t *info)
+{
+    pmix_info_caddy_t *kv;
+
+    kv = PMIX_NEW(pmix_info_caddy_t);
+    if (NULL == kv) {
+        return PMIX_ERR_NOMEM;
+    }
+    kv->info = info;
+    pmix_list_append(list, &kv->super);
+    return PMIX_SUCCESS;
+}
+
 pmix_status_t pmix_ptl_base_connect_to_peer(struct pmix_peer_t *pr,
                                             pmix_info_t *info, size_t ninfo,
                                             char **suriout)
@@ -476,6 +505,9 @@ pmix_status_t pmix_ptl_base_connect_to_peer(struct pmix_peer_t *pr,
 
     pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                         "ptl:base: connecting to server");
+
+    /* every path out hands back the URI it got as far as - none, yet */
+    *suriout = NULL;
 
     /* check for common directives */
     rc = pmix_ptl_base_check_directives(info, ninfo);
@@ -517,16 +549,20 @@ pmix_status_t pmix_ptl_base_connect_to_peer(struct pmix_peer_t *pr,
                 }
 
             } else if (PMIX_CHECK_KEY(&info[n], PMIX_CONNECTION_ORDER)) {
+                if (!is_string_value(&info[n])) {
+                    rc = PMIX_ERR_BAD_PARAM;
+                    goto badinput;
+                }
                 if (NULL != order) {
                     // overrides all prior specs
                     PMIx_Argv_free(order);
                     order = NULL;
                 }
                 order = PMIx_Argv_split(info[n].value.data.string, ',');
-                /* an empty list - "" or "," - splits to NULL, and so does
-                 * a NULL string. That names no preference, so leave the
-                 * order cleared (this attribute overrides every prior
-                 * spec) rather than indexing the NULL below */
+                /* an empty list - "" or "," - splits to NULL. That names no
+                 * preference, so leave the order cleared (this attribute
+                 * overrides every prior spec) rather than indexing the NULL
+                 * below */
                 if (NULL == order) {
                     continue;
                 }
@@ -538,15 +574,8 @@ pmix_status_t pmix_ptl_base_connect_to_peer(struct pmix_peer_t *pr,
                         /* they named something that isn't an attribute */
                         pmix_show_help("help-ptl-base.txt", "unknown-attribute", true,
                                        order[m], PMIX_CONNECTION_ORDER);
-                        if (NULL != server_nspace) {
-                            free(server_nspace);
-                        }
-                        if (NULL != rendfile) {
-                            free(rendfile);
-                        }
-                        PMIx_Argv_free(order);
-                        PMIX_LIST_DESTRUCT(&ilist);
-                        return PMIX_ERR_BAD_PARAM;
+                        rc = PMIX_ERR_BAD_PARAM;
+                        goto badinput;
                     }
                     free(order[m]);
                     order[m] = strdup(tmp);
@@ -558,21 +587,27 @@ pmix_status_t pmix_ptl_base_connect_to_peer(struct pmix_peer_t *pr,
                             free(order[m]);
                         }
                         free(order);
-                        if (NULL != server_nspace) {
-                            free(server_nspace);
-                        }
-                        if (NULL != rendfile) {
-                            free(rendfile);
-                        }
-                        PMIX_LIST_DESTRUCT(&ilist);
-                        return PMIX_ERR_NOMEM;
+                        order = NULL;
+                        rc = PMIX_ERR_NOMEM;
+                        goto badinput;
                     }
                 }
 
             } else if (PMIX_CHECK_KEY(&info[n], PMIX_SERVER_PIDINFO)) {
-                pid = info[n].value.data.pid;
+                /* read as a number: a value of the wrong type used to be
+                 * taken from the union as whatever bits it held, and a pid
+                 * that means nothing still sends us searching for it */
+                PMIX_VALUE_GET_NUMBER(rc, &info[n].value, pid, pid_t);
+                if (PMIX_SUCCESS != rc) {
+                    PMIX_ERROR_LOG(rc);
+                    goto badinput;
+                }
 
             } else if (PMIX_CHECK_KEY(&info[n], PMIX_SERVER_NSPACE)) {
+                if (!is_string_value(&info[n])) {
+                    rc = PMIX_ERR_BAD_PARAM;
+                    goto badinput;
+                }
                 // if this is my nspace, then ignore it
                 if (0 == strcmp(pmix_globals.myid.nspace, info[n].value.data.string)) {
                     continue;
@@ -585,31 +620,55 @@ pmix_status_t pmix_ptl_base_connect_to_peer(struct pmix_peer_t *pr,
                     }
                     /* otherwise, we don't know which one to use */
                     rc = PMIX_ERR_BAD_PARAM;
-                    goto cleanup;
+                    goto badinput;
                 }
                 server_nspace = strdup(info[n].value.data.string);
+                if (NULL == server_nspace) {
+                    rc = PMIX_ERR_NOMEM;
+                    goto badinput;
+                }
 
             } else if (PMIX_CHECK_KEY(&info[n], PMIX_TOOL_ATTACHMENT_FILE)) {
+                if (!is_string_value(&info[n])) {
+                    rc = PMIX_ERR_BAD_PARAM;
+                    goto badinput;
+                }
                 if (NULL != rendfile) {
                     free(rendfile);
                 }
+                /* a failed copy here would not fail anything later - it
+                 * would drop the file they named and send us off to
+                 * discover, and possibly attach to, some other server */
                 rendfile = strdup(info[n].value.data.string);
+                if (NULL == rendfile) {
+                    rc = PMIX_ERR_NOMEM;
+                    goto badinput;
+                }
 
             } else if (PMIX_PEER_IS_LAUNCHER(pmix_globals.mypeer)
                        && PMIX_CHECK_KEY(&info[n], PMIX_LAUNCHER_RENDEZVOUS_FILE)) {
+                if (!is_string_value(&info[n])) {
+                    rc = PMIX_ERR_BAD_PARAM;
+                    goto badinput;
+                }
                 if (NULL != pmix_ptl_base.rendezvous_filename) {
                     free(pmix_ptl_base.rendezvous_filename);
                 }
                 pmix_ptl_base.rendezvous_filename = strdup(info[n].value.data.string);
+                if (NULL == pmix_ptl_base.rendezvous_filename) {
+                    rc = PMIX_ERR_NOMEM;
+                    goto badinput;
+                }
 
             } else if (PMIX_CHECK_KEY(&info[n], PMIX_TOOL_CONNECT_OPTIONAL)) {
                 optional = PMIX_INFO_TRUE(&info[n]);
 
             } else {
                 /* need to pass this to server */
-                kv = PMIX_NEW(pmix_info_caddy_t);
-                kv->info = &info[n];
-                pmix_list_append(&ilist, &kv->super);
+                rc = add_info(&ilist, &info[n]);
+                if (PMIX_SUCCESS != rc) {
+                    goto badinput;
+                }
             }
         }
     }
@@ -619,52 +678,60 @@ pmix_status_t pmix_ptl_base_connect_to_peer(struct pmix_peer_t *pr,
      * include it, and we now need it for all cases */
 
     /* add our pid to the array */
-    kv = PMIX_NEW(pmix_info_caddy_t);
     PMIX_INFO_LOAD(&mypidinfo, PMIX_PROC_PID, &pmix_globals.pid, PMIX_PID);
-    kv->info = &mypidinfo;
-    pmix_list_append(&ilist, &kv->super);
+    rc = add_info(&ilist, &mypidinfo);
+    if (PMIX_SUCCESS != rc) {
+        goto badinput;
+    }
 
     /* add our real uid */
-    kv = PMIX_NEW(pmix_info_caddy_t);
     PMIX_INFO_LOAD(&realuid, PMIX_REALUID, &pmix_globals.realuid, PMIX_UINT32);
-    kv->info = &realuid;
-    pmix_list_append(&ilist, &kv->super);
+    rc = add_info(&ilist, &realuid);
+    if (PMIX_SUCCESS != rc) {
+        goto badinput;
+    }
 
     /* add our effective uid */
-    kv = PMIX_NEW(pmix_info_caddy_t);
     PMIX_INFO_LOAD(&effectiveuid, PMIX_USERID, &pmix_globals.uid, PMIX_UINT32);
-    kv->info = &effectiveuid;
-    pmix_list_append(&ilist, &kv->super);
+    rc = add_info(&ilist, &effectiveuid);
+    if (PMIX_SUCCESS != rc) {
+        goto badinput;
+    }
 
     /* add our real gid */
-    kv = PMIX_NEW(pmix_info_caddy_t);
     PMIX_INFO_LOAD(&realgid, PMIX_REALGID, &pmix_globals.realgid, PMIX_UINT32);
-    kv->info = &realgid;
-    pmix_list_append(&ilist, &kv->super);
+    rc = add_info(&ilist, &realgid);
+    if (PMIX_SUCCESS != rc) {
+        goto badinput;
+    }
 
     /* add our effective gid */
-    kv = PMIX_NEW(pmix_info_caddy_t);
     PMIX_INFO_LOAD(&effectivegid, PMIX_GRPID, &pmix_globals.gid, PMIX_UINT32);
-    kv->info = &effectivegid;
-    pmix_list_append(&ilist, &kv->super);
+    rc = add_info(&ilist, &effectivegid);
+    if (PMIX_SUCCESS != rc) {
+        goto badinput;
+    }
 
     /* if I am a launcher, tell them so */
     if (PMIX_PEER_IS_LAUNCHER(pmix_globals.mypeer)) {
-        kv = PMIX_NEW(pmix_info_caddy_t);
         PMIX_INFO_LOAD(&launcher, PMIX_LAUNCHER, NULL, PMIX_BOOL);
-        kv->info = &launcher;
-        pmix_list_append(&ilist, &kv->super);
+        rc = add_info(&ilist, &launcher);
+        if (PMIX_SUCCESS != rc) {
+            goto badinput;
+        }
     }
 
     /* add our cmd line to the array */
     p = pmix_ptl_base_get_cmd_line();
     if (NULL != p) {
         /* pass it along */
-        kv = PMIX_NEW(pmix_info_caddy_t);
         PMIX_INFO_LOAD(&mycmdlineinfo, PMIX_CMD_LINE, p, PMIX_STRING);
-        kv->info = &mycmdlineinfo;
-        pmix_list_append(&ilist, &kv->super);
         free(p);
+        rc = add_info(&ilist, &mycmdlineinfo);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_INFO_DESTRUCT(&mycmdlineinfo);
+            goto badinput;
+        }
     }
 
     /* if we need to pass anything, setup an array */
@@ -892,5 +959,18 @@ cleanup:
     if (NULL != server_nspace) {
         free(server_nspace);
     }
+    return rc;
+
+badinput:
+    /* a directive we could not use, or could not keep, before anything had
+     * been built from the array - only the loop's own state to give back */
+    if (NULL != server_nspace) {
+        free(server_nspace);
+    }
+    if (NULL != rendfile) {
+        free(rendfile);
+    }
+    PMIx_Argv_free(order);
+    PMIX_LIST_DESTRUCT(&ilist);
     return rc;
 }
