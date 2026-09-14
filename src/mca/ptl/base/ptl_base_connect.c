@@ -943,7 +943,7 @@ complete:
     pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                         "tool_peer_try_connect: Connection across to server succeeded");
 
-    pmix_ptl_base_complete_connection(peer, nspace, rank);
+    rc = pmix_ptl_base_complete_connection(peer, nspace, rank);
 
 cleanup:
     *suriout = suri;
