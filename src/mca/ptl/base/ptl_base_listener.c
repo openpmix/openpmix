@@ -504,12 +504,16 @@ static pmix_status_t write_rndz_file(char *filename, char *uri, const char *role
         *file_created = false;
         return PMIX_ERR_NOMEM;
     }
+    /* a short write leaves a file a peer will read as truncated, which
+     * is indistinguishable from the creator having died partway thru
+     * writing it - so treat it exactly like a failure */
     rc = write(fd, tmp, strlen(tmp));
-    if (0 > rc) {
+    if (0 > rc || (size_t) rc != strlen(tmp)) {
         PMIX_ERROR_LOG(PMIX_ERR_FILE_WRITE_FAILURE);
         *file_created = false;
         pmix_free(tmp);
         close(fd);
+        unlinkat(dirfd, base, 0);
         close(dirfd);
         return PMIX_ERR_FILE_WRITE_FAILURE;
     }
