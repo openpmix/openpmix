@@ -63,21 +63,12 @@ int pmix_util_keyval_parse_init(void)
     return PMIX_SUCCESS;
 }
 
-int pmix_util_keyval_parse(const char *filename, pmix_keyval_parse_fn_t callback)
+/* read fp to its end. Called with keyval_mutex held */
+static void parse_stream(FILE *fp, const char *filename, pmix_keyval_parse_fn_t callback)
 {
     int val;
-    int ret = PMIX_SUCCESS;
-    ;
 
-    pmix_mutex_lock(&keyval_mutex);
-
-    /* Open the pmix */
-    pmix_util_keyval_yyin = fopen(filename, "r");
-    if (NULL == pmix_util_keyval_yyin) {
-        ret = PMIX_ERR_NOT_FOUND;
-        goto cleanup;
-    }
-
+    pmix_util_keyval_yyin = fp;
     pmix_util_keyval_parse_done = false;
     pmix_util_keyval_yynewlines = 1;
     pmix_util_keyval_init_buffer(pmix_util_keyval_yyin);
@@ -109,8 +100,37 @@ int pmix_util_keyval_parse(const char *filename, pmix_keyval_parse_fn_t callback
                 break;
         }
     }
-    fclose(pmix_util_keyval_yyin);
     pmix_util_keyval_yylex_destroy();
+}
+
+int pmix_util_keyval_parse_stream(FILE *fp, const char *filename,
+                                  pmix_keyval_parse_fn_t callback)
+{
+    if (NULL == fp || NULL == filename) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    pmix_mutex_lock(&keyval_mutex);
+    parse_stream(fp, filename, callback);
+    pmix_mutex_unlock(&keyval_mutex);
+    return PMIX_SUCCESS;
+}
+
+int pmix_util_keyval_parse(const char *filename, pmix_keyval_parse_fn_t callback)
+{
+    FILE *fp;
+    int ret = PMIX_SUCCESS;
+
+    pmix_mutex_lock(&keyval_mutex);
+
+    /* Open the pmix */
+    fp = fopen(filename, "r");
+    if (NULL == fp) {
+        ret = PMIX_ERR_NOT_FOUND;
+        goto cleanup;
+    }
+
+    parse_stream(fp, filename, callback);
+    fclose(fp);
 
 cleanup:
     pmix_mutex_unlock(&keyval_mutex);

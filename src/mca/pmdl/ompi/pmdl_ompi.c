@@ -14,7 +14,10 @@
 
 #include "src/include/pmix_config.h"
 
+#include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #ifdef HAVE_UNISTD_H
 #    include <unistd.h>
 #endif
@@ -145,12 +148,46 @@ static bool checkus(const pmix_info_t info[], size_t ninfo)
     return takeus;
 }
 
-static pmix_status_t process_param_file(char *file, pmix_list_t *ilist)
+/* Read a param file, or skip it. It is opened once and checked through
+ * that descriptor - it must be a regular file and, when "owner" is not
+ * (uid_t) -1, belong to that user - and the same descriptor is parsed, so
+ * what was checked is what is read. A symlink is followed, and its target
+ * is what must pass. A file that is absent or does not pass contributes
+ * nothing. */
+static pmix_status_t process_param_file(char *file, uid_t owner, pmix_list_t *ilist)
 {
     pmix_list_t params;
     pmix_mca_base_var_file_value_t *fv;
     pmix_kval_t *kv;
     char *tmp;
+    struct stat buf;
+    FILE *fp;
+    int fd;
+
+    if (NULL == file) {
+        /* every caller builds the name with pmix_os_path(), which
+         * answers NULL for a name that is too long or memory it could
+         * not get */
+        return PMIX_ERR_OUT_OF_RESOURCE;
+    }
+
+    /* O_NONBLOCK so that a FIFO at the name cannot hold up the open */
+    fd = open(file, O_RDONLY | O_NONBLOCK);
+    if (0 > fd) {
+        return PMIX_SUCCESS;
+    }
+    if (0 != fstat(fd, &buf) || !S_ISREG(buf.st_mode) ||
+        ((uid_t) -1 != owner && buf.st_uid != owner)) {
+        pmix_output_verbose(2, pmix_pmdl_base_framework.framework_output,
+                            "pmdl:ompi: skipping param file %s", file);
+        close(fd);
+        return PMIX_SUCCESS;
+    }
+    fp = fdopen(fd, "r");
+    if (NULL == fp) {
+        close(fd);
+        return PMIX_SUCCESS;
+    }
 
     if (NULL == file) {
         /* every caller builds the name with pmix_os_path(), which
@@ -161,7 +198,8 @@ static pmix_status_t process_param_file(char *file, pmix_list_t *ilist)
     }
 
     PMIX_CONSTRUCT(&params, pmix_list_t);
-    pmix_mca_base_parse_paramfile(file, &params);
+    pmix_mca_base_parse_paramfile_stream(fp, file, &params);
+    fclose(fp);
     PMIX_LIST_FOREACH (fv, &params, pmix_mca_base_var_file_value_t) {
         /* see if this param actually refers to a PMIx value */
         if (pmix_pmdl_base_check_pmix_param(fv->mbvfv_var)) {
@@ -295,7 +333,7 @@ harvest:
     if (NULL != (evar = getenv("OMPIHOME"))) {
         /* look for the default MCA param file */
         file = pmix_os_path(false, evar, "etc", "openmpi-mca-params.conf", NULL);
-        rc = process_param_file(file, ilist);
+        rc = process_param_file(file, (uid_t) -1, ilist);
         free(file);
         if (PMIX_SUCCESS != rc) {
             return rc;
@@ -333,8 +371,9 @@ harvest:
     /* try to get their home directory */
     home = pmix_home_directory(uid);
     if (NULL != home) {
+        /* the user's own file, so it must be theirs */
         file = pmix_os_path(false, home, ".openmpi", "mca-params.conf", NULL);
-        rc = process_param_file(file, ilist);
+        rc = process_param_file(file, (uid_t) uid, ilist);
         free(file);
         if (PMIX_SUCCESS != rc) {
             return rc;
