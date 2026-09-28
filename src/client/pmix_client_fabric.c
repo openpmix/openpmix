@@ -48,6 +48,7 @@
 
 #include "src/class/pmix_list.h"
 #include "src/client/pmix_client_ops.h"
+#include "src/mca/bfrops/base/base.h"
 #include "src/mca/pnet/base/base.h"
 #include "src/util/pmix_argv.h"
 #include "src/util/pmix_error.h"
@@ -113,6 +114,14 @@ static void frecv(struct pmix_peer_t *peer, pmix_ptl_hdr_t *hdr, pmix_buffer_t *
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &cb->fabric->ninfo, &cnt, PMIX_SIZE);
     if (PMIX_SUCCESS != rc && PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER != rc) {
+        PMIX_ERROR_LOG(rc);
+        goto complete;
+    }
+    /* the buffer must hold that many packed infos before the count
+     * sizes an allocation */
+    if (PMIX_UNLIKELY(!pmix_bfrop_count_fits(buf, cb->fabric->ninfo, PMIX_INFO))) {
+        cb->fabric->ninfo = 0;
+        rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         goto complete;
     }

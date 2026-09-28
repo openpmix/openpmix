@@ -46,6 +46,7 @@
 #include <event.h>
 
 #include "src/class/pmix_list.h"
+#include "src/mca/bfrops/base/base.h"
 #include "src/mca/bfrops/bfrops.h"
 #include "src/mca/ptl/ptl.h"
 #include "src/threads/pmix_threads.h"
@@ -578,6 +579,13 @@ static void wait_lookup_cbfunc(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr, pmix
     PMIX_BFROPS_UNPACK(rc, pmix_client_globals.myserver, buf, &ndata, &cnt, PMIX_SIZE);
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
+        PMIX_RELEASE(cb);
+        return;
+    }
+    /* the buffer must hold that many packed pdata before the count
+     * sizes anything */
+    if (PMIX_UNLIKELY(!pmix_bfrop_count_fits(buf, ndata, PMIX_PDATA))) {
+        PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
         PMIX_RELEASE(cb);
         return;
     }

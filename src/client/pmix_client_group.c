@@ -48,6 +48,7 @@
 #include <event.h>
 
 #include "src/class/pmix_list.h"
+#include "src/mca/bfrops/base/base.h"
 #include "src/mca/bfrops/bfrops.h"
 #include "src/mca/gds/gds.h"
 #include "src/mca/ptl/ptl.h"
@@ -1122,7 +1123,18 @@ static void construct_cbfunc(struct pmix_peer_t *pr,
         ret = rc;
         goto report;
     } else if (PMIX_SUCCESS == rc) {
+        if (PMIX_UNLIKELY(!pmix_bfrop_count_fits(buf, nmembers, PMIX_PROC))) {
+            ret = PMIX_ERR_BAD_PARAM;
+            PMIX_ERROR_LOG(ret);
+            nmembers = 0;
+            goto report;
+        }
         PMIX_PROC_CREATE(members, nmembers);
+        if (PMIX_UNLIKELY(NULL == members && 0 < nmembers)) {
+            ret = PMIX_ERR_NOMEM;
+            nmembers = 0;
+            goto report;
+        }
         cnt = nmembers;
         PMIX_BFROPS_UNPACK(rc, pmix_client_globals.myserver, buf, members, &cnt, PMIX_PROC);
         if (PMIX_SUCCESS != rc) {

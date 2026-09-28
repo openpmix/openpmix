@@ -162,6 +162,15 @@ static void pmix_client_notify_recv(struct pmix_peer_t *peer, pmix_ptl_hdr_t *hd
         PMIX_RELEASE(chain);
         goto error;
     }
+    /* the buffer must hold that many packed infos. The array is sized
+     * ninfo + 2, and pmix_invoke_local_event_hdlr writes the handler
+     * name and callback object at info[ninfo] and info[ninfo+1] */
+    if (!pmix_bfrop_count_fits(buf, ninfo, PMIX_INFO)) {
+        PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_RELEASE(chain);
+        goto error;
+    }
 
     /* we always leave space for event hdlr name and a callback object */
     chain->nallocated = ninfo + 2;
@@ -487,6 +496,12 @@ static void client_iof_handler(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr, pmix
     PMIX_BFROPS_UNPACK(rc, peer, buf, &ninfo, &cnt, PMIX_SIZE);
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
+        return;
+    }
+    /* the buffer must hold that many packed infos, and the request id
+     * is used below as the int that pmix_pointer_array_get_item takes */
+    if (!pmix_bfrop_count_fits(buf, ninfo, PMIX_INFO) || refid > (size_t) INT_MAX) {
+        PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
         return;
     }
     if (0 < ninfo) {
