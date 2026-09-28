@@ -327,6 +327,12 @@ int main(int argc, char *argv[])
         goto done;
     }
 
+    if (PMIX_STRING != myquery_data.info[0].value.type ||
+        NULL == myquery_data.info[0].value.data.string) {
+        fprintf(stderr, "No active namespaces were found\n");
+        PMIX_INFO_FREE(myquery_data.info, myquery_data.ninfo);
+        goto done;
+    }
     fprintf(stderr, "Active nspaces: %s\n", myquery_data.info[0].value.data.string);
 
     /***************
