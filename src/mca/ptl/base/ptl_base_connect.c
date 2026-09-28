@@ -456,7 +456,7 @@ static pmix_status_t check_connections(pmix_list_t *connections)
 
 static pmix_status_t tryfile(pmix_peer_t *peer, char **nspace,
                              pmix_rank_t *rank, char **suri,
-                             bool optional, char *filename)
+                             bool optional, bool rndz, char *filename)
 {
     pmix_list_t connections;
     pmix_status_t rc;
@@ -464,7 +464,11 @@ static pmix_status_t tryfile(pmix_peer_t *peer, char **nspace,
 
     /* try to read the file */
     PMIX_CONSTRUCT(&connections, pmix_list_t);
-    rc = pmix_ptl_base_parse_uri_file(filename, optional, &connections);
+    if (rndz) {
+        rc = pmix_ptl_base_parse_rndz_file(filename, optional, &connections);
+    } else {
+        rc = pmix_ptl_base_parse_uri_file(filename, optional, &connections);
+    }
     if (PMIX_SUCCESS == rc) {
         rc = check_connections(&connections);
         if (PMIX_SUCCESS != rc) {
@@ -827,7 +831,7 @@ pmix_status_t pmix_ptl_base_connect_to_peer(struct pmix_peer_t *pr,
         if (0 == strncmp(pmix_ptl_base.uri, "file:", 5)) {
             pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                                 "ptl:tool:tool getting connection info from %s", pmix_ptl_base.uri);
-            rc = tryfile(peer, &nspace, &rank, &suri, optional, &pmix_ptl_base.uri[5]);
+            rc = tryfile(peer, &nspace, &rank, &suri, optional, false, &pmix_ptl_base.uri[5]);
             if (PMIX_SUCCESS != rc) {
                 goto cleanup;
             }
@@ -849,7 +853,7 @@ pmix_status_t pmix_ptl_base_connect_to_peer(struct pmix_peer_t *pr,
 
     /* if they gave us a rendezvous file, use it */
     if (NULL != rendfile) {
-        rc = tryfile(peer, &nspace, &rank, &suri, optional, rendfile);
+        rc = tryfile(peer, &nspace, &rank, &suri, optional, false, rendfile);
         if (PMIX_SUCCESS != rc) {
             /* they gave us a specific rendfile and we couldn't read it,
              * so we have no URI to connect to - whether or not the
@@ -871,7 +875,7 @@ pmix_status_t pmix_ptl_base_connect_to_peer(struct pmix_peer_t *pr,
                 }
                 pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                                     "ptl:tool:tool looking for system server at %s", filename);
-                rc = tryfile(peer, &nspace, &rank, &suri, optional, filename);
+                rc = tryfile(peer, &nspace, &rank, &suri, optional, true, filename);
                 free(filename);
                 if (PMIX_SUCCESS == rc) {
                     PMIX_SET_PEER_TYPE(peer, PMIX_PROC_SERVER);
@@ -893,7 +897,7 @@ pmix_status_t pmix_ptl_base_connect_to_peer(struct pmix_peer_t *pr,
                 }
                 pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                                     "ptl:tool:tool looking for scheduler at %s", filename);
-                rc = tryfile(peer, &nspace, &rank, &suri, optional, filename);
+                rc = tryfile(peer, &nspace, &rank, &suri, optional, true, filename);
                 free(filename);
                 if (PMIX_SUCCESS == rc) {
                     PMIX_SET_PEER_TYPE(peer, PMIX_PROC_SCHEDULER);
@@ -913,7 +917,7 @@ pmix_status_t pmix_ptl_base_connect_to_peer(struct pmix_peer_t *pr,
                 }
                 pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                                     "ptl:tool:tool looking for system controller at %s", filename);
-                rc = tryfile(peer, &nspace, &rank, &suri, optional, filename);
+                rc = tryfile(peer, &nspace, &rank, &suri, optional, true, filename);
                 free(filename);
                 if (PMIX_SUCCESS == rc) {
                     PMIX_SET_PEER_TYPE(peer, PMIX_PROC_SYS_CTRLR);
