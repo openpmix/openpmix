@@ -1385,10 +1385,15 @@ pmix_status_t pmix_server_lookup(pmix_peer_t *peer, pmix_buffer_t *buf,
     cd->cbdata = cbdata;
     /* unpack the array of keys */
     for (i = 0; i < nkeys; i++) {
+        sptr = NULL;
         cnt = 1;
         PMIX_BFROPS_UNPACK(rc, peer, buf, &sptr, &cnt, PMIX_STRING);
         if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
+            goto cleanup;
+        }
+        if (NULL == sptr) {
+            rc = PMIX_ERR_BAD_PARAM;
             goto cleanup;
         }
         rc = PMIx_Argv_append_nosize(&cd->keys, sptr);
@@ -1500,10 +1505,15 @@ pmix_status_t pmix_server_unpublish(pmix_peer_t *peer, pmix_buffer_t *buf,
     cd->cbdata = cbdata;
     /* unpack the array of keys */
     for (i = 0; i < nkeys; i++) {
+        sptr = NULL;
         cnt = 1;
         PMIX_BFROPS_UNPACK(rc, peer, buf, &sptr, &cnt, PMIX_STRING);
         if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
+            goto cleanup;
+        }
+        if (NULL == sptr) {
+            rc = PMIX_ERR_BAD_PARAM;
             goto cleanup;
         }
         rc = PMIx_Argv_append_nosize(&cd->keys, sptr);
@@ -5859,7 +5869,7 @@ pmix_status_t pmix_server_refresh_cache(pmix_server_caddy_t *cd,
                                         pmix_op_cbfunc_t cbfunc)
 {
     pmix_proc_t p;
-    char *nspace;
+    char *nspace = NULL;
     int cnt;
     pmix_status_t rc;
     pmix_cb_t cb;
@@ -5873,6 +5883,9 @@ pmix_status_t pmix_server_refresh_cache(pmix_server_caddy_t *cd,
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
         return rc;
+    }
+    if (NULL == nspace) {
+        return PMIX_ERR_BAD_PARAM;
     }
     PMIX_LOAD_NSPACE(p.nspace, nspace);
     free(nspace);
