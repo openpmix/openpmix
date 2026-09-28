@@ -278,6 +278,11 @@ PMIX_EXPORT pmix_status_t pmix_iof_process_iof(pmix_iof_channel_t channels,
 PMIX_EXPORT void pmix_iof_init_flags(pmix_iof_flags_t *flags);
 PMIX_EXPORT void pmix_iof_check_flags(pmix_info_t *info, pmix_iof_flags_t *flags);
 PMIX_EXPORT void pmix_iof_flush_residuals(void);
+/* true if "peer" may send this process forwarded output: a server it
+ * connected to, or itself (a server's delivery to itself loops back
+ * through the posted recvs). Forwarded output only ever travels down,
+ * from a server to a process it serves */
+PMIX_EXPORT bool pmix_iof_sender_is_upstream(struct pmix_peer_t *peer);
 PMIX_EXPORT pmix_byte_object_t* pmix_iof_prep_output(const pmix_proc_t *name,
                                                      pmix_iof_flags_t *myflags,
                                                      pmix_iof_channel_t stream,

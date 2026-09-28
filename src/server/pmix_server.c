@@ -51,6 +51,7 @@
 #include <sys/stat.h>
 
 #include "src/common/pmix_attributes.h"
+#include "src/common/pmix_iof.h"
 #include "src/hwloc/pmix_hwloc.h"
 #include "src/mca/base/pmix_base.h"
 #include "src/mca/base/pmix_mca_base_var.h"
@@ -175,6 +176,9 @@ static void server_iof_handler(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
 
     /* if the buffer is empty, they are simply closing the socket */
     if (0 == buf->bytes_used) {
+        return;
+    }
+    if (!pmix_iof_sender_is_upstream(pr)) {
         return;
     }
     PMIX_BYTE_OBJECT_CONSTRUCT(&bo);

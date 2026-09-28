@@ -298,6 +298,7 @@ static void pcon(pmix_peer_t *p)
      * an epilog nobody vouched for behaves as it always has */
     p->epilog.uid = geteuid();
     p->epilog.gid = getegid();
+    p->upstream = false;
     PMIX_CONSTRUCT(&p->epilog.cleanup_dirs, pmix_list_t);
     PMIX_CONSTRUCT(&p->epilog.cleanup_files, pmix_list_t);
     PMIX_CONSTRUCT(&p->epilog.ignores, pmix_list_t);

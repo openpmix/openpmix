@@ -912,6 +912,7 @@ pmix_status_t pmix_ptl_base_complete_connection(pmix_peer_t *peer, char *nspace,
     }
 
     pmix_globals.connected = true;
+    peer->upstream = true;
 
     pmix_ptl_base_set_nonblocking(peer->sd);
 
