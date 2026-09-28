@@ -195,6 +195,14 @@ pmix_status_t pmix_server_abort(pmix_peer_t *peer, pmix_buffer_t *buf,
         PMIX_RELEASE(cd);
         return rc;
     }
+    /* check the count before it sizes an allocation - see
+     * pmix_bfrop_count_fits() */
+    if (!pmix_bfrop_count_fits(buf, cd->nprocs, PMIX_PROC)) {
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_ERROR_LOG(rc);
+        PMIX_RELEASE(cd);
+        return rc;
+    }
 
     /* unpack any provided procs - these are the procs the caller
      * wants aborted */
@@ -948,15 +956,12 @@ pmix_status_t pmix_server_fence(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
                         "recvd fence from %s with %d procs",
                         PMIX_PEER_PRINT(cd->peer), (int) nprocs);
     /* there must be at least one as the client has to at least provide
-     * their own namespace. Bound it from above as well, by the same
-     * round trip through the int32_t the unpack consumes it as: this
-     * count is multiplied by sizeof(pmix_proc_t) to size the allocation
-     * below, and a wire value large enough to wrap that product yields a
-     * short allocation whose element constructors then run off the end.
-     * It also keeps "cnt" from silently naming a different number of
-     * procs than the qsort and the free below walk. */
-    cnt = nprocs;
-    if (nprocs < 1 || 0 > cnt || (size_t) cnt != nprocs) {
+     * their own namespace. Bound it from above as well: this count is
+     * multiplied by sizeof(pmix_proc_t) to size the allocation below,
+     * and a wire value large enough to wrap that product yields a short
+     * allocation whose element constructors then run off the end. See
+     * pmix_bfrop_count_fits() */
+    if (nprocs < 1 || !pmix_bfrop_count_fits(buf, nprocs, PMIX_PROC)) {
         return PMIX_ERR_BAD_PARAM;
     }
 
@@ -985,12 +990,9 @@ pmix_status_t pmix_server_fence(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
      * seeded at info[ninf] and info[ninf+1] *before* anything is unpacked,
      * so a count near SIZE_MAX wraps "ninf + 2" down to a one-element
      * array and writes the seeds far outside it; the same wrap can happen
-     * inside the allocator's "ninfo * sizeof(pmix_info_t)". Requiring the
-     * count to survive the round trip through the int32_t that the unpack
-     * below consumes it as - the screen pmix_server_register_events
-     * uses - bounds it well clear of both. */
-    cnt = ninf;
-    if (0 > cnt || (size_t) cnt != ninf) {
+     * inside the allocator's "ninfo * sizeof(pmix_info_t)". Checking it with
+     * pmix_bfrop_count_fits() first bounds it well clear of both. */
+    if (!pmix_bfrop_count_fits(buf, ninf, PMIX_INFO)) {
         rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         goto cleanup;
@@ -1264,10 +1266,8 @@ pmix_status_t pmix_server_publish(pmix_peer_t *peer, pmix_buffer_t *buf,
      * computes "n * sizeof(pmix_info_t)" with no overflow guard and then
      * constructs every one of the n elements, so a count large enough to
      * wrap that product yields a short allocation whose constructor loop
-     * runs straight off the end. This is the round-trip screen the
-     * collective and IOF handlers carry for the same reason. */
-    cnt = ninfo;
-    if (0 > cnt || (size_t) cnt != ninfo) {
+     * runs straight off the end. See pmix_bfrop_count_fits(). */
+    if (!pmix_bfrop_count_fits(buf, ninfo, PMIX_INFO)) {
         rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         return rc;
@@ -1412,8 +1412,7 @@ pmix_status_t pmix_server_lookup(pmix_peer_t *peer, pmix_buffer_t *buf,
     }
     /* screen the count before it sizes an allocation - see the note in
      * pmix_server_publish */
-    cnt = ninfo;
-    if (0 > cnt || (size_t) cnt != ninfo) {
+    if (!pmix_bfrop_count_fits(buf, ninfo, PMIX_INFO)) {
         rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         goto cleanup;
@@ -1532,8 +1531,7 @@ pmix_status_t pmix_server_unpublish(pmix_peer_t *peer, pmix_buffer_t *buf,
     }
     /* screen the count before it sizes an allocation - see the note in
      * pmix_server_publish */
-    cnt = ninfo;
-    if (0 > cnt || (size_t) cnt != ninfo) {
+    if (!pmix_bfrop_count_fits(buf, ninfo, PMIX_INFO)) {
         rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         goto cleanup;
@@ -1733,10 +1731,8 @@ pmix_status_t pmix_server_spawn(pmix_peer_t *peer, pmix_buffer_t *buf,
         return rc;
     }
     /* screen the count before it sizes an allocation - see the note in
-     * pmix_server_publish. The parser below also walks this size_t rather
-     * than the int32_t the unpack consumed */
-    cnt = cd->ninfo;
-    if (0 > cnt || (size_t) cnt != cd->ninfo) {
+     * pmix_server_publish. The parser below also walks this size_t */
+    if (!pmix_bfrop_count_fits(buf, cd->ninfo, PMIX_INFO)) {
         rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         PMIX_RELEASE(cd);
@@ -1782,8 +1778,7 @@ pmix_status_t pmix_server_spawn(pmix_peer_t *peer, pmix_buffer_t *buf,
     /* the same screen: PMIx_App_create multiplies and constructs exactly
      * as PMIx_Info_create does, and scaddes walks this size_t when it
      * frees the array */
-    cnt = cd->napps;
-    if (0 > cnt || (size_t) cnt != cd->napps) {
+    if (!pmix_bfrop_count_fits(buf, cd->napps, PMIX_APP)) {
         rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         goto cleanup;
@@ -1846,15 +1841,13 @@ pmix_status_t pmix_server_disconnect(pmix_server_caddy_t *cd, pmix_buffer_t *buf
      * with that situation. Instead, the client should at least send
      * us their own namespace for the use-case where the connection
      * spans all procs in that namespace */
-    /* Bound it from above as well, by the round trip through the int32_t
-     * the unpack consumes it as: this count is multiplied by
-     * sizeof(pmix_proc_t) to size the allocation below, and a wire value
-     * large enough to wrap that product yields a short allocation whose
-     * element constructors then run off the end. It also keeps "cnt" from
-     * silently naming a different number of procs than the qsort and the
-     * free below walk. */
-    cnt = nprocs;
-    if (nprocs < 1 || 0 > cnt || (size_t) cnt != nprocs) {
+    /* Bound it from above as well, with pmix_bfrop_count_fits(): this
+     * count is multiplied by sizeof(pmix_proc_t) to size the allocation
+     * below, and a wire value large enough to wrap that product yields a
+     * short allocation whose element constructors then run off the end.
+     * It also keeps "cnt" from silently naming a different number of
+     * procs than the qsort and the free below walk. */
+    if (nprocs < 1 || !pmix_bfrop_count_fits(buf, nprocs, PMIX_PROC)) {
         PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
         rc = PMIX_ERR_BAD_PARAM;
         goto cleanup;
@@ -1886,11 +1879,9 @@ pmix_status_t pmix_server_disconnect(pmix_server_caddy_t *cd, pmix_buffer_t *buf
      * seeded at info[ninf] and info[ninf+1] *before* anything is unpacked,
      * so a count near SIZE_MAX wraps "ninf + 2" down to a one-element
      * array and writes the seeds far outside it; the same wrap can happen
-     * inside the allocator's "ninfo * sizeof(pmix_info_t)". Requiring the
-     * count to survive the round trip through the int32_t that the unpack
-     * below consumes it as bounds it well clear of both. */
-    cnt = ninf;
-    if (0 > cnt || (size_t) cnt != ninf) {
+     * inside the allocator's "ninfo * sizeof(pmix_info_t)". Checking it with
+     * pmix_bfrop_count_fits() first bounds it well clear of both. */
+    if (!pmix_bfrop_count_fits(buf, ninf, PMIX_INFO)) {
         rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         goto cleanup;
@@ -2042,15 +2033,13 @@ pmix_status_t pmix_server_connect(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
      * with that situation. Instead, the client should at least send
      * us their own namespace for the use-case where the connection
      * spans all procs in that namespace */
-    /* Bound it from above as well, by the round trip through the int32_t
-     * the unpack consumes it as: this count is multiplied by
-     * sizeof(pmix_proc_t) to size the allocation below, and a wire value
-     * large enough to wrap that product yields a short allocation whose
-     * element constructors then run off the end. It also keeps "cnt" from
-     * silently naming a different number of procs than the qsort and the
-     * free below walk. */
-    cnt = nprocs;
-    if (nprocs < 1 || 0 > cnt || (size_t) cnt != nprocs) {
+    /* Bound it from above as well, with pmix_bfrop_count_fits(): this
+     * count is multiplied by sizeof(pmix_proc_t) to size the allocation
+     * below, and a wire value large enough to wrap that product yields a
+     * short allocation whose element constructors then run off the end.
+     * It also keeps "cnt" from silently naming a different number of
+     * procs than the qsort and the free below walk. */
+    if (nprocs < 1 || !pmix_bfrop_count_fits(buf, nprocs, PMIX_PROC)) {
         PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
         rc = PMIX_ERR_BAD_PARAM;
         goto cleanup;
@@ -2083,11 +2072,9 @@ pmix_status_t pmix_server_connect(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
      * seeded at info[ninf] and info[ninf+1] *before* anything is unpacked,
      * so a count near SIZE_MAX wraps "ninf + 2" down to a one-element
      * array and writes the seeds far outside it; the same wrap can happen
-     * inside the allocator's "ninfo * sizeof(pmix_info_t)". Requiring the
-     * count to survive the round trip through the int32_t that the unpack
-     * below consumes it as bounds it well clear of both. */
-    cnt = ninf;
-    if (0 > cnt || (size_t) cnt != ninf) {
+     * inside the allocator's "ninfo * sizeof(pmix_info_t)". Checking it with
+     * pmix_bfrop_count_fits() first bounds it well clear of both. */
+    if (!pmix_bfrop_count_fits(buf, ninf, PMIX_INFO)) {
         rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         goto cleanup;
@@ -2437,6 +2424,13 @@ pmix_status_t pmix_server_register_events(pmix_peer_t *peer, pmix_buffer_t *buf,
         PMIX_ERROR_LOG(rc);
         return rc;
     }
+    /* check the count before it sizes an allocation - see
+     * pmix_bfrop_count_fits() */
+    if (!pmix_bfrop_count_fits(buf, ncodes, PMIX_STATUS)) {
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_ERROR_LOG(rc);
+        return rc;
+    }
     /* unpack the array of codes */
     if (0 < ncodes) {
         codes = (pmix_status_t *) malloc(ncodes * sizeof(pmix_status_t));
@@ -2456,6 +2450,13 @@ pmix_status_t pmix_server_register_events(pmix_peer_t *peer, pmix_buffer_t *buf,
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &ninfo, &cnt, PMIX_SIZE);
     if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        return rc;
+    }
+    /* check the count before it sizes an allocation - see
+     * pmix_bfrop_count_fits() */
+    if (!pmix_bfrop_count_fits(buf, ninfo, PMIX_INFO)) {
+        rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         return rc;
     }
@@ -2897,6 +2898,13 @@ pmix_status_t pmix_server_event_recvd_from_client(pmix_peer_t *peer, pmix_buffer
         PMIX_ERROR_LOG(rc);
         goto exit;
     }
+    /* check the count before it sizes an allocation - see
+     * pmix_bfrop_count_fits() */
+    if (!pmix_bfrop_count_fits(buf, ninfo, PMIX_INFO)) {
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_ERROR_LOG(rc);
+        goto exit;
+    }
     cd->ninfo = ninfo + 1;
     PMIX_INFO_CREATE(cd->info, cd->ninfo);
     if (NULL == cd->info) {
@@ -2959,6 +2967,14 @@ pmix_status_t pmix_server_query(pmix_peer_t *peer, pmix_buffer_t *buf,
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &cd->nqueries, &cnt, PMIX_SIZE);
     if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        PMIX_RELEASE(cd);
+        return rc;
+    }
+    /* check the count before it sizes an allocation - see
+     * pmix_bfrop_count_fits() */
+    if (!pmix_bfrop_count_fits(buf, cd->nqueries, PMIX_QUERY)) {
+        rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         PMIX_RELEASE(cd);
         return rc;
@@ -3037,6 +3053,13 @@ pmix_status_t pmix_server_log(pmix_peer_t *peer, pmix_buffer_t *buf,
         PMIX_ERROR_LOG(rc);
         goto exit;
     }
+    /* check the count before it sizes an allocation - see
+     * pmix_bfrop_count_fits() */
+    if (!pmix_bfrop_count_fits(buf, cd->ninfo, PMIX_INFO)) {
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_ERROR_LOG(rc);
+        goto exit;
+    }
     cnt = cd->ninfo;
     PMIX_INFO_CREATE(cd->info, cd->ninfo);
     /* unpack the data */
@@ -3051,6 +3074,13 @@ pmix_status_t pmix_server_log(pmix_peer_t *peer, pmix_buffer_t *buf,
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &cd->ndirs, &cnt, PMIX_SIZE);
     if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        goto exit;
+    }
+    /* check the count before it sizes an allocation - see
+     * pmix_bfrop_count_fits() */
+    if (!pmix_bfrop_count_fits(buf, cd->ndirs, PMIX_INFO)) {
+        rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         goto exit;
     }
@@ -3125,6 +3155,13 @@ pmix_status_t pmix_server_alloc(pmix_peer_t *peer, pmix_buffer_t *buf,
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &cd->ninfo, &cnt, PMIX_SIZE);
     if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        goto exit;
+    }
+    /* check the count before it sizes an allocation - see
+     * pmix_bfrop_count_fits() */
+    if (!pmix_bfrop_count_fits(buf, cd->ninfo, PMIX_INFO)) {
+        rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         goto exit;
     }
@@ -3377,6 +3414,13 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
         PMIX_ERROR_LOG(rc);
         goto exit;
     }
+    /* check the count before it sizes an allocation - see
+     * pmix_bfrop_count_fits() */
+    if (!pmix_bfrop_count_fits(buf, cd->ntargets, PMIX_PROC)) {
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_ERROR_LOG(rc);
+        goto exit;
+    }
     if (0 < cd->ntargets) {
         PMIX_PROC_CREATE(cd->targets, cd->ntargets);
         cnt = cd->ntargets;
@@ -3447,6 +3491,13 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &cd->ninfo, &cnt, PMIX_SIZE);
     if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        goto exit;
+    }
+    /* check the count before it sizes an allocation - see
+     * pmix_bfrop_count_fits() */
+    if (!pmix_bfrop_count_fits(buf, cd->ninfo, PMIX_INFO)) {
+        rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         goto exit;
     }
@@ -3718,6 +3769,13 @@ pmix_status_t pmix_server_monitor(pmix_peer_t *peer, pmix_buffer_t *buf,
         PMIX_ERROR_LOG(rc);
         goto exit;
     }
+    /* check the count before it sizes an allocation - see
+     * pmix_bfrop_count_fits() */
+    if (!pmix_bfrop_count_fits(buf, cd->ninfo, PMIX_INFO)) {
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_ERROR_LOG(rc);
+        goto exit;
+    }
     /* unpack the directives */
     if (0 < cd->ninfo) {
         PMIX_INFO_CREATE(cd->info, cd->ninfo);
@@ -3793,6 +3851,13 @@ pmix_status_t pmix_server_get_credential(pmix_peer_t *peer, pmix_buffer_t *buf,
         PMIX_ERROR_LOG(rc);
         goto exit;
     }
+    /* check the count before it sizes an allocation - see
+     * pmix_bfrop_count_fits() */
+    if (!pmix_bfrop_count_fits(buf, cd->ninfo, PMIX_INFO)) {
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_ERROR_LOG(rc);
+        goto exit;
+    }
     /* unpack the directives */
     if (0 < cd->ninfo) {
         PMIX_INFO_CREATE(cd->info, cd->ninfo);
@@ -3856,6 +3921,13 @@ pmix_status_t pmix_server_validate_credential(pmix_peer_t *peer, pmix_buffer_t *
         PMIX_ERROR_LOG(rc);
         goto exit;
     }
+    /* check the count before it sizes an allocation - see
+     * pmix_bfrop_count_fits() */
+    if (!pmix_bfrop_count_fits(buf, cd->ninfo, PMIX_INFO)) {
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_ERROR_LOG(rc);
+        goto exit;
+    }
     /* unpack the directives */
     if (0 < cd->ninfo) {
         PMIX_INFO_CREATE(cd->info, cd->ninfo);
@@ -3915,9 +3987,8 @@ pmix_status_t pmix_server_iofreg(pmix_peer_t *peer, pmix_buffer_t *buf,
     }
     /* screen the count before it sizes an allocation - see the note in
      * server_iof_handler. This one is copied again below, walking
-     * the size_t rather than the int32_t the unpack consumed */
-    cnt = cd->nprocs;
-    if (0 > cnt || (size_t) cnt != cd->nprocs) {
+     * the size_t */
+    if (!pmix_bfrop_count_fits(buf, cd->nprocs, PMIX_PROC)) {
         rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         goto exit;
@@ -3940,8 +4011,7 @@ pmix_status_t pmix_server_iofreg(pmix_peer_t *peer, pmix_buffer_t *buf,
         PMIX_ERROR_LOG(rc);
         goto exit;
     }
-    cnt = cd->ninfo;
-    if (0 > cnt || (size_t) cnt != cd->ninfo) {
+    if (!pmix_bfrop_count_fits(buf, cd->ninfo, PMIX_INFO)) {
         rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         goto exit;
@@ -4076,8 +4146,7 @@ pmix_status_t pmix_server_iofdereg(pmix_peer_t *peer, pmix_buffer_t *buf,
      * be seeded at info[SIZE_MAX]. The same wrap can happen inside the
      * allocator's "ninfo * sizeof(pmix_info_t)". This is the screen the
      * group and collective handlers carry for the same shape */
-    cnt = ninfo;
-    if (0 > cnt || (size_t) cnt != ninfo) {
+    if (!pmix_bfrop_count_fits(buf, ninfo, PMIX_INFO)) {
         rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         goto exit;
@@ -4205,8 +4274,7 @@ pmix_status_t pmix_server_iofstdin(pmix_peer_t *peer,
     }
     /* screen the count before it sizes an allocation - see the note in
      * server_iof_handler */
-    cnt = cd->nprocs;
-    if (0 > cnt || (size_t) cnt != cd->nprocs) {
+    if (!pmix_bfrop_count_fits(buf, cd->nprocs, PMIX_PROC)) {
         rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         goto error;
@@ -4232,8 +4300,7 @@ pmix_status_t pmix_server_iofstdin(pmix_peer_t *peer,
         PMIX_ERROR_LOG(rc);
         goto error;
     }
-    cnt = cd->ninfo;
-    if (0 > cnt || (size_t) cnt != cd->ninfo) {
+    if (!pmix_bfrop_count_fits(buf, cd->ninfo, PMIX_INFO)) {
         rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         goto error;
@@ -4818,6 +4885,13 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
         PMIX_ERROR_LOG(rc);
         goto error;
     }
+    /* check the count before it sizes an allocation - see
+     * pmix_bfrop_count_fits() */
+    if (!pmix_bfrop_count_fits(buf, nprocs, PMIX_PROC)) {
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_ERROR_LOG(rc);
+        goto error;
+    }
     if (0 == nprocs) {
         PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
         return PMIX_ERR_BAD_PARAM;
@@ -4844,8 +4918,19 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
         PMIX_ERROR_LOG(rc);
         goto error;
     }
+    /* check the count before it sizes an allocation - see
+     * pmix_bfrop_count_fits() */
+    if (!pmix_bfrop_count_fits(buf, ninf, PMIX_INFO)) {
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_ERROR_LOG(rc);
+        goto error;
+    }
     ninfo = ninf + 2;
     PMIX_INFO_CREATE(info, ninfo);
+    if (NULL == info) {
+        rc = PMIX_ERR_NOMEM;
+        goto error;
+    }
     /* store default response */
     rc = PMIX_SUCCESS;
     PMIX_INFO_LOAD(&info[ninf], PMIX_SORTED_PROC_ARRAY, NULL, PMIX_BOOL);
@@ -5275,6 +5360,13 @@ pmix_status_t pmix_server_grpdestruct(pmix_server_caddy_t *cd, pmix_buffer_t *bu
         PMIX_ERROR_LOG(rc);
         goto error;
     }
+    /* check the count before it sizes an allocation - see
+     * pmix_bfrop_count_fits() */
+    if (!pmix_bfrop_count_fits(buf, nmembers, PMIX_PROC)) {
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_ERROR_LOG(rc);
+        goto error;
+    }
     if (0 == nmembers) {
         /* not allowed */
         rc = PMIX_ERR_BAD_PARAM;
@@ -5297,8 +5389,19 @@ pmix_status_t pmix_server_grpdestruct(pmix_server_caddy_t *cd, pmix_buffer_t *bu
         PMIX_ERROR_LOG(rc);
         goto error;
     }
+    /* check the count before it sizes an allocation - see
+     * pmix_bfrop_count_fits() */
+    if (!pmix_bfrop_count_fits(buf, ninf, PMIX_INFO)) {
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_ERROR_LOG(rc);
+        goto error;
+    }
     ninfo = ninf + 1;
     PMIX_INFO_CREATE(info, ninfo);
+    if (NULL == info) {
+        rc = PMIX_ERR_NOMEM;
+        goto error;
+    }
     /* store default response */
     rc = PMIX_SUCCESS;
     PMIX_INFO_LOAD(&info[ninf], PMIX_LOCAL_COLLECTIVE_STATUS, &rc, PMIX_STATUS);
@@ -5587,10 +5690,8 @@ pmix_status_t pmix_server_fabric_register(pmix_server_caddy_t *cd, pmix_buffer_t
      * that wraps that product gives a short allocation whose constructor
      * loop runs off the end - the crash happens inside the allocation,
      * before the unpack gets a chance to screen anything. qdes also
-     * walks this size_t when it frees. Require the count to survive the
-     * round trip through the int32_t the unpack consumes it as. */
-    cnt = qcd->ninfo;
-    if (0 > cnt || (size_t) cnt != qcd->ninfo) {
+     * walks this size_t when it frees. See pmix_bfrop_count_fits(). */
+    if (!pmix_bfrop_count_fits(buf, qcd->ninfo, PMIX_INFO)) {
         rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         goto exit;
@@ -5785,8 +5886,7 @@ pmix_status_t pmix_server_device_dists(pmix_server_caddy_t *cd,
     /* the same screen as pmix_server_fabric_register, for the same
      * reasons - and this array is parked on the server caddy, whose
      * destructor walks the size_t when it frees */
-    cnt = cd->ninfo;
-    if (0 > cnt || (size_t) cnt != cd->ninfo) {
+    if (!pmix_bfrop_count_fits(buf, cd->ninfo, PMIX_INFO)) {
         rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         cd->ninfo = 0;

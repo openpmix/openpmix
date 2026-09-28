@@ -211,11 +211,8 @@ static void server_iof_handler(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
      * sizeof(pmix_info_t) to size an allocation whose element
      * constructors then walk it, so a value large enough to wrap that
      * product runs off the end of a short block before any NULL check
-     * gets a say. Require it to survive the round trip through the
-     * int32_t the unpack consumes it as - the screen the fence and
-     * event handlers use */
-    cnt = ninfo;
-    if (0 > cnt || (size_t) cnt != ninfo) {
+     * gets a say. See pmix_bfrop_count_fits(). */
+    if (!pmix_bfrop_count_fits(buf, ninfo, PMIX_INFO)) {
         PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
         return;
     }
