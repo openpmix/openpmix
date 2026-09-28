@@ -4238,6 +4238,28 @@ static void _iofreg(int sd, short args, void *cbdata)
     PMIX_ACQUIRE_OBJECT(cd);
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
+    /* pmix_server_iofreg put the request in its slot ahead of the up-call,
+     * because the refid has to be in hand to report, but with no channels
+     * so that it matched nothing. Act on the host's answer now - but only
+     * if the slot still holds that request: the requester may have
+     * finalized while the host was deciding, which removes it, and the
+     * slot may since have been given to another request. Take a refused
+     * registration back out first, before anything that can fail, and
+     * clear the slot before releasing, so the array never holds a stale
+     * pointer. */
+    req = (pmix_iof_req_t *) pmix_pointer_array_get_item(&pmix_globals.iof_requests,
+                                                         cd->ncodes);
+    if (NULL == req || req != cd->iofreq) {
+        req = NULL;
+    } else if (PMIX_SUCCESS != cd->status) {
+        pmix_pointer_array_set_item(&pmix_globals.iof_requests, cd->ncodes, NULL);
+        PMIX_RELEASE(req);
+        req = NULL;
+    } else {
+        /* approved - the request now matches output */
+        req->channels = cd->channels;
+    }
+
     /* setup the reply to the requestor */
     reply = PMIX_NEW(pmix_buffer_t);
     if (NULL == reply) {
@@ -4254,15 +4276,7 @@ static void _iofreg(int sd, short args, void *cbdata)
     }
 
     /* was the request a success? */
-    if (PMIX_SUCCESS != cd->status) {
-        /* find and remove the tracker */
-        req = (pmix_iof_req_t *) pmix_pointer_array_get_item(&pmix_globals.iof_requests,
-                                                             cd->ncodes);
-        if (NULL != req) {
-            PMIX_RELEASE(req);
-        }
-        pmix_pointer_array_set_item(&pmix_globals.iof_requests, cd->ncodes, NULL);
-    } else {
+    if (PMIX_SUCCESS == cd->status) {
         /* return our reference ID for this handler */
         PMIX_BFROPS_PACK(rc, scd->peer, reply, &cd->ncodes, 1, PMIX_SIZE);
         if (PMIX_SUCCESS != rc) {
@@ -4282,11 +4296,9 @@ static void _iofreg(int sd, short args, void *cbdata)
 
     /* if the request succeeded, then process any cached IO - doing it here
      * guarantees that the IO will be received AFTER the client gets the
-     * refid response */
+     * refid response. This includes whatever arrived while the host was
+     * deciding, in the order it arrived */
     if (PMIX_SUCCESS == cd->status) {
-        /* get the request */
-        req = (pmix_iof_req_t *) pmix_pointer_array_get_item(&pmix_globals.iof_requests,
-                                                             cd->ncodes);
         if (NULL != req) {
             PMIX_LIST_FOREACH_SAFE (iof, inxt, &pmix_server_globals.iof, pmix_iof_cache_t) {
                 rc = pmix_iof_process_iof(iof->channel, &iof->source, iof->bo, iof->info,
