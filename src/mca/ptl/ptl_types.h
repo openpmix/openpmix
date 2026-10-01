@@ -341,6 +341,10 @@ typedef struct {
      * at its fixed place later in the exchange */
     void *psecmod;
     bool validated;
+    /* the uid the kernel records as owning the peer's end of the
+     * connection, if it could tell us - see ptl_base_peer_owner_check */
+    bool owner_known;
+    uid_t owner_uid;
 } pmix_pending_connection_t;
 PMIX_CLASS_DECLARATION(pmix_pending_connection_t);
 

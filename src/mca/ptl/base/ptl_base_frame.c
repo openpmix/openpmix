@@ -31,6 +31,9 @@
 #ifdef HAVE_STRING_H
 #    include <string.h>
 #endif
+#ifdef HAVE_STRINGS_H
+#    include <strings.h>
+#endif
 #ifdef HAVE_FCNTL_H
 #    include <fcntl.h>
 #endif
@@ -119,7 +122,8 @@ pmix_ptl_base_t pmix_ptl_base = {
     .wait_to_connect = 0,
     .handshake_wait_time = 60,
     .handshake_max_retries = 0,
-    .connect_ack_timeout = 5
+    .connect_ack_timeout = 5,
+    .peer_owner_check = PMIX_PTL_OWNER_CHECK_MISMATCH
 };
 int pmix_ptl_base_output = -1;
 pmix_ptl_module_t pmix_ptl = {
@@ -135,6 +139,7 @@ pmix_ptl_module_t pmix_ptl = {
 };
 
 static size_t max_msg_size = 0;
+static char *peer_owner_check = NULL;
 
 static int pmix_ptl_register(pmix_mca_base_register_flag_t flags)
 {
@@ -240,6 +245,30 @@ static int pmix_ptl_register(pmix_mca_base_register_flag_t flags)
                                       "dropping the connection (0 = wait indefinitely)",
                                       PMIX_MCA_BASE_VAR_TYPE_INT,
                                       &pmix_ptl_base.connect_ack_timeout);
+
+    peer_owner_check = "mismatch";
+    (void) pmix_mca_base_var_register("pmix", "ptl", "base", "peer_owner_check",
+                                      "How a server uses the operating system's record of which user "
+                                      "owns a connecting peer's end of a TCP connection: \"off\" - do "
+                                      "not look it up; \"mismatch\" - refuse a peer whose connection "
+                                      "belongs to a user other than the one it claims, or that is on "
+                                      "this host but no longer connected, and otherwise take the "
+                                      "claimed user; \"require\" - also refuse a peer the operating "
+                                      "system cannot vouch for (a peer on another host, or a platform "
+                                      "with no way to ask)",
+                                      PMIX_MCA_BASE_VAR_TYPE_STRING,
+                                      &peer_owner_check);
+    if (NULL == peer_owner_check || 0 == strcasecmp(peer_owner_check, "mismatch")) {
+        pmix_ptl_base.peer_owner_check = PMIX_PTL_OWNER_CHECK_MISMATCH;
+    } else if (0 == strcasecmp(peer_owner_check, "off")) {
+        pmix_ptl_base.peer_owner_check = PMIX_PTL_OWNER_CHECK_OFF;
+    } else if (0 == strcasecmp(peer_owner_check, "require")) {
+        pmix_ptl_base.peer_owner_check = PMIX_PTL_OWNER_CHECK_REQUIRE;
+    } else {
+        pmix_output(0, "ptl_base_peer_owner_check: unrecognized value \"%s\" - "
+                    "expected off, mismatch or require", peer_owner_check);
+        return PMIX_ERR_BAD_PARAM;
+    }
 
     idx = pmix_mca_base_var_register("pmix", "ptl", "base", "report_uri",
                                      "Output URI [- => stdout, + => stderr, or filename]",
@@ -605,6 +634,8 @@ static void pccon(pmix_pending_connection_t *p)
     p->proc_type.flag = 0;
     p->psecmod = NULL;
     p->validated = false;
+    p->owner_known = false;
+    p->owner_uid = (uid_t) -1;
 }
 static void pcdes(pmix_pending_connection_t *p)
 {

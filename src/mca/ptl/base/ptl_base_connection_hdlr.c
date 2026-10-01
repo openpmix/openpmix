@@ -38,10 +38,13 @@
 #include "src/include/pmix_globals.h"
 #include "src/mca/bfrops/base/base.h"
 #include "src/mca/gds/base/base.h"
+#include "src/mca/psec/base/base.h"
 #include "src/server/pmix_server_ops.h"
 #include "src/util/pmix_argv.h"
 #include "src/util/pmix_error.h"
 #include "src/util/pmix_getid.h"
+#include "src/util/pmix_if.h"
+#include "src/util/pmix_net.h"
 #include "src/util/pmix_show_help.h"
 #include "src/util/pmix_strnlen.h"
 
@@ -181,6 +184,104 @@ static void _connect_complete(pmix_status_t status, void *cbdata)
     /* need to thread-shift this response */
     ch->status = status;
     PMIX_THREADSHIFT(ch, _cnct_complete);
+}
+
+/* Is the far end of this connection at one of this host's own
+ * addresses? A peer that is would be in the kernel's table of this
+ * host's TCP connections - so if the table does not list it, the
+ * connection is already gone. */
+static bool peer_is_on_this_host(int sd)
+{
+    struct sockaddr_storage peer, addr;
+    socklen_t plen = sizeof(peer);
+    struct sockaddr_in6 *p6;
+    struct sockaddr_in *p4;
+    struct in_addr v4;
+    int i;
+
+    memset(&peer, 0, sizeof(peer));
+    if (0 != getpeername(sd, (struct sockaddr *) &peer, &plen)) {
+        return false;
+    }
+    /* a dual-stack socket reports an IPv4 peer as a mapped address */
+    if (AF_INET6 == peer.ss_family) {
+        p6 = (struct sockaddr_in6 *) &peer;
+        if (IN6_IS_ADDR_V4MAPPED(&p6->sin6_addr)) {
+            memcpy(&v4, &p6->sin6_addr.s6_addr[12], sizeof(v4));
+            memset(&peer, 0, sizeof(peer));
+            p4 = (struct sockaddr_in *) &peer;
+            p4->sin_family = AF_INET;
+            p4->sin_addr = v4;
+        }
+    }
+    if (pmix_net_islocalhost((struct sockaddr *) &peer)) {
+        return true;
+    }
+    for (i = pmix_ifbegin(); i >= 0; i = pmix_ifnext(i)) {
+        memset(&addr, 0, sizeof(addr));
+        if (PMIX_SUCCESS != pmix_ifindextoaddr(i, (struct sockaddr *) &addr, sizeof(addr)) ||
+            addr.ss_family != peer.ss_family) {
+            continue;
+        }
+        if (AF_INET == peer.ss_family &&
+            ((struct sockaddr_in *) &addr)->sin_addr.s_addr ==
+                ((struct sockaddr_in *) &peer)->sin_addr.s_addr) {
+            return true;
+        }
+        if (AF_INET6 == peer.ss_family &&
+            0 == memcmp(&((struct sockaddr_in6 *) &addr)->sin6_addr,
+                        &((struct sockaddr_in6 *) &peer)->sin6_addr, sizeof(struct in6_addr))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Ask the kernel who owns the peer's end of the connection, and record
+ * the answer on the pending connection. The identity a peer sends in its
+ * connect-ack is only what it says it is; the kernel's record is not.
+ *
+ * Under ptl_base_peer_owner_check=mismatch (the default):
+ *  - an owner the kernel reports is recorded, and the caller compares it
+ *    with the identity the peer is claimed or registered as;
+ *  - a peer at one of this host's addresses that the kernel does not
+ *    list has no connection behind it any longer, and is refused;
+ *  - a peer the kernel cannot vouch for otherwise - one on another host,
+ *    or on a platform with no table to ask - is taken at its word, as it
+ *    always has been.
+ * Under "require" that last case is refused too; under "off" nothing is
+ * asked. */
+static pmix_status_t check_peer_owner(pmix_pending_connection_t *pnd)
+{
+    pmix_status_t rc;
+    uid_t owner;
+
+    pnd->owner_known = false;
+    if (PMIX_PTL_OWNER_CHECK_OFF == pmix_ptl_base.peer_owner_check) {
+        return PMIX_SUCCESS;
+    }
+    rc = pmix_util_getid_tcp(pnd->sd, &owner);
+    if (PMIX_SUCCESS == rc) {
+        pnd->owner_known = true;
+        pnd->owner_uid = owner;
+        return PMIX_SUCCESS;
+    }
+    if (PMIX_ERR_NOT_FOUND == rc && peer_is_on_this_host(pnd->sd)) {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base:connection_handler: peer on this host is not in the "
+                            "kernel's table of connections - refusing it");
+        return PMIX_ERR_UNREACH;
+    }
+    if (PMIX_PTL_OWNER_CHECK_REQUIRE == pmix_ptl_base.peer_owner_check) {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base:connection_handler: owner of peer connection "
+                            "unknown (%s) - refusing it", PMIx_Error_string(rc));
+        return PMIX_ERR_INVALID_CRED;
+    }
+    pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                        "ptl:base:connection_handler: owner of peer connection unknown (%s) - "
+                        "taking the identity it claims", PMIx_Error_string(rc));
+    return PMIX_SUCCESS;
 }
 
 /* PMIX_PTL_LEGACY_PAD: a trailer too short to hold an info count is not an
@@ -419,6 +520,13 @@ void pmix_ptl_base_connection_handler(int sd, short args, void *cbdata)
         }
     }
 
+    /* learn who owns the peer's end of the connection before anything
+     * is done for it */
+    rc = check_peer_owner(pnd);
+    if (PMIX_SUCCESS != rc) {
+        goto error;
+    }
+
     /* see if this is a tool connection request */
     if (PMIX_SIMPLE_CLIENT != pnd->flag &&
         PMIX_SINGLETON_CLIENT != pnd->flag) {
@@ -464,6 +572,18 @@ void pmix_ptl_base_connection_handler(int sd, short args, void *cbdata)
     if (NULL == info) {
         /* rank unknown, reject it */
         rc = PMIX_ERR_NOT_FOUND;
+        goto error;
+    }
+
+    /* a client was registered by the host with the uid it is to run
+     * as, so its connection must belong to that user */
+    if (pnd->owner_known && pnd->owner_uid != info->uid) {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base:connection_handler: client %s:%u is registered as uid %lu "
+                            "but its connection belongs to uid %lu",
+                            pnd->proc.nspace, pnd->proc.rank, (unsigned long) info->uid,
+                            (unsigned long) pnd->owner_uid);
+        rc = PMIX_ERR_INVALID_CRED;
         goto error;
     }
 
@@ -1206,6 +1326,35 @@ static pmix_status_t process_tool_request(pmix_pending_connection_t *pnd,
     pmix_rank_info_t *vinfo;
     pmix_byte_object_t cred;
     uint32_t u32;
+
+    /* A tool names its own uid and gid. Where the kernel has told us who
+     * owns the tool's connection, that is the uid - for the foreign-tool
+     * gate below, for the credential check and for the host - and one
+     * that claimed some other uid is refused. No kernel table records a
+     * group, so the tool must also belong to the group it names. */
+    if (pnd->owner_known) {
+        rc = PMIX_SUCCESS;
+        if (pnd->uid != pnd->owner_uid) {
+            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                "ptl:base:tool claims uid %lu but its connection belongs to uid %lu",
+                                (unsigned long) pnd->uid, (unsigned long) pnd->owner_uid);
+            rc = PMIX_ERR_INVALID_CRED;
+        } else if (!(pnd->owner_uid == geteuid() && pnd->gid == getegid()) &&
+                   !pmix_psec_base_gid_held(pnd->owner_uid, pnd->gid)) {
+            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                "ptl:base:tool uid %lu does not belong to the group %lu it claims",
+                                (unsigned long) pnd->owner_uid, (unsigned long) pnd->gid);
+            rc = PMIX_ERR_INVALID_CRED;
+        }
+        if (PMIX_SUCCESS != rc) {
+            /* the outcome of its request is the first thing a tool
+             * reads, so that is where it is told */
+            u32 = htonl((uint32_t) rc);
+            (void) pmix_ptl_base_send_blocking(pnd->sd, (char *) &u32, sizeof(uint32_t));
+            return rc;
+        }
+        pnd->uid = pnd->owner_uid;
+    }
 
     if (!pmix_ptl_base.allow_foreign_tools) {
         if (pnd->uid != pmix_globals.uid) {

@@ -23,6 +23,7 @@
 #include "src/include/pmix_globals.h"
 #include "src/include/pmix_socket_errno.h"
 #include "src/util/pmix_error.h"
+#include "src/util/pmix_getid.h"
 #include "src/util/pmix_output.h"
 
 #include "psec_native.h"
@@ -109,6 +110,31 @@ complete:
         }
         *ninfo = 1;
         PMIX_INFO_LOAD(&(*info)[0], PMIX_CRED_TYPE, "native", PMIX_STRING);
+    }
+    return PMIX_SUCCESS;
+}
+
+/* A TCP credential is only the uid and gid the peer says it runs as.
+ * The kernel records the owner of every socket, and for a peer on this
+ * host we can look its end of the connection up and learn the owner. If
+ * the kernel answers and names a different uid than the credential, the
+ * credential is refused. If it cannot answer - a peer on another host,
+ * a platform with no table to ask - the claimed uid is taken as before:
+ * the connection handler applies the policy for those cases (see
+ * ptl_base_peer_owner_check). */
+static pmix_status_t check_os_identity(pmix_peer_t *pr, uid_t euid)
+{
+    uid_t owner;
+
+    if (0 > pr->sd) {
+        return PMIX_SUCCESS;
+    }
+    if (PMIX_SUCCESS == pmix_util_getid_tcp(pr->sd, &owner) && owner != euid) {
+        pmix_output_verbose(2, pmix_psec_base_framework.framework_output,
+                            "psec: native credential claims uid %lu but the connection "
+                            "belongs to uid %lu",
+                            (unsigned long) euid, (unsigned long) owner);
+        return PMIX_ERR_INVALID_CRED;
     }
     return PMIX_SUCCESS;
 }
@@ -222,6 +248,13 @@ static pmix_status_t validate_cred(struct pmix_peer_t *peer, const pmix_info_t d
     } else {
         /* don't recognize the protocol */
         return PMIX_ERR_NOT_SUPPORTED;
+    }
+
+    /* confirm the claimed uid with the kernel before comparing it with
+     * anything */
+    if (PMIX_PROTOCOL_V2 == pr->protocol &&
+        PMIX_SUCCESS != check_os_identity(pr, euid)) {
+        return PMIX_ERR_INVALID_CRED;
     }
 
     /* check uid */

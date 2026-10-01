@@ -120,7 +120,15 @@ struct pmix_ptl_base_t {
     /* seconds a server waits for the rest of an incoming connect-ack once
      * it has started to arrive - see pmix_ptl_base_connection_handler */
     int connect_ack_timeout;
+    /* how a server uses the kernel's record of who owns a connecting
+     * peer's end of the connection - one of PMIX_PTL_OWNER_CHECK_* */
+    int peer_owner_check;
 };
+
+/* values of ptl_base_peer_owner_check */
+#define PMIX_PTL_OWNER_CHECK_OFF      0  // do not ask the kernel
+#define PMIX_PTL_OWNER_CHECK_MISMATCH 1  // refuse a peer the kernel names as someone else
+#define PMIX_PTL_OWNER_CHECK_REQUIRE  2  // ... and one the kernel cannot vouch for
 typedef struct pmix_ptl_base_t pmix_ptl_base_t;
 
 PMIX_EXPORT extern pmix_ptl_base_t pmix_ptl_base;
