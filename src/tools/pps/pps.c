@@ -63,6 +63,7 @@
 #include "src/util/pmix_cmd_line.h"
 #include "src/util/pmix_keyval_parse.h"
 #include "src/util/pmix_output.h"
+#include "src/util/pmix_printf.h"
 #include "src/util/pmix_environ.h"
 #include "src/util/pmix_show_help.h"
 
@@ -207,6 +208,7 @@ int main(int argc, char *argv[])
     pmix_query_t *query;
     size_t nq;
     myquery_data_t myquery_data;
+    char *shown;
     mylock_t mylock;
     pmix_cli_result_t results;
     PMIX_HIDE_UNUSED_PARAMS(argc);
@@ -333,7 +335,9 @@ int main(int argc, char *argv[])
         PMIX_INFO_FREE(myquery_data.info, myquery_data.ninfo);
         goto done;
     }
-    fprintf(stderr, "Active nspaces: %s\n", myquery_data.info[0].value.data.string);
+    shown = pmix_util_printable(myquery_data.info[0].value.data.string);
+    fprintf(stderr, "Active nspaces: %s\n", (NULL == shown) ? "?" : shown);
+    free(shown);
 
     /***************
      * Cleanup
