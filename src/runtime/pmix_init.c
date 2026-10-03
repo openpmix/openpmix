@@ -119,7 +119,8 @@ PMIX_EXPORT pmix_globals_t pmix_globals = {
     .external_topology = false,
     .external_progress = false,
     .iof_flags = PMIX_IOF_FLAGS_STATIC_INIT,
-    .keyindex = PMIX_KEYINDEX_STATIC_INIT
+    .keyindex = PMIX_KEYINDEX_STATIC_INIT,
+    .iof_max_partial_line = 65536
 };
 
 static void _notification_eviction_cbfunc(struct pmix_hotel_t *hotel, int room_num, void *occupant)

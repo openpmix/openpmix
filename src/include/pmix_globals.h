@@ -807,6 +807,9 @@ typedef struct {
     bool external_progress;
     pmix_iof_flags_t iof_flags;
     pmix_keyindex_t keyindex;
+    /* most bytes of an unfinished output line held while waiting for the
+     * rest of it; a longer one is written out as it stands */
+    size_t iof_max_partial_line;
 } pmix_globals_t;
 
 /* provide access to a function to cleanup epilogs */

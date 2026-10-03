@@ -245,6 +245,18 @@ pmix_status_t pmix_register_params(void)
                                       PMIX_MCA_BASE_VAR_TYPE_BOOL,
                                       &pmix_globals.timestamp_output);
 
+    /* Output is written a line at a time, so a chunk that ends partway
+     * through one is held until the rest arrives - which, from a process
+     * that never writes a newline, is never. Past this many bytes the
+     * partial line is written out as it stands. */
+    pmix_globals.iof_max_partial_line = 65536;
+    (void) pmix_mca_base_var_register("pmix", "iof", NULL, "max_partial_line",
+                                      "Maximum bytes of an unfinished output line to hold "
+                                      "while waiting for its end; a longer one is written "
+                                      "out as it stands [default: 64KB]",
+                                      PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
+                                      &pmix_globals.iof_max_partial_line);
+
     /* max size of the notification hotel */
     pmix_globals.max_events = 512;
     (void) pmix_mca_base_var_register("pmix", "pmix", "max", "events",
