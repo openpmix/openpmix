@@ -77,12 +77,9 @@ typedef struct {
 static PMIX_CLASS_INSTANCE(ndstats_t, pmix_list_item_t, NULL, NULL);
 
 /* Local functions */
-static char *local_getline(FILE *fp);
+static char *local_getline(FILE *fp, char *input);
 static char *local_stripper(char *data);
 static void local_getfields(char *data, char ***fields);
-
-/* Local data */
-static char input[PMIX_STAT_MAX_LENGTH];
 
 static int linux_module_init(void)
 {
@@ -131,6 +128,7 @@ static float convert_value(char *value)
 
 static int query(pid_t pid, pmix_proc_stats_t *stats, pmix_node_stats_t *nstats)
 {
+    char line[PMIX_STAT_MAX_LENGTH];
     char data[4096];
     int fd;
     size_t numchars;
@@ -207,8 +205,9 @@ static int query(pid_t pid, pmix_proc_stats_t *stats, pmix_node_stats_t *nstats)
         /* step over the paren */
         ptr++;
 
-        /* find the ending paren */
-        if (NULL == (eptr = strchr(ptr, ')'))) {
+        /* find the ending paren - the last one, since the command name is
+         * the process's own to choose and may contain one itself */
+        if (NULL == (eptr = strrchr(ptr, ')'))) {
             /* no end to cmd => something wrong with data, return error */
             return PMIX_ERR_BAD_PARAM;
         }
@@ -303,7 +302,7 @@ static int query(pid_t pid, pmix_proc_stats_t *stats, pmix_node_stats_t *nstats)
         }
 
         /* parse it according to proc(3) */
-        while (NULL != (dptr = local_getline(fp))) {
+        while (NULL != (dptr = local_getline(fp, line))) {
             if (NULL == (value = local_stripper(dptr))) {
                 /* cannot process */
                 continue;
@@ -332,7 +331,7 @@ static int query(pid_t pid, pmix_proc_stats_t *stats, pmix_node_stats_t *nstats)
         }
 
         /* parse it to find lines that start with "Pss" */
-        while (NULL != (dptr = local_getline(fp))) {
+        while (NULL != (dptr = local_getline(fp, line))) {
             if (NULL == (value = local_stripper(dptr))) {
                 /* cannot process */
                 continue;
@@ -381,7 +380,7 @@ static int query(pid_t pid, pmix_proc_stats_t *stats, pmix_node_stats_t *nstats)
         }
 
         /* read the file one line at a time */
-        while (NULL != (dptr = local_getline(fp))) {
+        while (NULL != (dptr = local_getline(fp, line))) {
             if (NULL == (value = local_stripper(dptr))) {
                 /* cannot process */
                 continue;
@@ -416,7 +415,7 @@ static int query(pid_t pid, pmix_proc_stats_t *stats, pmix_node_stats_t *nstats)
         }
         PMIX_CONSTRUCT(&cache, pmix_list_t);
         /* read the file one line at a time */
-        while (NULL != (dptr = local_getline(fp))) {
+        while (NULL != (dptr = local_getline(fp, line))) {
             /* look for the local disks */
             if (NULL == strstr(dptr, "sd")) {
                 continue;
@@ -468,11 +467,11 @@ static int query(pid_t pid, pmix_proc_stats_t *stats, pmix_node_stats_t *nstats)
             goto complete;
         }
         /* skip the first two lines as they are headers */
-        local_getline(fp);
-        local_getline(fp);
+        local_getline(fp, line);
+        local_getline(fp, line);
         /* read the file one line at a time */
         PMIX_CONSTRUCT(&cache, pmix_list_t);
-        while (NULL != (dptr = local_getline(fp))) {
+        while (NULL != (dptr = local_getline(fp, line))) {
             /* the interface is at the start of the line */
             if (NULL == (ptr = strchr(dptr, ':'))) {
                 continue;
@@ -513,45 +512,60 @@ complete:
     return PMIX_SUCCESS;
 }
 
-static char *local_getline(FILE *fp)
+/* input is the caller's, PMIX_STAT_MAX_LENGTH bytes, so the line read
+ * does not live in storage shared between callers */
+static char *local_getline(FILE *fp, char *input)
 {
-    char *ret, *ptr;
+    char *ptr;
+    size_t len;
 
-    ret = fgets(input, PMIX_STAT_MAX_LENGTH, fp);
-    if (NULL != ret) {
-        input[strlen(input) - 1] = '\0'; /* remove newline */
-        /* strip leading white space */
-        ptr = input;
-        while (!isalnum(*ptr)) {
-            ptr++;
-        }
-        return ptr;
+    if (NULL == fgets(input, PMIX_STAT_MAX_LENGTH, fp)) {
+        return NULL;
     }
 
-    return NULL;
+    /* remove the newline - but only if there is one. A line longer than
+     * our buffer comes back without it, and chopping the last character
+     * unconditionally would eat a character of real data (and step in
+     * front of the buffer for a zero-length result) */
+    len = strlen(input);
+    if (0 < len && '\n' == input[len - 1]) {
+        input[len - 1] = '\0';
+    }
+
+    /* strip leading white space, stopping at the end of the line: a line
+     * holding no alphanumeric at all would otherwise walk off the end of
+     * the buffer looking for one */
+    ptr = input;
+    while ('\0' != *ptr && !isalnum((unsigned char) *ptr)) {
+        ptr++;
+    }
+
+    return ptr;
 }
 
 static char *local_stripper(char *data)
 {
-    char *ptr, *end, *enddata;
-    int len = strlen(data);
+    char *ptr, *end;
 
-    /* find the colon */
+    /* find the colon that separates the key from its value */
     if (NULL == (end = strchr(data, ':'))) {
         return NULL;
     }
-    ptr = end;
-    --end;
-    /* working backwards, look for first non-whitespace */
-    while (end != data && !isalnum(*end)) {
+    ptr = end + 1;
+
+    /* working backwards from the colon, terminate the key just after its
+     * last alphanumeric. Test the character in front of "end" rather than
+     * stepping onto it first, so a line that opens with the colon stops
+     * at the start of the string instead of reading in front of it */
+    while (end != data && !isalnum((unsigned char) end[-1])) {
         --end;
     }
-    ++end;
     *end = '\0';
-    /* now look for value */
-    ptr++;
-    enddata = &(data[len - 1]);
-    while (ptr != enddata && !isalnum(*ptr)) {
+
+    /* now skip forward to the start of the value, stopping at the end of
+     * the line: a key with an empty value would otherwise run past the
+     * terminator looking for one */
+    while ('\0' != *ptr && !isalnum((unsigned char) *ptr)) {
         ++ptr;
     }
     return ptr;
@@ -584,6 +598,12 @@ static void local_getfields(char *dptr, char ***fields)
         /* find the end of this alpha string */
         while ('\0' != *end && isalnum(*end)) {
             end++;
+        }
+        if ('\0' == *end) {
+            /* the line ends with this field - it is the hanging one
+             * stored below, and stepping past the terminator here would
+             * read beyond the line */
+            break;
         }
         /* terminate it */
         *end = '\0';
