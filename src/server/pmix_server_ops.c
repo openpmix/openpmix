@@ -2848,6 +2848,97 @@ complete:
     PMIX_RELEASE(cd);
 }
 
+/* May this peer act on a job's processes? A job's own processes may act
+ * on their own job, and otherwise only the user that owns it - the uid
+ * the host registered the job's local clients with. A job with no client
+ * registered here is not judged here: the host relays the event, and
+ * decides for it. */
+static bool release_job_permitted(pmix_peer_t *peer, pmix_namespace_t *ns)
+{
+    pmix_rank_info_t *info;
+
+    if (NULL == ns || peer->nptr == ns ||
+        (NULL != pmix_globals.mypeer && pmix_globals.mypeer->nptr == ns)) {
+        return true;
+    }
+    PMIX_LIST_FOREACH (info, &ns->ranks, pmix_rank_info_t) {
+        if (info->uid != peer->info->uid) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* May this peer release processes held for a debugger? A release reaches
+ * every process in its range that is waiting for one, so it is accepted
+ * only from root, from the server's own user, or from the user that owns
+ * the job of each process it can reach.
+ *
+ * What a release can reach depends on its range: the processes a custom
+ * range names (a wildcard namespace naming every job), the sender's own
+ * job or the sender alone, or - for any wider range - every job here. */
+static pmix_status_t release_permitted(pmix_peer_t *peer, pmix_data_range_t range,
+                                       const pmix_info_t *info, size_t ninfo)
+{
+    const pmix_proc_t *targets = NULL;
+    pmix_namespace_t *ns;
+    size_t n, ntargets = 0;
+    bool everyone = false;
+
+    if (NULL == peer->info) {
+        return PMIX_ERR_NO_PERMISSIONS;
+    }
+    if (0 == peer->info->uid || pmix_globals.uid == peer->info->uid) {
+        return PMIX_SUCCESS;
+    }
+    if (PMIX_RANGE_PROC_LOCAL == range || PMIX_RANGE_NAMESPACE == range) {
+        return PMIX_SUCCESS;
+    }
+    for (n = 0; n < ninfo; n++) {
+        if (!PMIX_CHECK_KEY(&info[n], PMIX_EVENT_CUSTOM_RANGE)) {
+            continue;
+        }
+        if (PMIX_PROC == info[n].value.type && NULL != info[n].value.data.proc) {
+            targets = info[n].value.data.proc;
+            ntargets = 1;
+        } else if (PMIX_DATA_ARRAY == info[n].value.type &&
+                   NULL != info[n].value.data.darray &&
+                   PMIX_PROC == info[n].value.data.darray->type &&
+                   NULL != info[n].value.data.darray->array) {
+            targets = (const pmix_proc_t *) info[n].value.data.darray->array;
+            ntargets = info[n].value.data.darray->size;
+        } else {
+            return PMIX_ERR_BAD_PARAM;
+        }
+        break;
+    }
+    if (NULL == targets) {
+        everyone = true;
+    }
+    for (n = 0; !everyone && n < ntargets; n++) {
+        if (PMIx_Nspace_invalid(targets[n].nspace)) {
+            everyone = true;
+            break;
+        }
+        PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+            if (PMIX_CHECK_NSPACE(targets[n].nspace, ns->nspace)) {
+                if (!release_job_permitted(peer, ns)) {
+                    return PMIX_ERR_NO_PERMISSIONS;
+                }
+                break;
+            }
+        }
+    }
+    if (everyone) {
+        PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+            if (!release_job_permitted(peer, ns)) {
+                return PMIX_ERR_NO_PERMISSIONS;
+            }
+        }
+    }
+    return PMIX_SUCCESS;
+}
+
 /* Receive an event sent by the client library. Since it was sent
  * to us by one client, we have to both process it locally to ensure
  * we notify all relevant local clients AND (assuming a range other
@@ -2927,6 +3018,16 @@ pmix_status_t pmix_server_event_recvd_from_client(pmix_peer_t *peer, pmix_buffer
         if (PMIX_CHECK_KEY(&cd->info[n], PMIX_SERVER_INTERNAL_NOTIFY)) {
             /* yep, we did - so don't do it again! */
             rc = PMIX_OPERATION_SUCCEEDED;
+            goto exit;
+        }
+    }
+
+    /* a release lets a process held for a debugger go on - only from a
+     * peer whose user may act on that process's job */
+    if (PMIX_DEBUGGER_RELEASE == cd->status) {
+        rc = release_permitted(peer, cd->range, cd->info, ninfo);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_ERROR_LOG(rc);
             goto exit;
         }
     }
