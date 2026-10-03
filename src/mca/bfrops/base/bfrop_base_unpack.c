@@ -757,6 +757,13 @@ pmix_status_t pmix_bfrops_base_unpack_val(pmix_pointer_array_t *regtypes, pmix_b
             }
             PMIX_BFROPS_UNPACK_TYPE(ret, buffer, val->data.ptr, &m, PMIX_DATA_BUFFER, regtypes);
             return ret;
+        case PMIX_POINTER:
+            /* only the packer's sentinel crosses the wire - an address
+             * means nothing in this process - so the value received holds
+             * no pointer, whatever the storage it lands in held before */
+            PMIX_BFROPS_UNPACK_TYPE(ret, buffer, NULL, &m, PMIX_POINTER, regtypes);
+            val->data.ptr = NULL;
+            return ret;
         default:
             if (value_type_overflows_union(val->type)) {
                 pmix_output(0, "UNPACK-PMIX-VALUE: TYPE %s CANNOT BE CARRIED BY A VALUE",
