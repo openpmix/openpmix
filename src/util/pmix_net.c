@@ -100,6 +100,12 @@ typedef struct private_ipv4_t {
 static private_ipv4_t *private_ipv4 = NULL;
 
 static pmix_tsd_key_t hostname_tsd_key;
+/* Whether hostname_tsd_key names a live key. Finalize runs the key's
+ * destructor for the finalizing thread but does not delete the key, so it
+ * stays usable - and a pmix_net_init() in a later init/finalize cycle has
+ * no need of a second one, which would only take another of the
+ * PTHREAD_KEYS_MAX slots each cycle. */
+static bool hostname_key_valid = false;
 
 static void hostname_cleanup(void *value)
 {
@@ -129,6 +135,7 @@ int pmix_net_init(void)
     char **args, *arg;
     uint32_t a, b, c, d, bits, addr;
     int i, count, found_bad = 0;
+    int ret;
 
     args = PMIx_Argv_split(pmix_net_private_ipv4, ';');
     if (NULL != args) {
@@ -162,7 +169,15 @@ int pmix_net_init(void)
     }
 
 do_local_init:
-    return pmix_tsd_key_create(&hostname_tsd_key, hostname_cleanup);
+    if (hostname_key_valid) {
+        /* already have a key - a second one would only leak a slot */
+        return PMIX_SUCCESS;
+    }
+    ret = pmix_tsd_key_create(&hostname_tsd_key, hostname_cleanup);
+    if (PMIX_SUCCESS == ret) {
+        hostname_key_valid = true;
+    }
+    return ret;
 }
 
 int pmix_net_finalize(void)
