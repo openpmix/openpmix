@@ -11,7 +11,7 @@
  *                         All rights reserved.
  * Copyright (c) 2019-2020 Intel, Inc.  All rights reserved.
  * Copyright (c) 2020      Cisco Systems, Inc.  All rights reserved
- * Copyright (c) 2021-2023 Nanook Consulting.  All rights reserved.
+ * Copyright (c) 2021-2026 Nanook Consulting.  All rights reserved.
  * $COPYRIGHT$
  *
  * Additional copyrights may follow
@@ -80,6 +80,39 @@ PMIX_EXPORT void pmix_string_copy(char *dest, const char *src, size_t dest_len)
  */
 #define PMIX_MAX_SIZE_ALLOWED_BY_PMIX_STRING_COPY (128 * 1024)
 
+/**
+ * Read one line from an open stream, without its trailing newline.
+ *
+ * @param fp An open, readable stream. It is invalid to pass NULL.
+ * @param failed If not NULL, set to true when the read stopped short of
+ *        the end of the stream, and to false otherwise.
+ * @retval A fresh allocation the CALLER frees.
+ * @retval NULL nothing more could be read.
+ *
+ * A line of any length is returned whole: it is read a character at a
+ * time until its newline arrives. Three things about this are easy to
+ * assume and wrong:
+ *
+ * - **A returned line is not necessarily newline-terminated in the
+ *   file.** The newline is stripped when there is one, and there is none
+ *   for the last line of a file that does not end in one.
+ *
+ * - **NULL is not specifically end-of-file.** A read error, a NUL byte
+ *   in the line and a failed allocation also return NULL, and set
+ *   "failed". A caller that stops at the first NULL without checking it
+ *   takes whatever it read before the failure for the whole file.
+ *
+ * - **A NUL byte is a failure, not the end of the line.** The line is
+ *   handed back as a C string, so the rest of it would silently vanish;
+ *   a line-oriented text file has no use for one.
+ */
+PMIX_EXPORT char *pmix_getline_checked(FILE *fp, bool *failed);
+
+/**
+ * pmix_getline_checked() without the "failed" report: NULL comes back
+ * for the end of the stream and for every failure alike. A caller that
+ * must tell them apart uses pmix_getline_checked().
+ */
 PMIX_EXPORT char *pmix_getline(FILE *fp);
 
 
