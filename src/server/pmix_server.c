@@ -1173,7 +1173,6 @@ static void _register_nspace(int sd, short args, void *cbdata)
             /* if this request was for all participants from this nspace, then
              * we handle this case here */
             if (PMIX_RANK_WILDCARD == trk->pcs[i].rank) {
-                trk->nlocal = nptr->nlocalprocs;
                 /* the total number of procs in this nspace was provided
                  * in the data blob delivered to register_nspace, so check
                  * to see if all the procs are local */
@@ -1183,8 +1182,12 @@ static void _register_nspace(int sd, short args, void *cbdata)
                 continue;
             }
         }
-        /* update this tracker's status */
+        /* update this tracker's status, and count its local
+         * participants - each once - now that it is defined */
         trk->def_complete = all_def;
+        if (all_def) {
+            pmix_server_trk_count_local(trk);
+        }
         /* is this now locally completed? */
         if (trk->def_complete && pmix_list_get_size(&trk->local_cbs) == trk->nlocal) {
             /* it did, so now we need to process it
@@ -1968,13 +1971,9 @@ static void _register_client(int sd, short args, void *cbdata)
             /* the fact that the tracker is here means that the tracker was
              * created in response to at least one collective call being received
              * from a participant. However, not all local participants may have
-             * already called the collective. While the collective created the
-             * tracker, it would not have updated the number of local participants
-             * from this nspace UNLESS the collective involves all procs in the
-             * nspace (i.e., they specified PMIX_RANK_WILDCARD in the list of
-             * participants) AND the host already provided the number of local
-             * procs for this nspace by calling "register_nspace". So avoid that
-             * scenario here to avoid double-counting */
+             * already called the collective, and the tracker's local participants
+             * cannot be counted until every namespace it names is fully
+             * registered - see whether that is now the case */
             for (i = 0; i < trk->npcs; i++) {
                 /* since we have to do this search, let's see
                  * if the nspaces are all completely registered */
@@ -1989,26 +1988,13 @@ static void _register_client(int sd, short args, void *cbdata)
                         }
                     }
                 }
-                /* now see if this nspace is the one to which the client we just
-                 * registered belongs */
-                if (0 != strncmp(trk->pcs[i].nspace, nptr->nspace, PMIX_MAX_NSLEN)) {
-                    /* if not, then we really can't say anything more about it as
-                     * we have no new information about this nspace */
-                    continue;
-                }
-                /* if this request was for all participants from this nspace, then
-                 * we handle this case elsewhere */
-                if (PMIX_RANK_WILDCARD == trk->pcs[i].rank) {
-                    continue;
-                }
-                /* see if the rank we just registered is a participant */
-                if (cd->proc.rank == trk->pcs[i].rank) {
-                    /* yes, we are included */
-                    ++trk->nlocal;
-                }
             }
-            /* update this tracker's status */
+            /* update this tracker's status, and count its local
+             * participants - each once - now that it is defined */
             trk->def_complete = all_def;
+            if (all_def) {
+                pmix_server_trk_count_local(trk);
+            }
             /* is this now locally completed? */
             if (trk->def_complete && pmix_list_get_size(&trk->local_cbs) == trk->nlocal) {
                 /* it did, so now we need to process it

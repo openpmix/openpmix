@@ -245,6 +245,15 @@ typedef struct {
 
 PMIX_EXPORT bool pmix_server_trk_update(pmix_server_trkr_t *trk);
 
+/* How many of a namespace's procs on this node are among a collective's
+ * participants - each counted once, however many times the list names it.
+ * Returns false when the count cannot be settled yet */
+PMIX_EXPORT bool pmix_server_count_local_participants(const pmix_proc_t *pcs, size_t npcs,
+                                                      pmix_namespace_t *nptr, size_t *count);
+/* Set a tracker's nlocal from the namespaces it names, once its
+ * definition is complete */
+PMIX_EXPORT void pmix_server_trk_count_local(pmix_server_trkr_t *trk);
+
 PMIX_EXPORT void pmix_pending_nspace_requests(pmix_namespace_t *nptr);
 PMIX_EXPORT pmix_status_t pmix_pending_resolve(pmix_namespace_t *nptr, pmix_rank_t rank,
                                                pmix_status_t status, pmix_scope_t scope,

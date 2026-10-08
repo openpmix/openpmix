@@ -453,6 +453,85 @@ static pmix_server_trkr_t *get_tracker(char *id, pmix_proc_t *procs,
     return NULL;
 }
 
+/* How many of a namespace's procs on this node are among a collective's
+ * participants - which is how many contributions the collective's local
+ * phase has to wait for from that namespace.
+ *
+ * Each local proc counts once, however many times the participant list
+ * names it, and a wildcard names all of them whatever else the list says.
+ * Counting one per list entry instead expects a contribution per mention
+ * where each proc only ever makes one: a list that names a member twice
+ * sets a target the participants cannot reach, and the collective never
+ * leaves this server. The list is the caller's to build, nothing forbids
+ * a repeat, and callers do repeat - an MPI disconnecting an
+ * intracommunicator can name its group once as the local group and again
+ * as the remote one - and a client of any release may send such a list,
+ * so the count has to be a count of procs, not of entries.
+ *
+ * Returns false when the count cannot be settled yet: the namespace's
+ * local proc count is not known, or the list names ranks individually and
+ * not all of the namespace's local clients have registered. */
+bool pmix_server_count_local_participants(const pmix_proc_t *pcs, size_t npcs,
+                                          pmix_namespace_t *nptr, size_t *count)
+{
+    pmix_rank_info_t *rinfo;
+    size_t i;
+    bool any = false;
+
+    *count = 0;
+    for (i = 0; i < npcs; i++) {
+        if (0 != strncmp(pcs[i].nspace, nptr->nspace, PMIX_MAX_NSLEN)) {
+            continue;
+        }
+        if (PMIX_RANK_WILDCARD == pcs[i].rank) {
+            /* names every local proc, whatever else the list says */
+            if (SIZE_MAX == nptr->nlocalprocs) {
+                return false;
+            }
+            *count = nptr->nlocalprocs;
+            return true;
+        }
+        any = true;
+    }
+    if (!any) {
+        return true;
+    }
+    if (!nptr->all_registered) {
+        return false;
+    }
+    /* walk our procs rather than the participants, so that each is
+     * counted once however many times the list names it */
+    PMIX_LIST_FOREACH (rinfo, &nptr->ranks, pmix_rank_info_t) {
+        for (i = 0; i < npcs; i++) {
+            if (pcs[i].rank == rinfo->pname.rank &&
+                0 == strncmp(pcs[i].nspace, nptr->nspace, PMIX_MAX_NSLEN)) {
+                ++(*count);
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+/* Set the number of local contributions a tracker waits for, from every
+ * namespace it names. Called once the tracker's definition is complete,
+ * which is when every local namespace it names can be counted - and so
+ * counted whole, rather than added to one participant-list entry or one
+ * registration at a time, which counted a repeated entry twice and missed
+ * a rank that had registered before the tracker was created */
+void pmix_server_trk_count_local(pmix_server_trkr_t *trk)
+{
+    pmix_namespace_t *ns;
+    size_t count;
+
+    trk->nlocal = 0;
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (pmix_server_count_local_participants(trk->pcs, trk->npcs, ns, &count)) {
+            trk->nlocal += count;
+        }
+    }
+}
+
 /* create a new object for tracking LOCAL participation in a collective
  * operation such as "fence". The only way this function can be
  * called is if at least one local client process is participating
@@ -606,7 +685,6 @@ static pmix_server_trkr_t *new_tracker(char *id, pmix_proc_t *procs,
          * handle that case regardless of whether the individual
          * clients have been "registered" */
         if (PMIX_RANK_WILDCARD == procs[i].rank) {
-            trk->nlocal += nptr->nlocalprocs;
             /* the total number of procs in this nspace was provided
              * in the data blob delivered to register_nspace, so check
              * to see if all the procs are local */
@@ -637,8 +715,6 @@ static pmix_server_trkr_t *new_tracker(char *id, pmix_proc_t *procs,
                                     "adding local proc %s.%d to tracker", info->pname.nspace,
                                     info->pname.rank);
                 found = true;
-                /* track the count */
-                trk->nlocal++;
                 break;
             }
         }
@@ -649,6 +725,8 @@ static pmix_server_trkr_t *new_tracker(char *id, pmix_proc_t *procs,
 
     if (all_def) {
         trk->def_complete = true;
+        /* count each local participant once */
+        pmix_server_trk_count_local(trk);
     }
     pmix_list_append(&pmix_server_globals.collectives, &trk->super);
     return trk;
