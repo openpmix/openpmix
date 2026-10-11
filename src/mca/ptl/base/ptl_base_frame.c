@@ -73,6 +73,7 @@ pmix_ptl_base_t pmix_ptl_base = {
     .posted_recvs = PMIX_LIST_STATIC_INIT,
     .unexpected_msgs = PMIX_LIST_STATIC_INIT,
     .listener = PMIX_LISTENER_STATIC_INIT,
+    .pending_connections = PMIX_LIST_STATIC_INIT,
     .connection = NULL,
     .current_tag = 0,
     .max_msg_size = 0,
@@ -124,6 +125,8 @@ pmix_ptl_base_t pmix_ptl_base = {
     .handshake_max_retries = 0,
     .search_depth = 8,
     .connect_ack_timeout = 5,
+    .max_pending_connections = 0,
+    .pending_cap = 0,
     .peer_owner_check = PMIX_PTL_OWNER_CHECK_MISMATCH
 };
 int pmix_ptl_base_output = -1;
@@ -254,6 +257,14 @@ static int pmix_ptl_register(pmix_mca_base_register_flag_t flags)
                                       PMIX_MCA_BASE_VAR_TYPE_INT,
                                       &pmix_ptl_base.connect_ack_timeout);
 
+    (void) pmix_mca_base_var_register("pmix", "ptl", "base", "max_pending_connections",
+                                      "Most connections a server holds before they have started "
+                                      "to send their connection requests; at the limit, the oldest "
+                                      "is dropped to make room for a new one (0 = a quarter of the "
+                                      "descriptor limit the server starts with, -1 = no limit)",
+                                      PMIX_MCA_BASE_VAR_TYPE_INT,
+                                      &pmix_ptl_base.max_pending_connections);
+
     peer_owner_check = "mismatch";
     (void) pmix_mca_base_var_register("pmix", "ptl", "base", "peer_owner_check",
                                       "How a server uses the operating system's record of which user "
@@ -360,6 +371,7 @@ static pmix_status_t pmix_ptl_close(void)
     pmix_ptl_base.allow_foreign_tools = false;
     pmix_ptl_base.session_tool = false;
     pmix_ptl_base.tool_support = false;
+    pmix_ptl_base.pending_cap = 0;
 
     /* ensure the listen thread has been shut down */
     pmix_ptl_base_stop_listening();
@@ -376,6 +388,7 @@ static pmix_status_t pmix_ptl_close(void)
     /* the component will cleanup when closed */
     PMIX_LIST_DESTRUCT(&pmix_ptl_base.posted_recvs);
     PMIX_DESTRUCT(&pmix_ptl_base.listener);
+    PMIX_LIST_DESTRUCT(&pmix_ptl_base.pending_connections);
 
     remove_rndz_file(&pmix_ptl_base.scheduler_filename,
                      &pmix_ptl_base.created_scheduler_filename,
@@ -462,6 +475,7 @@ static void open_cleanup(void)
     pmix_ptl_base.rendezvous_filename = NULL;
     PMIX_LIST_DESTRUCT(&pmix_ptl_base.posted_recvs);
     PMIX_DESTRUCT(&pmix_ptl_base.listener);
+    PMIX_LIST_DESTRUCT(&pmix_ptl_base.pending_connections);
     pmix_ptl_base.initialized = false;
 }
 
@@ -475,6 +489,7 @@ static pmix_status_t pmix_ptl_open(pmix_mca_base_open_flag_t flags)
     pmix_ptl_base.initialized = true;
     PMIX_CONSTRUCT(&pmix_ptl_base.posted_recvs, pmix_list_t);
     PMIX_CONSTRUCT(&pmix_ptl_base.listener, pmix_listener_t);
+    PMIX_CONSTRUCT(&pmix_ptl_base.pending_connections, pmix_list_t);
     pmix_ptl_base.current_tag = PMIX_PTL_TAG_DYNAMIC;
     pmix_ptl_base.connection = (struct sockaddr_storage *)malloc(sizeof(struct sockaddr_storage));
     if (NULL == pmix_ptl_base.connection) {
@@ -667,7 +682,7 @@ static void pcdes(pmix_pending_connection_t *p)
     }
 }
 PMIX_EXPORT PMIX_CLASS_INSTANCE(pmix_pending_connection_t,
-                                pmix_object_t,
+                                pmix_list_item_t,
                                 pccon, pcdes);
 
 static void lcon(pmix_listener_t *p)
@@ -680,6 +695,10 @@ static void lcon(pmix_listener_t *p)
     p->owner_given = false;
     p->group_given = false;
     p->mode = S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH;
+    memset(&p->retry_ev, 0, sizeof(pmix_event_t));
+    p->paused = false;
+    p->nretries = 0;
+    p->warned = false;
 }
 static void ldes(pmix_listener_t *p)
 {

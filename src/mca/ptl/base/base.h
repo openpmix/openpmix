@@ -65,6 +65,9 @@ struct pmix_ptl_base_t {
     pmix_list_t posted_recvs; // list of pmix_ptl_posted_recv_t
     pmix_list_t unexpected_msgs;
     pmix_listener_t listener;
+    /* connections accepted but whose connect-ack has not started to
+     * arrive, in accept order - see connection_event_handler */
+    pmix_list_t pending_connections;
     struct sockaddr_storage *connection;
     uint32_t current_tag;
     size_t max_msg_size;
@@ -123,6 +126,12 @@ struct pmix_ptl_base_t {
     /* seconds a server waits for the rest of an incoming connect-ack once
      * it has started to arrive - see pmix_ptl_base_connection_handler */
     int connect_ack_timeout;
+    /* the most connections that may be waiting to start their connect-ack,
+     * as the max_pending_connections parameter gives it, and as
+     * pmix_ptl_base_start_listening works it out from that - 0 there means
+     * no limit. See connection_event_handler */
+    int max_pending_connections;
+    int pending_cap;
     /* how a server uses the kernel's record of who owns a connecting
      * peer's end of the connection - one of PMIX_PTL_OWNER_CHECK_* */
     int peer_owner_check;
@@ -168,6 +177,11 @@ PMIX_EXPORT pmix_status_t pmix_ptl_base_setup_connection(char *uri,
 PMIX_EXPORT pmix_status_t pmix_ptl_base_create_listener(pmix_info_t info[], size_t ninfo);
 PMIX_EXPORT void pmix_ptl_base_start_listening(void);
 PMIX_EXPORT void pmix_ptl_base_stop_listening(void);
+/* What the listener does when accept() on lt fails with err: nothing for an
+ * error that concerns only the connection, a pause and a retry a second
+ * later for anything else, and a stop once the retries of an error that
+ * does not clear on its own run out. Runs on the progress thread */
+PMIX_EXPORT void pmix_ptl_base_accept_failed(pmix_listener_t *lt, int err);
 
 /* base support functions */
 PMIX_EXPORT pmix_status_t pmix_ptl_base_check_server_uris(pmix_peer_t *peer, char **evar);

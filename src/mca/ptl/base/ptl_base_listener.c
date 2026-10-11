@@ -45,6 +45,7 @@
 #endif
 #include <ctype.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <event.h>
 #include <pthread.h>
@@ -107,6 +108,57 @@ pmix_status_t pmix_ptl_base_create_listener(pmix_info_t info[], size_t ninfo)
     return PMIX_SUCCESS;
 }
 
+/* stop accepting on lt, whether it is armed or waiting out a pause */
+static void disarm_listener(pmix_listener_t *lt)
+{
+    if (lt->active) {
+        pmix_event_del(&lt->ev);
+        lt->active = false;
+    }
+    if (lt->paused) {
+        pmix_event_evtimer_del(&lt->retry_ev);
+        lt->paused = false;
+    }
+}
+
+/* Close and forget a connection that has not started its connect-ack */
+static void drop_pending_connection(pmix_pending_connection_t *pnd)
+{
+    pmix_event_del(&pnd->ev);
+    pmix_list_remove_item(&pmix_ptl_base.pending_connections, &pnd->super);
+    CLOSE_THE_SOCKET(pnd->sd);
+    PMIX_RELEASE(pnd);
+}
+
+/* How many connections may be waiting to start their connect-ack at once.
+ * Each holds a descriptor, and a peer need not have a credential to open
+ * one, so by default they get a quarter of the descriptors we have - the
+ * rest stay for connected clients, IOF and the files we open. Read here
+ * rather than at register, so a host that raises its limit during init is
+ * counted with the limit it raised */
+static int pending_cap(void)
+{
+    struct rlimit rl;
+
+    if (0 > pmix_ptl_base.max_pending_connections) {
+        return 0;
+    }
+    if (0 < pmix_ptl_base.max_pending_connections) {
+        return pmix_ptl_base.max_pending_connections;
+    }
+    if (0 == getrlimit(RLIMIT_NOFILE, &rl) && RLIM_INFINITY != rl.rlim_cur) {
+        if (4 > rl.rlim_cur) {
+            return 1;
+        }
+        if ((rlim_t) INT_MAX < rl.rlim_cur / 4) {
+            return INT_MAX;
+        }
+        return (int) (rl.rlim_cur / 4);
+    }
+    /* no limit we can see, so none we can run into */
+    return 0;
+}
+
 /* Begin answering the connections the kernel has been holding for us.
  *
  * Call this at the foot of init, once there is nothing left for the
@@ -122,6 +174,7 @@ void pmix_ptl_base_start_listening(void)
         return;
     }
 
+    pmix_ptl_base.pending_cap = pending_cap();
     pmix_event_set(pmix_globals.evbase, &lt->ev, lt->socket,
                    PMIX_EV_READ|PMIX_EV_PERSIST,
                    connection_event_handler, 0);
@@ -133,17 +186,24 @@ void pmix_ptl_base_stop_listening(void)
 {
     pmix_listener_t *lt = &pmix_ptl_base.listener;
 
+    pmix_pending_connection_t *pnd;
+
     pmix_output_verbose(8, pmix_ptl_base_framework.framework_output,
                         "listen_thread: shutdown");
 
-    if (!lt->active) {
+    /* connections that never started their connect-ack go with us */
+    while (NULL != (pnd = (pmix_pending_connection_t *) pmix_list_get_first(&pmix_ptl_base.pending_connections)) &&
+           (void *) pnd != (void *) pmix_list_get_end(&pmix_ptl_base.pending_connections)) {
+        drop_pending_connection(pnd);
+    }
+
+    /* A paused listener is not active, but its socket is still open and
+     * its retry timer still armed - so this cannot stop at "not active" */
+    if (!lt->active && !lt->paused) {
         /* nothing we need do */
         return;
     }
-
-    /* mark it as inactive */
-    lt->active = false;
-    pmix_event_del(&lt->ev);
+    disarm_listener(lt);
     /* close the socket to remove the connection points */
     CLOSE_THE_SOCKET(lt->socket);
     lt->socket = -1;
@@ -157,15 +217,118 @@ void pmix_ptl_base_stop_listening(void)
  * hand out again - to a client socket or an IOF pipe. The stale event then
  * fired on that reuse and called accept() on it, and finalize closed it,
  * so the failure took some unrelated descriptor down with it. */
-static void abandon_listener(void)
+static void abandon_listener(pmix_listener_t *lt)
 {
-    pmix_listener_t *lt = &pmix_ptl_base.listener;
+    disarm_listener(lt);
+    CLOSE_THE_SOCKET(lt->socket);
+}
+
+/* An error accept() reports when it cannot go on: one of these is retried
+ * this many times, a second apart, before the listener is abandoned. A
+ * minute is longer than anyone waits on a connection */
+#define PMIX_PTL_ACCEPT_MAX_RETRIES 60
+
+static void resume_listener(int sd, short args, void *cbdata)
+{
+    pmix_listener_t *lt = (pmix_listener_t *) cbdata;
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    lt->paused = false;
+    if (!lt->active && 0 <= lt->socket) {
+        lt->active = true;
+        pmix_event_add(&lt->ev, 0);
+    }
+}
+
+/* Stop accepting on lt for a second, leaving the socket open. On Linux the
+ * connection whose accept() failed stays in the backlog, so the event would
+ * fire again at once for as long as the error lasts, and the connection is
+ * accepted when we resume. BSD-derived systems, macOS among them, take it
+ * off the backlog and close it - the peer sees its connection closed - so
+ * there the pause is for the connections that follow */
+static void pause_listener(pmix_listener_t *lt)
+{
+    struct timeval tv = {1, 0};
 
     if (lt->active) {
         pmix_event_del(&lt->ev);
         lt->active = false;
     }
-    CLOSE_THE_SOCKET(lt->socket);
+    if (!lt->paused) {
+        pmix_event_evtimer_set(pmix_globals.evbase, &lt->retry_ev, resume_listener, lt);
+        lt->paused = true;
+    }
+    pmix_event_evtimer_add(&lt->retry_ev, &tv);
+}
+
+void pmix_ptl_base_accept_failed(pmix_listener_t *lt, int err)
+{
+    const char *why;
+
+    /* Errors that concern only the connection being accepted. Besides
+     * the obvious ones, a connection that was reset or hit a network
+     * error while it waited in the backlog is reported by accept() on
+     * some systems - Linux documents that these are to be retried like
+     * EAGAIN. None of them says anything about the listening socket */
+    if (EINTR == err || EAGAIN == err || EWOULDBLOCK == err ||
+        ECONNABORTED == err || EPROTO == err ||
+        ENETDOWN == err || ENETUNREACH == err ||
+        EHOSTUNREACH == err || EHOSTDOWN == err) {
+        return;
+    }
+
+    /* The descriptor is no longer our socket. Nothing is gained by trying
+     * it again, and a number we keep may be handed to something else */
+    if (EBADF == err || ENOTSOCK == err) {
+        pmix_show_help("help-ptl-base.txt", "accept failed", true,
+                       pmix_globals.hostname, err, strerror(err),
+                       "The listening socket is gone; no further connections "
+                       "will be accepted");
+        abandon_listener(lt);
+        return;
+    }
+
+    /* Out of descriptors or memory. That clears as connections finish or
+     * close, so it is retried for as long as it lasts */
+    if (EMFILE == err || ENFILE == err || ENOBUFS == err || ENOMEM == err) {
+        if (!lt->warned) {
+            PMIX_ERROR_LOG(PMIX_ERR_OUT_OF_RESOURCE);
+            why = (ENOBUFS == err || ENOMEM == err) ? "Out of memory" : "Out of file descriptors";
+            pmix_show_help("help-ptl-base.txt", "accept failed", true,
+                           pmix_globals.hostname, err, strerror(err), why);
+            lt->warned = true;
+        }
+        pause_listener(lt);
+        return;
+    }
+
+    /* Anything else may or may not clear, so it is retried for a while */
+    if (PMIX_PTL_ACCEPT_MAX_RETRIES <= lt->nretries) {
+        pmix_show_help("help-ptl-base.txt", "accept failed", true,
+                       pmix_globals.hostname, err, strerror(err),
+                       "Still failing after a minute of retries; no further "
+                       "connections will be accepted");
+        abandon_listener(lt);
+        return;
+    }
+    if (!lt->warned) {
+        pmix_show_help("help-ptl-base.txt", "accept failed", true,
+                       pmix_globals.hostname, err, strerror(err),
+                       "Unknown cause; retrying once a second for up to a minute");
+        lt->warned = true;
+    }
+    ++lt->nretries;
+    pause_listener(lt);
+}
+
+/* The peer has started its connect-ack: it is no longer waiting, so take
+ * it off the list before the connection handler gets it */
+static void pending_ready(int sd, short args, void *cbdata)
+{
+    pmix_pending_connection_t *pnd = (pmix_pending_connection_t *) cbdata;
+
+    pmix_list_remove_item(&pmix_ptl_base.pending_connections, &pnd->super);
+    pmix_ptl_base.listener.cbfunc(sd, args, pnd);
 }
 
 /*
@@ -176,7 +339,7 @@ static void connection_event_handler(int incoming_sd, short flags, void *cbdata)
     struct sockaddr_storage addr;
     pmix_socklen_t addrlen = sizeof(addr);
     int sd;
-    pmix_pending_connection_t *pending_connection;
+    pmix_pending_connection_t *pending_connection, *pnd;
     pmix_listener_t *lt = &pmix_ptl_base.listener;
     PMIX_HIDE_UNUSED_PARAMS(flags, cbdata);
 
@@ -191,49 +354,12 @@ static void connection_event_handler(int incoming_sd, short flags, void *cbdata)
                         pmix_net_get_hostname((struct sockaddr *) &addr),
                         pmix_net_get_port((struct sockaddr *) &addr));
     if (sd < 0) {
-        /* Non-fatal errors. Besides the obvious ones, a connection that
-         * was reset or hit a network error while it waited in the backlog
-         * is reported by accept() on some systems - Linux documents that
-         * these are to be retried like EAGAIN. None of them says anything
-         * about the listening socket itself. */
-        if (EINTR == pmix_socket_errno ||
-            EAGAIN == pmix_socket_errno ||
-            EWOULDBLOCK == pmix_socket_errno ||
-            ECONNABORTED == pmix_socket_errno ||
-            EPROTO == pmix_socket_errno ||
-            ENETDOWN == pmix_socket_errno ||
-            ENETUNREACH == pmix_socket_errno ||
-            EHOSTUNREACH == pmix_socket_errno ||
-            EHOSTDOWN == pmix_socket_errno) {
-            return;
-        }
-
-        /* If we run out of file descriptors, log an extra warning (so
-           that the user can know to fix this problem) and abandon all
-           hope. The pending connection stays in the backlog, so the
-           event would fire again at once for as long as we are out. */
-        else if (EMFILE == pmix_socket_errno || ENFILE == pmix_socket_errno) {
-            PMIX_ERROR_LOG(PMIX_ERR_OUT_OF_RESOURCE);
-            pmix_show_help("help-ptl-base.txt", "accept failed", true,
-                           pmix_globals.hostname,
-                           pmix_socket_errno, strerror(pmix_socket_errno),
-                           "Out of file descriptors");
-            abandon_listener();
-            return;
-        }
-
-        /* For all other cases, print a warning and stop accepting: a
-           failure we do not recognize may well recur on every wakeup,
-           and the job can still continue with the peers it has */
-        else {
-            pmix_show_help("help-ptl-base.txt", "accept failed", true,
-                           pmix_globals.hostname,
-                           pmix_socket_errno, strerror(pmix_socket_errno),
-                           "Unknown cause; job will try to continue");
-            abandon_listener();
-            return;
-        }
+        pmix_ptl_base_accept_failed(lt, pmix_socket_errno);
+        return;
     }
+    /* whatever was failing has cleared */
+    lt->nretries = 0;
+    lt->warned = false;
 
     /* this descriptor is ready to be read, which means a connection
      * request has been received - so harvest it. All we want to do
@@ -268,7 +394,7 @@ static void connection_event_handler(int incoming_sd, short flags, void *cbdata)
      * timeout the handler sets. */
     pmix_event_assign(&pending_connection->ev, pmix_globals.evbase,
                       sd, EV_READ,
-                      lt->cbfunc, pending_connection);
+                      pending_ready, pending_connection);
     /* post the object */
     PMIX_POST_OBJECT(pending_connection);
     if (0 != pmix_event_add(&pending_connection->ev, NULL)) {
@@ -276,7 +402,26 @@ static void connection_event_handler(int incoming_sd, short flags, void *cbdata)
         PMIX_ERROR_LOG(PMIX_ERROR);
         CLOSE_THE_SOCKET(pending_connection->sd);
         PMIX_RELEASE(pending_connection);
+        return;
     }
+    /* A connection waiting to start its connect-ack costs nothing but a
+     * descriptor, but it costs one for as long as the peer likes, and
+     * anything that can reach the listener can open more. So they are
+     * capped. At the cap, make room by dropping the connection that has
+     * waited longest - the list is in accept order. A process that means
+     * to connect sends its connect-ack at once, so it is not the one still
+     * waiting; refusing the new connection instead would let whoever
+     * holds the cap keep everyone else out */
+    if (0 < pmix_ptl_base.pending_cap &&
+        (size_t) pmix_ptl_base.pending_cap <= pmix_list_get_size(&pmix_ptl_base.pending_connections)) {
+        pnd = (pmix_pending_connection_t *) pmix_list_get_first(&pmix_ptl_base.pending_connections);
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base:listener: %d connections have not started their "
+                            "connect-ack - dropping the oldest, on socket %d",
+                            pmix_ptl_base.pending_cap, pnd->sd);
+        drop_pending_connection(pnd);
+    }
+    pmix_list_append(&pmix_ptl_base.pending_connections, &pending_connection->super);
 }
 
 
