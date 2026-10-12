@@ -24,6 +24,7 @@
 #include "src/include/pmix_config.h"
 
 #include <ctype.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -48,13 +49,23 @@ static int parse_line_new(const char *filename, int first_val,
 static void parse_error(int num, const char *filename);
 
 static char *env_str = NULL;
-static int envsize = 1024;
+#define PMIX_KEYVAL_ENV_STR_INIT 1024
+static size_t envsize = PMIX_KEYVAL_ENV_STR_INIT;
+/* strlen(env_str), kept so an append need not measure the string */
+static size_t envlen = 0;
+/* false while parsing a stream - a file read for someone else, whose
+ * -x directives do not belong in this process's list */
+static bool collect_env = true;
 
 void pmix_util_keyval_parse_finalize(void)
 {
     free(key_buffer);
     key_buffer = NULL;
     key_buffer_len = 0;
+    free(env_str);
+    env_str = NULL;
+    envsize = PMIX_KEYVAL_ENV_STR_INIT;
+    envlen = 0;
 
     PMIX_DESTRUCT(&keyval_mutex);
 }
@@ -66,15 +77,12 @@ int pmix_util_keyval_parse_init(void)
     return PMIX_SUCCESS;
 }
 
-/* read fp to its end. Called with keyval_mutex held */
-static void parse_stream(FILE *fp, const char *filename, pmix_keyval_parse_fn_t callback)
+/* run the scanner over the input it has been given. Called with
+ * keyval_mutex held */
+static void scan(const char *filename, pmix_keyval_parse_fn_t callback)
 {
     int val;
 
-    pmix_util_keyval_yyin = fp;
-    pmix_util_keyval_parse_done = false;
-    pmix_util_keyval_yynewlines = 1;
-    pmix_util_keyval_init_buffer(pmix_util_keyval_yyin);
     while (!pmix_util_keyval_parse_done) {
         val = pmix_util_keyval_yylex();
         switch (val) {
@@ -106,15 +114,106 @@ static void parse_stream(FILE *fp, const char *filename, pmix_keyval_parse_fn_t 
     pmix_util_keyval_yylex_destroy();
 }
 
-int pmix_util_keyval_parse_stream(FILE *fp, const char *filename,
+/* read fp to its end. Called with keyval_mutex held */
+static void parse_stream(FILE *fp, const char *filename, pmix_keyval_parse_fn_t callback)
+{
+    pmix_util_keyval_yyin = fp;
+    pmix_util_keyval_parse_done = false;
+    pmix_util_keyval_yynewlines = 1;
+    pmix_util_keyval_init_buffer(pmix_util_keyval_yyin);
+    scan(filename, callback);
+}
+
+/* Read all of fp into memory, as long as that is no more than maxbytes:
+ * the scanner reads ahead in blocks and keeps a token whole however long
+ * it is, so the bound is applied here, to what is read, before it sees
+ * any of it. */
+static int read_bounded(FILE *fp, size_t maxbytes, char **bytes, size_t *len)
+{
+    char *buf = NULL, *tmp;
+    size_t used = 0, size = 0, want, got;
+    /* room for one byte past the limit - enough to see a stream is over it */
+    size_t cap = (SIZE_MAX == maxbytes) ? SIZE_MAX : maxbytes + 1;
+
+    *bytes = NULL;
+    *len = 0;
+    for (;;) {
+        if (used == size) {
+            if (cap == size) {
+                /* read a byte past the limit */
+                free(buf);
+                return PMIX_ERR_BAD_PARAM;
+            }
+            if (0 == size) {
+                size = 4096;
+            } else if (size > SIZE_MAX / 2) {
+                size = cap;
+            } else {
+                size *= 2;
+            }
+            if (size > cap) {
+                size = cap;
+            }
+            tmp = (char *) realloc(buf, size);
+            if (NULL == tmp) {
+                free(buf);
+                return PMIX_ERR_OUT_OF_RESOURCE;
+            }
+            buf = tmp;
+        }
+        want = size - used;
+        got = fread(buf + used, 1, want, fp);
+        used += got;
+        if (got < want) {
+            if (ferror(fp)) {
+                free(buf);
+                return PMIX_ERROR;
+            }
+            /* end of the stream */
+            break;
+        }
+    }
+    if (used > maxbytes) {
+        free(buf);
+        return PMIX_ERR_BAD_PARAM;
+    }
+    *bytes = buf;
+    *len = used;
+    return PMIX_SUCCESS;
+}
+
+int pmix_util_keyval_parse_stream(FILE *fp, const char *filename, size_t maxbytes,
                                   pmix_keyval_parse_fn_t callback)
 {
+    char *bytes = NULL;
+    size_t len = 0;
+    int rc;
+
     if (NULL == fp || NULL == filename) {
         return PMIX_ERR_BAD_PARAM;
     }
+    if (0 < maxbytes) {
+        rc = read_bounded(fp, maxbytes, &bytes, &len);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+    }
+
     pmix_mutex_lock(&keyval_mutex);
-    parse_stream(fp, filename, callback);
+    collect_env = false;
+    if (0 == maxbytes) {
+        parse_stream(fp, filename, callback);
+    } else if (0 < len) {
+        pmix_util_keyval_parse_done = false;
+        pmix_util_keyval_yynewlines = 1;
+        if (0 == pmix_util_keyval_init_buffer_bytes(bytes, len)) {
+            scan(filename, callback);
+        }
+    }
+    collect_env = true;
     pmix_mutex_unlock(&keyval_mutex);
+
+    free(bytes);
     return PMIX_SUCCESS;
 }
 
@@ -296,8 +395,8 @@ static int save_param_name(void)
 
 static int add_to_env_str(char *var, char *val)
 {
-    int sz, varsz = 0, valsz = 0, new_envsize;
-    void *tmp;
+    size_t varsz, valsz = 0, sz, new_envsize;
+    char *tmp, *p;
 
     if (NULL == var) {
         return PMIX_ERR_BAD_PARAM;
@@ -305,47 +404,47 @@ static int add_to_env_str(char *var, char *val)
 
     varsz = strlen(var);
     if (NULL != val) {
-        valsz = strlen(val);
         /* account for '=' */
-        valsz += 1;
+        valsz = strlen(val) + 1;
     }
-    sz = 0;
-    if (NULL != env_str) {
-        sz = strlen(env_str);
-        /* account for ';' */
-        sz += 1;
-    }
-    /* add required new size incl NULL byte */
-    sz += varsz + valsz + 1;
+    /* what is there, a ';' if anything is, the new entry and a NUL */
+    sz = envlen + ((0 < envlen) ? 1 : 0) + varsz + valsz + 1;
 
     /* make sure we have sufficient space */
     new_envsize = envsize;
-    while (new_envsize <= sz) {
+    while (new_envsize < sz) {
         new_envsize *= 2;
     }
 
-    if (NULL != env_str) {
-        if (new_envsize > envsize) {
-            tmp = realloc(env_str, new_envsize);
-            if (NULL == tmp) {
-                return PMIX_ERR_OUT_OF_RESOURCE;
-            }
-            env_str = tmp;
-        }
-        strcat(env_str, ";");
-    } else {
-        env_str = calloc(1, new_envsize);
+    if (NULL == env_str) {
+        env_str = (char *) malloc(new_envsize);
         if (NULL == env_str) {
             return PMIX_ERR_OUT_OF_RESOURCE;
         }
+        envlen = 0;
+    } else if (new_envsize > envsize) {
+        tmp = (char *) realloc(env_str, new_envsize);
+        if (NULL == tmp) {
+            return PMIX_ERR_OUT_OF_RESOURCE;
+        }
+        env_str = tmp;
     }
     envsize = new_envsize;
 
-    strcat(env_str, var);
-    if (NULL != val) {
-        strcat(env_str, "=");
-        strcat(env_str, val);
+    /* append at the end we know rather than searching for it */
+    p = env_str + envlen;
+    if (0 < envlen) {
+        *p++ = ';';
     }
+    memcpy(p, var, varsz);
+    p += varsz;
+    if (NULL != val) {
+        *p++ = '=';
+        memcpy(p, val, valsz - 1);
+        p += valsz - 1;
+    }
+    *p = '\0';
+    envlen = (size_t) (p - env_str);
 
     return PMIX_SUCCESS;
 }
@@ -389,7 +488,14 @@ static int parse_line_new(const char *filename, int first_val,
 
             val = pmix_util_keyval_yylex();
             if (PMIX_UTIL_KEYVAL_PARSE_VALUE == val) {
-                add_to_env_str(key_buffer, pmix_util_keyval_yytext);
+                /* the -x directives are not delivered as they are read:
+                 * they pile up in one string that is handed over by
+                 * pmix_util_keyval_save_internal_envars(). A stream is a
+                 * file read for someone else, and its directives are not
+                 * ours */
+                if (collect_env) {
+                    add_to_env_str(key_buffer, pmix_util_keyval_yytext);
+                }
             } else {
                 parse_error(5, filename);
                 return PMIX_ERROR;
@@ -397,7 +503,9 @@ static int parse_line_new(const char *filename, int first_val,
         } else if (PMIX_UTIL_KEYVAL_PARSE_ENVVAR == val) {
             trim_name(key_buffer, "-x", "=");
             trim_name(key_buffer, "--x", NULL);
-            add_to_env_str(key_buffer, NULL);
+            if (collect_env) {
+                add_to_env_str(key_buffer, NULL);
+            }
         } else {
             /* we got something unexpected.  Bonk! */
             parse_error(6, filename);
@@ -412,10 +520,11 @@ static int parse_line_new(const char *filename, int first_val,
 
 int pmix_util_keyval_save_internal_envars(pmix_keyval_parse_fn_t callback)
 {
-    if (NULL != env_str && 0 < strlen(env_str)) {
+    if (NULL != env_str && 0 < envlen) {
         callback(NULL, 0, "mca_base_env_list_internal", env_str);
         free(env_str);
         env_str = NULL;
+        envlen = 0;
     }
     return PMIX_SUCCESS;
 }

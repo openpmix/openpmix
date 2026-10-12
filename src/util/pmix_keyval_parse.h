@@ -54,15 +54,25 @@ typedef void (*pmix_keyval_parse_fn_t)(const char *file, int lineno,
 PMIX_EXPORT int pmix_util_keyval_parse(const char *filename, pmix_keyval_parse_fn_t callback);
 
 /**
- * Parse a file the caller has already opened, exactly as
- * pmix_util_keyval_parse() parses a named one. This is for a caller that
- * checks what it opened (with fstat) before reading it: parsing by name
- * would open the path again, and could find something else there.
+ * Parse a file the caller has already opened, as pmix_util_keyval_parse()
+ * parses a named one. This is for a caller that checks what it opened
+ * (with fstat) before reading it: parsing by name would open the path
+ * again, and could find something else there - and for one reading a
+ * file on someone else's behalf. So a "-x" directive in the stream is
+ * passed over: it is not added to this process's environment list (see
+ * pmix_util_keyval_save_internal_envars()).
  *
- * @param fp       Stream to read to its end. It is not closed.
+ * @param fp       Stream to read. It is not closed.
  * @param filename Name to report in messages and hand to the callback.
+ * @param maxbytes Most bytes to read, 0 for no limit. A stream holding
+ *                 more is not parsed at all: the callback is not called
+ *                 and PMIX_ERR_BAD_PARAM comes back.
+ *
+ * @return PMIX_SUCCESS, PMIX_ERR_BAD_PARAM for a stream past maxbytes,
+ *         PMIX_ERR_OUT_OF_RESOURCE if it could not be held in memory, or
+ *         PMIX_ERROR if reading it failed.
  */
-PMIX_EXPORT int pmix_util_keyval_parse_stream(FILE *fp, const char *filename,
+PMIX_EXPORT int pmix_util_keyval_parse_stream(FILE *fp, const char *filename, size_t maxbytes,
                                               pmix_keyval_parse_fn_t callback);
 
 PMIX_EXPORT int pmix_util_keyval_parse_init(void);

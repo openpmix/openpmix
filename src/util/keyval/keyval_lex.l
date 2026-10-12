@@ -26,6 +26,7 @@
 
 #include "src/include/pmix_config.h"
 
+#include <limits.h>
 #include <stdio.h>
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
@@ -133,6 +134,21 @@ int pmix_util_keyval_init_buffer(FILE *file)
 {
     YY_BUFFER_STATE buf = yy_create_buffer(file, YY_BUF_SIZE);
     yy_switch_to_buffer(buf);
+
+    return 0;
+}
+
+/*
+ * As pmix_util_keyval_init_buffer(), but scan "len" bytes already in
+ * memory: a caller that bounds how much of a file it reads reads it
+ * first, and hands the scanner only that. The scanner takes its own copy.
+ */
+int pmix_util_keyval_init_buffer_bytes(const char *bytes, size_t len)
+{
+    if ((size_t) INT_MAX < len) {
+        return -1;
+    }
+    (void) yy_scan_bytes(bytes, (int) len);
 
     return 0;
 }

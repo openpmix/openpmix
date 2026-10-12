@@ -49,6 +49,7 @@
 
 int pmix_util_keyval_yylex(void);
 int pmix_util_keyval_init_buffer(FILE *file);
+int pmix_util_keyval_init_buffer_bytes(const char *bytes, size_t len);
 int pmix_util_keyval_yylex_destroy(void);
 
 extern FILE *pmix_util_keyval_yyin;
