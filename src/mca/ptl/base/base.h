@@ -235,6 +235,18 @@ PMIX_EXPORT pmix_status_t pmix_ptl_base_parse_uri(const char *evar, char **nspac
 /* Search dirname and the directories below it for rendezvous files. With
  * exact, a file's name must be the whole of prefix; otherwise it need
  * only begin with it. */
+/* The pid a rendezvous file records for its writer (its third line), in
+ * *pid. False for a line that is not one - garbled, or wider than this
+ * system's pid_t: narrowed, 4294967295 would become -1, which asks kill()
+ * about every process we may signal */
+PMIX_EXPORT bool pmix_ptl_base_rndz_pid(const char *line, pid_t *pid);
+
+/* Whether the process a rendezvous file names has gone: it is not running,
+ * or it is us - and we did not write the file, so it is a leftover from an
+ * earlier process that was given our pid. A process of another user is
+ * running (kill() answers EPERM) */
+PMIX_EXPORT bool pmix_ptl_base_pid_gone(pid_t pid);
+
 PMIX_EXPORT pmix_status_t pmix_ptl_base_df_search(char *dirname, char *prefix, bool exact,
                                                   pmix_info_t info[], size_t ninfo, bool optional,
                                                   pmix_list_t *connections);

@@ -38,6 +38,8 @@
 #endif
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
+#include <signal.h>
 #include <time.h>
 
 #include "src/include/pmix_globals.h"
@@ -319,6 +321,32 @@ pmix_status_t pmix_ptl_base_parse_uri(const char *evar, char **nspace, pmix_rank
     return PMIX_SUCCESS;
 }
 
+bool pmix_ptl_base_rndz_pid(const char *line, pid_t *pid)
+{
+    unsigned long val;
+    char *endptr = NULL;
+
+    if (NULL == line) {
+        return false;
+    }
+    errno = 0;
+    val = strtoul(line, &endptr, 10);
+    if (0 != errno || NULL == endptr || endptr == line || 0 == val ||
+        (unsigned long) INT_MAX < val || val != (unsigned long) (pid_t) val) {
+        return false;
+    }
+    *pid = (pid_t) val;
+    return true;
+}
+
+bool pmix_ptl_base_pid_gone(pid_t pid)
+{
+    if (pid == pmix_globals.pid) {
+        return true;
+    }
+    return (0 != kill(pid, 0) && EPERM != errno);
+}
+
 /* Open a connection file for reading.
  *
  * A file the caller named is opened with fopen(). A file found by walking
@@ -505,6 +533,27 @@ process:
 
     /* see if this file contains the server's version */
     p = pmix_getline(fp);
+
+    /* A file a search came across is passed over when the server that
+     * wrote it is gone, which the pid it records - its third line, which
+     * every release writes - says: that process is not running, or is us.
+     * Keeping such a file made one left behind by a server long gone stop
+     * the search for any other on this node, which then found two
+     * servers where there was one */
+    if (found_by_search && NULL != p) {
+        char *pidline = pmix_getline(fp);
+        pid_t pid;
+        bool gone = pmix_ptl_base_rndz_pid(pidline, &pid) && pmix_ptl_base_pid_gone(pid);
+        free(pidline);
+        if (gone) {
+            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                "ptl:base: passing over %s - its server is gone", filename);
+            fclose(fp);
+            free(srvr);
+            free(p);
+            return PMIX_ERR_UNREACH;
+        }
+    }
     fclose(fp);
 
     /* parse the URI */
@@ -1458,6 +1507,17 @@ static void check_server(char *filename, pmix_list_t *servers)
         goto complete;
     }
     u32 = strtoul(p2, NULL, 10);
+    /* as for a search (see parse_conn_file), a file whose server is gone
+     * is not reported */
+    {
+        pid_t pid;
+        if (pmix_ptl_base_rndz_pid(p2, &pid) && pmix_ptl_base_pid_gone(pid)) {
+            free(p2);
+            fclose(fp);
+            PMIX_LIST_DESTRUCT(&mylist);
+            return;
+        }
+    }
     free(p2);
     if (!add_info(&mylist, PMIX_SERVER_PIDINFO, &u32, PMIX_UINT32)) {
         goto nomem;
