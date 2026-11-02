@@ -3100,6 +3100,22 @@ pmix_status_t pmix_server_event_recvd_from_client(pmix_peer_t *peer, pmix_buffer
         }
     }
 
+    /* an event may carry one custom range at most */
+    {
+        size_t ncustom = 0;
+
+        for (n = 0; n < ninfo; n++) {
+            if (PMIX_CHECK_KEY(&cd->info[n], PMIX_EVENT_CUSTOM_RANGE)) {
+                ++ncustom;
+            }
+        }
+        if (1 < ncustom) {
+            rc = PMIX_ERR_BAD_PARAM;
+            PMIX_ERROR_LOG(rc);
+            goto exit;
+        }
+    }
+
     /* a release lets a process held for a debugger go on - only from a
      * peer whose user may act on that process's job */
     if (PMIX_DEBUGGER_RELEASE == cd->status) {
@@ -4432,6 +4448,13 @@ pmix_status_t pmix_server_iofdereg(pmix_peer_t *peer, pmix_buffer_t *buf,
     req = (pmix_iof_req_t *) pmix_pointer_array_get_item(&pmix_globals.iof_requests, refid);
     if (NULL == req) {
         /* already gone? */
+        rc = PMIX_ERR_NOT_FOUND;
+        goto exit;
+    }
+    /* only the peer that registered it may take it away; another peer
+     * is answered as though it were not there. A peer's requests go when
+     * it does */
+    if (req->requestor != peer) {
         rc = PMIX_ERR_NOT_FOUND;
         goto exit;
     }

@@ -463,8 +463,10 @@ typedef struct pmix_peer_t {
     int commit_cnt;
     pmix_epilog_t epilog; /**< things to be performed upon
                                termination of this peer */
-    bool upstream;           // we opened this connection - the peer is a
-                             // server we connected to
+    bool upstream;           // the peer is a server of ours: one we connected
+                             // to, or one we made our server - a launcher
+                             // that connected back to us, then made our
+                             // server with PMIx_tool_set_server
 } pmix_peer_t;
 PMIX_CLASS_DECLARATION(pmix_peer_t);
 

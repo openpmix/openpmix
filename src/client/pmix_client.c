@@ -112,11 +112,15 @@ static void pmix_client_notify_recv(struct pmix_peer_t *peer, pmix_ptl_hdr_t *hd
                         "%s pmix:client_notify_recv - processing event",
                         PMIX_NAME_PRINT(&pmix_globals.myid));
 
-    PMIX_HIDE_UNUSED_PARAMS(peer, hdr, cbdata);
+    PMIX_HIDE_UNUSED_PARAMS(hdr, cbdata);
 
     /* a zero-byte buffer indicates that this recv is being
      * completed due to a lost connection */
     if (PMIX_BUFFER_IS_EMPTY(buf)) {
+        return;
+    }
+    /* act only on an event from a server of this process */
+    if (!pmix_iof_sender_is_upstream(peer)) {
         return;
     }
 
