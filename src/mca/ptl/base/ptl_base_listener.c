@@ -691,6 +691,7 @@ typedef struct {
     const char *filename;
     int dirfd;
     bool reported;
+    bool foreign;   // the file at the name is another user's
 } rndz_reclaim_t;
 
 /* A file already at a rendezvous name: if a live process owns it, then
@@ -701,7 +702,20 @@ typedef struct {
 static bool rndz_reclaim(const char *name, void *cbdata)
 {
     rndz_reclaim_t *ctx = (rndz_reclaim_t *) cbdata;
+    struct stat st;
     char *owner;
+
+    /* A file of another user's - root's too, unless we are root - is not
+     * ours to judge, whatever its pid says: it is never reclaimed, and
+     * never taken as another server of ours in this role. We write no
+     * file at the name, say why, and run on */
+    if (0 == fstatat(ctx->dirfd, name, &st, AT_SYMLINK_NOFOLLOW) && geteuid() != st.st_uid) {
+        pmix_show_help("help-ptl-base.txt", "rndz-file-foreign", true, ctx->role,
+                       ctx->filename, (unsigned long) st.st_uid);
+        ctx->foreign = true;
+        ctx->reported = true;
+        return false;
+    }
 
     owner = rndz_file_owner(ctx->dirfd, name);
     if (NULL != owner) {
@@ -734,7 +748,7 @@ static pmix_status_t write_rndz_file(char *filename, char *uri, const char *role
     time_t mytime;
     int rc;
     rndz_reclaim_t reclaim = {.role = role, .filename = filename, .dirfd = -1,
-                              .reported = false};
+                              .reported = false, .foreign = false};
     mode_t mode;
     struct stat buf;
 
@@ -790,6 +804,10 @@ static pmix_status_t write_rndz_file(char *filename, char *uri, const char *role
     if (0 > fd) {
         *file_created = false;
         close(dirfd);
+        if (reclaim.foreign) {
+            /* reported - and not ours to stop over */
+            return PMIX_SUCCESS;
+        }
         if (reclaim.reported) {
             return PMIX_ERR_SILENT;
         }
