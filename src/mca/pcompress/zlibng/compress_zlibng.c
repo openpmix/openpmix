@@ -150,6 +150,17 @@ static bool doit(uint8_t **outbytes, size_t len2, const uint8_t *inbytes, size_t
     /* set the default error answer */
     *outbytes = NULL;
 
+    /* len2 comes from the blob's 4-byte length prefix. A claim larger
+     * than pcompress_base_max_size is refused here, before anything is
+     * allocated. */
+    if (len2 > pmix_compress_base.max_size) {
+        pmix_output_verbose(2, pmix_pcompress_base_framework.framework_output,
+                            "DECOMPRESS: length prefix claims %" PRIsize_t " bytes, more than "
+                            "the %" PRIsize_t " bytes pcompress_base_max_size accepts",
+                            len2, pmix_compress_base.max_size);
+        return false;
+    }
+
     /* setting destination to the fully decompressed size */
     dest = (uint8_t *) malloc(len2);
     if (NULL == dest) {

@@ -54,8 +54,14 @@ extern "C" {
         }                                                                         \
     } while (0)
 
+/* The default for pcompress_base_max_size: 512 MiB. It is a fixed value -
+ * pcompress registers its parameters before ptl does, so no ptl setting
+ * is known here - and it does not follow ptl_base_max_msg_size. */
+#define PMIX_COMPRESS_BASE_MAX_SIZE_DEFAULT ((size_t) 512 * 1024 * 1024)
+
 typedef struct {
     size_t compress_limit;
+    size_t max_size; // largest decompressed size accepted, in bytes
     bool selected;
     bool silent;
 } pmix_compress_base_t;
