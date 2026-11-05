@@ -29,7 +29,9 @@
 #ifdef HAVE_STRING_H
 #    include <string.h>
 #endif
+#include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #ifdef HAVE_UNISTD_H
 #    include <unistd.h>
 #endif
@@ -547,7 +549,17 @@ PMIX_EXPORT int PMIx_tool_init(pmix_proc_t *proc, pmix_info_t info[], size_t nin
                 nspace = strdup(info[n].value.data.string);
                 nspace_given = true;
             } else if (PMIX_CHECK_KEY(&info[n], PMIX_TOOL_RANK)) {
-                rank = info[n].value.data.rank;
+                /* a rank, of whatever integer type it was given as - read
+                 * out of the union as a rank, any other type is garbage */
+                PMIX_VALUE_GET_NUMBER(rc, &info[n].value, rank, pmix_rank_t);
+                if (PMIX_SUCCESS != rc) {
+                    PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
+                    if (NULL != nspace) {
+                        free(nspace);
+                    }
+                    PMIX_RELEASE_THREAD(&pmix_global_lock);
+                    return PMIX_ERR_BAD_PARAM;
+                }
                 rank_given = true;
             } else if (PMIX_CHECK_KEY(&info[n], PMIX_FWD_STDIN)) {
                 /* they want us to forward our stdin to someone */
@@ -611,7 +623,23 @@ PMIX_EXPORT int PMIx_tool_init(pmix_proc_t *proc, pmix_info_t info[], size_t nin
      * multi-process tool */
     if (!rank_given) {
         if (NULL != (evar = getenv("PMIX_RANK"))) {
-            rank = strtol(evar, NULL, 10);
+            char *endp;
+            unsigned long rk;
+
+            /* all of it a rank, as the client reads it: strtol answered 0
+             * for a string it could not read at all */
+            errno = 0;
+            rk = strtoul(evar, &endp, 10);
+            if ('\0' == evar[0] || '\0' != *endp || '-' == evar[0] || 0 != errno ||
+                !PMIX_RANK_IS_VALID(rk)) {
+                PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
+                if (NULL != nspace) {
+                    free(nspace);
+                }
+                PMIX_RELEASE_THREAD(&pmix_global_lock);
+                return PMIX_ERR_BAD_PARAM;
+            }
+            rank = (pmix_rank_t) rk;
             if (!nspace_in_enviro) {
                 /* this is an error - we can't have one and not
                  * the other */
@@ -651,11 +679,25 @@ PMIX_EXPORT int PMIx_tool_init(pmix_proc_t *proc, pmix_info_t info[], size_t nin
     /* if we were given a keepalive pipe, register an
      * event to capture the event */
     if (NULL != (evar = getenv("PMIX_KEEPALIVE_PIPE"))) {
-        rc = strtol(evar, NULL, 10);
-        pmix_event_set(pmix_globals.evbase, &parentdied, rc, PMIX_EV_READ, pdiedfn, NULL);
-        pmix_event_add(&parentdied, NULL);
+        char *endp;
+        long kfd;
+
+        /* all of it a descriptor number, and one that is open: strtol
+         * answered 0 - our stdin - for a string it could not read */
+        errno = 0;
+        kfd = strtol(evar, &endp, 10);
+        if ('\0' == evar[0] || '\0' != *endp || 0 != errno || 0 > kfd || INT_MAX < kfd ||
+            -1 == fcntl((int) kfd, F_GETFD)) {
+            pmix_output_verbose(2, pmix_globals.debug_output,
+                                "pmix:tool PMIX_KEEPALIVE_PIPE \"%s\" names no open descriptor "
+                                "- not watched", evar);
+        } else {
+            pmix_event_set(pmix_globals.evbase, &parentdied, (int) kfd, PMIX_EV_READ,
+                           pdiedfn, NULL);
+            pmix_event_add(&parentdied, NULL);
+            pmix_fd_set_cloexec((int) kfd); // don't let children inherit this
+        }
         pmix_unsetenv("PMIX_KEEPALIVE_PIPE", &environ);
-        pmix_fd_set_cloexec(rc); // don't let children inherit this
     }
 
     /* if we were given a name, then set it now */

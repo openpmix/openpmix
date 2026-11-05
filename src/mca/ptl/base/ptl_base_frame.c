@@ -124,6 +124,7 @@ pmix_ptl_base_t pmix_ptl_base = {
     .max_retries = 0,
     .wait_to_connect = 0,
     .handshake_wait_time = 60,
+    .connect_wait = 0,
     .handshake_max_retries = 0,
     .search_depth = 8,
     .connect_ack_timeout = 5,

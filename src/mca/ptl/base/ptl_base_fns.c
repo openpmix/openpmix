@@ -1266,11 +1266,17 @@ pmix_status_t pmix_ptl_base_set_timeout(pmix_peer_t *peer, struct timeval *save,
         *sockopt = false;
     } else {
         /* set a timeout on the blocking recv so we don't hang */
-        tv.tv_sec = pmix_ptl_base.handshake_wait_time;
+        tv.tv_sec = pmix_ptl_base_connect_wait();
         tv.tv_usec = 0;
         if (0 != setsockopt(peer->sd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv))) {
             *sockopt = false;
         }
+    }
+    if (!*sockopt) {
+        /* the replies are then read with no bound - say so */
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base: could not bound the receives on socket %d: %s",
+                            peer->sd, strerror(errno));
     }
 
     return PMIX_SUCCESS;

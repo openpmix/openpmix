@@ -147,6 +147,7 @@ struct pmix_ptl_base_t {
     int max_retries;
     int wait_to_connect;
     int handshake_wait_time;
+    int connect_wait; // this connect's bound in seconds, from PMIX_TIMEOUT - 0 if none
     int handshake_max_retries;
     /* how many directories below the system tmpdir a search for a
      * server's rendezvous file descends - see pmix_ptl_base_df_search */
@@ -257,6 +258,19 @@ PMIX_EXPORT pmix_status_t pmix_ptl_base_make_connection(pmix_peer_t *peer, char 
                                                         pmix_info_t *iptr, size_t niptr);
 PMIX_EXPORT pmix_status_t pmix_ptl_base_complete_connection(pmix_peer_t *peer, char *nspace,
                                                             pmix_rank_t rank);
+/* Whether a failed connect() is one a moment's wait may cure - the
+ * listener's backlog is full, or the call was interrupted - and the delay
+ * before attempt `tries` (counted from 1) after one: 10 ms, doubling, at
+ * most 1 s. Any other failure is tried again at once, as a server that is
+ * not there is not going to be there in 10 ms either */
+#define PMIX_PTL_CONNECT_BUSY(e) \
+    (EAGAIN == (e) || EWOULDBLOCK == (e) || ENOBUFS == (e) || EINTR == (e))
+PMIX_EXPORT void pmix_ptl_base_connect_backoff(int tries, struct timeval *tv);
+
+/* The bound, in seconds, on the connect being made: the caller's
+ * PMIX_TIMEOUT, else ptl_base_handshake_wait_time. 0 is no bound */
+PMIX_EXPORT int pmix_ptl_base_connect_wait(void);
+
 PMIX_EXPORT pmix_status_t pmix_ptl_base_set_timeout(pmix_peer_t *peer, struct timeval *save,
                                                     pmix_socklen_t *sz, bool *sockopt);
 PMIX_EXPORT void pmix_ptl_base_setup_socket(pmix_peer_t *peer);

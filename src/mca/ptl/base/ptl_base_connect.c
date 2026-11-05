@@ -49,6 +49,10 @@
 #    include <sys/sysctl.h>
 #endif
 
+#include <poll.h>
+#include <sys/time.h>
+#include <time.h>
+
 #include "src/client/pmix_client_ops.h"
 #include "src/common/pmix_attributes.h"
 #include "src/include/pmix_globals.h"
@@ -213,43 +217,58 @@ pmix_status_t pmix_ptl_base_recv_blocking(int sd, char *data, size_t size)
 
 #define PMIX_MAX_RETRIES 10
 
-/* connect() bounded by ptl_base_handshake_wait_time.
+int pmix_ptl_base_connect_wait(void)
+{
+    return (0 < pmix_ptl_base.connect_wait) ? pmix_ptl_base.connect_wait
+                                            : pmix_ptl_base.handshake_wait_time;
+}
+
+void pmix_ptl_base_connect_backoff(int tries, struct timeval *tv)
+{
+    long ms = 10;
+
+    while (1 < tries-- && 1000 > ms) {
+        ms *= 2;
+    }
+    if (1000 < ms) {
+        ms = 1000;
+    }
+    tv->tv_sec = ms / 1000;
+    tv->tv_usec = (ms % 1000) * 1000;
+}
+
+/* connect() bounded by pmix_ptl_base_connect_wait(): the caller's
+ * PMIX_TIMEOUT, else ptl_base_handshake_wait_time.
  *
  * A blocking connect() to a host that silently drops the attempt waits out
  * the kernel's own connect timeout - often more than a minute - and the
  * loop below makes up to eleven attempts. Every caller of this function
- * blocks its thread for the duration - a tool attaching to a server does
- * so on its progress thread - so give each attempt the same bound the
- * handshake replies get. Returns 0 on
- * success, or -1 with errno set - ETIMEDOUT when the bound expired. With
- * the bound disabled, or no select() to wait with, it is a plain
- * connect(). */
+ * blocks its thread for the duration, so give each attempt the same bound
+ * the handshake replies get. poll() waits on a descriptor of any number.
+ * Returns 0 on success, or -1 with errno set - ETIMEDOUT when the bound
+ * expired. With the bound disabled, it is a plain connect(). */
 static int bounded_connect(int sd, struct sockaddr *addr, pmix_socklen_t addrlen)
 {
-#ifdef HAVE_SYS_SELECT_H
-    int flags, rc, err, n;
-    fd_set wfds;
-    struct timeval tv;
+    int flags, rc, err, n, wait = pmix_ptl_base_connect_wait();
+    struct pollfd pfd;
     pmix_socklen_t errlen = sizeof(err);
 
-    /* FD_SET cannot name a descriptor at or beyond FD_SETSIZE */
-    if (0 < pmix_ptl_base.handshake_wait_time && FD_SETSIZE > sd) {
+    if (0 < wait) {
         flags = fcntl(sd, F_GETFL, 0);
         if (0 <= flags && 0 == fcntl(sd, F_SETFL, flags | O_NONBLOCK)) {
             rc = connect(sd, addr, addrlen);
             if (0 > rc && EINPROGRESS == pmix_socket_errno) {
-                tv.tv_sec = pmix_ptl_base.handshake_wait_time;
-                tv.tv_usec = 0;
                 do {
-                    FD_ZERO(&wfds);
-                    FD_SET(sd, &wfds);
-                    n = select(sd + 1, NULL, &wfds, NULL, &tv);
+                    pfd.fd = sd;
+                    pfd.events = POLLOUT;
+                    pfd.revents = 0;
+                    n = poll(&pfd, 1, wait * 1000);
                 } while (0 > n && EINTR == pmix_socket_errno);
                 if (0 == n) {
                     errno = ETIMEDOUT;
                     rc = -1;
                 } else if (0 < n) {
-                    /* writable: the attempt finished - find out how */
+                    /* the attempt finished - find out how */
                     if (0 != getsockopt(sd, SOL_SOCKET, SO_ERROR, (char *) &err, &errlen)) {
                         rc = -1;
                     } else if (0 != err) {
@@ -267,19 +286,22 @@ static int bounded_connect(int sd, struct sockaddr *addr, pmix_socklen_t addrlen
             return rc;
         }
     }
-#endif
     return connect(sd, addr, addrlen);
 }
 
 pmix_status_t pmix_ptl_base_connect(struct sockaddr_storage *addr,
                                     pmix_socklen_t addrlen, int *fd)
 {
-    int sd = -1, sd2;
+    int sd = -1, sd2, err, wait = pmix_ptl_base_connect_wait();
     int retries = -1;
     bool connected = false;
+    struct timeval start, now, tv;
+    struct timespec ts;
+    long elapsed_ms;
 
     pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                         "ptl_base_connect: attempting to connect to server");
+    gettimeofday(&start, NULL);
 
     /* Create the new socket */
     sd = socket(addr->ss_family, SOCK_STREAM, 0);
@@ -300,10 +322,27 @@ pmix_status_t pmix_ptl_base_connect(struct sockaddr_storage *addr,
             pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                                 "Connect failed: %s (%d)", strerror(pmix_socket_errno),
                                 pmix_socket_errno);
-            if (ETIMEDOUT == pmix_socket_errno) {
+            err = pmix_socket_errno;
+            if (ETIMEDOUT == err) {
                 /* nothing answered for the whole bound - a host that did
                  * not answer this attempt will not answer the next ten */
                 break;
+            }
+            if (PMIX_PTL_CONNECT_BUSY(err) && retries < PMIX_MAX_RETRIES) {
+                /* the server is there but busy: give it a moment - within
+                 * the connect's bound */
+                pmix_ptl_base_connect_backoff(retries + 1, &tv);
+                gettimeofday(&now, NULL);
+                elapsed_ms = (now.tv_sec - start.tv_sec) * 1000L +
+                             (now.tv_usec - start.tv_usec) / 1000L;
+                if (0 < wait &&
+                    elapsed_ms + tv.tv_sec * 1000L + tv.tv_usec / 1000L >= wait * 1000L) {
+                    break;
+                }
+                ts.tv_sec = tv.tv_sec;
+                ts.tv_nsec = tv.tv_usec * 1000L;
+                while (0 != nanosleep(&ts, &ts) && EINTR == errno) {
+                }
             }
             /* get a different socket, but do that BEFORE we release the current
              * one so we don't just get the same socket handed back to us */
@@ -737,6 +776,16 @@ pmix_status_t pmix_ptl_base_connect_to_peer(struct pmix_peer_t *pr,
             } else if (PMIX_CHECK_KEY(&info[n], PMIX_TOOL_CONNECT_OPTIONAL)) {
                 optional = PMIX_INFO_TRUE(&info[n]);
 
+            } else if (PMIX_CHECK_KEY(&info[n], PMIX_TIMEOUT)) {
+                /* the bound on this connect: a positive count of seconds.
+                 * Zero leaves ptl_base_handshake_wait_time in force */
+                PMIX_VALUE_GET_NUMBER(rc, &info[n].value, pmix_ptl_base.connect_wait, int);
+                if (PMIX_SUCCESS != rc || 0 > pmix_ptl_base.connect_wait) {
+                    pmix_ptl_base.connect_wait = 0;
+                    rc = PMIX_ERR_BAD_PARAM;
+                    goto badinput;
+                }
+
             } else {
                 /* need to pass this to server */
                 rc = add_info(&ilist, &info[n]);
@@ -1020,6 +1069,8 @@ complete:
     rc = pmix_ptl_base_complete_connection(peer, nspace, rank);
 
 cleanup:
+    /* the bound was for this connect alone */
+    pmix_ptl_base.connect_wait = 0;
     *suriout = suri;
     if (NULL != nspace) {
         free(nspace);
@@ -1038,6 +1089,7 @@ cleanup:
 badinput:
     /* a directive we could not use, or could not keep, before anything had
      * been built from the array - only the loop's own state to give back */
+    pmix_ptl_base.connect_wait = 0;
     if (NULL != server_nspace) {
         free(server_nspace);
     }
