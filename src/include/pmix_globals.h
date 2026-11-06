@@ -560,6 +560,9 @@ typedef struct {
     pmix_modex_cbfunc_t modexcbfunc;
     pmix_op_cbfunc_t op_cbfunc;
     void *cbdata;
+    uint32_t nduplicate;    // contributions on local_cbs from a rank that already had one
+                            //    there - a repeat call, or a call from a clone of the
+                            //    rank. One process, counted once
 } pmix_server_trkr_t;
 PMIX_CLASS_DECLARATION(pmix_server_trkr_t);
 

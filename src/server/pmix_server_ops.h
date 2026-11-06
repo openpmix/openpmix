@@ -253,6 +253,11 @@ PMIX_EXPORT bool pmix_server_count_local_participants(const pmix_proc_t *pcs, si
 /* Set a tracker's nlocal from the namespaces it names, once its
  * definition is complete */
 PMIX_EXPORT void pmix_server_trk_count_local(pmix_server_trkr_t *trk);
+/* Add a local contribution to a tracker, counting each rank once -
+ * returns true if this contribution counted */
+PMIX_EXPORT bool pmix_server_trk_join(pmix_server_trkr_t *trk, pmix_server_caddy_t *cd);
+/* true once every local participant of a defined tracker has contributed */
+PMIX_EXPORT bool pmix_server_trk_complete(pmix_server_trkr_t *trk);
 
 PMIX_EXPORT void pmix_pending_nspace_requests(pmix_namespace_t *nptr);
 PMIX_EXPORT pmix_status_t pmix_pending_resolve(pmix_namespace_t *nptr, pmix_rank_t rank,

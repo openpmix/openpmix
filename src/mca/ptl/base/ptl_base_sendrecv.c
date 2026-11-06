@@ -126,7 +126,7 @@ static void lost_connection(pmix_peer_t *peer)
     pmix_server_caddy_t *rinfo, *rnext;
     pmix_status_t rc;
     bool flag;
-    size_t n;
+    size_t n, nremoved;
     pmix_ptl_recv_t *msg;
 
     /* stop all events */
@@ -185,6 +185,7 @@ static void lost_connection(pmix_peer_t *peer)
             }
             PMIX_INFO_LOAD(&trk->info[trk->ninfo-1], PMIX_LOCAL_COLLECTIVE_STATUS, &rc, PMIX_STATUS);
             /* see if it already participated in this tracker */
+            nremoved = 0;
             PMIX_LIST_FOREACH_SAFE (rinfo, rnext, &trk->local_cbs, pmix_server_caddy_t) {
                 if (!PMIX_CHECK_NAMES(&rinfo->peer->info->pname, &peer->info->pname)) {
                     continue;
@@ -192,6 +193,11 @@ static void lost_connection(pmix_peer_t *peer)
                 /* remove it from the list */
                 pmix_list_remove_item(&trk->local_cbs, &rinfo->super);
                 PMIX_RELEASE(rinfo);
+                ++nremoved;
+            }
+            /* all but one of those were counted as repeats */
+            if (1 < nremoved && trk->nduplicate >= nremoved - 1) {
+                trk->nduplicate -= (uint32_t) (nremoved - 1);
             }
             /* if the host has already been called for this tracker,
              * then do nothing here - just wait for the host to return
@@ -200,7 +206,7 @@ static void lost_connection(pmix_peer_t *peer)
                 continue;
             }
             /* are we now locally complete? */
-            if (trk->def_complete && trk->nlocal == pmix_list_get_size(&trk->local_cbs)) {
+            if (pmix_server_trk_complete(trk)) {
                 /* if this is a local-only collective, then resolve it now */
                 if (trk->local) {
                     /* everyone else has called in - we need to let them know

@@ -532,6 +532,47 @@ void pmix_server_trk_count_local(pmix_server_trkr_t *trk)
     }
 }
 
+/* Add a local contribution to a tracker. A rank whose earlier call is
+ * already on local_cbs is the same process again - a second call, or a
+ * call from a clone of it, since every connection of a rank shares its
+ * pmix_rank_info_t - and is not counted a second time (nduplicate). The
+ * caddy still goes on local_cbs, and is answered with the others.
+ *
+ * Returns true if the contribution counted toward the tracker's local
+ * participants. A repeat does not, so it cannot be what completes the
+ * tracker - which also keeps a repeat that arrives after the tracker
+ * completed from executing it a second time.
+ *
+ * The walk of local_cbs is linear in the contributions so far, so a
+ * collective over N local ranks costs N*(N-1)/2 pointer comparisons. */
+bool pmix_server_trk_join(pmix_server_trkr_t *trk, pmix_server_caddy_t *cd)
+{
+    pmix_server_caddy_t *prev;
+    bool counted = true;
+
+    if (NULL != cd->peer && NULL != cd->peer->info) {
+        PMIX_LIST_FOREACH (prev, &trk->local_cbs, pmix_server_caddy_t) {
+            if (NULL != prev->peer && prev->peer->info == cd->peer->info) {
+                ++trk->nduplicate;
+                counted = false;
+                break;
+            }
+        }
+    }
+    pmix_list_append(&trk->local_cbs, &cd->super);
+    return counted;
+}
+
+/* Has every local participant of a defined tracker contributed? Each
+ * rank counts once, however many calls it made */
+bool pmix_server_trk_complete(pmix_server_trkr_t *trk)
+{
+    if (!trk->def_complete) {
+        return false;
+    }
+    return (pmix_list_get_size(&trk->local_cbs) - trk->nduplicate) == trk->nlocal;
+}
+
 /* create a new object for tracking LOCAL participation in a collective
  * operation such as "fence". The only way this function can be
  * called is if at least one local client process is participating
@@ -1008,6 +1049,7 @@ cleanup:
 pmix_status_t pmix_server_fence(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
                                 pmix_modex_cbfunc_t modexcbfunc, pmix_op_cbfunc_t opcbfunc)
 {
+    bool joined;
     int32_t cnt;
     pmix_status_t rc;
     size_t nprocs;
@@ -1163,7 +1205,7 @@ pmix_status_t pmix_server_fence(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
 
     /* add this contributor to the tracker so they get
      * notified when we are done */
-    pmix_list_append(&trk->local_cbs, &cd->super);
+    joined = pmix_server_trk_join(trk, cd);
     /* if a timeout was specified, set it */
     if (0 < tv.tv_sec && !trk->event_active) {
         PMIX_THREADSHIFT_DELAY(trk, fence_timeout, tv.tv_sec);
@@ -1174,7 +1216,7 @@ pmix_status_t pmix_server_fence(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
      * let the local host's server know that we are at the
      * "fence" point - they will callback once the barrier
      * across all participants has been completed */
-    if (trk->def_complete && pmix_list_get_size(&trk->local_cbs) == trk->nlocal) {
+    if (joined && pmix_server_trk_complete(trk)) {
         pmix_output_verbose(2, pmix_server_globals.fence_output,
                             "fence LOCALLY complete");
         /* if a timeout was set, then we delete it here as we can
@@ -1900,6 +1942,7 @@ cleanup:
 pmix_status_t pmix_server_disconnect(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
                                      pmix_op_cbfunc_t cbfunc)
 {
+    bool joined;
     int32_t cnt;
     pmix_status_t rc;
     pmix_info_t *info = NULL;
@@ -2006,12 +2049,12 @@ pmix_status_t pmix_server_disconnect(pmix_server_caddy_t *cd, pmix_buffer_t *buf
 
     /* add this contributor to the tracker so they get
      * notified when we are done */
-    pmix_list_append(&trk->local_cbs, &cd->super);
+    joined = pmix_server_trk_join(trk, cd);
     /* if all local contributions have been received,
      * let the local host's server know that we are at the
      * "fence" point - they will callback once the [dis]connect
      * across all participants has been completed */
-    if (trk->def_complete && pmix_list_get_size(&trk->local_cbs) == trk->nlocal) {
+    if (joined && pmix_server_trk_complete(trk)) {
         if (trk->local) {
             /* the operation is being atomically completed and the host will
              * not be calling us back - ensure we notify all participants.
@@ -2088,6 +2131,7 @@ static void connect_timeout(int sd, short args, void *cbdata)
 pmix_status_t pmix_server_connect(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
                                   pmix_op_cbfunc_t cbfunc)
 {
+    bool joined;
     int32_t cnt;
     pmix_status_t rc;
     pmix_proc_t *procs = NULL;
@@ -2211,13 +2255,13 @@ pmix_status_t pmix_server_connect(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
 
     /* add this contributor to the tracker so they get
      * notified when we are done */
-    pmix_list_append(&trk->local_cbs, &cd->super);
+    joined = pmix_server_trk_join(trk, cd);
 
     /* if all local contributions have been received,
      * let the local host's server know that we are at the
      * "fence" point - they will callback once the [dis]connect
      * across all participants has been completed */
-    if (trk->def_complete && pmix_list_get_size(&trk->local_cbs) == trk->nlocal) {
+    if (joined && pmix_server_trk_complete(trk)) {
         /* if all the participants are local, then we don't need the host */
         if (trk->local) {
             /* the operation is being atomically completed and the host will
@@ -5103,6 +5147,7 @@ static void grp_timeout(int sd, short args, void *cbdata)
  * which means we are in an event and can access global data */
 pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *buf)
 {
+    bool joined;
     pmix_peer_t *peer = (pmix_peer_t *) cd->peer;
     pmix_peer_t *pr;
     int32_t cnt, m;
@@ -5368,10 +5413,10 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
 
     /* add this contributor to the tracker so they get
      * notified when we are done */
-    pmix_list_append(&trk->local_cbs, &cd->super);
+    joined = pmix_server_trk_join(trk, cd);
 
     /* are we locally complete? */
-    if (trk->def_complete && pmix_list_get_size(&trk->local_cbs) == trk->nlocal) {
+    if (joined && pmix_server_trk_complete(trk)) {
         locally_complete = true;
     }
 
@@ -5584,6 +5629,7 @@ error:
  * which means we are in an event and can access global data */
 pmix_status_t pmix_server_grpdestruct(pmix_server_caddy_t *cd, pmix_buffer_t *buf)
 {
+    bool joined;
     pmix_peer_t *peer = (pmix_peer_t *) cd->peer;
     int32_t cnt, m;
     pmix_status_t rc;
@@ -5774,10 +5820,10 @@ pmix_status_t pmix_server_grpdestruct(pmix_server_caddy_t *cd, pmix_buffer_t *bu
 
     /* add this contributor to the tracker so they get
      * notified when we are done */
-    pmix_list_append(&trk->local_cbs, &cd->super);
+    joined = pmix_server_trk_join(trk, cd);
 
     /* are we locally complete? */
-    if (trk->def_complete && pmix_list_get_size(&trk->local_cbs) == trk->nlocal) {
+    if (joined && pmix_server_trk_complete(trk)) {
         locally_complete = true;
     }
 
@@ -6329,6 +6375,7 @@ static void tcon(pmix_server_trkr_t *t)
     t->def_complete = false;
     PMIX_CONSTRUCT(&t->local_cbs, pmix_list_t);
     t->nlocal = 0;
+    t->nduplicate = 0;
     t->local_cnt = 0;
     t->info = NULL;
     t->ninfo = 0;
