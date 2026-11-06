@@ -1071,8 +1071,15 @@ static void _register_nspace(int sd, short args, void *cbdata)
             /* this is just an update */
             for (i=0; i < cd->ninfo; i++) {
                 if (PMIX_CHECK_KEY(&cd->info[i], PMIX_PROC_DATA)) {
-                    iptr = (pmix_info_t*)cd->info[i].value.data.darray->array;
-                    ninfo = cd->info[i].value.data.darray->size;
+                    /* the value must be a data array of info, and the
+                     * first element - the rank - must be present and
+                     * hold a rank, before either is read */
+                    if (!pmix_gds_base_info_array(&cd->info[i].value, &iptr, &ninfo) ||
+                        0 == ninfo ||
+                        PMIX_PROC_RANK != iptr[0].value.type) {
+                        rc = PMIX_ERR_BAD_PARAM;
+                        goto release;
+                    }
                     /* the first position is the rank */
                     PMIX_LOAD_PROCID(&proc, cd->proc.nspace, iptr[0].value.data.rank);
                     /* get the peer object for this rank */

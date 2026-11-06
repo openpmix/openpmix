@@ -218,11 +218,9 @@ store_node_array(
 
     // We expect an array of node-level info for a specific
     // node. Make sure we were given the correct type.
-    // A value can name PMIX_DATA_ARRAY and carry no array, so check for
-    // the object rather than only for the type.
-    if (PMIX_UNLIKELY(PMIX_DATA_ARRAY != val->type ||
-                      NULL == val->data.darray ||
-                      NULL == val->data.darray->array)) {
+    pmix_info_t *iptr;
+    size_t isize;
+    if (PMIX_UNLIKELY(!pmix_gds_base_info_array(val, &iptr, &isize))) {
         rc = PMIX_ERR_TYPE_MISMATCH;
         PMIX_ERROR_LOG(rc);
         return rc;
@@ -239,8 +237,7 @@ store_node_array(
 
     pmix_gds_shmem2_nodeinfo_t *nodeinfo;
     rc = cache_node_info(
-        (pmix_info_t *)val->data.darray->array,
-        val->data.darray->size, cache, &nodeinfo
+        iptr, isize, cache, &nodeinfo
     );
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
         goto out;
@@ -272,9 +269,9 @@ store_app_array(
     }
     // We expect an array of node-level info for a specific
     // node. Make sure we were given the correct type.
-    if (PMIX_UNLIKELY(PMIX_DATA_ARRAY != val->type ||
-                      NULL == val->data.darray ||
-                      NULL == val->data.darray->array)) {
+    pmix_info_t *info;
+    size_t size;
+    if (PMIX_UNLIKELY(!pmix_gds_base_info_array(val, &info, &size))) {
         PMIX_ERROR_LOG(PMIX_ERR_TYPE_MISMATCH);
         return PMIX_ERR_TYPE_MISMATCH;
     }
@@ -296,8 +293,6 @@ store_app_array(
         return rc;
     }
 
-    const size_t size = val->data.darray->size;
-    pmix_info_t *info = (pmix_info_t *)val->data.darray->array;
     for (size_t j = 0; j < size; j++) {
         PMIX_GDS_SHMEM2_VVOUT(
             "%s:%s for key=%s", __func__,
@@ -408,14 +403,14 @@ store_proc_data(
         return PMIX_ERR_BAD_PARAM;
     }
     // We are expecting an array of data pertaining to a specific proc.
-    if (PMIX_UNLIKELY(PMIX_DATA_ARRAY != kval->value->type ||
-                      NULL == kval->value->data.darray ||
-                      NULL == kval->value->data.darray->array)) {
+    pmix_info_t *info;
+    size_t size;
+    if (PMIX_UNLIKELY(!pmix_gds_base_info_array(kval->value, &info, &size) ||
+                      0 == size)) {
         PMIX_ERROR_LOG(PMIX_ERR_TYPE_MISMATCH);
         return PMIX_ERR_TYPE_MISMATCH;
     }
 
-    pmix_info_t *const info = (pmix_info_t *)kval->value->data.darray->array;
     // First element of the array must be the rank.
     if (PMIX_UNLIKELY(!PMIX_CHECK_KEY(&info[0], PMIX_RANK)) ||
         info[0].value.type != PMIX_PROC_RANK) {
@@ -428,7 +423,6 @@ store_proc_data(
     pmix_tma_t *const tma = pmix_obj_get_tma(&ht->super);
 
     const pmix_rank_t rank = info[0].value.data.rank;
-    const size_t size = kval->value->data.darray->size;
     // Cycle through the values for this rank and store them.
     for (size_t j = 1; j < size; j++) {
         pmix_kval_t *kv = PMIX_NEW(pmix_kval_t, tma);
@@ -457,13 +451,15 @@ store_session_array(
     pmix_status_t rc = PMIX_SUCCESS;
 
     // We expect an array of session-level info.
-    if (PMIX_UNLIKELY(PMIX_DATA_ARRAY != val->type)) {
+    pmix_info_t *info;
+    size_t isize;
+    if (PMIX_UNLIKELY(!pmix_gds_base_info_array(val, &info, &isize) ||
+                      0 == isize)) {
         PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
         return PMIX_ERR_TYPE_MISMATCH;
     }
 
     // The first value is required to be the session ID.
-    pmix_info_t *const info = (pmix_info_t *)val->data.darray->array;
     if (PMIX_UNLIKELY(!PMIX_CHECK_KEY(&info[0], PMIX_SESSION_ID))) {
         PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
         return PMIX_ERR_BAD_PARAM;
@@ -542,8 +538,13 @@ pmix_gds_shmem2_store_qualified(
     pmix_tma_t *const tma = pmix_obj_get_tma(&ht->super);
     // The value contains a pmix_data_array_t whose first position contains the
     // key-value being stored, followed by one or more qualifiers.
-    pmix_info_t *const info = (pmix_info_t *)value->data.darray->array;
-    const size_t ninfo = value->data.darray->size;
+    pmix_info_t *info;
+    size_t ninfo;
+    if (PMIX_UNLIKELY(!pmix_gds_base_info_array(value, &info, &ninfo) ||
+                      0 == ninfo)) {
+        PMIX_ERROR_LOG(PMIX_ERR_TYPE_MISMATCH);
+        return PMIX_ERR_TYPE_MISMATCH;
+    }
     // This does not need to use the TMA since its contents are later copied in
     // hash_store() using a TMA. This is just temporary storage.
     const size_t nquals = ninfo - 1;

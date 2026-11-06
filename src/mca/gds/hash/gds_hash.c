@@ -270,15 +270,12 @@ static pmix_status_t hash_cache_job_info(struct pmix_namespace_t *ns,
             flags |= PMIX_HASH_PROC_DATA;
             found = false;
             /* an array of data pertaining to a specific proc */
-            if (PMIX_DATA_ARRAY != info[n].value.type ||
-                NULL == info[n].value.data.darray ||
-                NULL == info[n].value.data.darray->array) {
-                PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
+            if (!pmix_gds_base_info_array(&info[n].value, &iptr, &size) ||
+                0 == size) {
+                PMIX_ERROR_LOG(PMIX_ERR_TYPE_MISMATCH);
                 rc = PMIX_ERR_TYPE_MISMATCH;
                 goto release;
             }
-            size = info[n].value.data.darray->size;
-            iptr = (pmix_info_t *) info[n].value.data.darray->array;
             /* first element of the array must be the rank */
             if (0 != strcmp(iptr[0].key, PMIX_RANK) || PMIX_PROC_RANK != iptr[0].value.type) {
                 rc = PMIX_ERR_TYPE_MISMATCH;
@@ -1110,22 +1107,20 @@ static pmix_status_t hash_store_job_info(const char *nspace, pmix_buffer_t *buf)
         } else if (PMIX_CHECK_KEY(&kptr, PMIX_PROC_DATA)) {
             /* the caching path checks this; so must the path that takes
              * the same key from a server's reply */
-            if (PMIX_DATA_ARRAY != kptr.value->type ||
-                NULL == kptr.value->data.darray ||
-                NULL == kptr.value->data.darray->array) {
+            if (!pmix_gds_base_info_array(kptr.value, &iptr, &sz) ||
+                0 == sz) {
                 PMIX_ERROR_LOG(PMIX_ERR_TYPE_MISMATCH);
                 PMIX_DESTRUCT(&kptr);
                 return PMIX_ERR_TYPE_MISMATCH;
             }
-            iptr = (pmix_info_t*)kptr.value->data.darray->array;
-            sz = kptr.value->data.darray->size;
             /* the first position is the rank */
-            if (PMIX_CHECK_KEY(&iptr[0], PMIX_RANK)) {
+            if (PMIX_CHECK_KEY(&iptr[0], PMIX_RANK) &&
+                PMIX_PROC_RANK == iptr[0].value.type) {
                 rank = iptr[0].value.data.rank;
             } else {
                 PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
                 PMIX_DESTRUCT(&kptr);
-                return rc;
+                return PMIX_ERR_BAD_PARAM;
             }
             for (n=1; n < sz; n++) {
                 PMIX_CONSTRUCT(&kv, pmix_kval_t);
@@ -1249,14 +1244,11 @@ pmix_status_t pmix_gds_hash_store(const pmix_proc_t *proc,
          * store the values on that rank */
         if (PMIX_CHECK_KEY(kv, PMIX_PROC_DATA)) {
             /* an array of data pertaining to a specific proc */
-            if (PMIX_DATA_ARRAY != kv->value->type ||
-                NULL == kv->value->data.darray ||
-                NULL == kv->value->data.darray->array) {
+            if (!pmix_gds_base_info_array(kv->value, &iptr, &size) ||
+                0 == size) {
                 PMIX_ERROR_LOG(PMIX_ERR_TYPE_MISMATCH);
                 return PMIX_ERR_TYPE_MISMATCH;
             }
-            size = kv->value->data.darray->size;
-            iptr = (pmix_info_t *) kv->value->data.darray->array;
             /* first element of the array must be the rank */
             if (0 != strcmp(iptr[0].key, PMIX_RANK) ||
                 PMIX_PROC_RANK != iptr[0].value.type) {
