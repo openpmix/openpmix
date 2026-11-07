@@ -1295,6 +1295,18 @@ static void cnct_cbfunc(pmix_status_t status, pmix_proc_t *proc, void *cbdata)
     PMIX_THREADSHIFT(cd, process_cbfunc);
 }
 
+/* The keys of a tool's connect-ack info the server sets itself for the
+ * host: the identity its connection established, its version, and the
+ * name it is given. A tool's own value for any of them does not go to the
+ * host - its connection is the only identity the host is given for it */
+static bool server_sets(const char *key)
+{
+    return PMIx_Check_key(key, PMIX_USERID) || PMIx_Check_key(key, PMIX_GRPID) ||
+           PMIx_Check_key(key, PMIX_CRED_TYPE) || PMIx_Check_key(key, PMIX_VERSION_INFO) ||
+           PMIx_Check_key(key, PMIX_NSPACE) || PMIx_Check_key(key, PMIX_RANK) ||
+           PMIx_Check_key(key, PMIX_TIMEOUT);
+}
+
 static pmix_status_t process_tool_request(pmix_pending_connection_t *pnd,
                                           char *mg, size_t cnt)
 {
@@ -1613,6 +1625,9 @@ static pmix_status_t process_tool_request(pmix_pending_connection_t *pnd,
                 goto cleanup;
             }
             for (n=0; n < sz; n++) {
+                if (server_sets(iptr[n].key)) {
+                    continue;
+                }
                 PMIx_Info_list_xfer(ilist, &iptr[n]);
             }
             PMIX_INFO_FREE(iptr, sz);
@@ -1644,11 +1659,11 @@ static pmix_status_t process_tool_request(pmix_pending_connection_t *pnd,
 
     /* provide the user id */
     PMIx_Info_list_add_unique(ilist, PMIX_USERID,
-                              &pnd->uid, PMIX_UINT32, false);
+                              &pnd->uid, PMIX_UINT32, true);
 
     /* and the group id */
     PMIx_Info_list_add_unique(ilist, PMIX_GRPID,
-                              &pnd->gid, PMIX_UINT32, false);
+                              &pnd->gid, PMIX_UINT32, true);
 
     /* if we have it, pass along their ID */
     if (!pnd->need_id) {
