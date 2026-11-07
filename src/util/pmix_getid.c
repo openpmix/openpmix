@@ -730,3 +730,83 @@ pmix_status_t pmix_util_getid_tcp(int sd, uid_t *uid)
     }
     return rc;
 }
+
+/* Open a /proc file for reading, not to be inherited by a child */
+static FILE *open_proc_file(const char *path)
+{
+    FILE *fp;
+    int fd;
+
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (0 > fd) {
+        return NULL;
+    }
+    fp = fdopen(fd, "r");
+    if (NULL == fp) {
+        close(fd);
+    }
+    return fp;
+}
+
+/* The id the kernel reports for one not mapped into this process's user
+ * namespace, from /proc/sys/kernel/overflowuid: 65534 where the file says
+ * nothing */
+static uint32_t read_overflow(const char *path)
+{
+    uint32_t id = 65534;
+    unsigned long v;
+    FILE *fp;
+
+    fp = open_proc_file(path);
+    if (NULL != fp) {
+        if (1 == fscanf(fp, "%lu", &v) && UINT32_MAX >= v) {
+            id = (uint32_t) v;
+        }
+        fclose(fp);
+    }
+    return id;
+}
+
+uint32_t pmix_util_overflow_uid(void)
+{
+    static bool done = false;
+    static uint32_t uid = 65534;
+
+    if (!done) {
+        uid = read_overflow("/proc/sys/kernel/overflowuid");
+        done = true;
+    }
+    return uid;
+}
+
+pmix_status_t pmix_util_id_to_parent(const char *mapfile, uint32_t id, uint32_t *out)
+{
+    unsigned long inside, outside, count;
+    char line[256];
+    FILE *fp;
+    pmix_status_t rc = PMIX_ERR_NOT_FOUND;
+
+    fp = open_proc_file(mapfile);
+    if (NULL == fp) {
+        return PMIX_ERR_NOT_SUPPORTED;
+    }
+    while (NULL != fgets(line, sizeof(line), fp)) {
+        if (3 != sscanf(line, "%lu %lu %lu", &inside, &outside, &count)) {
+            continue;
+        }
+        if ((unsigned long) id >= inside && (unsigned long) id - inside < count) {
+            *out = (uint32_t) (outside + ((unsigned long) id - inside));
+            rc = PMIX_SUCCESS;
+            break;
+        }
+    }
+    fclose(fp);
+    return rc;
+}
+
+bool pmix_util_id_from_outside(const char *mapfile, uint32_t id, uint32_t overflow)
+{
+    uint32_t parent;
+
+    return overflow == id && PMIX_ERR_NOT_FOUND == pmix_util_id_to_parent(mapfile, id, &parent);
+}

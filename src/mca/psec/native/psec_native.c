@@ -129,7 +129,20 @@ static pmix_status_t check_os_identity(pmix_peer_t *pr, uid_t euid)
     if (0 > pr->sd) {
         return PMIX_SUCCESS;
     }
-    if (PMIX_SUCCESS == pmix_util_getid_tcp(pr->sd, &owner) && owner != euid) {
+    if (PMIX_SUCCESS != pmix_util_getid_tcp(pr->sd, &owner)) {
+        return PMIX_SUCCESS;
+    }
+    if (pmix_util_id_from_outside("/proc/self/uid_map", (uint32_t) owner,
+                                  pmix_util_overflow_uid())) {
+        /* the overflow uid, which this user namespace does not map, names
+         * no process of it: the kernel has not said who the peer is, which
+         * the connection handler judges by ptl_base_peer_owner_check */
+        pmix_output_verbose(2, pmix_psec_base_framework.framework_output,
+                            "psec: native: the peer is uid %lu, which this user "
+                            "namespace does not map", (unsigned long) owner);
+        return PMIX_SUCCESS;
+    }
+    if (owner != euid) {
         pmix_output_verbose(2, pmix_psec_base_framework.framework_output,
                             "psec: native credential claims uid %lu but the connection "
                             "belongs to uid %lu",

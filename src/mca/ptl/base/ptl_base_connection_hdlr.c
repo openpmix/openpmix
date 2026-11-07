@@ -261,7 +261,18 @@ static pmix_status_t check_peer_owner(pmix_pending_connection_t *pnd)
         return PMIX_SUCCESS;
     }
     rc = pmix_util_getid_tcp(pnd->sd, &owner);
-    if (PMIX_SUCCESS == rc) {
+    if (PMIX_SUCCESS == rc &&
+        pmix_util_id_from_outside("/proc/self/uid_map", (uint32_t) owner,
+                                  pmix_util_overflow_uid())) {
+        /* an id the kernel can only report as the overflow id, which this
+         * user namespace does not map, names no process of it - so the
+         * kernel has not said who the peer is */
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base: the peer on socket %d is uid %lu, which this "
+                            "user namespace does not map",
+                            pnd->sd, (unsigned long) owner);
+        rc = PMIX_ERR_NOT_SUPPORTED;
+    } else if (PMIX_SUCCESS == rc) {
         pnd->owner_known = true;
         pnd->owner_uid = owner;
         return PMIX_SUCCESS;

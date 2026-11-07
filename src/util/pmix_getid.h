@@ -56,6 +56,32 @@ PMIX_EXPORT pmix_status_t pmix_util_getid(int sd, uid_t *uid, gid_t *gid);
  * *uid is written only on PMIX_SUCCESS. */
 PMIX_EXPORT pmix_status_t pmix_util_getid_tcp(int sd, uid_t *uid);
 
+/* Map `id`, an id of this process's user namespace, to the id it has in
+ * the parent namespace.
+ *
+ * The kernel reports a peer's ids translated into the reader's namespace,
+ * by the mapping in `mapfile` (/proc/self/uid_map or gid_map): lines of
+ * "<first id inside> <first id outside> <count>". In the initial
+ * namespace that mapping is the identity.
+ *
+ * Returns PMIX_SUCCESS with *out written; PMIX_ERR_NOT_FOUND if no line
+ * maps `id`; PMIX_ERR_NOT_SUPPORTED where there is no such file - a
+ * platform without user namespaces. */
+PMIX_EXPORT pmix_status_t pmix_util_id_to_parent(const char *mapfile, uint32_t id,
+                                                 uint32_t *out);
+
+/* The uid the kernel reports for an id not mapped into this process's
+ * user namespace: /proc/sys/kernel/overflowuid, 65534 where that cannot
+ * be read */
+PMIX_EXPORT uint32_t pmix_util_overflow_uid(void);
+
+/* Whether `id`, as the kernel reported it for a peer, is the `overflow`
+ * id and `mapfile` (as for pmix_util_id_to_parent) has no line for it -
+ * so that it names no id of this process's user namespace. False where
+ * the map has a line for the overflow id (a subordinate-id range that
+ * covers it), and where there is no map file */
+PMIX_EXPORT bool pmix_util_id_from_outside(const char *mapfile, uint32_t id, uint32_t overflow);
+
 END_C_DECLS
 
 #endif /* PMIX_PRINTF_H */
