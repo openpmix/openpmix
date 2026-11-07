@@ -545,6 +545,26 @@ void pmix_ptl_base_connection_handler(int sd, short args, void *cbdata)
         return;
     }
 
+    /* The modules this peer asked for, checked before its namespace is
+     * looked up: a client naming one the server does not have is refused
+     * the same way whether or not its rank is registered. Nothing is
+     * attached to the namespace - which the job's other peers share - or
+     * recorded anywhere else until the peer has been validated, so hold
+     * them here */
+    psec = pmix_psec_base_assign_module(pnd->psec);
+    bfrops = pmix_bfrops_base_assign_module(pnd->bfrops);
+    if (NULL != pnd->gds) {
+        PMIX_INFO_LOAD(&ginfo, PMIX_GDS_MODULE, pnd->gds, PMIX_STRING);
+        gds = pmix_gds_base_assign_module(&ginfo, 1);
+        PMIX_INFO_DESTRUCT(&ginfo);
+    } else {
+        gds = pmix_gds_base_assign_module(NULL, 0);
+    }
+    if (NULL == psec || NULL == bfrops || NULL == gds) {
+        rc = PMIX_ERR_NOT_SUPPORTED;
+        goto error;
+    }
+
     /* it is a client that is connecting, so it should have
      * been registered with us prior to being started.
      * See if we know this nspace */
@@ -584,23 +604,6 @@ void pmix_ptl_base_connection_handler(int sd, short args, void *cbdata)
                             pnd->proc.nspace, pnd->proc.rank, (unsigned long) info->uid,
                             (unsigned long) pnd->owner_uid);
         rc = PMIX_ERR_INVALID_CRED;
-        goto error;
-    }
-
-    /* The modules this peer asked for. Nothing is attached to the
-     * namespace - which the job's other peers share - or recorded
-     * anywhere else until the peer has been validated, so hold them
-     * here */
-    psec = pmix_psec_base_assign_module(pnd->psec);
-    bfrops = pmix_bfrops_base_assign_module(pnd->bfrops);
-    if (NULL != pnd->gds) {
-        PMIX_INFO_LOAD(&ginfo, PMIX_GDS_MODULE, pnd->gds, PMIX_STRING);
-        gds = pmix_gds_base_assign_module(&ginfo, 1);
-        PMIX_INFO_DESTRUCT(&ginfo);
-    } else {
-        gds = pmix_gds_base_assign_module(NULL, 0);
-    }
-    if (NULL == psec || NULL == bfrops || NULL == gds) {
         goto error;
     }
 
