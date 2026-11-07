@@ -220,6 +220,8 @@ typedef struct {
     // verbosity for server group operations
     int group_output;
     int group_verbose;
+    size_t max_event_regs_per_peer; // event registration entries one peer may hold [0 = no limit]
+    size_t max_iof_reqs_per_peer;   // IOF pull requests one peer may hold [0 = no limit]
 } pmix_server_globals_t;
 
 #define PMIX_GDS_CADDY(c, p, t)              \

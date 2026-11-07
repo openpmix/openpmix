@@ -116,7 +116,9 @@ pmix_server_globals_t pmix_server_globals = {
     .base_output = -1,
     .base_verbose = 0,
     .group_output = -1,
-    .group_verbose = 0
+    .group_verbose = 0,
+    .max_event_regs_per_peer = 0,
+    .max_iof_reqs_per_peer = 0
 };
 
 // local variables
