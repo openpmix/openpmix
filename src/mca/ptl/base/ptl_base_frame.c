@@ -716,6 +716,14 @@ static void pcdes(pmix_pending_connection_t *p)
         free(p->gds);
     }
     if (NULL != p->cred) {
+        /* a credential: zero it before the memory is released. Through a
+         * volatile pointer, so the stores are not dropped as dead */
+        volatile unsigned char *v = (volatile unsigned char *) p->cred;
+        size_t n = p->len;
+
+        while (0 < n--) {
+            *v++ = 0;
+        }
         free(p->cred);
     }
 }
