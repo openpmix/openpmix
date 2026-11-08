@@ -820,12 +820,34 @@ static pmix_status_t send_connect_ack(pmix_peer_t *peer,
     }
 
     /* send the entire message across */
-    if (PMIX_SUCCESS != pmix_ptl_base_send_blocking(peer->sd, msg, sdsize)) {
+    rc = pmix_ptl_base_send_blocking(peer->sd, msg, sdsize);
+    if (PMIX_SUCCESS != rc) {
         free(msg);
-        return PMIX_ERR_UNREACH;
+        return (PMIX_ERR_TIMEOUT == rc) ? rc : PMIX_ERR_UNREACH;
     }
     free(msg);
     return PMIX_SUCCESS;
+}
+
+/* Bound, or stop bounding, the blocking sends of a connect by
+ * ptl_base_handshake_wait_time (or the connect's PMIX_TIMEOUT), as the
+ * receives are. A send to a server that is not reading waits once our
+ * message is larger than the socket can buffer, and with a bound it then
+ * ends in PMIX_ERR_TIMEOUT */
+static void bound_sends(int sd, bool bound)
+{
+    struct timeval tv;
+
+    tv.tv_sec = bound ? pmix_ptl_base_connect_wait() : 0;
+    tv.tv_usec = 0;
+    if (bound && 0 >= tv.tv_sec) {
+        return;
+    }
+    if (0 != setsockopt(sd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv))) {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base: could not %s the sends on socket %d: %s",
+                            bound ? "bound" : "unbound", sd, strerror(errno));
+    }
 }
 
 /* we receive a connection acknowledgment from the server,
@@ -901,6 +923,7 @@ retry:
         /* do not error log - might just be a stale connection point */
         return rc;
     }
+    bound_sends(peer->sd, true);
 
     /* send our identity and any authentication credentials to the server */
     if (PMIX_SUCCESS != (rc = send_connect_ack(peer, iptr, niptr))) {
@@ -920,6 +943,7 @@ retry:
         }
         return rc;
     }
+    bound_sends(peer->sd, false);
 
     return PMIX_SUCCESS;
 }
