@@ -717,3 +717,4 @@ pmix.alloc.gid         688   PMIX_ALLOC_GID
 pmix.coll.nonpart      689   PMIX_COLLECTIVE_NONPARTICIPANTS
 pmix.log.target        690   PMIX_LOG_TARGET
 pmix.alloc.gtime       691   PMIX_ALLOC_GRANT_TIME
+pmix.alloc.stime       692   PMIX_ALLOC_SUBMIT_TIME
