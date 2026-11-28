@@ -761,10 +761,16 @@ Do **not** add a flag for internal refactors that have no externally visible eff
 Add a `#define` to [`include/pmix_version.h.in`](include/pmix_version.h.in) in the **Individual capability flags** block, immediately after the last existing flag.  The value is arbitrary (sequential integers are the convention); what matters is that the definition **exists**:
 
 ```c
+/* What the flag promises: the API, attribute or behavior a consumer
+ * may now rely on, and what happens without it */
 #define PMIX_CAP_MY_NEW_FEATURE   N   /* next sequential integer after the last existing flag */
 ```
 
+Every flag carries such a comment, and a blank line separates each comment-and-definition from the next.
+
 Only flags that are actually supported by the version being built should appear in this file.  The absence of a definition is the signal that the capability is not present — do not add a flag and then conditionalize it out.
+
+A capability that depends on a configure option, rather than on the release, is written by configure as a whole line: the template carries a line holding only `@pmix_cap_<name>@`, which configure substitutes with the `#define` when the option is built and with nothing when it is not (see `PMIX_CAP_LEGACY_CLIENTS` in [`config/pmix.m4`](config/pmix.m4)). Give the variable `AM_SUBST_NOTMAKE`, since a `#` in a Makefile starts a comment. [`contrib/check_compat.py`](contrib/check_compat.py) stages the template itself and drops a line of that shape, so a substitution anywhere else in the file must be a value.
 
 The new flag will appear in the installed `pmix_version.h` only after `./configure` is re-run.  Until then, the generated header will not reflect the change.
 
