@@ -1589,6 +1589,25 @@ fi
 AC_DEFINE_UNQUOTED([PMIX_ENABLE_LEGACY_SERVERS], [$pmix_legacy_servers],
                    [Whether a client or tool can connect to a server of an earlier release])
 
+# A consumer of the installed headers cannot see pmix_config.h, so each
+# direction is also advertised as a capability flag in pmix_version.h -
+# defined when built, and absent (not defined to 0) when not, as every
+# PMIX_CAP_* flag is.
+if test "$pmix_legacy_clients" = "1"; then
+    pmix_cap_legacy_clients="#define PMIX_CAP_LEGACY_CLIENTS  57"
+else
+    pmix_cap_legacy_clients=""
+fi
+if test "$pmix_legacy_servers" = "1"; then
+    pmix_cap_legacy_servers="#define PMIX_CAP_LEGACY_SERVERS  58"
+else
+    pmix_cap_legacy_servers=""
+fi
+AC_SUBST([pmix_cap_legacy_clients])
+AC_SUBST([pmix_cap_legacy_servers])
+AM_SUBST_NOTMAKE([pmix_cap_legacy_clients])
+AM_SUBST_NOTMAKE([pmix_cap_legacy_servers])
+
 # the tcp transport and the bfrops components before v70 are built only
 # for one direction or the other - see their configure.m4 files
 if test "$pmix_legacy_clients" = "1" || test "$pmix_legacy_servers" = "1"; then
