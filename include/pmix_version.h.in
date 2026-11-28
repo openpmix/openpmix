@@ -44,60 +44,134 @@
  */
 
 /* Individual capability flags */
+
+/* This version uses individual capability flags. Every version that
+ * defines any PMIX_CAP_* flag defines this one. */
 #define PMIX_CAP_BASE            1
 
+/* MCA components are reached through component pointers
+ * (PMIX_MCA_BASE_COMPONENT_INIT), so the library and a companion
+ * project's components can be built with link-time optimization. */
 #define PMIX_CAP_LTO             1
 
+/* show_help messages are compiled into the library rather than read
+ * from help-*.txt files at run time. A companion project registers its
+ * own with pmix_show_help_add_data(). */
 #define PMIX_CAP_INMEMHELP       2
 
+/* pmix_server_module_t has the tool_connected2 and log2 up-calls */
 #define PMIX_CAP_UPCALLS2        3
 
+/* PMIx_Progress_thread_stop: stop the progress thread while leaving the
+ * event base intact, after which calls that would thread-shift are
+ * refused */
 #define PMIX_CAP_STOP_PRGTHRD    4
 
+/* PMIx_Value_get_number: retrieve the number in a pmix_value_t as the
+ * type the caller asks for, refusing one that would not fit without loss
+ * of precision or change of sign */
 #define PMIX_CAP_GET_NUMBER_FN   5
 
+/* PMIx_generate_regex2 and PMIx_parse_regex2, using pmix_regex2_t */
 #define PMIX_CAP_REGEX2          6
 
+/* Group fault tolerance: PMIX_GROUP_MEMBER_FAILED is raised when a
+ * member is lost, PMIX_GROUP_FT_COLLECTIVE chooses between surviving
+ * and aborting, PMIX_GROUP_LEADER_FAILED reports a lost leader, and the
+ * PMIX_GROUP_CANCEL operation asks the host to abort a construct. */
 #define PMIX_CAP_GROUP_FT        7
 
+/* pmix_cli_qualifier_value(): the text after the '=' of a command-line
+ * qualifier that pmix_check_cli_option() matched, or NULL when there is
+ * none */
 #define PMIX_CAP_CLI_QUAL_VALUE  8
 
+/* PMIX_IOF_FILE_PATTERN expands the %-conversions in the name given to
+ * PMIX_IOF_OUTPUT_TO_FILE, and pmix_iof_check_pattern() validates a
+ * pattern before it is used */
 #define PMIX_CAP_IOF_FILE_PATTERN 9
 
+/* pmix_cmd_line_get_ordered(): every option occurrence in the order it
+ * was given on the command line */
 #define PMIX_CAP_CLI_ORDER       10
 
+/* The host's client_finalized up-call is made for a tool that
+ * finalizes, as well as for a client. Without this, a host is never told
+ * that a tool has gone. */
 #define PMIX_CAP_TOOL_FINALIZED  11
 
+/* PMIx_server_IOF_deliver honors PMIX_IOF_LOCAL_OUTPUT: given as false,
+ * the output goes to the registered requestors and is not written by
+ * this server */
 #define PMIX_CAP_IOF_DELIVER_LOCAL 12
 
+/* PMIx_Group_invite and PMIx_Group_join, blocking and non-blocking,
+ * complete when the group construct resolves - an acceptor's join with
+ * the construct's outcome - rather than when the invitation or
+ * acceptance has been sent */
 #define PMIX_CAP_GROUP_JOIN_COMPLETES 13
 
+/* PMIx_server_IOF_flow_control, and PMIX_ERR_IOF_XOFF from a push_stdin
+ * up-call: the host can stop and restart the processes feeding it
+ * stdin */
 #define PMIX_CAP_IOF_FLOW_CONTROL 14
 
+/* pmix_hwloc_get_devices() and pmix_hwloc_release_devices(): enumerate
+ * a topology's devices, with the names and uuids PMIx reports for them */
 #define PMIX_CAP_DEVICE_ENUM     15
 
+/* PMIX_MCA_BASE_FRAMEWORK_DECLARE_FULL and PMIX_MCA_BASE_VERSION_2_1_0,
+ * for a companion project whose frameworks declare their interface
+ * versions */
 #define PMIX_CAP_MCA_FW_VERSION  16
 
+/* PMIx_Put accepts the PMIX_DEL_LOCAL, PMIX_DEL_REMOTE, PMIX_DEL_GLOBAL
+ * and PMIX_DEL_INTERNAL scopes, which delete the key */
 #define PMIX_CAP_DATA_DELETE     17
 
+/* PMIx_Value_get_number reads the named integer types (pmix_scope_t,
+ * pmix_proc_state_t and the rest), not only the plain widths */
 #define PMIX_CAP_GET_NUMBER_ENUMS 18
 
+/* PMIx_server_register_session and PMIx_server_deregister_session */
 #define PMIX_CAP_SESSION_REGISTRATION 19
 
+/* PMIx_Compute_distances accepts PMIX_DEVICE_DIST_ORIGIN, measuring
+ * from a device rather than from a process location, and counts PCIe
+ * hops below the device's locality */
 #define PMIX_CAP_DEVICE_DIST_ORIGIN 20
 
+/* pmix_cli_match() and pmix_cli_match_list(): match a command-line
+ * input against all of a caller's choices at once, refusing an
+ * ambiguous abbreviation */
 #define PMIX_CAP_CLI_MATCH       21
 
+/* Up-calls made for a client or tool identify the requester, adding
+ * PMIX_REQUESTOR where the up-call has no argument for it (iof_pull,
+ * register_events) */
 #define PMIX_CAP_REQUESTER_ID    22
 
+/* PMIx_server_dmodex_request2: a direct-modex request naming the
+ * requester, answered only when the requester may have the target
+ * job's data */
 #define PMIX_CAP_DMODEX_REQUEST2 23
 
+/* pmix_server_access_check() and its helpers, and pmix_server_user_*():
+ * a host applies the library's access rule to its own copies of a
+ * job's owner and access list */
 #define PMIX_CAP_ACCESS_CHECK    24
 
+/* pmix_server_module_t has the abort2 up-call, which carries an info
+ * array naming the requester */
 #define PMIX_CAP_ABORT2          26
 
+/* PMIX_USERID and PMIX_GRPID in an up-call are always the connected
+ * peer's. A relaying host's claim about who first asked travels
+ * separately, as PMIX_ORIGIN_*, for the host to judge. */
 #define PMIX_CAP_ORIGIN_ID       27
 
+/* A self-started tool's namespace is released when its last process
+ * departs, and taken back when the host registers a job of that name */
 #define PMIX_CAP_TOOL_NSPACE_RELEASE 28
 
 /* PMIx_server_deregister_client takes the rank out of its job's
