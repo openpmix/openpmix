@@ -447,12 +447,17 @@ def stage(root, where):
         src = os.path.join(root, h)
         if os.path.exists(src):
             shutil.copy(src, os.path.join(where, h[:-3] if h.endswith(".in") else h))
-    # pmix_version.h is generated; its values do not affect any layout
+    # pmix_version.h is generated; its values do not affect any layout.
+    # A substitution standing alone on its line is a whole definition
+    # configure writes only for some builds (PMIX_CAP_LEGACY_CLIENTS), so
+    # it is dropped, as such a build drops it; a "0" there would not be C.
+    # Any other substitution is a value, and becomes 0.
     text = ""
     for ver in ("pmix_version.h.in", "pmix_version.h"):
         if os.path.exists(os.path.join(root, ver)):
             with open(os.path.join(root, ver)) as f:
-                text = re.sub(r'@\w+@', '0', f.read())
+                text = re.sub(r'^[ \t]*@\w+@[ \t]*$', '', f.read(), flags=re.M)
+                text = re.sub(r'@\w+@', '0', text)
             break
     with open(os.path.join(where, "pmix_version.h"), "w") as f:
         f.write(text)
