@@ -62,8 +62,9 @@ Starting the server
   every combination.
 * **Decide on clients and tools of earlier releases.**
   ``PMIX_SERVER_LEGACY_PEERS`` takes them, if PMIx was built
-  ``--enable-legacy-clients``; the site's ``ptl_base_legacy_clients`` does
-  the same when the host does not say. Without either, they are
+  ``--enable-legacy-clients`` (``PMIX_CAP_LEGACY_CLIENTS`` is then
+  defined in ``pmix_version.h``); the site's
+  ``ptl_base_legacy_clients`` does the same when the host does not say. Without either, they are
   refused, and an older client runs as a singleton. Passing the
   attribute false overrides the site, and passing it true in a build
   without the support fails init, so a host that has no reason to
