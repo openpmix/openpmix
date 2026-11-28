@@ -45,33 +45,61 @@
 
 /* Individual capability flags */
 #define PMIX_CAP_BASE            1
+
 #define PMIX_CAP_LTO             1
+
 #define PMIX_CAP_INMEMHELP       2
+
 #define PMIX_CAP_UPCALLS2        3
+
 #define PMIX_CAP_STOP_PRGTHRD    4
+
 #define PMIX_CAP_GET_NUMBER_FN   5
+
 #define PMIX_CAP_REGEX2          6
+
 #define PMIX_CAP_GROUP_FT        7
+
 #define PMIX_CAP_CLI_QUAL_VALUE  8
+
 #define PMIX_CAP_IOF_FILE_PATTERN 9
+
 #define PMIX_CAP_CLI_ORDER       10
+
 #define PMIX_CAP_TOOL_FINALIZED  11
+
 #define PMIX_CAP_IOF_DELIVER_LOCAL 12
+
 #define PMIX_CAP_GROUP_JOIN_COMPLETES 13
+
 #define PMIX_CAP_IOF_FLOW_CONTROL 14
+
 #define PMIX_CAP_DEVICE_ENUM     15
+
 #define PMIX_CAP_MCA_FW_VERSION  16
+
 #define PMIX_CAP_DATA_DELETE     17
+
 #define PMIX_CAP_GET_NUMBER_ENUMS 18
+
 #define PMIX_CAP_SESSION_REGISTRATION 19
+
 #define PMIX_CAP_DEVICE_DIST_ORIGIN 20
+
 #define PMIX_CAP_CLI_MATCH       21
+
 #define PMIX_CAP_REQUESTER_ID    22
+
 #define PMIX_CAP_DMODEX_REQUEST2 23
+
 #define PMIX_CAP_ACCESS_CHECK    24
+
 #define PMIX_CAP_ABORT2          26
+
 #define PMIX_CAP_ORIGIN_ID       27
+
 #define PMIX_CAP_TOOL_NSPACE_RELEASE 28
+
 /* PMIx_server_deregister_client takes the rank out of its job's
  * collectives - every one in flight records it as departed, and a
  * whole-job collective started afterwards does not wait for it - whether
@@ -79,13 +107,16 @@
  * close. Without this, a host that deregisters a client it has just
  * reaped can leave the rank an expected participant for good. */
 #define PMIX_CAP_DEREG_DEPARTS   29
+
 /* PMIx_Argv_idx: the index of a string in an argv-style array */
 #define PMIX_CAP_ARGV_IDX        30
+
 /* PMIx_Compute_distances accepts a pmix_device_t, or a data array of
  * them - the form PMIx_Get returns for a process's own PMIX_DEVICE_ID -
  * as the value of PMIX_DEVICE_ID and PMIX_DEVICE_DIST_ORIGIN, in addition
  * to a string. Without this, only a string is accepted. */
 #define PMIX_CAP_DEVICE_ID_STRUCT 31
+
 /* PMIx_Compute_distances accepts a network interface's hardware address
  * (e.g., "00:1b:21:63:5f:cd") as a PMIX_DEVICE_ID or
  * PMIX_DEVICE_DIST_ORIGIN naming that interface */
