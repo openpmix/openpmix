@@ -220,6 +220,32 @@ typedef pmix_status_t (*pmix_c_fn_t)(char *s);
                           newserver=self.module("pmix_a_fn_t a", "pmix_c_fn_t b"))
 
 
+class VersionHeader(Case):
+    TEMPLATE = ("#define PMIX_VERSION_MAJOR @pmixmajor@\n"
+                "/* defined only in some builds */\n"
+                "@pmix_cap_legacy_clients@\n"
+                "#define PMIX_CAP_BASE 1\n")
+
+    def staged(self):
+        root = os.path.join(self.dir, "root")
+        os.makedirs(root)
+        with open(os.path.join(root, "pmix_version.h.in"), "w") as f:
+            f.write(self.TEMPLATE)
+        where = os.path.join(self.dir, "staged")
+        check_compat.stage(root, where)
+        with open(os.path.join(where, "pmix_version.h")) as f:
+            return f.read()
+
+    def test_value_becomes_zero(self):
+        self.assertIn("#define PMIX_VERSION_MAJOR 0\n", self.staged())
+
+    def test_whole_line_substitution_dropped(self):
+        text = self.staged()
+        self.assertNotIn("@", text)
+        self.assertNotIn("\n0\n", text)
+        self.assertIn("#define PMIX_CAP_BASE 1\n", text)
+
+
 class Errors(Case):
     def test_unbalanced_header(self):
         o = self.tree("old", "typedef struct { int a; pmix_s_t;\n")
