@@ -122,6 +122,145 @@
  * PMIX_DEVICE_DIST_ORIGIN naming that interface */
 #define PMIX_CAP_DEVICE_ID_MAC   32
 
+/* PMIx_Info_list_add, _prepend, _insert and _xfer record the first
+ * failure they hit on the list - including a value that failed to load -
+ * and PMIx_Info_list_convert reports it, ahead of PMIX_ERR_EMPTY. So a
+ * caller may check the conversion alone instead of every add. Without
+ * this, a failed load was appended anyway under a report of success. */
+#define PMIX_CAP_INFO_LIST_STATUS 33
+
+/* PMIX_USERID and PMIX_GRPID may be given as a user or group name as
+ * well as a number, and pmix_util_uid_from_string() and
+ * pmix_util_gid_from_string() resolve one. Without this, only a
+ * number is accepted. */
+#define PMIX_CAP_ID_NAMES        34
+
+/* PMIx_Job_control acts on PMIX_CLEANUP_EMPTY. Without this, the
+ * attribute is defined but ignored. */
+#define PMIX_CAP_CLEANUP_EMPTY   35
+
+/* PMIX_GROUP_NOTIFY_TERMINATION is honored by PMIx_Group_destruct as
+ * well as by construct: a member lost before contributing raises
+ * PMIX_GROUP_MEMBER_FAILED on the survivors. Without this, the destruct
+ * completes with a lost-connection status and no event. */
+#define PMIX_CAP_GROUP_DESTRUCT_NOTIFY 36
+
+/* A group formed by PMIx_Group_invite / PMIx_Group_join honors
+ * PMIX_GROUP_ASSIGN_CONTEXT_ID and exchanges its members' endpoint
+ * data, as one formed by PMIx_Group_construct does. Without this, the
+ * directive is dropped silently and only the membership is shared. */
+#define PMIX_CAP_GROUP_INVITE_CTXID 37
+
+/* A blocking PMIx_IOF_pull (NULL regcbfunc) returns the registration's
+ * reference id - a non-negative value - for PMIx_IOF_deregister.
+ * Without this, it returns PMIX_OPERATION_SUCCEEDED or PMIX_SUCCESS and
+ * no id. */
+#define PMIX_CAP_IOF_PULL_REFID  38
+
+/* A pmix_data_array_t whose element type is PMIX_DATA_ARRAY can be
+ * constructed, unpacked, copied and destructed, not only packed and
+ * printed. */
+#define PMIX_CAP_NESTED_DARRAY   39
+
+/* A server asked for PMIX_ANL_MAP that the host did not supply computes
+ * it from the job's node list and local peers, and stores it as job
+ * data. Without this, the key is found only if the host provided it. */
+#define PMIX_CAP_ANL_MAP_COMPUTED 40
+
+/* PMIx_Finalize and PMIx_tool_finalize return the host's answer to the
+ * finalize request, or PMIX_ERR_TIMEOUT when none came in time. Without
+ * this, both return PMIX_SUCCESS either way. */
+#define PMIX_CAP_FINALIZE_STATUS 41
+
+/* PMIx_server_init accepts the directed-connect attributes
+ * (PMIX_CONNECT_TO_SYSTEM, PMIX_CONNECT_SYSTEM_FIRST,
+ * PMIX_CONNECT_TO_SCHEDULER, PMIX_CONNECT_TO_SYS_CONTROLLER,
+ * PMIX_CONNECTION_ORDER, PMIX_SERVER_PIDINFO, PMIX_TOOL_ATTACHMENT_FILE)
+ * and makes the server it connects to its own server. */
+#define PMIX_CAP_SERVER_DIRECTED_CONNECT 42
+
+/* PMIx_server_register_nspace refuses with PMIX_ERR_BAD_PARAM, and
+ * changes nothing, a registration whose info does not include
+ * PMIX_JOB_SIZE at the top level or in its PMIX_JOB_INFO_ARRAY. */
+#define PMIX_CAP_REGISTER_JOB_SIZE 43
+
+/* A client connects only once the host has registered its namespace
+ * with PMIx_server_register_nspace; one registered only by
+ * PMIx_server_register_client is refused with PMIX_ERR_INVALID_CRED. */
+#define PMIX_CAP_CLIENT_NEEDS_NSPACE 44
+
+/* A group construct by the bootstrap or add-members method is refused
+ * with PMIX_ERR_NOT_A_MEMBER when the caller is not among the procs it
+ * names, as one by any other method is. */
+#define PMIX_CAP_GROUP_LEADER_NAMED 45
+
+/* A host's spawn and direct_modex up-calls may not return
+ * PMIX_OPERATION_SUCCEEDED, since their result travels only in the
+ * callback: the request is refused. Invoke the callback and return
+ * PMIX_SUCCESS instead. */
+#define PMIX_CAP_UPCALL_RESULT_CB 46
+
+/* A server takes tools of other users only when the host passes
+ * PMIX_SERVER_ALLOW_FOREIGN_TOOLS true. Without this, the default is
+ * to take them. */
+#define PMIX_CAP_FOREIGN_TOOLS_OPTIN 47
+
+/* Output for a PMIx_IOF_pull is forwarded only after the host approves
+ * the pull; what arrives meanwhile is held and delivered once it does. */
+#define PMIX_CAP_IOF_PULL_APPROVAL 48
+
+/* PMIx_Put refuses, with PMIX_ERR_BAD_PARAM, a key beginning with the
+ * reserved "pmix" prefix. */
+#define PMIX_CAP_PUT_RESERVED_KEYS 49
+
+/* Clients and tools of this release connect to a server on their own
+ * host over a local (AF_UNIX) socket, and a server takes connections
+ * from its own host only. A server refuses a client or tool of this
+ * release over TCP, and PMIX_MYSERVER_URI is always the local socket's
+ * URI - a process of an earlier release is to be given PMIX_SERVER_URI.
+ * Whether earlier releases are served at all is a build option: see
+ * PMIX_CAP_LEGACY_CLIENTS and PMIX_CAP_LEGACY_SERVERS. */
+#define PMIX_CAP_LOCAL_SOCKET    50
+
+/* PMIx_server_collective_expire: hand a collective that has run out of
+ * time to the host as it stands */
+#define PMIX_CAP_COLLECTIVE_EXPIRE 51
+
+/* pmix_os_dirpath_create_under(), pmix_os_dirpath_open_file_under() and
+ * pmix_os_dirpath_open_file(): create or open a path without following a
+ * symlink in the part of it PMIx composes */
+#define PMIX_CAP_DIRPATH_UNDER   52
+
+/* pmix_util_run_as(), pmix_util_run_as_child() and the
+ * pmix_util_runas_timeout bound on the wait: do file work as another
+ * user and group, with that user's supplementary groups */
+#define PMIX_CAP_RUN_AS          53
+
+/* pmix_hwloc_add_driver_identities(): record an NVIDIA GPU's identity
+ * from the driver where NVML did not, on a discovered topology */
+#define PMIX_CAP_DRIVER_IDENTITIES 54
+
+/* pmix_show_help_norender_dirs(): pmix_show_help_norender() with the
+ * caller's directives - e.g. PMIX_LOG_TARGET - added to the log request */
+#define PMIX_CAP_SHOW_HELP_NORENDER_DIRS 55
+
+/* pmix_job_control_relay(): the client half of PMIx_Job_control_nb, for
+ * code that may already be on the progress thread and so must not call
+ * the public API. The directives are packed before it returns. */
+#define PMIX_CAP_JOB_CONTROL_RELAY 56
+
+/* Defined when PMIx was configured with --enable-legacy-clients (or
+ * --enable-legacy-peers): a server can take clients and tools of
+ * releases before v7.0, which it then does only when
+ * PMIX_SERVER_LEGACY_PEERS or ptl_base_legacy_clients asks. Absent, a
+ * host passing PMIX_SERVER_LEGACY_PEERS true fails init. */
+@pmix_cap_legacy_clients@
+
+/* Defined when PMIx was configured with --enable-legacy-servers (or
+ * --enable-legacy-peers): a client or tool can connect to a server of
+ * release v3.2 through v6.x. Absent, such a server is refused. */
+@pmix_cap_legacy_servers@
+
 
 /*****    DEPRECATED    *****/
 
