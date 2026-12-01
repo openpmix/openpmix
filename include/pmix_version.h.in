@@ -323,6 +323,12 @@
  * the public API. The directives are packed before it returns. */
 #define PMIX_CAP_JOB_CONTROL_RELAY 56
 
+/* A scheduler's own PMIx_Query_info goes to the controller it is
+ * attached to, not to the scheduler's own host module. Without it, a
+ * scheduler that has registered a server module has its own queries
+ * answered by that module, and cannot ask its controller anything */
+#define PMIX_CAP_SCHED_QUERY_CONTROLLER 57
+
 /* Defined when PMIx was configured with --enable-legacy-clients (or
  * --enable-legacy-peers): a server can take clients and tools of
  * releases before v7.0, which it then does only when

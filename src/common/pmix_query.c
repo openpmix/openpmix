@@ -252,6 +252,23 @@ static pmix_status_t request_help(pmix_query_caddy_t *cd)
 {
     pmix_status_t rc;
 
+    /* A scheduler's own questions are about the system it schedules,
+     * and only its controller - the RTE it is attached to - can answer
+     * them. Its host module serves the scheduler's clients, so handing
+     * the scheduler's own query to it would only bring the question back
+     * to the process asking it. Send it to the controller instead. This
+     * cannot loop: a query a peer makes of the controller goes no further
+     * than the controller's host (see below) */
+    if (NULL == cd->requestor &&
+        PMIX_PEER_IS_SCHEDULER(pmix_globals.mypeer) &&
+        pmix_atomic_check_bool(&pmix_globals.connected) &&
+        NULL != pmix_client_globals.myserver) {
+        pmix_output_verbose(2, pmix_globals.debug_output,
+                            "pmix:query from a scheduler sent to its controller");
+        cd->host_called = true;
+        return send_for_help(cd);
+    }
+
     /* if our host has support, then we just issue the query and
      * return the response - but don't pass it back to the host
      * is the host is a server as that would be a loopback */
