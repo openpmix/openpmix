@@ -50,7 +50,7 @@ entry point.
 
 | File | Public API | Notes |
 |------|-----------|-------|
-| `pmix_query.c` | `PMIx_Query_info[_nb]` | Query info from the local library / server / RM; resolves locally-answerable keys (ABI version, attribute support) before forwarding. |
+| `pmix_query.c` | `PMIx_Query_info[_nb]` | Query info from the local library / server / RM; resolves locally-answerable keys (ABI version, attribute support) before forwarding. A process with a host module asks its host first, except a scheduler: its own queries go to its controller (`request_help()`), since its host serves its clients and cannot answer for the system. |
 | `pmix_data.c` | `PMIx_Data_pack`/`unpack`/`copy`/`print`/`load`/`unload`/`embed`/`compress` | Mostly synchronous `bfrops` wrappers; moves buffer ownership via `PMIX_EMBED_DATA_BUFFER`/`PMIX_EXTRACT_DATA_BUFFER`. |
 | `pmix_attributes.c/.h` | `PMIx_Register_attributes` | Attribute registration + `pmix_info` introspection tables. **The `*_fns[]` tables are stale vs. the Standard** — see the top-level guidance; treat the Standard as authoritative. |
 | `pmix_alloc.c` | `PMIx_Allocation_request[_nb]`, `PMIx_Resource_block[_nb]` | RM/scheduler allocation + resource-block requests; caches returned info into GDS. |
