@@ -1584,6 +1584,26 @@ the query:
        of topologies and then indicate the index
        to the topology as part of each node entry.
 
+   * - ``PMIX_TOPOLOGY_INFO`` ``pmix.topo.info``
+     - ``(pmix_data_array_t*)``
+     - one topology in an allocation: the
+       topology itself (``PMIX_TOPOLOGY2``)
+       and the ``PMIX_TOPOLOGY_INDEX`` by
+       which nodes refer to it
+
+   * - ``PMIX_TOPOLOGY_DIFF`` ``pmix.topo.diff``
+     - ``(char*)``
+     - how a node's own topology differs
+       from the one its ``PMIX_TOPOLOGY_INDEX``
+       names, as an hwloc topology diff
+       exported to XML
+
+   * - ``PMIX_AVAIL_CPUSET`` ``pmix.avail.cpus``
+     - ``(char*)``
+     - the processing units of a node the
+       host can use and allocate, as hwloc
+       OS indices in hwloc's list syntax
+
 
 Allocation attributes
 ^^^^^^^^^^^^^^^^^^^^^
@@ -1617,6 +1637,27 @@ attributes have been added to that list:
      - group id the allocation is for;
        returned with the answer to say
        whom it was granted for
+
+   * - ``PMIX_ALLOC_NODE_RESOURCES`` ``pmix.alloc.nres``
+     - ``(pmix_data_array_t*)``
+     - what was granted on each node, as
+       ``PMIX_NODE_INFO_ARRAY`` elements
+       holding ``PMIX_HOSTNAME`` and any of
+       ``PMIX_ALLOC_CPUSET`` and
+       ``PMIX_ALLOC_DEVICES``
+
+   * - ``PMIX_ALLOC_CPUSET`` ``pmix.alloc.cpus``
+     - ``(char*)``
+     - the processing units granted on one
+       node, as hwloc OS indices in hwloc's
+       list syntax
+
+   * - ``PMIX_ALLOC_DEVICES`` ``pmix.alloc.devs``
+     - ``(char*)``
+     - comma-delimited list of the devices
+       granted on one node, each named as
+       ``PMIX_DEVICE_ID`` accepts (a PCI bus
+       id where the device has one)
 
 
 Allocation directive values
