@@ -334,6 +334,13 @@
  * another setting of its parameter on the same command line */
 #define PMIX_CAP_CLI_SHORTCUTS 58
 
+/* A node's inventory and a grant can be described below the whole node:
+ * PMIX_AVAIL_CPUSET, PMIX_TOPOLOGY_INFO and PMIX_TOPOLOGY_DIFF in the
+ * answer to PMIX_QUERY_ALLOCATION; PMIX_ALLOC_NODE_RESOURCES,
+ * PMIX_ALLOC_CPUSET and PMIX_ALLOC_DEVICES in a grant; and the
+ * PMIX_DEVTYPE_PACKAGE and PMIX_DEVTYPE_NUMA device types */
+#define PMIX_CAP_NODE_RESOURCES 59
+
 /* Defined when PMIx was configured with --enable-legacy-clients (or
  * --enable-legacy-peers): a server can take clients and tools of
  * releases before v7.0, which it then does only when
