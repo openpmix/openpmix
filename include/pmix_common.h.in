@@ -2532,6 +2532,8 @@ typedef uint64_t pmix_device_type_t;
 #define PMIX_DEVTYPE_HWT            0x0000000000000100
 #define PMIX_DEVTYPE_CPU            0x0000000000000200
 #define PMIX_DEVTYPE_NODE           0x0000000000000400
+#define PMIX_DEVTYPE_PACKAGE        0x0000000000000800
+#define PMIX_DEVTYPE_NUMA           0x0000000000001000
 
 /****    PMIX_DEVICE    ****/
 typedef struct pmix_device {

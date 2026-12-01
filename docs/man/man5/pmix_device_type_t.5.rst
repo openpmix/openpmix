@@ -32,6 +32,8 @@ C Syntax
    #define PMIX_DEVTYPE_HWT            0x0000000000000100
    #define PMIX_DEVTYPE_CPU            0x0000000000000200
    #define PMIX_DEVTYPE_NODE           0x0000000000000400
+   #define PMIX_DEVTYPE_PACKAGE        0x0000000000000800
+   #define PMIX_DEVTYPE_NUMA           0x0000000000001000
 
 
 Python Syntax
@@ -87,9 +89,14 @@ The following constants may be used to set or test a variable of type
   units.
 * ``PMIX_DEVTYPE_NODE`` (``0x400``) |mdash| A node, as used by resource
   units.
+* ``PMIX_DEVTYPE_PACKAGE`` (``0x800``) |mdash| A processor package (socket),
+  with everything in it, as used by resource units.
+* ``PMIX_DEVTYPE_NUMA`` (``0x1000``) |mdash| A NUMA domain, with everything in
+  it, as used by resource units.
 
 The ``PMIX_DEVTYPE_MEMORY``, ``PMIX_DEVTYPE_CORE``, ``PMIX_DEVTYPE_HWT``,
-``PMIX_DEVTYPE_CPU``, and ``PMIX_DEVTYPE_NODE`` values are used by the
+``PMIX_DEVTYPE_CPU``, ``PMIX_DEVTYPE_NODE``, ``PMIX_DEVTYPE_PACKAGE``, and
+``PMIX_DEVTYPE_NUMA`` values are used by the
 :ref:`pmix_resource_unit_t(5) <man5-pmix_resource_unit_t>` structure and
 are extensions beyond the fabric-oriented device types defined in the
 PMIx Standard.
