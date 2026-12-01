@@ -447,6 +447,10 @@ const char *PMIx_Device_type_string(pmix_device_type_t type)
         return "CPU";
     case PMIX_DEVTYPE_NODE:
         return "NODE";
+    case PMIX_DEVTYPE_PACKAGE:
+        return "PACKAGE";
+    case PMIX_DEVTYPE_NUMA:
+        return "NUMA";
     default:
         return "UNKNOWN";
     }
