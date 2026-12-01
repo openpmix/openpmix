@@ -673,6 +673,39 @@ do {                                                                    \
     pmix_output(0, "\n");                                               \
 } while(0)
 
+/* A command-line option that is shorthand for setting an MCA parameter,
+ * as "--system-server" is for "--prtemca pmix_system_server 1". A table
+ * of them ends with an entry whose option is NULL.
+ *
+ * An option can map to different parameters by the form of its argument:
+ * argprefix, when not NULL, says which entry an argument belongs to. With
+ * a value given, the argument must be argprefix exactly, and the
+ * parameter is set to value. With no value, the argument must start with
+ * argprefix and go on past it, and the parameter is set to the rest. An option that
+ * takes no argument gives a value and no argprefix. */
+typedef struct {
+    const char *option;     // the shorthand option, as defined for the parser
+    const char *argprefix;  // the form of argument this entry applies to, or NULL
+    const char *mcaopt;     // the MCA option the parameter belongs to ("prtemca")
+    const char *envprefix;  // that option's environment prefix ("PRTE_MCA_")
+    const char *param;      // the parameter, as named to mcaopt
+    const char *value;      // the value set, or NULL for (the rest of) the argument
+} pmix_cli_shortcut_t;
+
+/* Apply the shortcuts given on the command line. A shortcut is a
+ * command-line setting of its parameter, so it overrides the same
+ * parameter in the environment or a parameter file, as any command-line
+ * setting does. Given on the same command line as another setting of the
+ * same parameter - the MCA option itself, or another shortcut - with a
+ * different value, there is no telling which was meant: that is an error,
+ * reported by naming both. Values that mean the same boolean ("1",
+ * "true", "yes", ...) are the same value.
+ *
+ * Returns PMIX_SUCCESS, or PMIX_ERR_SILENT after saying what was wrong: a
+ * conflict, or an argument no entry of its option accepts. */
+PMIX_EXPORT pmix_status_t pmix_cmd_line_apply_shortcuts(pmix_cli_result_t *results,
+                                                        const pmix_cli_shortcut_t *shortcuts);
+
 #define PMIX_CLI_REMOVE_DEPRECATED(r, o)    \
 do {                                                        \
     pmix_list_remove_item(&(r)->instances, &(o)->super);    \

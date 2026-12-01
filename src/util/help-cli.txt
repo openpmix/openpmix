@@ -83,3 +83,20 @@ two arguments, but only one was given:
 
 Please use the "%s --help %s" command to learn more about
 this option.
+#
+[shortcut-conflict]
+Two options on the command line set the same parameter to different
+values, so there is no telling which was meant:
+
+  %s
+  %s
+
+Please give only one of them.
+#
+[shortcut-bad-argument]
+An option was given an argument in a form it does not accept:
+
+  Option:   --%s
+  Argument: %s
+
+Please use the "--help" option to learn the forms it accepts.
