@@ -329,6 +329,11 @@
  * answered by that module, and cannot ask its controller anything */
 #define PMIX_CAP_SCHED_QUERY_CONTROLLER 57
 
+/* pmix_cmd_line_apply_shortcuts(): apply command-line options that are
+ * shorthand for MCA parameters, refusing a shortcut that conflicts with
+ * another setting of its parameter on the same command line */
+#define PMIX_CAP_CLI_SHORTCUTS 58
+
 /* Defined when PMIx was configured with --enable-legacy-clients (or
  * --enable-legacy-peers): a server can take clients and tools of
  * releases before v7.0, which it then does only when

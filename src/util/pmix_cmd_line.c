@@ -27,6 +27,12 @@
 
 #include "src/include/pmix_config.h"
 
+#include <stdlib.h>
+#include <string.h>
+#ifdef HAVE_STRINGS_H
+#    include <strings.h>
+#endif
+
 #include "src/class/pmix_list.h"
 #include "src/class/pmix_object.h"
 #include "src/include/pmix_globals.h"
@@ -1011,3 +1017,235 @@ static void odes(pmix_cli_result_t *p)
 PMIX_EXPORT PMIX_CLASS_INSTANCE(pmix_cli_result_t,
                                 pmix_object_t,
                                 ocon, odes);
+
+/* One setting of an MCA parameter on the command line */
+typedef struct {
+    pmix_list_item_t super;
+    char *envname;  // the parameter's environment name
+    char *value;
+    char *label;    // how it was given, for a message
+    bool shortcut;  // set by a shortcut, so it must be applied
+} pmix_cli_setting_t;
+static void setcon(pmix_cli_setting_t *p)
+{
+    p->envname = NULL;
+    p->value = NULL;
+    p->label = NULL;
+    p->shortcut = false;
+}
+static void setdes(pmix_cli_setting_t *p)
+{
+    free(p->envname);
+    free(p->value);
+    free(p->label);
+}
+static PMIX_CLASS_INSTANCE(pmix_cli_setting_t, pmix_list_item_t, setcon, setdes);
+
+/* A value as compared: the boolean spellings MCA accepts are one value */
+static const char *setting_norm(const char *value)
+{
+    static const char *yes[] = {"1", "true", "yes", "y", "t", "on", "enabled", NULL};
+    static const char *no[] = {"0", "false", "no", "n", "f", "off", "disabled", NULL};
+    int n;
+
+    for (n = 0; NULL != yes[n]; n++) {
+        if (0 == strcasecmp(value, yes[n])) {
+            return "1";
+        }
+    }
+    for (n = 0; NULL != no[n]; n++) {
+        if (0 == strcasecmp(value, no[n])) {
+            return "0";
+        }
+    }
+    return value;
+}
+
+static pmix_status_t add_setting(pmix_list_t *settings, const char *envprefix,
+                                 const char *param, const char *value, char *label,
+                                 bool shortcut)
+{
+    pmix_cli_setting_t *st;
+
+    st = PMIX_NEW(pmix_cli_setting_t);
+    st->label = label;
+    st->shortcut = shortcut;
+    if (0 > pmix_asprintf(&st->envname, "%s%s", envprefix, param) ||
+        NULL == (st->value = strdup(value))) {
+        PMIX_RELEASE(st);
+        return PMIX_ERR_NOMEM;
+    }
+    pmix_list_append(settings, &st->super);
+    return PMIX_SUCCESS;
+}
+
+/* The explicit settings made with mcaopt, which come as "name=value" */
+static pmix_status_t add_explicit(pmix_list_t *settings, pmix_cli_result_t *results,
+                                  const char *mcaopt, const char *envprefix)
+{
+    pmix_cli_item_t *opt;
+    char *eq, *label;
+    pmix_status_t rc;
+    int n;
+
+    opt = pmix_cmd_line_get_param(results, mcaopt);
+    for (n = 0; NULL != opt && NULL != opt->values && NULL != opt->values[n]; n++) {
+        eq = strchr(opt->values[n], '=');
+        if (NULL == eq) {
+            continue;
+        }
+        *eq = '\0';
+        if (0 > pmix_asprintf(&label, "--%s %s %s", mcaopt, opt->values[n], eq + 1)) {
+            *eq = '=';
+            return PMIX_ERR_NOMEM;
+        }
+        rc = add_setting(settings, envprefix, opt->values[n], eq + 1, label, false);
+        *eq = '=';
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+    }
+    return PMIX_SUCCESS;
+}
+
+/* the entry of the table, for an argument of the option it names */
+static const pmix_cli_shortcut_t *find_entry(const pmix_cli_shortcut_t *shortcuts,
+                                             const char *option, const char *arg,
+                                             const char **value)
+{
+    const pmix_cli_shortcut_t *sc;
+
+    for (sc = shortcuts; NULL != sc->option; sc++) {
+        if (0 != strcmp(sc->option, option)) {
+            continue;
+        }
+        if (NULL == sc->argprefix) {
+            *value = (NULL != sc->value) ? sc->value : arg;
+            return (NULL == *value) ? NULL : sc;
+        }
+        if (NULL == arg) {
+            continue;
+        }
+        if (NULL != sc->value) {
+            if (0 == strcmp(arg, sc->argprefix)) {
+                *value = sc->value;
+                return sc;
+            }
+        } else if (0 == strncmp(arg, sc->argprefix, strlen(sc->argprefix)) &&
+                   '\0' != arg[strlen(sc->argprefix)]) {
+            /* the form names something: "pid:" alone names nothing */
+            *value = arg + strlen(sc->argprefix);
+            return sc;
+        }
+    }
+    return NULL;
+}
+
+/* what each occurrence of a shortcut option sets */
+static pmix_status_t add_shortcut(pmix_list_t *settings, const pmix_cli_shortcut_t *shortcuts,
+                                  pmix_cli_item_t *opt)
+{
+    const pmix_cli_shortcut_t *sc;
+    const char *arg, *value = NULL;
+    char *label;
+    pmix_status_t rc;
+    int n = 0;
+
+    do {
+        arg = (NULL == opt->values) ? NULL : opt->values[n];
+        sc = find_entry(shortcuts, opt->key, arg, &value);
+        if (NULL == sc) {
+            pmix_show_help("help-cli.txt", "shortcut-bad-argument", true,
+                           opt->key, (NULL == arg) ? "(none)" : arg);
+            return PMIX_ERR_SILENT;
+        }
+        if (0 > pmix_asprintf(&label, "--%s%s%s", opt->key, (NULL == arg) ? "" : " ",
+                              (NULL == arg) ? "" : arg)) {
+            return PMIX_ERR_NOMEM;
+        }
+        rc = add_setting(settings, sc->envprefix, sc->param, value, label, true);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+        ++n;
+    } while (NULL != arg && NULL != opt->values[n]);
+    return PMIX_SUCCESS;
+}
+
+/* is this the first entry of the table to name its option - or, with
+ * mca true, its MCA option? */
+static bool first_of(const pmix_cli_shortcut_t *shortcuts, const pmix_cli_shortcut_t *entry,
+                     bool mca)
+{
+    const pmix_cli_shortcut_t *sc;
+
+    for (sc = shortcuts; sc != entry; sc++) {
+        if (mca ? (0 == strcmp(sc->mcaopt, entry->mcaopt))
+                : (0 == strcmp(sc->option, entry->option))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+pmix_status_t pmix_cmd_line_apply_shortcuts(pmix_cli_result_t *results,
+                                            const pmix_cli_shortcut_t *shortcuts)
+{
+    pmix_list_t settings;
+    pmix_cli_setting_t *st, *other;
+    pmix_cli_item_t *opt;
+    const pmix_cli_shortcut_t *sc;
+    pmix_status_t rc = PMIX_SUCCESS;
+
+    if (NULL == results || NULL == shortcuts) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    PMIX_CONSTRUCT(&settings, pmix_list_t);
+
+    /* the explicit settings of each MCA option a shortcut belongs to */
+    for (sc = shortcuts; PMIX_SUCCESS == rc && NULL != sc->option; sc++) {
+        if (first_of(shortcuts, sc, true)) {
+            rc = add_explicit(&settings, results, sc->mcaopt, sc->envprefix);
+        }
+    }
+    /* and what each shortcut given sets */
+    for (sc = shortcuts; PMIX_SUCCESS == rc && NULL != sc->option; sc++) {
+        if (first_of(shortcuts, sc, false) &&
+            NULL != (opt = pmix_cmd_line_get_param(results, sc->option))) {
+            rc = add_shortcut(&settings, shortcuts, opt);
+        }
+    }
+
+    /* a shortcut against any other setting of its parameter */
+    PMIX_LIST_FOREACH(st, &settings, pmix_cli_setting_t) {
+        if (PMIX_SUCCESS != rc) {
+            break;
+        }
+        if (!st->shortcut) {
+            continue;
+        }
+        PMIX_LIST_FOREACH(other, &settings, pmix_cli_setting_t) {
+            if (other == st || 0 != strcmp(other->envname, st->envname)) {
+                continue;
+            }
+            if (0 != strcmp(setting_norm(other->value), setting_norm(st->value))) {
+                pmix_show_help("help-cli.txt", "shortcut-conflict", true,
+                               st->label, other->label);
+                rc = PMIX_ERR_SILENT;
+                break;
+            }
+        }
+    }
+
+    /* a command-line setting: over the environment and the files */
+    PMIX_LIST_FOREACH(st, &settings, pmix_cli_setting_t) {
+        if (PMIX_SUCCESS != rc) {
+            break;
+        }
+        if (st->shortcut && 0 != setenv(st->envname, st->value, 1)) {
+            rc = PMIX_ERR_NOMEM;
+        }
+    }
+    PMIX_LIST_DESTRUCT(&settings);
+    return rc;
+}
