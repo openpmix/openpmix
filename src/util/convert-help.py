@@ -181,8 +181,42 @@ def parse_help_files(file_paths, data, citations, verbose=False):
 
     return
 
+def leading_literal(text):
+    # The string literal text starts with, without its quotes - or None
+    # when text starts with anything else: a variable or an expression,
+    # whose value only the compiler knows
+    if not text.startswith('"'):
+        return None
+    end = text.find('"', 1)
+    if end == -1:
+        return None
+    return text[1:end]
+
+def cite_topic(filename, rest, citations, verbose):
+    # rest is what follows a call's filename on its line. Record the
+    # topic if it is a literal there, and return True when the topic
+    # must be on the next line instead
+    rest = rest.strip()
+    if not rest.startswith(","):
+        return False
+    rest = rest[1:].strip()
+    if rest == "":
+        if verbose:
+            print("Found filename: ", filename)
+        return True
+    topic = leading_literal(rest)
+    if topic is not None:
+        if verbose:
+            print("Found all: ", filename, topic)
+        citations.append((filename, topic))
+    return False
+
 def parse_src_files(source_files, citations, verbose=False):
-    # search the source code for show_help references
+    # Search the source code for show_help calls, and record the file and
+    # topic of each one that names both as string literals. Either may be
+    # on the line after the one before it, but only as the next argument:
+    # a file or topic given by a variable cannot be checked, and the next
+    # quoted string in the source - another call's file, say - is not it.
     for src in source_files:
         cont_topic = False
         cont_filename = False
@@ -195,49 +229,28 @@ def parse_src_files(source_files, citations, verbose=False):
                     continue
 
                 if cont_topic:
-                    # the topic for the prior filename should be on this line
+                    # the topic for the prior filename, if a literal, is
+                    # the first thing on this line
                     if verbose:
                         print("CONT TOPIC LINE: ", line)
-                    start = line.find('"')
-                    if start != -1:
-                        end = line.find('"', start+1, -1)
-                        if end != -1:
-                            topic = line[start+1:end]
-                            citations.append((filename,topic))
-                            if verbose:
-                                print("Found topic: ", filename, topic)
-                            cont_topic = False
-                            continue
+                    cont_topic = False
+                    topic = leading_literal(line)
+                    if topic is not None:
+                        citations.append((filename, topic))
+                        if verbose:
+                            print("Found topic: ", filename, topic)
+                    continue
                 elif cont_filename:
-                    # the filename should be on this line
+                    # the filename, if a literal, is the first thing on
+                    # this line, and the topic may follow it
                     if verbose:
                         print("CONT FILENAME LINE: ", line)
-                    start = line.find('"')
-                    if start != -1:
-                        end = line.find('"', start+1, -1)
-                        if end != -1:
-                            filename = line[start+1:end]
-                            # see if the topic is on the same line
-                            start = line.find('"', end+1, -1)
-                            if start != -1:
-                                # find the end of it
-                                end = line.find('"', start+1, -1)
-                                if end != -1:
-                                    topic = line[start+1:end]
-                                    if verbose:
-                                        print("Found all: ", filename, topic)
-                                    citations.append((filename,topic))
-                            else:
-                                # topic must be on next line
-                                cont_topic = True
-                                if verbose:
-                                    print("Found filename: ", filename)
-                            cont_filename = False
-                            continue
-                        else:
-                            cont_filename = False
-                            sys.stderr.write("ERROR: Missing end of filename\n")
-                            continue
+                    cont_filename = False
+                    filename = leading_literal(line)
+                    if filename is not None:
+                        cont_topic = cite_topic(filename, line[len(filename) + 2:],
+                                                citations, verbose)
+                    continue
 
                 if ("pmix_show_help(" in line and not "pmix_status_t" in line) or \
                    ("pmix_show_help_string(" in line and not "char *" in line) or \
@@ -245,32 +258,18 @@ def parse_src_files(source_files, citations, verbose=False):
                     cont_topic = False
                     cont_filename = False
                     # line contains call to show-help - try to extract
-                    # filename/topic
+                    # filename/topic from its first two arguments
                     if verbose:
                         print("LINE: ", line)
-                    start = line.find('"')
-                    if start != -1:
-                        end = line.find('"', start+1, -1)
-                        if end != -1:
-                            filename = line[start+1:end]
-                            # see if the topic is on this line
-                            start = line.find('"', end+1, -1)
-                            if start != -1:
-                                # find the end of it
-                                end = line.find('"', start+1, -1)
-                                if end != -1:
-                                    topic = line[start+1:end]
-                                    if verbose:
-                                        print("Found all: ", filename, topic)
-                                    citations.append((filename,topic))
-                            else:
-                                # topic must be on next line
-                                cont_topic = True
-                                continue
-                    else:
+                    args = line[line.find("(") + 1:].strip()
+                    if args == "":
                         # the filename must be on next line
                         cont_filename = True
                         continue
+                    filename = leading_literal(args)
+                    if filename is not None:
+                        cont_topic = cite_topic(filename, args[len(filename) + 2:],
+                                                citations, verbose)
 
     return
 
