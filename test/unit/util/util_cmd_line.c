@@ -1092,6 +1092,126 @@ static void test_convert_time(void)
 
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* pmix_cmd_line_apply_shortcuts                                       */
+/* ------------------------------------------------------------------ */
+
+static struct option scopts[] = {
+    PMIX_OPTION_DEFINE("testmca", PMIX_ARG_REQD),
+    PMIX_OPTION_DEFINE("system-server", PMIX_ARG_NONE),
+    PMIX_OPTION_DEFINE("scheduler", PMIX_ARG_REQD),
+    PMIX_OPTION_DEFINE("tmp", PMIX_ARG_REQD),
+    PMIX_OPTION_END
+};
+
+static const pmix_cli_shortcut_t sctable[] = {
+    {"system-server", NULL, "testmca", "UT_MCA_", "pmix_system_server", "1"},
+    {"scheduler", "pid:", "testmca", "UT_MCA_", "ras_pmix_server_pid", NULL},
+    {"scheduler", "uri:", "testmca", "UT_MCA_", "ras_pmix_uri", NULL},
+    {"scheduler", "system", "testmca", "UT_MCA_", "ras_pmix_system_scheduler", "1"},
+    {"tmp", NULL, "testmca", "UT_MCA_", "tmpdir", NULL},
+    {NULL, NULL, NULL, NULL, NULL, NULL}
+};
+
+static const char *scvars[] = {"UT_MCA_pmix_system_server", "UT_MCA_ras_pmix_server_pid",
+                               "UT_MCA_ras_pmix_uri", "UT_MCA_ras_pmix_system_scheduler",
+                               "UT_MCA_tmpdir", NULL};
+
+/* parse argv and apply the shortcuts, from a clean environment */
+static pmix_status_t sc_run(char **argv)
+{
+    pmix_cli_result_t res;
+    pmix_status_t rc;
+    int n;
+
+    for (n = 0; NULL != scvars[n]; n++) {
+        unsetenv(scvars[n]);
+    }
+    PMIX_CONSTRUCT(&res, pmix_cli_result_t);
+    rc = pmix_cmd_line_parse(argv, "", scopts, NULL, &res, NULL);
+    if (PMIX_SUCCESS == rc) {
+        rc = pmix_cmd_line_apply_shortcuts(&res, sctable);
+    }
+    PMIX_DESTRUCT(&res);
+    return rc;
+}
+
+static bool env_is(const char *name, const char *value)
+{
+    const char *v = getenv(name);
+
+    if (NULL == value) {
+        return NULL == v;
+    }
+    return NULL != v && 0 == strcmp(v, value);
+}
+
+static void test_shortcuts(void)
+{
+    char *a1[] = {"prog", "--system-server", NULL};
+    char *a2[] = {"prog", "--system-server", "--testmca", "pmix_system_server", "1", NULL};
+    char *a3[] = {"prog", "--testmca", "pmix_system_server", "true", "--system-server", NULL};
+    char *a4[] = {"prog", "--system-server", "--testmca", "pmix_system_server", "0", NULL};
+    char *a5[] = {"prog", "--scheduler", "pid:1234", NULL};
+    char *a6[] = {"prog", "--scheduler", "uri:file:/a/b", NULL};
+    char *a7[] = {"prog", "--scheduler", "system", NULL};
+    char *a8[] = {"prog", "--scheduler", "system-first", NULL};
+    char *a9[] = {"prog", "--scheduler", "uri:a", "--testmca", "ras_pmix_uri", "b", NULL};
+    char *a10[] = {"prog", "--testmca", "tmpdir", "/x", NULL};
+    char *a11[] = {"prog", "--tmp", "/x", "--tmp", "/y", NULL};
+    char *a12[] = {"prog", "--scheduler", "pid:1", "--scheduler", "uri:u", NULL};
+    char *a13[] = {"prog", "--scheduler", "bogus", NULL};
+    char *a14[] = {"prog", "--scheduler", "pid:", NULL};
+
+    report("shortcuts: a flag sets its parameter",
+           PMIX_SUCCESS == sc_run(a1) && env_is("UT_MCA_pmix_system_server", "1"));
+    report("shortcuts: the same setting given both ways is fine",
+           PMIX_SUCCESS == sc_run(a2) && env_is("UT_MCA_pmix_system_server", "1"));
+    report("shortcuts: boolean spellings are one value",
+           PMIX_SUCCESS == sc_run(a3));
+    report("shortcuts: a different value given both ways is refused",
+           PMIX_ERR_SILENT == sc_run(a4));
+    report("shortcuts: an argument form selects its parameter",
+           PMIX_SUCCESS == sc_run(a5) && env_is("UT_MCA_ras_pmix_server_pid", "1234") &&
+           env_is("UT_MCA_ras_pmix_uri", NULL));
+    report("shortcuts: the rest of the argument is the value",
+           PMIX_SUCCESS == sc_run(a6) && env_is("UT_MCA_ras_pmix_uri", "file:/a/b"));
+    report("shortcuts: an exact argument sets the entry's value",
+           PMIX_SUCCESS == sc_run(a7) && env_is("UT_MCA_ras_pmix_system_scheduler", "1"));
+    report("shortcuts: an exact argument does not match a longer one",
+           PMIX_ERR_SILENT == sc_run(a8));
+    report("shortcuts: a conflict through an argument form is refused",
+           PMIX_ERR_SILENT == sc_run(a9));
+    report("shortcuts: the MCA option alone is left to its own handling",
+           PMIX_SUCCESS == sc_run(a10) && env_is("UT_MCA_tmpdir", NULL));
+    report("shortcuts: a shortcut given twice with different values is refused",
+           PMIX_ERR_SILENT == sc_run(a11));
+    report("shortcuts: one option setting different parameters is fine",
+           PMIX_SUCCESS == sc_run(a12) && env_is("UT_MCA_ras_pmix_server_pid", "1") &&
+           env_is("UT_MCA_ras_pmix_uri", "u"));
+    report("shortcuts: an argument no entry accepts is refused",
+           PMIX_ERR_SILENT == sc_run(a13));
+    report("shortcuts: a form with nothing after its prefix is refused",
+           PMIX_ERR_SILENT == sc_run(a14) && env_is("UT_MCA_ras_pmix_server_pid", NULL));
+
+    /* the command line wins over the environment */
+    {
+        pmix_cli_result_t res;
+        pmix_status_t rc;
+
+        setenv("UT_MCA_pmix_system_server", "0", 1);
+        PMIX_CONSTRUCT(&res, pmix_cli_result_t);
+        rc = pmix_cmd_line_parse(a1, "", scopts, NULL, &res, NULL);
+        if (PMIX_SUCCESS == rc) {
+            rc = pmix_cmd_line_apply_shortcuts(&res, sctable);
+        }
+        PMIX_DESTRUCT(&res);
+        report("shortcuts: the command line overrides the environment",
+               PMIX_SUCCESS == rc && env_is("UT_MCA_pmix_system_server", "1"));
+        unsetenv("UT_MCA_pmix_system_server");
+    }
+}
+
 int main(int argc, char **argv)
 {
     pmix_proc_t myproc;
@@ -1129,6 +1249,7 @@ int main(int argc, char **argv)
     test_check_cli_option();
     test_cli_match();
     test_convert_time();
+    test_shortcuts();
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
 
