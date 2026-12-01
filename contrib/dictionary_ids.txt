@@ -718,3 +718,9 @@ pmix.coll.nonpart      689   PMIX_COLLECTIVE_NONPARTICIPANTS
 pmix.log.target        690   PMIX_LOG_TARGET
 pmix.alloc.gtime       691   PMIX_ALLOC_GRANT_TIME
 pmix.alloc.stime       692   PMIX_ALLOC_SUBMIT_TIME
+pmix.avail.cpus        693   PMIX_AVAIL_CPUSET
+pmix.topo.info         694   PMIX_TOPOLOGY_INFO
+pmix.topo.diff         695   PMIX_TOPOLOGY_DIFF
+pmix.alloc.nres        696   PMIX_ALLOC_NODE_RESOURCES
+pmix.alloc.cpus        697   PMIX_ALLOC_CPUSET
+pmix.alloc.devs        698   PMIX_ALLOC_DEVICES

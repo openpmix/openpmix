@@ -199,7 +199,24 @@ Scheduler, queues, and allocations:
   an allocation request. Requires a ``PMIX_ALLOC_REQUEST_ID`` qualifier.
 * ``PMIX_QUERY_ALLOCATION`` (pmix_data_array_t*) |mdash| return an array describing
   the nodes in an allocation. Accepts a ``PMIX_ALLOC_ID`` qualifier to select a
-  specific allocation.
+  specific allocation. Each node is a ``PMIX_NODE_INFO`` element whose array
+  starts with its ``PMIX_HOSTNAME``. Among what follows may be:
+
+  * ``PMIX_AVAIL_CPUSET`` (char*) |mdash| the processing units (PUs) of the
+    node the host can use and allocate, as hwloc OS indices in hwloc's list
+    syntax (e.g., ``"0-15,32-47"``). PUs the host is denied, for example by a
+    cgroup, or was told not to use are left out.
+  * ``PMIX_TOPOLOGY_INDEX`` (int) |mdash| which of the topologies in the answer
+    the node has.
+  * ``PMIX_TOPOLOGY_DIFF`` (char*) |mdash| how the node differs from that
+    topology (for example, in memory size), as an hwloc topology diff exported
+    to XML. Absent when it does not differ.
+
+  The array may also hold one ``PMIX_TOPOLOGY_INFO`` (pmix_data_array_t*)
+  element for each distinct topology, holding the topology
+  (``PMIX_TOPOLOGY2``) and the ``PMIX_TOPOLOGY_INDEX`` that nodes refer to it
+  by. Nodes of identical hardware then share one topology rather than each
+  carrying its own.
 * ``PMIX_QUERY_ALLOC_IDS`` (pmix_data_array_t*) |mdash| return the allocation IDs
   known to the server.
 * ``PMIX_QUERY_ALLOC_PROPERTIES`` (pmix_data_array_t*) |mdash| return the properties

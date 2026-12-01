@@ -118,7 +118,10 @@ Instantiating a session (typically issued by a scheduler):
 * ``PMIX_SESSION_RESOURCES`` (pmix_data_array_t*) |mdash| array of
   :ref:`pmix_info_t(5) <man5-pmix_info_t>` structures describing the resources
   to be included in the session (e.g., a regular expression of node names, an
-  array of resource blocks, etc.).
+  array of resource blocks, etc.). Where the session holds less than whole
+  nodes, ``PMIX_ALLOC_NODE_RESOURCES`` says what it holds on each, as
+  described in :ref:`PMIx_Allocation_request(3)
+  <man3-PMIx_Allocation_request>`.
 * ``PMIX_SESSION_APP`` (pmix_data_array_t*) |mdash| array of ``pmix_app_t``
   structures to be executed in the assigned session upon instantiation.
 * ``PMIX_SESSION_JOB`` (pmix_data_array_t*) |mdash| array of
