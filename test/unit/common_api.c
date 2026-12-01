@@ -335,6 +335,36 @@ static void test_directives_string(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* PMIx_Device_type_string: every device type has its own name         */
+/* ------------------------------------------------------------------ */
+static void test_device_type_string(void)
+{
+    static const struct {
+        pmix_device_type_t type;
+        const char *name;
+    } types[] = {
+        {PMIX_DEVTYPE_BLOCK, "BLOCK"},     {PMIX_DEVTYPE_GPU, "GPU"},
+        {PMIX_DEVTYPE_NETWORK, "NETWORK"}, {PMIX_DEVTYPE_OPENFABRICS, "OPENFABRICS"},
+        {PMIX_DEVTYPE_DMA, "DMA"},         {PMIX_DEVTYPE_COPROC, "COPROCESSOR"},
+        {PMIX_DEVTYPE_MEMORY, "MEMORY"},   {PMIX_DEVTYPE_CORE, "CORE"},
+        {PMIX_DEVTYPE_HWT, "HWT"},         {PMIX_DEVTYPE_CPU, "CPU"},
+        {PMIX_DEVTYPE_NODE, "NODE"},       {PMIX_DEVTYPE_PACKAGE, "PACKAGE"},
+        {PMIX_DEVTYPE_NUMA, "NUMA"},
+    };
+    char what[64];
+    size_t n;
+
+    fprintf(stdout, "\n-- PMIx_Device_type_string --\n");
+
+    for (n = 0; n < sizeof(types) / sizeof(types[0]); n++) {
+        snprintf(what, sizeof(what), "%s renders by name", types[n].name);
+        check(0 == strcmp(types[n].name, PMIx_Device_type_string(types[n].type)), what);
+    }
+    check(0 == strcmp("UNKNOWN", PMIx_Device_type_string(PMIX_DEVTYPE_UNKNOWN)),
+          "UNKNOWN renders as UNKNOWN");
+}
+
+/* ------------------------------------------------------------------ */
 /* IOF: sources, flags, and the XML escaper                            */
 /* ------------------------------------------------------------------ */
 static void iofcb(size_t iofhdlr, pmix_iof_channel_t channel, pmix_proc_t *source,
@@ -839,6 +869,7 @@ int main(int argc, char **argv)
     test_query_local();
     test_data_bad_params();
     test_directives_string();
+    test_device_type_string();
     test_iof_bad_params();
     test_iof_flags();
     test_iof_xml_escaping();
