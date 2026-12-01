@@ -457,6 +457,11 @@ typedef uint32_t pmix_rank_t;
 
 /* Memory info */
 #define PMIX_AVAIL_PHYS_MEMORY              "pmix.pmem"             // (uint64_t) total available physical memory on this node
+#define PMIX_AVAIL_CPUSET                   "pmix.avail.cpus"       // (char*) the processing units (PUs) of this node that the host
+                                                                    //         can use and allocate, as a list of hwloc OS indices in
+                                                                    //         hwloc's list syntax (e.g., "0-15,32-47"). Excludes PUs the
+                                                                    //         host is denied (for example by a cgroup) or was told not to
+                                                                    //         use.
 #define PMIX_DAEMON_MEMORY                  "pmix.dmn.mem"          // (float) Mbytes of memory currently used by daemon
 #define PMIX_CLIENT_AVG_MEMORY              "pmix.cl.mem.avg"       // (float) Average Mbytes of memory used by client processes
 
@@ -465,6 +470,13 @@ typedef uint32_t pmix_rank_t;
 #define PMIX_TOPOLOGY2                      "pmix.topo2"            // (pmix_topology_t*) pointer to a PMIx topology object
 #define PMIX_LOCALITY_STRING                "pmix.locstr"           // (char*) string describing a proc's location
 #define PMIX_TOPOLOGY_INDEX                 "pmix.topo.index"       // (int)  index of a topology in a storage array
+#define PMIX_TOPOLOGY_INFO                  "pmix.topo.info"        // (pmix_data_array_t*) array of pmix_info_t describing one topology:
+                                                                    //         the topology itself (PMIX_TOPOLOGY2) and the PMIX_TOPOLOGY_INDEX
+                                                                    //         by which nodes refer to it
+#define PMIX_TOPOLOGY_DIFF                  "pmix.topo.diff"        // (char*) the differences between a node's own topology and the one
+                                                                    //         its PMIX_TOPOLOGY_INDEX names, as an hwloc topology diff
+                                                                    //         exported to XML (hwloc_topology_diff_export_xmlbuffer). Absent
+                                                                    //         when the node's topology is identical to the one named.
 
 
 /* request-related info */
@@ -741,6 +753,8 @@ typedef uint32_t pmix_rank_t;
                                                                     //         server. Each array element will consist of the PMIX_NODE_INFO key containing
                                                                     //         a pmix_data_array_t of pmix_info_t - the first element of the array must be
                                                                     //         the hostname of that node, with additional info on the node in subsequent entries.
+                                                                    //         The array may also hold one PMIX_TOPOLOGY_INFO element for each distinct
+                                                                    //         topology, which a node's PMIX_TOPOLOGY_INDEX refers to.
                                                                     //         SUPPORTED_QUALIFIER: a PMIX_ALLOC_ID qualifier indicating the specific
                                                                     //         allocation of interest
 #define PMIX_QUERY_ALLOC_IDS                "pmix.query.alloc.ids"  // (pmix_data_array_t*) returns an array of pmix_info_t, each containing
@@ -1071,6 +1085,18 @@ typedef uint32_t pmix_rank_t;
 #define PMIX_ALLOC_NUM_CPU_LIST             "pmix.alloc.ncpulist"   // (char*) regex of #cpus for each node
 #define PMIX_ALLOC_CPU_LIST                 "pmix.alloc.cpulist"    // (char*) regex of specific cpus indicating the cpus involved.
 #define PMIX_ALLOC_MEM_SIZE                 "pmix.alloc.msize"      // (float) number of Mbytes
+#define PMIX_ALLOC_NODE_RESOURCES           "pmix.alloc.nres"       // (pmix_data_array_t*) what was granted on each node, as an array of
+                                                                    //         pmix_info_t, each a PMIX_NODE_INFO_ARRAY holding PMIX_HOSTNAME and
+                                                                    //         any of PMIX_ALLOC_CPUSET and PMIX_ALLOC_DEVICES. A node granted in
+                                                                    //         part has one or both; a node granted whole may be listed with
+                                                                    //         neither, or left out. Returned by a scheduler in the answer to
+                                                                    //         an allocation request, and given in PMIX_SESSION_RESOURCES when
+                                                                    //         it instantiates or extends a session.
+#define PMIX_ALLOC_CPUSET                   "pmix.alloc.cpus"       // (char*) the PUs granted on one node, in the form of PMIX_AVAIL_CPUSET
+#define PMIX_ALLOC_DEVICES                  "pmix.alloc.devs"       // (char*) comma-delimited list of the devices granted on one node, each
+                                                                    //         named in a form PMIX_DEVICE_ID accepts. A device with a PCI
+                                                                    //         ancestor should be named by its PCI bus id (e.g., "0000:06:00.0"),
+                                                                    //         which does not depend on the order devices were discovered in.
 #define PMIX_ALLOC_FABRIC                   "pmix.alloc.net"        // (pmix_data_array_t*) Array of pmix_info_t describing
                                                                     //         fabric resource request. This must include at least:
                                                                     //           * PMIX_ALLOC_FABRIC_ID

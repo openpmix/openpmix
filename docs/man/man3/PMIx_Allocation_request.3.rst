@@ -312,6 +312,25 @@ the resulting allocation. Where the request named ``PMIX_ALLOC_UID`` and
 ``PMIX_ALLOC_GID``, the returned data includes them too, naming the user and
 group the allocation was granted for.
 
+Where a scheduler grants less than whole nodes, the returned data describes
+what was granted on each node with:
+
+* ``PMIX_ALLOC_NODE_RESOURCES`` (pmix_data_array_t*) |mdash| an array of
+  :ref:`pmix_info_t(5) <man5-pmix_info_t>`, each a ``PMIX_NODE_INFO_ARRAY``
+  for one node. It holds the node's ``PMIX_HOSTNAME`` and any of:
+
+  * ``PMIX_ALLOC_CPUSET`` (char*) |mdash| the processing units granted on the
+    node, as hwloc OS indices in hwloc's list syntax (e.g., ``"0-7"``);
+  * ``PMIX_ALLOC_DEVICES`` (char*) |mdash| a comma-delimited list of the
+    devices granted on the node, each named in a form ``PMIX_DEVICE_ID``
+    accepts. A device with a PCI ancestor should be named by its PCI bus id
+    (e.g., ``"0000:06:00.0"``), which does not depend on the order in which
+    devices were discovered.
+
+  A node granted whole may be listed with neither, or left out, so a grant of
+  whole nodes reads as it always has. ``PMIX_ALLOC_NODE_LIST`` still names
+  every node in the grant.
+
 
 RETURN VALUE
 ------------
