@@ -238,11 +238,14 @@ static pmix_status_t update_job_data(pmix_setup_caddy_t *cd, pmix_namespace_t *n
 {
     pmix_gds_base_module_t *gds;
     pmix_status_t rc = PMIX_SUCCESS;
-    pmix_info_t *iptr, *jupdates = NULL;
-    size_t i, m, ninfo, njupdates = 0, idpos;
+    pmix_info_t *iptr, *jupdates = NULL, *all = NULL;
+    size_t i, m, ninfo, njupdates = 0, nall;
     pmix_kval_t *kv;
     pmix_proc_t proc;
-    pmix_rank_t rank;
+    pmix_list_t layout;
+
+    /* constructed up front: every exit runs through "done" */
+    PMIX_CONSTRUCT(&layout, pmix_list_t);
 
     /* this is just an update, so we store it
      * in our hash datastore until someone
@@ -268,72 +271,8 @@ static pmix_status_t update_job_data(pmix_setup_caddy_t *cd, pmix_namespace_t *n
         PMIX_LOAD_PROCID(&proc, cd->proc.nspace, PMIX_RANK_WILDCARD);
         for (i=0; i < cd->ninfo; i++) {
             if (PMIX_CHECK_KEY(&cd->info[i], PMIX_PROC_INFO_ARRAY)) {
-                /* this arm stores through the module - say so rather
-                 * than quietly dropping what the host sent */
-                if (NULL == gds || NULL == gds->store) {
-                    rc = PMIX_ERR_NOT_SUPPORTED;
-                    PMIX_ERROR_LOG(rc);
-                    goto done;
-                }
-                /* the type has to be checked before the darray member
-                 * of the union is read: an entry carrying this key with
-                 * any other type hands us whatever that member happens
-                 * to overlay - a char* for a string - which is then
-                 * dereferenced. Both gds/hash readers of this key check
-                 * it, and one of them says in so many words that every
-                 * path taking the key owes the same check. So is the
-                 * element type: an array of anything else is walked
-                 * as pmix_info_t records it does not hold */
-                if (!pmix_server_valid_darray(&cd->info[i], PMIX_INFO, 1)) {
-                    /* nothing to describe a rank with */
-                    rc = PMIX_ERR_BAD_PARAM;
-                    goto done;
-                }
-                iptr = (pmix_info_t*)cd->info[i].value.data.darray->array;
-                ninfo = cd->info[i].value.data.darray->size;
-                /* the array has to say which proc it describes, and the
-                 * host may do that with a PMIX_RANK or a PMIX_PROCID,
-                 * in any position - which is what the shared helper
-                 * works out and what every other reader of this key in
-                 * the tree uses. Reading iptr[0].value.data.rank
-                 * outright took the union's rank member of whatever
-                 * entry happened to come first: a host that identified
-                 * the proc any other way had its data stored against a
-                 * garbage rank, and its identifier entry stored as
-                 * though it were data. */
-                rc = pmix_gds_base_proc_array_id(iptr, ninfo, &rank, &idpos);
-                if (PMIX_SUCCESS != rc) {
-                    goto done;
-                }
-                PMIX_LOAD_PROCID(&proc, cd->proc.nspace, rank);
-                /* every other entry is that rank's data */
-                for (m=0; m < ninfo; m++) {
-                    if (m == idpos) {
-                        continue;
-                    }
-                    PMIX_KVAL_NEW(kv, iptr[m].key);
-                    if (PMIX_UNLIKELY(NULL == kv)) {
-                        rc = PMIX_ERR_NOMEM;
-                        goto done;
-                    }
-                    PMIX_VALUE_XFER(rc, kv->value, &iptr[m].value);
-                    if (PMIX_SUCCESS == rc) {
-                        /* capture the store's own status - and do not
-                         * store at all if the transfer failed, or we
-                         * hand the datastore a value that was never
-                         * populated and then report the store's result
-                         * as though the transfer had succeeded */
-                        /* the host's word about this rank, for every
-                         * reader: PMIX_GLOBAL, since a PMIx_Get never
-                         * shows a same-node reader a PMIX_REMOTE copy
-                         * (see "DATA SCOPE" in PMIx_Get(3)) */
-                        PMIX_GDS_STORE_KV(rc, pmix_globals.mypeer, &proc, PMIX_GLOBAL, kv);
-                    }
-                    PMIX_RELEASE(kv); // maintain refcount
-                    if (PMIX_SUCCESS != rc) {
-                        goto done;
-                    }
-                }
+                /* part of the job's layout - see below */
+                continue;
             } else if (PMIX_CHECK_KEY(&cd->info[i], PMIX_GROUP_CONTEXT_ID)) {
                 if (NULL == gds || NULL == gds->store) {
                     rc = PMIX_ERR_NOT_SUPPORTED;
@@ -422,9 +361,37 @@ static pmix_status_t update_job_data(pmix_setup_caddy_t *cd, pmix_namespace_t *n
      * while the segments its local clients read are shmem3's. The
      * arms above reach only the first of those, so an update sent
      * this way could never reach a client's own datastore. */
-    if (0 < njupdates) {
+    /* The job's layout - where its processes are, and what is known
+     * about each node, app and process - from the maps and arrays this
+     * carries. Those are not job-level values, and no datastore can tell
+     * on its own what a revised map changes; the server works it out,
+     * against what it holds, as the entries that differ. See
+     * pmix_server_job_layout.c. */
+    rc = pmix_server_job_layout_update(nptr, cd->info, cd->ninfo, &layout);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        goto done;
+    }
+    nall = njupdates + pmix_list_get_size(&layout);
+    if (0 < nall) {
         pmix_status_t urc;
-        PMIX_GDS_ADD_JOB_DATA(urc, cd->proc.nspace, jupdates, njupdates);
+        pmix_infolist_t *il;
+
+        /* shallow, like jupdates: the entries stay owned where they are */
+        all = (pmix_info_t *) calloc(nall, sizeof(pmix_info_t));
+        if (NULL == all) {
+            rc = PMIX_ERR_NOMEM;
+            goto done;
+        }
+        if (0 < njupdates) {
+            memcpy(all, jupdates, njupdates * sizeof(pmix_info_t));
+        }
+        m = njupdates;
+        PMIX_LIST_FOREACH (il, &layout, pmix_infolist_t) {
+            memcpy(&all[m], &il->info, sizeof(pmix_info_t));
+            m++;
+        }
+        PMIX_GDS_ADD_JOB_DATA(urc, cd->proc.nspace, all, nall);
         if (PMIX_SUCCESS != urc) {
             PMIX_ERROR_LOG(urc);
             rc = urc;
@@ -434,11 +401,15 @@ static pmix_status_t update_job_data(pmix_setup_caddy_t *cd, pmix_namespace_t *n
     rc = PMIX_SUCCESS;
 
 done:
-    /* borrowed views of cd->info, so the array goes and its entries do
-     * not */
+    /* borrowed views of cd->info and of the layout list, so the arrays
+     * go and their entries do not */
     if (NULL != jupdates) {
         free(jupdates);
     }
+    if (NULL != all) {
+        free(all);
+    }
+    PMIX_LIST_DESTRUCT(&layout);
     return rc;
 }
 

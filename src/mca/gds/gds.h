@@ -746,11 +746,20 @@ typedef pmix_status_t (*pmix_gds_base_module_accept_update_fn_t)(pmix_buffer_t *
  * namespace. Each module decides for itself whether it holds the
  * namespace named.
  *
+ * Also how an update from PMIx_server_register_nspace reaches them.
+ * Besides job-level values, info may then carry the job's layout as
+ * PMIX_NODE_INFO_ARRAY, PMIX_APP_INFO_ARRAY and PMIX_PROC_INFO_ARRAY
+ * entries. The server has already compared those against what it holds
+ * (see pmix_server_job_layout.c), so each one is a change and a module
+ * applies it as given. Node and app arrays describe their object whole;
+ * a proc array carries only the keys that changed for its rank. Job-
+ * level values are still compared by each module.
+ *
  * Optional. A module that holds no job data leaves it NULL and the
  * macro treats that as success.
  *
  * @param nspace  the namespace being added to
- * @param info    the job-level information to add
+ * @param info    the job-level information and layout entries to add
  * @param ninfo   number of elements in info
  *
  * @return PMIX_SUCCESS on success.

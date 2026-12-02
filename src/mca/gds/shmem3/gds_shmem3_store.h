@@ -55,6 +55,12 @@ pmix_gds_shmem3_store_qualified(
 );
 
 PMIX_EXPORT pmix_status_t
+pmix_gds_shmem3_store_layout_entry(
+    pmix_gds_shmem3_job_t *job,
+    pmix_kval_t *kv
+);
+
+PMIX_EXPORT pmix_status_t
 pmix_gds_shmem3_store_local_job_data_in_shmem3(
     pmix_gds_shmem3_job_t *job,
     pmix_list_t *job_data
