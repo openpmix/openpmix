@@ -806,8 +806,9 @@ typedef uint32_t pmix_rank_t;
                                                                     //         Each of the remaining elements of the array is a pmix_info_t containing the query key
                                                                     //         and the corresponding value returned by the query. This attribute is solely for
                                                                     //         reporting purposes and cannot be used in PMIx_Get or other query operations
-#define PMIX_QUERY_MIN_ALLOC_UNIT           "pmix.qry.minau"        // (pmix_data_array_t*) array of pmix_info_t identifying the resources
-                                                                    //         composing the minimum allocatable unit for this system
+#define PMIX_QUERY_MIN_ALLOC_UNIT           "pmix.qry.minau"        // (pmix_data_array_t*) array of pmix_resource_unit_t identifying the
+                                                                    //         resources composing the minimum allocatable unit for this
+                                                                    //         system - the same form as PMIX_ALLOC_MAU
 #define PMIX_QUERY_RES_BLOCKS               "pmix.qry.resblks"      // (pmix_data_array_t*) array of string names for currently defined
                                                                     //         resource blocks
 #define PMIX_QUERY_RES_BLOCK_DEF            "pmix.qry.resdef"       // (pmix_data_array_t*) given the name of a resource block as its qualifier,
