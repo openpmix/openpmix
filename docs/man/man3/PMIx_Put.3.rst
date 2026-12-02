@@ -173,6 +173,14 @@ obtained with :ref:`PMIx_Get(3) <man3-PMIx_Get>` by supplying the matching
 qualifiers, allowing several distinct values to be posted under the same key.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Put  1.0
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 
