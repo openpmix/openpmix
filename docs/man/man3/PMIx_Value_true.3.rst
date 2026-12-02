@@ -62,6 +62,11 @@ Returns a :ref:`pmix_boolean_t(5) <man5-pmix_boolean_t>`:
 * ``PMIX_BOOL_FALSE`` The value represents boolean false.
 * ``PMIX_NON_BOOL`` The value cannot be interpreted as a boolean.
 
+The result is not a C ``bool``, and ``PMIX_BOOL_TRUE`` is zero: a test such as
+``if (PMIx_Value_true(v))``, or assigning the result to a ``bool``, reads a
+"true" value as false and a "false" or non-boolean one as true. Compare the
+result against ``PMIX_BOOL_TRUE`` instead.
+
 
 NOTES
 -----
