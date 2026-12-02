@@ -951,6 +951,8 @@ bool pmix_server_trk_count_nspace(pmix_server_trkr_t *trk, pmix_namespace_t *npt
 
     PMIX_RETAIN(nptr);
     nm->ns = nptr;
+    /* the growth this count includes - see pmix_server_trk_rank_added */
+    nm->grow_epoch = pmix_server_globals.grow_epoch;
     pmix_list_append(&trk->nslist, &nm->super);
     trk->nlocal += (uint32_t) addend;
 
@@ -1009,6 +1011,47 @@ void pmix_server_trk_join(pmix_server_trkr_t *trk, pmix_peer_t *peer)
         if (cd->peer->info == peer->info) {
             ++trk->nduplicate;
             return;
+        }
+    }
+}
+
+/* The host has added a rank to a namespace whose local processes were
+ * already counted - the job grew onto this node, in the growth numbered
+ * epoch. A collective that counted the namespace before that is not
+ * changed to wait for the new rank: it may never make the call. It goes on
+ * excluded instead, the list pmix_server_trk_join consults, so that if it
+ * does call it is counted in then rather than taking the place of a
+ * participant that has not. A collective counted since includes it through
+ * nlocalprocs. */
+void pmix_server_trk_rank_added(const pmix_proc_t *proc, uint32_t epoch)
+{
+    pmix_server_trkr_t *trk;
+    pmix_nspace_caddy_t *nm;
+    bool counted;
+    size_t n;
+
+    PMIX_LIST_FOREACH (trk, &pmix_server_globals.collectives, pmix_server_trkr_t) {
+        if (trk->host_called || trk->completion_fired) {
+            continue;
+        }
+        counted = false;
+        PMIX_LIST_FOREACH (nm, &trk->nslist, pmix_nspace_caddy_t) {
+            if (0 == strcmp(nm->ns->nspace, proc->nspace)) {
+                counted = (nm->grow_epoch < epoch);
+                break;
+            }
+        }
+        if (!counted) {
+            /* not counted yet, or counted with the rank in it */
+            continue;
+        }
+        for (n = 0; n < trk->npcs; n++) {
+            if (0 == strncmp(trk->pcs[n].nspace, proc->nspace, PMIX_MAX_NSLEN) &&
+                (PMIX_RANK_WILDCARD == trk->pcs[n].rank ||
+                 proc->rank == trk->pcs[n].rank)) {
+                pmix_server_proclist_add(&trk->excluded, proc->nspace, proc->rank);
+                break;
+            }
         }
     }
 }

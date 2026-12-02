@@ -170,6 +170,8 @@ static void nscon(pmix_namespace_t *p)
     p->self_started = false;
     p->jobdata_hash_valid = false;
     p->jobdata_hash = 0;
+    p->grow_room = 0;
+    p->grow_epoch = 0;
     PMIX_CONSTRUCT(&p->ranks, pmix_list_t);
     memset(&p->compat, 0, sizeof(p->compat));
     PMIX_CONSTRUCT(&p->epilog.cleanup_dirs, pmix_list_t);
@@ -252,6 +254,7 @@ PMIX_EXPORT PMIX_CLASS_INSTANCE(pmix_namespace_t,
 static void ncdcon(pmix_nspace_caddy_t *p)
 {
     p->ns = NULL;
+    p->grow_epoch = 0;
 }
 static void ncddes(pmix_nspace_caddy_t *p)
 {
@@ -399,6 +402,7 @@ static void info_con(pmix_rank_info_t *info)
     PMIX_CONSTRUCT(&info->modex_log, pmix_list_t);
     info->modex_next_id = 0;
     PMIX_CONSTRUCT(&info->modex_marks, pmix_list_t);
+    info->grow_epoch = 0;
 }
 static void info_des(pmix_rank_info_t *info)
 {

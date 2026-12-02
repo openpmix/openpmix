@@ -229,27 +229,234 @@ static void no_job_size(const char *nspace)
     pmix_show_help("help-pmix-server.txt", "register-nspace-no-job-size", true, nspace);
 }
 
+/* Revise what we hold for a namespace that is already registered - the
+ * body of an update (negative nlocalprocs), and of a registration of a
+ * namespace this server already holds the job data of. Changed values are
+ * stored and pushed to the clients already running; restated ones change
+ * nothing. */
+static pmix_status_t update_job_data(pmix_setup_caddy_t *cd, pmix_namespace_t *nptr)
+{
+    pmix_gds_base_module_t *gds;
+    pmix_status_t rc = PMIX_SUCCESS;
+    pmix_info_t *iptr, *jupdates = NULL;
+    size_t i, m, ninfo, njupdates = 0, idpos;
+    pmix_kval_t *kv;
+    pmix_proc_t proc;
+    pmix_rank_t rank;
+
+    /* this is just an update, so we store it
+     * in our hash datastore until someone
+     * requests it */
+    gds = pmix_globals.mypeer->nptr->compat.gds;
+    /* Deliberately NOT gated on gds->store.
+     *
+     * Only two of the arms below call it; the rest collect job-level
+     * values for the fan-out afterwards, which does not use gds at
+     * all. Gating the whole walk on that slot meant a module that
+     * leaves it NULL - and gds/shmem3 does - collected nothing,
+     * fanned out nothing and returned PMIX_SUCCESS, so the host's
+     * update silently did nothing. That we are assigned "hash"
+     * today, and hash has a store, is a coincidence the neighbouring
+     * file already warns about relying on. */
+    {
+        /* default the target to the job level. A PMIX_PROC_INFO_ARRAY
+         * narrows it to the rank that array describes, but the other
+         * arms below are job-level updates that carry no rank of their
+         * own - and they used to store against whatever this variable
+         * happened to hold, which was stack garbage unless a proc-info
+         * array had come earlier in the same call */
+        PMIX_LOAD_PROCID(&proc, cd->proc.nspace, PMIX_RANK_WILDCARD);
+        for (i=0; i < cd->ninfo; i++) {
+            if (PMIX_CHECK_KEY(&cd->info[i], PMIX_PROC_INFO_ARRAY)) {
+                /* this arm stores through the module - say so rather
+                 * than quietly dropping what the host sent */
+                if (NULL == gds || NULL == gds->store) {
+                    rc = PMIX_ERR_NOT_SUPPORTED;
+                    PMIX_ERROR_LOG(rc);
+                    goto done;
+                }
+                /* the type has to be checked before the darray member
+                 * of the union is read: an entry carrying this key with
+                 * any other type hands us whatever that member happens
+                 * to overlay - a char* for a string - which is then
+                 * dereferenced. Both gds/hash readers of this key check
+                 * it, and one of them says in so many words that every
+                 * path taking the key owes the same check. So is the
+                 * element type: an array of anything else is walked
+                 * as pmix_info_t records it does not hold */
+                if (!pmix_server_valid_darray(&cd->info[i], PMIX_INFO, 1)) {
+                    /* nothing to describe a rank with */
+                    rc = PMIX_ERR_BAD_PARAM;
+                    goto done;
+                }
+                iptr = (pmix_info_t*)cd->info[i].value.data.darray->array;
+                ninfo = cd->info[i].value.data.darray->size;
+                /* the array has to say which proc it describes, and the
+                 * host may do that with a PMIX_RANK or a PMIX_PROCID,
+                 * in any position - which is what the shared helper
+                 * works out and what every other reader of this key in
+                 * the tree uses. Reading iptr[0].value.data.rank
+                 * outright took the union's rank member of whatever
+                 * entry happened to come first: a host that identified
+                 * the proc any other way had its data stored against a
+                 * garbage rank, and its identifier entry stored as
+                 * though it were data. */
+                rc = pmix_gds_base_proc_array_id(iptr, ninfo, &rank, &idpos);
+                if (PMIX_SUCCESS != rc) {
+                    goto done;
+                }
+                PMIX_LOAD_PROCID(&proc, cd->proc.nspace, rank);
+                /* every other entry is that rank's data */
+                for (m=0; m < ninfo; m++) {
+                    if (m == idpos) {
+                        continue;
+                    }
+                    PMIX_KVAL_NEW(kv, iptr[m].key);
+                    if (PMIX_UNLIKELY(NULL == kv)) {
+                        rc = PMIX_ERR_NOMEM;
+                        goto done;
+                    }
+                    PMIX_VALUE_XFER(rc, kv->value, &iptr[m].value);
+                    if (PMIX_SUCCESS == rc) {
+                        /* capture the store's own status - and do not
+                         * store at all if the transfer failed, or we
+                         * hand the datastore a value that was never
+                         * populated and then report the store's result
+                         * as though the transfer had succeeded */
+                        /* the host's word about this rank, for every
+                         * reader: PMIX_GLOBAL, since a PMIx_Get never
+                         * shows a same-node reader a PMIX_REMOTE copy
+                         * (see "DATA SCOPE" in PMIx_Get(3)) */
+                        PMIX_GDS_STORE_KV(rc, pmix_globals.mypeer, &proc, PMIX_GLOBAL, kv);
+                    }
+                    PMIX_RELEASE(kv); // maintain refcount
+                    if (PMIX_SUCCESS != rc) {
+                        goto done;
+                    }
+                }
+            } else if (PMIX_CHECK_KEY(&cd->info[i], PMIX_GROUP_CONTEXT_ID)) {
+                if (NULL == gds || NULL == gds->store) {
+                    rc = PMIX_ERR_NOT_SUPPORTED;
+                    PMIX_ERROR_LOG(rc);
+                    goto done;
+                }
+                PMIX_KVAL_NEW(kv, cd->info[i].key);
+                if (PMIX_UNLIKELY(NULL == kv)) {
+                    rc = PMIX_ERR_NOMEM;
+                    goto done;
+                }
+                PMIX_VALUE_XFER(rc, kv->value, &cd->info[i].value);
+                if (PMIX_SUCCESS == rc) {
+                    /* capture the store's own status - it was being
+                     * discarded, leaving the check below to re-read the
+                     * transfer's result and report success for a store
+                     * that had failed */
+                    PMIX_GDS_STORE_KV(rc, pmix_globals.mypeer, &proc, PMIX_GLOBAL, kv);
+                }
+                PMIX_RELEASE(kv); // maintain refcount
+                if (PMIX_SUCCESS != rc) {
+                    goto done;
+                }
+            } else if (PMIX_CHECK_KEY(&cd->info[i], PMIX_JOB_INFO_ARRAY)) {
+                if (nptr->job_info_recvd) {
+                    /* We already hold this namespace's job-level
+                     * info, so this is a RESTATEMENT of it rather
+                     * than the first word - which is one of the two
+                     * shapes an update is allowed to take (see
+                     * PMIx_server_register_nspace(3)). Treat its
+                     * contents as job-level updates: the datastores
+                     * drop every entry that matches what they already
+                     * answer, so restating an unchanged description
+                     * reaches the end of this and does nothing.
+                     *
+                     * Dropping it here instead is what made this API
+                     * unable to update job data at all - the very
+                     * thing the negative nlocalprocs form exists
+                     * for. */
+                    if (pmix_server_valid_darray(&cd->info[i], PMIX_INFO, 0)) {
+                        iptr = (pmix_info_t *) cd->info[i].value.data.darray->array;
+                        ninfo = cd->info[i].value.data.darray->size;
+                        for (m = 0; m < ninfo; m++) {
+                            /* add_job_update() drops the leading
+                             * nspace entry, and everything else this
+                             * array may carry that is not a job-level
+                             * value - see job_update_is_elsewhere() */
+                            if (!add_job_update(&jupdates, &njupdates,
+                                                &iptr[m])) {
+                                rc = PMIX_ERR_NOMEM;
+                                goto done;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                // first entry is the nspace, followed by the job info
+                PMIX_GDS_CACHE_JOB_INFO(rc, pmix_globals.mypeer, nptr, cd->info, cd->ninfo);
+                if (PMIX_SUCCESS != rc) {
+                    goto done;
+                }
+                /* record it, or the guard above never fires on this
+                 * path - only a prior full registration set the flag,
+                 * so a second update carrying job info cached the whole
+                 * array all over again */
+                nptr->job_info_recvd = true;
+            } else {
+                /* A plain job-level key. This arm did not exist, so
+                 * every such entry was silently dropped - which is
+                 * why an update sent this way appeared to do nothing
+                 * whatever the host passed. */
+                if (!add_job_update(&jupdates, &njupdates, &cd->info[i])) {
+                    rc = PMIX_ERR_NOMEM;
+                    goto done;
+                }
+            }
+        }
+    }
+    /* Push whatever job-level values this update carried into EVERY
+     * module that holds this namespace, and let them tell the
+     * clients already reading it.
+     *
+     * A fan-out rather than a store through one module, for the
+     * reason PMIX_GDS_ADD_JOB_DATA exists: a server assigns itself
+     * hash, so its own copy of a namespace's job data lives there,
+     * while the segments its local clients read are shmem3's. The
+     * arms above reach only the first of those, so an update sent
+     * this way could never reach a client's own datastore. */
+    if (0 < njupdates) {
+        pmix_status_t urc;
+        PMIX_GDS_ADD_JOB_DATA(urc, cd->proc.nspace, jupdates, njupdates);
+        if (PMIX_SUCCESS != urc) {
+            PMIX_ERROR_LOG(urc);
+            rc = urc;
+            goto done;
+        }
+    }
+    rc = PMIX_SUCCESS;
+
+done:
+    /* borrowed views of cd->info, so the array goes and its entries do
+     * not */
+    if (NULL != jupdates) {
+        free(jupdates);
+    }
+    return rc;
+}
+
 static void _register_nspace(int sd, short args, void *cbdata)
 {
     pmix_setup_caddy_t *cd = (pmix_setup_caddy_t *) cbdata;
     pmix_namespace_t *nptr, *tmp;
     pmix_status_t rc;
-    size_t i, m, ninfo;
-    pmix_info_t *iptr;
+    size_t i;
     bool all_def;
     pmix_server_trkr_t *trk;
     pmix_namespace_t *ns;
     pmix_trkr_caddy_t *tcd;
-    pmix_gds_base_module_t *gds;
-    pmix_kval_t *kv;
     pmix_proc_t proc;
-    size_t prev_nlocal;
-    bool nodata;
+    size_t prev_nlocal, prev_room;
+    uint32_t prev_epoch;
+    bool nodata, reregistered;
     bool prev_all_reg;
-    pmix_rank_t rank;
-    size_t idpos;
-    pmix_info_t *jupdates = NULL;
-    size_t njupdates = 0;
     pmix_info_t *hostinfo, *resolved = NULL;
     size_t nhostinfo, nresolved = 0;
     bool created = false;
@@ -397,194 +604,7 @@ static void _register_nspace(int sd, short args, void *cbdata)
             rc = PMIX_ERR_BAD_PARAM;
             goto release;
         }
-        /* this is just an update, so we store it
-         * in our hash datastore until someone
-         * requests it */
-        gds = pmix_globals.mypeer->nptr->compat.gds;
-        /* Deliberately NOT gated on gds->store.
-         *
-         * Only two of the arms below call it; the rest collect job-level
-         * values for the fan-out afterwards, which does not use gds at
-         * all. Gating the whole walk on that slot meant a module that
-         * leaves it NULL - and gds/shmem3 does - collected nothing,
-         * fanned out nothing and returned PMIX_SUCCESS, so the host's
-         * update silently did nothing. That we are assigned "hash"
-         * today, and hash has a store, is a coincidence the neighbouring
-         * file already warns about relying on. */
-        {
-            /* default the target to the job level. A PMIX_PROC_INFO_ARRAY
-             * narrows it to the rank that array describes, but the other
-             * arms below are job-level updates that carry no rank of their
-             * own - and they used to store against whatever this variable
-             * happened to hold, which was stack garbage unless a proc-info
-             * array had come earlier in the same call */
-            PMIX_LOAD_PROCID(&proc, cd->proc.nspace, PMIX_RANK_WILDCARD);
-            for (i=0; i < cd->ninfo; i++) {
-                if (PMIX_CHECK_KEY(&cd->info[i], PMIX_PROC_INFO_ARRAY)) {
-                    /* this arm stores through the module - say so rather
-                     * than quietly dropping what the host sent */
-                    if (NULL == gds || NULL == gds->store) {
-                        rc = PMIX_ERR_NOT_SUPPORTED;
-                        PMIX_ERROR_LOG(rc);
-                        goto release;
-                    }
-                    /* the type has to be checked before the darray member
-                     * of the union is read: an entry carrying this key with
-                     * any other type hands us whatever that member happens
-                     * to overlay - a char* for a string - which is then
-                     * dereferenced. Both gds/hash readers of this key check
-                     * it, and one of them says in so many words that every
-                     * path taking the key owes the same check. So is the
-                     * element type: an array of anything else is walked
-                     * as pmix_info_t records it does not hold */
-                    if (!pmix_server_valid_darray(&cd->info[i], PMIX_INFO, 1)) {
-                        /* nothing to describe a rank with */
-                        rc = PMIX_ERR_BAD_PARAM;
-                        goto release;
-                    }
-                    iptr = (pmix_info_t*)cd->info[i].value.data.darray->array;
-                    ninfo = cd->info[i].value.data.darray->size;
-                    /* the array has to say which proc it describes, and the
-                     * host may do that with a PMIX_RANK or a PMIX_PROCID,
-                     * in any position - which is what the shared helper
-                     * works out and what every other reader of this key in
-                     * the tree uses. Reading iptr[0].value.data.rank
-                     * outright took the union's rank member of whatever
-                     * entry happened to come first: a host that identified
-                     * the proc any other way had its data stored against a
-                     * garbage rank, and its identifier entry stored as
-                     * though it were data. */
-                    rc = pmix_gds_base_proc_array_id(iptr, ninfo, &rank, &idpos);
-                    if (PMIX_SUCCESS != rc) {
-                        goto release;
-                    }
-                    PMIX_LOAD_PROCID(&proc, cd->proc.nspace, rank);
-                    /* every other entry is that rank's data */
-                    for (m=0; m < ninfo; m++) {
-                        if (m == idpos) {
-                            continue;
-                        }
-                        PMIX_KVAL_NEW(kv, iptr[m].key);
-                        if (PMIX_UNLIKELY(NULL == kv)) {
-                            rc = PMIX_ERR_NOMEM;
-                            goto release;
-                        }
-                        PMIX_VALUE_XFER(rc, kv->value, &iptr[m].value);
-                        if (PMIX_SUCCESS == rc) {
-                            /* capture the store's own status - and do not
-                             * store at all if the transfer failed, or we
-                             * hand the datastore a value that was never
-                             * populated and then report the store's result
-                             * as though the transfer had succeeded */
-                            /* the host's word about this rank, for every
-                             * reader: PMIX_GLOBAL, since a PMIx_Get never
-                             * shows a same-node reader a PMIX_REMOTE copy
-                             * (see "DATA SCOPE" in PMIx_Get(3)) */
-                            PMIX_GDS_STORE_KV(rc, pmix_globals.mypeer, &proc, PMIX_GLOBAL, kv);
-                        }
-                        PMIX_RELEASE(kv); // maintain refcount
-                        if (PMIX_SUCCESS != rc) {
-                            goto release;
-                        }
-                    }
-                } else if (PMIX_CHECK_KEY(&cd->info[i], PMIX_GROUP_CONTEXT_ID)) {
-                    if (NULL == gds || NULL == gds->store) {
-                        rc = PMIX_ERR_NOT_SUPPORTED;
-                        PMIX_ERROR_LOG(rc);
-                        goto release;
-                    }
-                    PMIX_KVAL_NEW(kv, cd->info[i].key);
-                    if (PMIX_UNLIKELY(NULL == kv)) {
-                        rc = PMIX_ERR_NOMEM;
-                        goto release;
-                    }
-                    PMIX_VALUE_XFER(rc, kv->value, &cd->info[i].value);
-                    if (PMIX_SUCCESS == rc) {
-                        /* capture the store's own status - it was being
-                         * discarded, leaving the check below to re-read the
-                         * transfer's result and report success for a store
-                         * that had failed */
-                        PMIX_GDS_STORE_KV(rc, pmix_globals.mypeer, &proc, PMIX_GLOBAL, kv);
-                    }
-                    PMIX_RELEASE(kv); // maintain refcount
-                    if (PMIX_SUCCESS != rc) {
-                        goto release;
-                    }
-                } else if (PMIX_CHECK_KEY(&cd->info[i], PMIX_JOB_INFO_ARRAY)) {
-                    if (nptr->job_info_recvd) {
-                        /* We already hold this namespace's job-level
-                         * info, so this is a RESTATEMENT of it rather
-                         * than the first word - which is one of the two
-                         * shapes an update is allowed to take (see
-                         * PMIx_server_register_nspace(3)). Treat its
-                         * contents as job-level updates: the datastores
-                         * drop every entry that matches what they already
-                         * answer, so restating an unchanged description
-                         * reaches the end of this and does nothing.
-                         *
-                         * Dropping it here instead is what made this API
-                         * unable to update job data at all - the very
-                         * thing the negative nlocalprocs form exists
-                         * for. */
-                        if (pmix_server_valid_darray(&cd->info[i], PMIX_INFO, 0)) {
-                            iptr = (pmix_info_t *) cd->info[i].value.data.darray->array;
-                            ninfo = cd->info[i].value.data.darray->size;
-                            for (m = 0; m < ninfo; m++) {
-                                /* add_job_update() drops the leading
-                                 * nspace entry, and everything else this
-                                 * array may carry that is not a job-level
-                                 * value - see job_update_is_elsewhere() */
-                                if (!add_job_update(&jupdates, &njupdates,
-                                                    &iptr[m])) {
-                                    rc = PMIX_ERR_NOMEM;
-                                    goto release;
-                                }
-                            }
-                        }
-                        continue;
-                    }
-                    // first entry is the nspace, followed by the job info
-                    PMIX_GDS_CACHE_JOB_INFO(rc, pmix_globals.mypeer, nptr, cd->info, cd->ninfo);
-                    if (PMIX_SUCCESS != rc) {
-                        goto release;
-                    }
-                    /* record it, or the guard above never fires on this
-                     * path - only a prior full registration set the flag,
-                     * so a second update carrying job info cached the whole
-                     * array all over again */
-                    nptr->job_info_recvd = true;
-                } else {
-                    /* A plain job-level key. This arm did not exist, so
-                     * every such entry was silently dropped - which is
-                     * why an update sent this way appeared to do nothing
-                     * whatever the host passed. */
-                    if (!add_job_update(&jupdates, &njupdates, &cd->info[i])) {
-                        rc = PMIX_ERR_NOMEM;
-                        goto release;
-                    }
-                }
-            }
-        }
-        /* Push whatever job-level values this update carried into EVERY
-         * module that holds this namespace, and let them tell the
-         * clients already reading it.
-         *
-         * A fan-out rather than a store through one module, for the
-         * reason PMIX_GDS_ADD_JOB_DATA exists: a server assigns itself
-         * hash, so its own copy of a namespace's job data lives there,
-         * while the segments its local clients read are shmem3's. The
-         * arms above reach only the first of those, so an update sent
-         * this way could never reach a client's own datastore. */
-        if (0 < njupdates) {
-            pmix_status_t urc;
-            PMIX_GDS_ADD_JOB_DATA(urc, cd->proc.nspace, jupdates, njupdates);
-            if (PMIX_SUCCESS != urc) {
-                PMIX_ERROR_LOG(urc);
-                rc = urc;
-                goto release;
-            }
-        }
-        rc = PMIX_SUCCESS;
+        rc = update_job_data(cd, nptr);
         goto release;
     }
     /* remember whether this namespace's local-process count was already
@@ -594,11 +614,36 @@ static void _register_nspace(int sd, short args, void *cbdata)
      * created before this call */
     prev_nlocal = nptr->nlocalprocs;
     prev_all_reg = nptr->all_registered;
-    nptr->nlocalprocs = cd->nlocalprocs;
+    prev_room = nptr->grow_room;
+    prev_epoch = nptr->grow_epoch;
 
-    /* see if we already have everyone */
-    if (nptr->nlocalprocs == pmix_list_get_size(&nptr->ranks)) {
-        nptr->all_registered = true;
+    /* A namespace whose count and job data we already hold, registered
+     * again: the host is restating the job, usually because it has
+     * changed - grown onto this node, say. Its data is applied as an
+     * update would apply it, so that what changed reaches the clients
+     * already running - building it afresh reaches neither them nor, for
+     * a datastore that publishes a job's data once, the clients still to
+     * come. Its count may raise ours; it never lowers it - a rank leaves
+     * when the host deregisters it, which is what takes it out of the
+     * count, and lowering it here as well would take it out twice. The
+     * ranks registered next fill the room it made (see
+     * pmix_server_rank_added). */
+    reregistered = (SIZE_MAX != prev_nlocal && nptr->job_info_recvd);
+    if (reregistered) {
+        if ((size_t) cd->nlocalprocs > nptr->nlocalprocs) {
+            nptr->grow_room += (size_t) cd->nlocalprocs - nptr->nlocalprocs;
+            nptr->grow_epoch = ++pmix_server_globals.grow_epoch;
+            nptr->nlocalprocs = cd->nlocalprocs;
+            /* a collective naming the new ranks one by one cannot be
+             * counted until they are registered */
+            nptr->all_registered = false;
+        }
+    } else {
+        nptr->nlocalprocs = cd->nlocalprocs;
+        /* see if we already have everyone */
+        if (nptr->nlocalprocs == pmix_list_get_size(&nptr->ranks)) {
+            nptr->all_registered = true;
+        }
     }
 
     /* PMIX_REGISTER_NODATA suppresses the *data* half of this call and
@@ -611,7 +656,14 @@ static void _register_nspace(int sd, short args, void *cbdata)
      * nobody: every tracker naming this namespace stayed incomplete, and
      * the two sweeps live nowhere else (only these two handlers call
      * them), so nothing later would re-drive them. */
-    if (!nodata) {
+    if (reregistered) {
+        if (!nodata) {
+            rc = update_job_data(cd, nptr);
+            if (PMIX_SUCCESS != rc) {
+                goto restore;
+            }
+        }
+    } else if (!nodata) {
         /* register nspace for each activate components */
         PMIX_GDS_ADD_NSPACE(rc, nptr->nspace, cd->nlocalprocs, cd->info, cd->ninfo);
         if (PMIX_SUCCESS != rc) {
@@ -763,13 +815,10 @@ restore:
      * flag derived from it above, back where they were. */
     nptr->nlocalprocs = prev_nlocal;
     nptr->all_registered = prev_all_reg;
+    nptr->grow_room = prev_room;
+    nptr->grow_epoch = prev_epoch;
 
 release:
-    /* borrowed views of cd->info, so the array goes and its entries do
-     * not. Every exit from the update branch above reaches here. */
-    if (NULL != jupdates) {
-        free(jupdates);
-    }
     if (NULL != resolved) {
         PMIx_Info_free(resolved, nresolved);
         cd->info = hostinfo;
@@ -1073,6 +1122,64 @@ void pmix_server_rank_returned(pmix_namespace_t *nptr, pmix_rank_info_t *info)
     if (NULL != nptr && SIZE_MAX != nptr->nlocalprocs) {
         ++nptr->nlocalprocs;
     }
+}
+
+/* A rank the host has just registered, new to this namespace. Before the
+ * namespace is registered, or while it still has room for the ranks its
+ * registration counted, there is nothing to do - the count already names
+ * it. A rank beyond that is one the host has added to a running job, and
+ * the namespace has grown on this node: every collective counted from here
+ * on has to wait for it, so it joins nlocalprocs.
+ *
+ * "Room" is counted over the ranks that are still expected - a lost rank
+ * keeps its entry until the host deregisters it, but has already left
+ * nlocalprocs, so counting entries would take a rank the registration
+ * named for an addition.
+ *
+ * A host may instead raise the count first, by registering the namespace
+ * again with a larger nlocalprocs; the ranks it then registers fill that
+ * room (grow_room), and belong to that growth.
+ *
+ * A collective already counted is not changed to wait for a rank added
+ * after it was counted - the new process may never make that call. The
+ * growth is numbered (grow_epoch), each collective records the number it
+ * was counted at, and one counted earlier lists the rank as excluded,
+ * which counts it in only if it does call. */
+void pmix_server_rank_added(pmix_namespace_t *nptr, pmix_rank_info_t *info)
+{
+    pmix_rank_info_t *rinfo;
+    pmix_proc_t proc;
+    size_t live = 0;
+
+    if (NULL == nptr || NULL == info || SIZE_MAX == nptr->nlocalprocs) {
+        return;
+    }
+    if (0 < nptr->grow_room) {
+        --nptr->grow_room;
+        info->grow_epoch = nptr->grow_epoch;
+        if (0 == nptr->grow_room) {
+            /* every rank the growth counted is here */
+            nptr->all_registered = true;
+        }
+    } else {
+        PMIX_LIST_FOREACH (rinfo, &nptr->ranks, pmix_rank_info_t) {
+            if (!rinfo->lost) {
+                ++live;
+            }
+        }
+        if (live <= nptr->nlocalprocs) {
+            return;
+        }
+        nptr->nlocalprocs = live;
+        info->grow_epoch = ++pmix_server_globals.grow_epoch;
+    }
+    pmix_output_verbose(2, pmix_server_globals.base_output,
+                        "pmix:server rank %s:%u added - %s now has %lu local procs",
+                        nptr->nspace, info->pname.rank, nptr->nspace,
+                        (unsigned long) nptr->nlocalprocs);
+    PMIX_LOAD_PROCID(&proc, nptr->nspace, info->pname.rank);
+    pmix_server_trk_rank_added(&proc, info->grow_epoch);
+    pmix_server_grp_rank_added(&proc, info->grow_epoch);
 }
 
 void pmix_server_peer_finalized(pmix_peer_t *peer)
@@ -2203,6 +2310,10 @@ static void _register_client(int sd, short args, void *cbdata)
             if (SIZE_MAX != nptr->nlocalprocs) {
                 ++nptr->nlocalprocs;
             }
+        } else {
+            /* a rank this namespace has not held - one the registration
+             * counted, or one the host is adding to a running job */
+            pmix_server_rank_added(nptr, info);
         }
     }
     /* with no owner named by the host, the job belongs to the user its
@@ -2211,7 +2322,9 @@ static void _register_client(int sd, short args, void *cbdata)
     /* see if we have everyone - note that nlocalprocs is set to
      * a default value to ensure we don't execute this
      * test until the host calls "register_nspace" */
-    if (SIZE_MAX != nptr->nlocalprocs && nptr->nlocalprocs == pmix_list_get_size(&nptr->ranks)) {
+    if (SIZE_MAX != nptr->nlocalprocs &&
+        (nptr->nlocalprocs == pmix_list_get_size(&nptr->ranks) ||
+         (nptr->all_registered && 0 == nptr->grow_room))) {
         nptr->all_registered = true;
         /* check any pending trackers to see if they are
          * waiting for us. There is a slight race condition whereby

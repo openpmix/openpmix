@@ -503,6 +503,12 @@ typedef struct {
     pmix_access_t access; // who may access this namespace - see pmix_access_t
     bool jobdata_hash_valid; // jobdata_hash describes the job-level data we hold
     uint64_t jobdata_hash;   // PMIX_JOB_DATA_HASH of that data, computed when needed
+    /* A server's: local procs a registration of this namespace added to
+     * its count (the job grew onto this node) that have not been
+     * registered yet, and the growth that added them - see
+     * pmix_server_rank_added() */
+    size_t grow_room;
+    uint32_t grow_epoch;
 } pmix_namespace_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_namespace_t);
 
@@ -511,6 +517,9 @@ PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_namespace_t);
 typedef struct {
     pmix_list_item_t super;
     pmix_namespace_t *ns;
+    /* a collective tracker's: pmix_server_globals.grow_epoch when the
+     * namespace's local procs were counted into it */
+    uint32_t grow_epoch;
 } pmix_nspace_caddy_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_nspace_caddy_t);
 
@@ -630,6 +639,11 @@ typedef struct pmix_rank_info_t {
     pmix_list_t modex_log;
     uint64_t modex_next_id;
     pmix_list_t modex_marks;
+    /* A server's: the growth of its namespace that added this rank to the
+     * count of local procs - pmix_server_globals.grow_epoch at the time -
+     * or 0 for a rank the namespace's first registration counted. A
+     * collective counted before that does not count it. */
+    uint32_t grow_epoch;
 } pmix_rank_info_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_rank_info_t);
 
