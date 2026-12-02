@@ -58,6 +58,7 @@ RST_SOURCE_FILES   = \
         $(srcdir)/*.rst \
         $(srcdir)/admin/*.rst \
         $(srcdir)/building-apps/*.rst \
+        $(srcdir)/concepts/*.rst \
         $(srcdir)/developers/*.rst \
         $(srcdir)/how-things-work/*.rst \
         $(srcdir)/how-things-work/authentication/*.rst \

@@ -79,6 +79,7 @@ Table of contents
    installing-pmix/index
    admin/index
    hosts/index
+   concepts/index
    how-things-work/index
    release-notes
    history
