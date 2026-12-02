@@ -131,8 +131,13 @@ if key in os.environ and os.environ[key] == 'True':
 # Add any Sphinx extension module names here, as strings. They can be
 # extensions coming with Sphinx (named 'sphinx.ext.*') or your custom
 # ones.
+import sys
 import sphinx_rtd_theme
-extensions = ["sphinx_rtd_theme"]
+
+# Local extensions: the "pmix" domain (attribute catalog, :pmix:attr:
+# cross-references, and API availability records).
+sys.path.insert(0, os.path.abspath('_ext'))
+extensions = ["sphinx_rtd_theme", "pmix_domain"]
 pygments_style = 'sphinx'
 
 # Add any paths that contain templates here, relative to this directory.

@@ -80,6 +80,7 @@ RST_SOURCE_FILES   = \
 EXTRA_DIST         = \
         requirements.txt \
         generate-rst-from-md.py \
+        _ext/pmix_domain.py \
         $(SPHINX_CONFIG) \
         $(TEXT_SOURCE_FILES) \
         $(MARKDOWN_SOURCE_FILES) \
@@ -467,6 +468,7 @@ PMIX_MAN5 = \
         pmix_boolean_t.5 \
         pmix_value_t.5 \
         pmix_info_t.5 \
+        pmix_attributes.5 \
         pmix_info_directives_t.5 \
         pmix_pdata_t.5 \
         pmix_data_array_t.5 \
