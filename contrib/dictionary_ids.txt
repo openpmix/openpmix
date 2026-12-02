@@ -725,3 +725,5 @@ pmix.alloc.nres        696   PMIX_ALLOC_NODE_RESOURCES
 pmix.alloc.cpus        697   PMIX_ALLOC_CPUSET
 pmix.alloc.devs        698   PMIX_ALLOC_DEVICES
 pmix.ssn.ret           699   PMIX_SESSION_RETURNED
+pmix.alloc.tlim        700   PMIX_ALLOC_TIME_LIMIT
+pmix.ssn.reduce        701   PMIX_SESSION_REDUCE
