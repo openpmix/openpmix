@@ -94,54 +94,16 @@ pmix_job_t *pmix_gds_hash_get_tracker(const pmix_nspace_t nspace, bool create)
     return trk;
 }
 
-/* A node or proc map may reach us in any of three forms: a PMIX_REGEX
- * byte object, a PMIX_REGEX2 (which has to be decoded first), or a plain
- * PMIX_STRING. Decode whichever we were given and hand the raw regex to
- * the caller-supplied preg parser. Keeping this in one place means the
- * top-level keys and the same keys nested inside a PMIX_JOB_INFO_ARRAY
- * accept exactly the same forms - they used not to. */
-static pmix_status_t parse_map(const pmix_value_t *val,
-                               pmix_status_t (*parser)(const char *, char ***),
-                               char ***result)
-{
-    pmix_status_t rc;
-    char *decoded = NULL;
-
-    switch (val->type) {
-    case PMIX_REGEX:
-        if (NULL == val->data.bo.bytes) {
-            return PMIX_ERR_BAD_PARAM;
-        }
-        return parser(val->data.bo.bytes, result);
-    case PMIX_REGEX2:
-        if (NULL == val->data.regex2) {
-            return PMIX_ERR_BAD_PARAM;
-        }
-        rc = pmix_preg.parse_regex(val->data.regex2, NULL, 0, &decoded);
-        if (PMIX_SUCCESS != rc) {
-            return rc;
-        }
-        rc = parser(decoded, result);
-        free(decoded);
-        return rc;
-    case PMIX_STRING:
-        if (NULL == val->data.string) {
-            return PMIX_ERR_BAD_PARAM;
-        }
-        return parser(val->data.string, result);
-    default:
-        return PMIX_ERR_TYPE_MISMATCH;
-    }
-}
-
+/* The maps are parsed in the gds base, which the server also uses to
+ * read them - see pmix_gds_base_parse_nodemap() */
 pmix_status_t pmix_gds_hash_parse_nodemap(const pmix_value_t *val, char ***nodes)
 {
-    return parse_map(val, pmix_preg.parse_nodes, nodes);
+    return pmix_gds_base_parse_nodemap(val, nodes);
 }
 
 pmix_status_t pmix_gds_hash_parse_procmap(const pmix_value_t *val, char ***procs)
 {
-    return parse_map(val, pmix_preg.parse_procs, procs);
+    return pmix_gds_base_parse_procmap(val, procs);
 }
 
 bool pmix_gds_hash_check_hostname(char *h1, char *h2)

@@ -165,6 +165,30 @@ PMIX_EXPORT pmix_status_t pmix_gds_base_proc_array_id(const pmix_info_t *array, 
                                                       pmix_rank_t *rank, size_t *idpos);
 
 /**
+ * Expand a PMIX_NODE_MAP or PMIX_PROC_MAP value into its argv form.
+ *
+ * A host may give either map as a PMIX_REGEX (the classic "pmix[...]"
+ * string carried in a byte object), a PMIX_REGEX2 (decoded through
+ * pmix_preg first), or a plain PMIX_STRING. The node map yields one host
+ * name per element; the proc map yields, per node and in the same order,
+ * a comma-delimited list of the ranks on that node.
+ *
+ * Shared by every reader of the maps - the datastore that derives a
+ * job's per-node and per-rank data from them at registration, and the
+ * server that works out what an update to them changed - so the two
+ * cannot read the same map differently.
+ *
+ * @param val     the map's value
+ * @param result  OUT - an argv array the caller frees with PMIx_Argv_free
+ *
+ * @return PMIX_SUCCESS, PMIX_ERR_BAD_PARAM for a value with no content,
+ *         PMIX_ERR_TYPE_MISMATCH for any other type, or the parser's
+ *         own error.
+ */
+PMIX_EXPORT pmix_status_t pmix_gds_base_parse_nodemap(const pmix_value_t *val, char ***result);
+PMIX_EXPORT pmix_status_t pmix_gds_base_parse_procmap(const pmix_value_t *val, char ***result);
+
+/**
  * Take the pmix_info_t array out of a value that is meant to carry one.
  *
  * Every *_INFO_ARRAY key - session, job, app, node, proc, the

@@ -24,6 +24,7 @@
 
 #include "src/class/pmix_list.h"
 #include "src/mca/pcompress/pcompress.h"
+#include "src/mca/preg/preg.h"
 #include "src/util/pmix_argv.h"
 #include "src/util/pmix_error.h"
 #include "src/util/pmix_show_help.h"
@@ -779,4 +780,54 @@ void pmix_gds_base_release_session_info(pmix_value_t *val)
     }
     free(array);
     val->data.darray = NULL;
+}
+
+/* A node or proc map may reach us in any of three forms: a PMIX_REGEX
+ * byte object, a PMIX_REGEX2 (which has to be decoded first), or a plain
+ * PMIX_STRING. Decode whichever we were given and hand the raw regex to
+ * the caller-supplied preg parser. Keeping this in one place means the
+ * top-level keys and the same keys nested inside a PMIX_JOB_INFO_ARRAY
+ * accept exactly the same forms - they used not to. */
+static pmix_status_t parse_map(const pmix_value_t *val,
+                               pmix_status_t (*parser)(const char *, char ***),
+                               char ***result)
+{
+    pmix_status_t rc;
+    char *decoded = NULL;
+
+    switch (val->type) {
+    case PMIX_REGEX:
+        if (NULL == val->data.bo.bytes) {
+            return PMIX_ERR_BAD_PARAM;
+        }
+        return parser(val->data.bo.bytes, result);
+    case PMIX_REGEX2:
+        if (NULL == val->data.regex2) {
+            return PMIX_ERR_BAD_PARAM;
+        }
+        rc = pmix_preg.parse_regex(val->data.regex2, NULL, 0, &decoded);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+        rc = parser(decoded, result);
+        free(decoded);
+        return rc;
+    case PMIX_STRING:
+        if (NULL == val->data.string) {
+            return PMIX_ERR_BAD_PARAM;
+        }
+        return parser(val->data.string, result);
+    default:
+        return PMIX_ERR_TYPE_MISMATCH;
+    }
+}
+
+pmix_status_t pmix_gds_base_parse_nodemap(const pmix_value_t *val, char ***result)
+{
+    return parse_map(val, pmix_preg.parse_nodes, result);
+}
+
+pmix_status_t pmix_gds_base_parse_procmap(const pmix_value_t *val, char ***result)
+{
+    return parse_map(val, pmix_preg.parse_procs, result);
 }
