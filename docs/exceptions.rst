@@ -1502,6 +1502,13 @@ Attributes supported by this API when called by the RTE include:
        ``pmix_info_t`` indicating ID and returned status of any jobs
        executing in the session.
 
+   * - ``PMIX_SESSION_RETURNED`` ``pmix.ssn.ret``
+     - ``(bool)``
+     - some of the specified session's resources have been recovered
+       and are available for scheduling; the session continues with
+       the rest. Must include ``PMIX_SESSION_RESOURCES`` describing
+       the resources returned.
+
 
 Server module function pointers
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
