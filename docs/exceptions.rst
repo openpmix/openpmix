@@ -1485,6 +1485,11 @@ Attributes supported by this API when called by the scheduler include:
      - send given signal to all processes of every
        job in the session
 
+   * - ``PMIX_SESSION_SEP`` ``pmix.ssn.sep``
+     - ``(bool)``
+     - separate the specified session from its parent, so that the two
+       may terminate independently
+
    * - ``PMIX_SESSION_EXTEND`` ``pmix.ssn.xtend``
      - ``(bool)``
      - extend the specified session in time or resources:
