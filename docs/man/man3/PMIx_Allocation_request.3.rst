@@ -97,7 +97,8 @@ Several broad categories of operation are envisioned, including the ability to:
   same time.
 * Release currently allocated resources that are no longer required. This is
   intended to support partial release of resources, since all resources are
-  normally released upon termination of the job.
+  normally released upon termination of the job. Time can be released too: a
+  job that will finish early can shorten its allocation's time limit.
 * "Lend" resources back to the scheduler with an expectation of getting them
   back at some later time in the job, together with the corresponding ability
   to "reacquire" resources previously released.
@@ -128,10 +129,13 @@ identifies the requested operation:
   allocation will be disjoint (i.e., not connected in a job sense) from the
   requesting allocation.
 * ``PMIX_ALLOC_EXTEND`` |mdash| extend the existing allocation, either in time
-  or by adding resources.
+  or by adding resources. Time asked for with ``PMIX_ALLOC_TIME`` is added to
+  what the allocation's limit has left.
 * ``PMIX_ALLOC_RELEASE`` |mdash| release part or all of the existing
-  allocation. Attributes in the accompanying ``info`` array may be used to
-  specify "lending" of those resources for some period of time.
+  allocation: some or all of its resources, or some of its time. Time given
+  with ``PMIX_ALLOC_TIME`` is taken off what the allocation's limit has left.
+  Attributes in the accompanying ``info`` array may be used to specify
+  "lending" of those resources for some period of time.
 * ``PMIX_ALLOC_REAQUIRE`` |mdash| reacquire resources that were previously
   "lent" back to the scheduler.
 * ``PMIX_ALLOC_REQ_CANCEL`` |mdash| cancel the indicated allocation request.
@@ -168,7 +172,11 @@ support the following attributes:
 * ``PMIX_ALLOC_TIME`` (char*) |mdash| time for which the resources are being
   requested, specified in the usual ``months:days:hours:minutes:seconds``
   format, scanned from right to left (i.e., a value of ``"2"`` equates to two
-  seconds).
+  seconds). It is a duration, and the directive says what is done with it:
+  with ``PMIX_ALLOC_NEW`` it is the allocation's time limit; with
+  ``PMIX_ALLOC_EXTEND`` it is added to what the limit has left; with
+  ``PMIX_ALLOC_RELEASE`` it is taken off. An allocation with no limit keeps
+  none when time is added to or taken off it.
 
 The following attributes are optional for host environments that support this
 operation.
@@ -252,6 +260,12 @@ Controlling scheduling, timing, and lifecycle:
   provide advance warning of the impending expiration of the allocation. The
   value is the number of seconds prior to expiration at which the warning is to
   be delivered via a ``PMIX_ALLOC_TIMEOUT_WARNING`` event.
+* ``PMIX_ALLOC_TIME_LIMIT`` (char*) |mdash| the time limit an existing
+  allocation is to have from now on, in the same format as
+  ``PMIX_ALLOC_TIME``, replacing the limit it has |mdash| longer or shorter, or
+  where it had none. Given with ``PMIX_ALLOC_EXTEND`` or
+  ``PMIX_ALLOC_RELEASE``, and not together with ``PMIX_ALLOC_TIME``. A limit
+  shorter than the time the allocation has already run ends it.
 * ``PMIX_ALLOC_LEND`` (char*) |mdash| estimated time before the lent resources
   shall be available for return, in the same time format as ``PMIX_ALLOC_TIME``
   (used with the ``PMIX_ALLOC_RELEASE`` directive).
@@ -437,6 +451,10 @@ scheduler:
     if (NULL != results) {
         PMIx_Info_free(results, nresults);
     }
+
+Had it needed less time instead, it would have released some with
+``PMIX_ALLOC_RELEASE`` and the same ``PMIX_ALLOC_TIME``, or set the limit
+outright with ``PMIX_ALLOC_TIME_LIMIT``.
 
 The scheduler grants the extension and answers the process. The runtime
 passed the request on, but the answer is addressed to the requester, and the

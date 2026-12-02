@@ -152,7 +152,15 @@ Controlling a session's operation:
 * ``PMIX_SESSION_SIGNAL`` (int) |mdash| send the given signal to all processes
   of every job in the session.
 * ``PMIX_SESSION_EXTEND`` (bool) |mdash| extend the specified session, either in
-  time or in resources, based on additional provided attributes.
+  time or in resources, based on additional provided attributes:
+  ``PMIX_SESSION_RESOURCES`` to add, ``PMIX_ALLOC_TIME`` to add to what its
+  time limit has left, or ``PMIX_ALLOC_TIME_LIMIT`` to set the limit.
+* ``PMIX_SESSION_REDUCE`` (bool) |mdash| reduce the specified session, either in
+  time or in resources: ``PMIX_SESSION_RESOURCES`` to release from it,
+  ``PMIX_ALLOC_TIME`` to take off what its time limit has left, or
+  ``PMIX_ALLOC_TIME_LIMIT`` to set the limit. A limit reduced below the time
+  the session has already run ends the session. The runtime reports released
+  resources back with ``PMIX_SESSION_RETURNED`` once it has recovered them.
 * ``PMIX_SESSION_SEP`` (bool) |mdash| separate the specified session from its
   parent |mdash| i.e., allow the two to terminate independently.
 * ``PMIX_SESSION_TERMINATE`` (bool) |mdash| terminate all jobs in the specified
@@ -221,13 +229,15 @@ SESSION CONTROL AND ALLOCATION REQUESTS
 already exists, and may come from the user the session belongs to as well as
 from the scheduler.
 
-``PMIX_SESSION_INSTANTIATE`` and ``PMIX_SESSION_EXTEND`` are different. They
-do not ask for resources: a user asks for resources with
+``PMIX_SESSION_INSTANTIATE``, ``PMIX_SESSION_EXTEND`` and
+``PMIX_SESSION_REDUCE`` are different. They do not ask for resources: a user
+asks for resources, or gives some back, with
 :ref:`PMIx_Allocation_request(3) <man3-PMIx_Allocation_request>`, and the
-scheduler decides. These two directives are how the scheduler then tells the
+scheduler decides. These directives are how the scheduler then tells the
 runtime managing the session |mdash| a distributed virtual machine (DVM), for
 example |mdash| what it decided: start a session over these resources for
-this user, or give this session more time or more resources. A runtime would
+this user, give this session more time or more resources, or less of
+either. A runtime would
 typically accept them only from the scheduler (or, where there is none, from
 whoever acts with the scheduler's authority) |mdash| not from the user the
 session is for, who asks with an allocation request instead.

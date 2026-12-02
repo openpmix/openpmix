@@ -1127,7 +1127,17 @@ typedef uint32_t pmix_rank_t;
 #define PMIX_ALLOC_FABRIC_QOS               "pmix.alloc.netqos"     // (char*) quality of service level
 #define PMIX_ALLOC_TIME                     "pmix.alloc.time"       // (char*) time that the allocation shall remain valid. Time is specified in
                                                                     //         usual time format of months:days:hours:minutes:seconds, scanning
-                                                                    //         from right to left (i.e., a value of "2" equates to 2 seconds)
+                                                                    //         from right to left (i.e., a value of "2" equates to 2 seconds).
+                                                                    //         A duration: with PMIX_ALLOC_NEW it is the allocation's time limit;
+                                                                    //         with PMIX_ALLOC_EXTEND (or PMIX_SESSION_EXTEND) it is added to what
+                                                                    //         the limit has left; with PMIX_ALLOC_RELEASE (or PMIX_SESSION_REDUCE)
+                                                                    //         it is taken off it. An allocation with no limit keeps none when
+                                                                    //         time is added or taken off.
+#define PMIX_ALLOC_TIME_LIMIT               "pmix.alloc.tlim"       // (char*) the time limit an existing allocation shall have from now on,
+                                                                    //         in the same format as PMIX_ALLOC_TIME, replacing the limit it has
+                                                                    //         - longer or shorter, or where it had none. Given with
+                                                                    //         PMIX_ALLOC_EXTEND or PMIX_ALLOC_RELEASE (or PMIX_SESSION_EXTEND or
+                                                                    //         PMIX_SESSION_REDUCE), and not together with PMIX_ALLOC_TIME.
 #define PMIX_ALLOC_WARN_TIMEOUT             "pmix.alloc.wtmo"       // (uint32_t) request that the scheduler provide advance warning of the
                                                                     //         impending timeout (expiration) of the allocation. The value
                                                                     //         indicates the number of seconds prior to expiration at which the
@@ -1285,7 +1295,14 @@ typedef uint32_t pmix_rank_t;
 #define PMIX_SESSION_SEP                    "pmix.ssn.sep"          // (bool) Separate the specified session from its parent - i.e., allow
                                                                     //        the two to independently terminate.
 #define PMIX_SESSION_EXTEND                 "pmix.ssn.xtend"        // (bool) Extend the specified session either in terms of time or resources,
-                                                                    //        based on additional provided attributes
+                                                                    //        based on additional provided attributes: PMIX_SESSION_RESOURCES to add,
+                                                                    //        PMIX_ALLOC_TIME to add to its time limit, or PMIX_ALLOC_TIME_LIMIT to set it
+#define PMIX_SESSION_REDUCE                 "pmix.ssn.reduce"       // (bool) Reduce the specified session in terms of time or resources, based
+                                                                    //        on additional provided attributes: PMIX_SESSION_RESOURCES to release
+                                                                    //        from it, PMIX_ALLOC_TIME to take off its time limit, or
+                                                                    //        PMIX_ALLOC_TIME_LIMIT to set it. A limit reduced below the time the
+                                                                    //        session has already run ends the session. Released resources are
+                                                                    //        reported back with PMIX_SESSION_RETURNED once recovered.
 
 /* session operational attributes - called by RTE */
 #define PMIX_SESSION_COMPLETE               "pmix.ssn.complete"     // (bool) specified session has completed, all resources have been
@@ -2240,7 +2257,8 @@ typedef uint8_t pmix_alloc_directive_t;
 #define PMIX_ALLOC_NEW          1   // new allocation is being requested. The resulting allocation will be
                                     // disjoint (i.e., not connected in a job sense) from the requesting allocation
 #define PMIX_ALLOC_EXTEND       2   // extend the existing allocation, either in time or as additional resources
-#define PMIX_ALLOC_RELEASE      3   // release part or all of the existing allocation. Attributes in the accompanying
+#define PMIX_ALLOC_RELEASE      3   // release part or all of the existing allocation - some of its resources, or
+                                    // some of its time (PMIX_ALLOC_TIME). Attributes in the accompanying
                                     // pmix\_info\_t array may be used to specify "lending" of those resources
                                     // for some period of time.
 #define PMIX_ALLOC_REAQUIRE     4   // reacquire resources that were previously "lent" back to the scheduler
