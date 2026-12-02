@@ -1485,6 +1485,22 @@ Attributes supported by this API when called by the scheduler include:
      - send given signal to all processes of every
        job in the session
 
+   * - ``PMIX_SESSION_EXTEND`` ``pmix.ssn.xtend``
+     - ``(bool)``
+     - extend the specified session in time or resources:
+       ``PMIX_SESSION_RESOURCES`` to add, ``PMIX_ALLOC_TIME`` to add to
+       what its time limit has left, or ``PMIX_ALLOC_TIME_LIMIT`` to set
+       the limit
+
+   * - ``PMIX_SESSION_REDUCE`` ``pmix.ssn.reduce``
+     - ``(bool)``
+     - reduce the specified session in time or resources:
+       ``PMIX_SESSION_RESOURCES`` to release, ``PMIX_ALLOC_TIME`` to take
+       off what its time limit has left, or ``PMIX_ALLOC_TIME_LIMIT`` to
+       set the limit. A limit reduced below the time already run ends the
+       session; released resources are reported back with
+       ``PMIX_SESSION_RETURNED``.
+
 
 Attributes supported by this API when called by the RTE include:
 
