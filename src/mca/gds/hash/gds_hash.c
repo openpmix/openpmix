@@ -490,6 +490,16 @@ static pmix_status_t hash_add_job_data(const char *nspace,
         /* a restatement that changed nothing - nobody needs telling */
         return PMIX_SUCCESS;
     }
+    /* A local client that has not connected yet is handed the job-info
+     * reply register_job_info() packed for an earlier one, and that
+     * reply predates this change. Drop it, so the next client gets one
+     * packed from what the tables now hold - a process the host starts
+     * into a job it has just grown would otherwise come up with the old
+     * size. */
+    if (NULL != trk->nptr && NULL != trk->nptr->jobbkt) {
+        PMIX_RELEASE(trk->nptr->jobbkt);
+        trk->nptr->jobbkt = NULL;
+    }
     /* and tell the clients already reading it */
     pmix_server_notify_gds_update(nspace);
     return PMIX_SUCCESS;
@@ -1133,9 +1143,11 @@ static pmix_status_t hash_register_job_info(struct pmix_peer_t *pr, pmix_buffer_
          * this call it names the client before this one. Comparing it
          * with nlocalprocs directly therefore never matched during the
          * nlocalprocs deliveries that actually happen, and the cached
-         * copy was held until the namespace itself went away. */
+         * copy was held until the namespace itself went away. A job the
+         * host has grown can have had more deliveries than its count
+         * held at the time, so "at least" rather than "exactly". */
         if (!PMIX_PEER_IS_LAUNCHER(pmix_globals.mypeer) &&
-            ns->ndelivered + 1 == ns->nlocalprocs) {
+            ns->ndelivered + 1 >= ns->nlocalprocs) {
             /* we have, so let's get rid of the packed
              * copy of the data */
             PMIX_RELEASE(ns->jobbkt);
@@ -1167,9 +1179,12 @@ static pmix_status_t hash_register_job_info(struct pmix_peer_t *pr, pmix_buffer_
 
     rc = register_info(peer, ns, reply);
     if (PMIX_SUCCESS == rc) {
-        /* if we have more than one local client for this nspace,
-         * save this packed object so we don't do this again */
-        if (PMIX_PEER_IS_LAUNCHER(pmix_globals.mypeer) || 1 < ns->nlocalprocs) {
+        /* if more local clients of this nspace are still to come,
+         * save this packed object so we don't do this again. Counted
+         * from the deliveries made, not from the job's start: a rank
+         * the host adds to a running job may be the only one left */
+        if (PMIX_PEER_IS_LAUNCHER(pmix_globals.mypeer) ||
+            (SIZE_MAX != ns->nlocalprocs && ns->ndelivered + 1 < ns->nlocalprocs)) {
             PMIX_RETAIN(reply);
             ns->jobbkt = reply;
         }
