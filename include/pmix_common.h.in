@@ -1292,6 +1292,10 @@ typedef uint32_t pmix_rank_t;
                                                                     //        recovered and are available for scheduling. Must include
                                                                     //        pmix_info_t indicating returned status of any jobs
                                                                     //        executed in the session.
+#define PMIX_SESSION_RETURNED               "pmix.ssn.ret"          // (bool) some of the specified session's resources have been
+                                                                    //        recovered and are available for scheduling; the session
+                                                                    //        continues with the rest. Must include PMIX_SESSION_RESOURCES
+                                                                    //        describing the resources that were returned.
 
 
 /* monitoring attributes */

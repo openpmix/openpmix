@@ -162,6 +162,14 @@ Controlling a session's operation:
   for scheduling. The accompanying array must include
   :ref:`pmix_info_t(5) <man5-pmix_info_t>` structures reporting the returned
   status of any jobs executed in the session.
+* ``PMIX_SESSION_RETURNED`` (bool) |mdash| indicate that some of the specified
+  session's resources have been recovered and are available for scheduling,
+  while the session continues with the rest |mdash| for example, nodes released
+  from it, once the runtime has vacated them. The accompanying
+  ``PMIX_SESSION_RESOURCES`` describes the resources returned, in the same form
+  as when the session was instantiated or extended. A scheduler treats as free
+  only what the runtime reports returned, so this is how a session gives back
+  part of what it holds; ``PMIX_SESSION_COMPLETE`` gives back the rest.
 
 
 RETURN VALUE
