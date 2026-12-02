@@ -1099,6 +1099,17 @@ PMIX_EXPORT void pmix_server_rank_returned(pmix_namespace_t *nptr, pmix_rank_inf
  * counts it if it calls (the two below). */
 PMIX_EXPORT void pmix_server_rank_added(pmix_namespace_t *nptr, pmix_rank_info_t *info);
 
+/* What an update of a registered namespace changes in the job's layout:
+ * from the node and process maps it carries, and any node, app or process
+ * arrays and lone node or app keys, the PMIX_NODE_INFO_ARRAY,
+ * PMIX_APP_INFO_ARRAY and PMIX_PROC_INFO_ARRAY entries - and the job-level
+ * PMIX_NODE_LIST and PMIX_NUM_NODES - that differ from what this server
+ * holds. Appended to out as pmix_infolist_t, for PMIX_GDS_ADD_JOB_DATA.
+ * See pmix_server_job_layout.c. */
+PMIX_EXPORT pmix_status_t pmix_server_job_layout_update(pmix_namespace_t *nptr,
+                                                        pmix_info_t info[], size_t ninfo,
+                                                        pmix_list_t *out);
+
 PMIX_EXPORT void pmix_server_trk_rank_added(const pmix_proc_t *proc, uint32_t epoch);
 
 PMIX_EXPORT void pmix_server_grp_rank_added(const pmix_proc_t *proc, uint32_t epoch);

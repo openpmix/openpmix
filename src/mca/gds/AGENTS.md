@@ -590,6 +590,32 @@ namespace, so resolving from `nptr->compat.gds` reaches one and misses
 the other — which is exactly what the first version of this did, and
 what `test/unit/gds_datastore`'s late-resource case caught.
 
+An update from `PMIx_server_register_nspace` reaches the modules the
+same way, and may carry the job's **layout** besides job-level values:
+`PMIX_NODE_INFO_ARRAY`, `PMIX_APP_INFO_ARRAY` and `PMIX_PROC_INFO_ARRAY`
+entries. The modules do not work these out. The server derives them
+from the update's maps and arrays and compares them against its own
+copy (`src/server/pmix_server_job_layout.c`), so every layout entry a
+module is handed is a change, applied as given. Two rules keep that
+cheap and keep the modules in agreement:
+
+- **A node or app array is whole.** It carries the object's identity
+  and every key the server holds for it, not just the changed ones. A
+  shmem3 segment's node and app lists are per segment, so a reader
+  takes the newest array for a node or app and drops older ones
+  (`drop_shadowed_arrays()` in `gds_shmem3_fetch.c`). Without that, a
+  whole-node read returns the node once for every segment that
+  describes it. `test/unit/nspace_grow`'s layout phase checks it.
+- **A proc array is partial**, carrying only the keys that changed for
+  its rank. Per-rank data shadows per key in both modules: hash
+  replaces by key in `internal`, and shmem3's `job_fetch()` walks the
+  chain.
+
+hash keeps the changed layout entries, merged per object, in
+`pmix_job_t.layout_updates` and packs them after the job-level ones, so
+a running client receives them with the next update. Job-level values
+are still compared by each module.
+
 A **qualified** deregistration - one asking for part of a value to go -
 rides the same path. The entry survives pruned, and what the namespaces
 need is the pruned value, which is an ordinary addition: a store

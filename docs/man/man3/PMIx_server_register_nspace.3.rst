@@ -164,21 +164,40 @@ that is already running, so a process that called
 value from its own datastore without having to ask the server for it.
 
 A ``PMIX_JOB_INFO_ARRAY`` is unwrapped and its contents applied as job-level
-values. A ``PMIX_PROC_INFO_ARRAY`` revises the data of the single process that
-array describes; that data is held by the server and given to a process that
-asks for it, but is not pushed to the clients already running, so a client
-that reads it with ``PMIX_OPTIONAL`` (which keeps the request in the client)
-does not see the revision.
+values.
 
-The rest of a job description is left as it was registered: the node and
-process maps (``PMIX_NODE_MAP``, ``PMIX_PROC_MAP``), the
-``PMIX_SESSION_INFO_ARRAY``, ``PMIX_APP_INFO_ARRAY`` and
-``PMIX_NODE_INFO_ARRAY`` arrays, and lone keys of the session, application and
-node realms. A host may include them, as in a restated description, but they
-change nothing. Values derived from the maps |mdash| a node's
-``PMIX_LOCAL_PEERS`` and ``PMIX_LOCAL_SIZE``, the job's node list, a process's
-``PMIX_LOCAL_RANK`` and ``PMIX_NODEID`` |mdash| keep the values the first
-registration gave them.
+An update may also revise the job's **layout**: where its processes are, and
+what is known about each node, application and process.
+
+* **The maps.** Given both ``PMIX_NODE_MAP`` and ``PMIX_PROC_MAP``, the server
+  works out what they imply, exactly as a registration does: each node's
+  ``PMIX_LOCAL_PEERS``, ``PMIX_LOCAL_SIZE`` and ``PMIX_LOCALLDR``; each
+  process's ``PMIX_HOSTNAME``, ``PMIX_NODEID``, ``PMIX_LOCAL_RANK`` and
+  ``PMIX_NODE_RANK``; and the job's ``PMIX_NODE_LIST`` and, unless the update
+  gives it, ``PMIX_NUM_NODES``. It does so only for what the maps change
+  |mdash| a node whose set of processes differs, a node new to the job, a
+  process whose place differs |mdash| and compares the result against what it
+  holds, so restating maps that have not changed changes nothing. A node the
+  maps no longer name stays known to the job, with no peers and a local size
+  of zero. One map without the other is ignored, as it would be at
+  registration.
+
+* **The arrays and lone keys.** A ``PMIX_NODE_INFO_ARRAY``,
+  ``PMIX_APP_INFO_ARRAY`` or ``PMIX_PROC_INFO_ARRAY`` revises the node,
+  application or process it identifies. A lone key of the node realm applies
+  to this server's own node, and a lone key of the application realm to
+  application 0, as at registration. These are applied after what the maps
+  imply, so a value the host gives explicitly wins over the one the server
+  would derive.
+
+Like job-level values, layout changes are pushed to every local client of the
+namespace that is already running, and only what differs from what the server
+holds is stored or sent.
+
+Session data is not revised through this call: a ``PMIX_SESSION_INFO_ARRAY``
+or a lone key of the session realm may be included, as in a restated
+description, but changes nothing. Use
+:ref:`PMIx_server_register_session(3) <man3-PMIx_server_register_session>`.
 
 .. note::
 
@@ -209,11 +228,13 @@ processes run, or which processes have left a node: placement is the host's to
 give. When the job's membership changes, the host **must** supply the job's
 updated ``PMIX_NODE_MAP`` and ``PMIX_PROC_MAP`` in the update (or in the
 registration that restates the job), to every server hosting processes of the
-job, along with any per-node or per-process values it registered for the job
-that the change affects. This release does not yet apply maps given in an
-update, as described above, so the values derived from them stay as the first
-registration gave them until it does; a host that supplies the maps now needs
-no change when that support arrives.
+job. From them each server revises the values it derives at registration
+|mdash| which processes share a node, each process's local and node ranks,
+the job's node list |mdash| as described above. Any other per-node or
+per-process value the host registered for the job and that the change affects
+(a process's ``PMIX_APPNUM`` or CPU binding, a new node's own attributes) is
+the host's to supply too, in ``PMIX_NODE_INFO_ARRAY`` and
+``PMIX_PROC_INFO_ARRAY`` entries of the same update.
 
 **Adding a process on this node.** The host registers the new rank with
 :ref:`PMIx_server_register_client(3) <man3-PMIx_server_register_client>`,
