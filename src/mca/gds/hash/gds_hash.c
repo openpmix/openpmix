@@ -157,6 +157,189 @@ static pmix_status_t session_del(uint32_t sessionID)
 static pmix_status_t store_lone_realm_key(pmix_job_t *trk, uint32_t sid,
                                           const char *key, pmix_value_t *value);
 
+/* Store what a PMIX_PROC_INFO_ARRAY says about its rank on the job's
+ * internal table, which is where registration puts a rank's job data -
+ * hash_cache_job_info() on the server, the proc blobs in
+ * hash_store_job_info() on a client. Shared by the server applying an
+ * update and the client taking delivery of one, so the two file it in
+ * the same place. */
+static pmix_status_t store_proc_array(pmix_job_t *trk, pmix_value_t *val,
+                                      pmix_rank_t *rankout, uint32_t *appnum)
+{
+    pmix_info_t *iptr;
+    size_t size, j, idpos;
+    pmix_rank_t rank;
+    pmix_kval_t kv;
+    pmix_status_t rc;
+
+    if (!pmix_gds_base_info_array(val, &iptr, &size)) {
+        return PMIX_ERR_TYPE_MISMATCH;
+    }
+    rc = pmix_gds_base_proc_array_id(iptr, size, &rank, &idpos);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    for (j = 0; j < size; j++) {
+        if (j == idpos || 0 == strlen(iptr[j].key)) {
+            continue;
+        }
+        if (PMIX_CHECK_KEY(&iptr[j], PMIX_QUALIFIED_VALUE)) {
+            rc = pmix_gds_hash_store_qualified(&trk->internal, rank, &iptr[j].value);
+        } else {
+            kv.key = iptr[j].key;
+            kv.value = &iptr[j].value;
+            rc = pmix_hash_store(&trk->internal, rank, &kv, NULL, 0, NULL);
+        }
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+        if (NULL != appnum && PMIX_CHECK_KEY(&iptr[j], PMIX_APPNUM)) {
+            (void) PMIx_Value_get_number(&iptr[j].value, appnum, PMIX_UINT32);
+        }
+    }
+    if (NULL != rankout) {
+        *rankout = rank;
+    }
+    return PMIX_SUCCESS;
+}
+
+/* Do two layout arrays of the same kind describe the same node, app or
+ * process? A node by its id where both give one, else by name; an app by
+ * its number (an array without one is app 0, as at registration); a
+ * process by the rank pmix_gds_base_proc_array_id() finds. */
+static bool same_layout_object(const char *key, pmix_info_t *a, size_t na,
+                               pmix_info_t *b, size_t nb)
+{
+    uint32_t ida = UINT32_MAX, idb = UINT32_MAX;
+    const char *ha = NULL, *hb = NULL;
+    pmix_rank_t ra, rb;
+    size_t pos, j;
+
+    if (0 == strcmp(key, PMIX_PROC_INFO_ARRAY)) {
+        return (PMIX_SUCCESS == pmix_gds_base_proc_array_id(a, na, &ra, &pos) &&
+                PMIX_SUCCESS == pmix_gds_base_proc_array_id(b, nb, &rb, &pos) &&
+                ra == rb);
+    }
+    if (0 == strcmp(key, PMIX_APP_INFO_ARRAY)) {
+        ida = idb = 0;
+        for (j = 0; j < na; j++) {
+            if (PMIX_CHECK_KEY(&a[j], PMIX_APPNUM)) {
+                (void) PMIx_Value_get_number(&a[j].value, &ida, PMIX_UINT32);
+            }
+        }
+        for (j = 0; j < nb; j++) {
+            if (PMIX_CHECK_KEY(&b[j], PMIX_APPNUM)) {
+                (void) PMIx_Value_get_number(&b[j].value, &idb, PMIX_UINT32);
+            }
+        }
+        return ida == idb;
+    }
+    for (j = 0; j < na; j++) {
+        if (PMIX_CHECK_KEY(&a[j], PMIX_NODEID)) {
+            (void) PMIx_Value_get_number(&a[j].value, &ida, PMIX_UINT32);
+        } else if (PMIX_CHECK_KEY(&a[j], PMIX_HOSTNAME) && PMIX_STRING == a[j].value.type) {
+            ha = a[j].value.data.string;
+        }
+    }
+    for (j = 0; j < nb; j++) {
+        if (PMIX_CHECK_KEY(&b[j], PMIX_NODEID)) {
+            (void) PMIx_Value_get_number(&b[j].value, &idb, PMIX_UINT32);
+        } else if (PMIX_CHECK_KEY(&b[j], PMIX_HOSTNAME) && PMIX_STRING == b[j].value.type) {
+            hb = b[j].value.data.string;
+        }
+    }
+    if (UINT32_MAX != ida && UINT32_MAX != idb) {
+        return ida == idb;
+    }
+    return (NULL != ha && NULL != hb && 0 == strcmp(ha, hb));
+}
+
+/* Record a changed layout entry for the clients already running.
+ *
+ * One entry per node, app or process: a later array for the same one is
+ * laid over the earlier - its entries, then whichever of the earlier
+ * entries it does not restate - so the list is bounded by what the
+ * updates have touched, and each entry says what that object is NOW. */
+static pmix_status_t note_layout_update(pmix_job_t *trk, pmix_info_t *info)
+{
+    pmix_kval_t *old, *kv;
+    pmix_info_t *na, *oa, *merged;
+    pmix_data_array_t *darray;
+    size_t nn, no, j, k, n;
+    bool restated;
+    pmix_status_t rc;
+
+    if (!pmix_gds_base_info_array(&info->value, &na, &nn)) {
+        return PMIX_ERR_TYPE_MISMATCH;
+    }
+    PMIX_LIST_FOREACH (old, &trk->layout_updates, pmix_kval_t) {
+        if (!PMIX_CHECK_KEY(old, info->key) ||
+            !pmix_gds_base_info_array(old->value, &oa, &no) ||
+            !same_layout_object(info->key, na, nn, oa, no)) {
+            continue;
+        }
+        PMIX_INFO_CREATE(merged, nn + no);
+        if (NULL == merged) {
+            return PMIX_ERR_NOMEM;
+        }
+        n = 0;
+        for (j = 0; j < nn; j++) {
+            PMIX_LOAD_KEY(merged[n].key, na[j].key);
+            rc = PMIx_Value_xfer(&merged[n].value, &na[j].value);
+            if (PMIX_SUCCESS != rc) {
+                PMIX_INFO_FREE(merged, nn + no);
+                return rc;
+            }
+            n++;
+        }
+        for (k = 0; k < no; k++) {
+            restated = false;
+            for (j = 0; j < nn; j++) {
+                if (PMIX_CHECK_KEY(&oa[k], na[j].key)) {
+                    restated = true;
+                    break;
+                }
+            }
+            if (restated) {
+                continue;
+            }
+            PMIX_LOAD_KEY(merged[n].key, oa[k].key);
+            rc = PMIx_Value_xfer(&merged[n].value, &oa[k].value);
+            if (PMIX_SUCCESS != rc) {
+                PMIX_INFO_FREE(merged, nn + no);
+                return rc;
+            }
+            n++;
+        }
+        /* the array says how many it holds; the unused tail goes */
+        for (j = n; j < nn + no; j++) {
+            PMIX_INFO_DESTRUCT(&merged[j]);
+        }
+        darray = (pmix_data_array_t *) calloc(1, sizeof(pmix_data_array_t));
+        if (NULL == darray) {
+            PMIX_INFO_FREE(merged, nn + no);
+            return PMIX_ERR_NOMEM;
+        }
+        darray->type = PMIX_INFO;
+        darray->array = merged;
+        darray->size = n;
+        PMIX_VALUE_DESTRUCT(old->value);
+        old->value->type = PMIX_DATA_ARRAY;
+        old->value->data.darray = darray;
+        return PMIX_SUCCESS;
+    }
+    PMIX_KVAL_NEW(kv, info->key);
+    if (NULL == kv) {
+        return PMIX_ERR_NOMEM;
+    }
+    if (PMIX_SUCCESS != PMIx_Value_xfer(kv->value, &info->value)) {
+        PMIX_RELEASE(kv);
+        return PMIX_ERR_NOMEM;
+    }
+    pmix_list_append(&trk->layout_updates, &kv->super);
+    return PMIX_SUCCESS;
+}
+
 static pmix_status_t hash_pack_update(struct pmix_peer_t *pr,
                                       pmix_buffer_t *buff)
 {
@@ -223,6 +406,18 @@ static pmix_status_t hash_pack_update(struct pmix_peer_t *pr,
         wrap.value->data.darray = darray;
         PMIX_BFROPS_PACK(rc, peer, buff, &wrap, 1, PMIX_KVAL);
         PMIX_DESTRUCT(&wrap);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_ERROR_LOG(rc);
+            return rc;
+        }
+    }
+
+    /* The layout entries the updates changed, each under its own key -
+     * a kind a client that predates them skips, as it skips anything
+     * it does not recognize. Before the session for the same reason the
+     * job wrapper is: the session walk returns early. */
+    PMIX_LIST_FOREACH (kvptr, &trk->layout_updates, pmix_kval_t) {
+        PMIX_BFROPS_PACK(rc, peer, buff, kvptr, 1, PMIX_KVAL);
         if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
             return rc;
@@ -313,6 +508,25 @@ static pmix_status_t hash_accept_update(pmix_buffer_t *buff)
                     PMIX_DESTRUCT(&kv);
                     return rc;
                 }
+            }
+        }
+        else if (PMIX_CHECK_KEY(&kv, PMIX_NODE_INFO_ARRAY) ||
+                 PMIX_CHECK_KEY(&kv, PMIX_APP_INFO_ARRAY) ||
+                 PMIX_CHECK_KEY(&kv, PMIX_PROC_INFO_ARRAY)) {
+            /* The job's layout, changed by the host - each lands where
+             * this client's job info put it, and replaces by key there,
+             * so a repeated notice lands on the same state. */
+            if (PMIX_CHECK_KEY(&kv, PMIX_NODE_INFO_ARRAY)) {
+                rc = pmix_gds_hash_process_node_array(kv.value, &trk->nodeinfo);
+            } else if (PMIX_CHECK_KEY(&kv, PMIX_APP_INFO_ARRAY)) {
+                rc = pmix_gds_hash_process_app_array(kv.value, trk);
+            } else {
+                rc = store_proc_array(trk, kv.value, NULL, NULL);
+            }
+            if (PMIX_SUCCESS != rc) {
+                PMIX_ERROR_LOG(rc);
+                PMIX_DESTRUCT(&kv);
+                return rc;
             }
         }
         else {
@@ -461,8 +675,41 @@ static pmix_status_t hash_add_job_data(const char *nspace,
         return PMIX_SUCCESS;
     }
     for (n = 0; n < ninfo; n++) {
-        if (0 == strlen(info[n].key) ||
-            job_value_unchanged(trk, &info[n])) {
+        if (0 == strlen(info[n].key)) {
+            continue;
+        }
+        /* The job's layout. The server hands these on only when they
+         * differ from what it holds (pmix_server_job_layout.c), so each
+         * is a change: apply it where registration put the same data,
+         * and record it for the clients already running. */
+        if (PMIX_CHECK_KEY(&info[n], PMIX_NODE_INFO_ARRAY) ||
+            PMIX_CHECK_KEY(&info[n], PMIX_APP_INFO_ARRAY) ||
+            PMIX_CHECK_KEY(&info[n], PMIX_PROC_INFO_ARRAY)) {
+            if (PMIX_CHECK_KEY(&info[n], PMIX_NODE_INFO_ARRAY)) {
+                rc = pmix_gds_hash_process_node_array(&info[n].value, &trk->nodeinfo);
+            } else if (PMIX_CHECK_KEY(&info[n], PMIX_APP_INFO_ARRAY)) {
+                rc = pmix_gds_hash_process_app_array(&info[n].value, trk);
+            } else {
+                pmix_rank_t rank;
+                uint32_t appnum = UINT32_MAX;
+
+                rc = store_proc_array(trk, &info[n].value, &rank, &appnum);
+                if (PMIX_SUCCESS == rc && UINT32_MAX != appnum) {
+                    /* as registration does for a rank given its app */
+                    pmix_pmdl.setup_client(trk->nptr, rank, appnum);
+                }
+            }
+            if (PMIX_SUCCESS == rc) {
+                rc = note_layout_update(trk, &info[n]);
+            }
+            if (PMIX_SUCCESS != rc) {
+                PMIX_ERROR_LOG(rc);
+                return rc;
+            }
+            nchanged++;
+            continue;
+        }
+        if (job_value_unchanged(trk, &info[n])) {
             continue;
         }
         /* a borrowed view, as the other job-level stores here use:

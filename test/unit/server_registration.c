@@ -194,11 +194,12 @@ static void fetch_hostname(int sd, short args, void *cbdata)
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
     PMIX_CONSTRUCT(&cb, pmix_cb_t);
-    /* the update path stores through mypeer's gds at PMIX_REMOTE scope */
+    /* the update files a rank's array where registration files the
+     * same data, and PMIX_GLOBAL reads there first */
     PMIX_LOAD_PROCID(&proc, UPDNS, 1);
     cb.proc = &proc;
     cb.key = PMIX_HOSTNAME;
-    cb.scope = PMIX_REMOTE;
+    cb.scope = PMIX_GLOBAL;
     PMIX_GDS_FETCH_KV(f->status, pmix_globals.mypeer, &cb);
     if (PMIX_SUCCESS == f->status) {
         kv = (pmix_kval_t *) pmix_list_get_first(&cb.kvs);

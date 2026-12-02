@@ -102,6 +102,7 @@ static void htcon(pmix_job_t *p)
     PMIX_CONSTRUCT(&p->apps, pmix_list_t);
     PMIX_CONSTRUCT(&p->nodeinfo, pmix_list_t);
     PMIX_CONSTRUCT(&p->updates, pmix_list_t);
+    PMIX_CONSTRUCT(&p->layout_updates, pmix_list_t);
     p->session = NULL;
 }
 static void htdes(pmix_job_t *p)
@@ -121,6 +122,7 @@ static void htdes(pmix_job_t *p)
     PMIX_LIST_DESTRUCT(&p->apps);
     PMIX_LIST_DESTRUCT(&p->nodeinfo);
     PMIX_LIST_DESTRUCT(&p->updates);
+    PMIX_LIST_DESTRUCT(&p->layout_updates);
     if (NULL != p->session) {
         PMIX_RELEASE(p->session);
     }

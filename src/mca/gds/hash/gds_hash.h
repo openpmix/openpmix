@@ -79,6 +79,12 @@ typedef struct {
      * of distinct keys added and a client that missed one notice catches
      * up on the next. Server-side only. */
     pmix_list_t updates;
+    /* The same, for the job's layout: the PMIX_NODE_INFO_ARRAY,
+     * PMIX_APP_INFO_ARRAY and PMIX_PROC_INFO_ARRAY entries an update has
+     * changed (see pmix_server_job_layout.c). One entry per node, app or
+     * process, merged by key as further updates arrive, so it is bounded
+     * by what the updates have touched. Server-side only. */
+    pmix_list_t layout_updates;
 } pmix_job_t;
 PMIX_CLASS_DECLARATION(pmix_job_t);
 

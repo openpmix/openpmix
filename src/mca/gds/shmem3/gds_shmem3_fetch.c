@@ -776,12 +776,86 @@ drop_shadowed(
     }
 }
 
+/* What a whole node or app array returned by a read describes: a node
+ * by its id, else by name; an app by its number. An array from a peer
+ * before v3.1 is keyed by the node's name and is its own identity. */
+static void array_identity(
+    const pmix_kval_t *kv,
+    uint32_t *id,
+    const char **name
+) {
+    pmix_info_t *iptr;
+    size_t size;
+
+    *id = UINT32_MAX;
+    *name = NULL;
+    if (NULL == kv->value || !pmix_gds_base_info_array(kv->value, &iptr, &size)) {
+        return;
+    }
+    if (!PMIX_CHECK_KEY(kv, PMIX_NODE_INFO_ARRAY) &&
+        !PMIX_CHECK_KEY(kv, PMIX_APP_INFO_ARRAY)) {
+        *name = kv->key;
+        return;
+    }
+    for (size_t n = 0; n < size; n++) {
+        if (PMIX_CHECK_KEY(&iptr[n], PMIX_NODEID) ||
+            PMIX_CHECK_KEY(&iptr[n], PMIX_APPNUM)) {
+            (void) PMIx_Value_get_number(&iptr[n].value, id, PMIX_UINT32);
+        } else if (PMIX_CHECK_KEY(&iptr[n], PMIX_HOSTNAME) &&
+                   PMIX_STRING == iptr[n].value.type) {
+            *name = iptr[n].value.data.string;
+        }
+    }
+}
+
+/* Drop whole arrays added at or after "mark" for a node or app an
+ * earlier entry already described. A segment published by an update
+ * carries a node's or app's array whole (see
+ * pmix_server_job_layout.c), so the newest one is the current
+ * description and an older one is stale. */
+static void
+drop_shadowed_arrays(
+    pmix_list_t *kvs,
+    size_t mark
+) {
+    pmix_kval_t *later, *nxt, *earlier;
+    uint32_t lid, eid;
+    const char *lname, *ename;
+    size_t n, m;
+
+    n = 0;
+    PMIX_LIST_FOREACH_SAFE (later, nxt, kvs, pmix_kval_t) {
+        if (n++ < mark) {
+            continue;
+        }
+        array_identity(later, &lid, &lname);
+        m = 0;
+        PMIX_LIST_FOREACH (earlier, kvs, pmix_kval_t) {
+            if (m++ >= mark) {
+                break;
+            }
+            if (NULL == earlier->key || NULL == later->key ||
+                0 != strcmp(earlier->key, later->key)) {
+                continue;
+            }
+            array_identity(earlier, &eid, &ename);
+            if ((UINT32_MAX != lid && UINT32_MAX != eid) ?
+                    (lid == eid) :
+                    (NULL != lname && NULL != ename && 0 == strcmp(lname, ename))) {
+                pmix_list_remove_item(kvs, &later->super);
+                PMIX_RELEASE(later);
+                break;
+            }
+        }
+    }
+}
+
 /* Node and app info across the job's chain, newest first.
  *
  * Both live per segment, so an addition published later carries its own
- * lists and a read has to consult all of them. Shadowing is left to the
- * per-entry logic in fetch_nodeinfo()/fetch_appinfo(), which already
- * match on node or app identity. */
+ * lists and a read has to consult all of them. A keyed read stops at the
+ * newest segment that answers; a read for whole arrays keeps the newest
+ * array for each node or app and drops the older ones. */
 static pmix_status_t chain_fetch_nodeinfo(
     pmix_gds_shmem3_job_t *job,
     pmix_peer_t *peer,
@@ -792,6 +866,7 @@ static pmix_status_t chain_fetch_nodeinfo(
 ) {
     pmix_gds_shmem3_seg_t *seg;
     pmix_status_t rc = PMIX_ERR_NOT_FOUND, r2;
+    size_t mark;
 
     for (seg = pmix_gds_shmem3_chain_head(&job->job_chain);
          NULL != seg; seg = seg->prior) {
@@ -799,6 +874,7 @@ static pmix_status_t chain_fetch_nodeinfo(
         if (NULL == sd || NULL == sd->nodeinfo) {
             continue;
         }
+        mark = pmix_list_get_size(kvs);
         r2 = fetch_nodeinfo(peer, key, sd->nodeinfo, qualifiers, nqual, kvs);
         if (PMIX_ERR_NOMEM == r2) {
             return r2;
@@ -808,6 +884,7 @@ static pmix_status_t chain_fetch_nodeinfo(
             if (NULL != key) {
                 return rc;
             }
+            drop_shadowed_arrays(kvs, mark);
         }
     }
     return rc;
@@ -823,6 +900,7 @@ static pmix_status_t chain_fetch_appinfo(
 ) {
     pmix_gds_shmem3_seg_t *seg;
     pmix_status_t rc = PMIX_ERR_NOT_FOUND, r2;
+    size_t mark;
 
     for (seg = pmix_gds_shmem3_chain_head(&job->job_chain);
          NULL != seg; seg = seg->prior) {
@@ -830,6 +908,7 @@ static pmix_status_t chain_fetch_appinfo(
         if (NULL == sd || NULL == sd->appinfo) {
             continue;
         }
+        mark = pmix_list_get_size(kvs);
         r2 = fetch_appinfo(peer, key, sd->appinfo, qualifiers, nqual, kvs);
         if (PMIX_ERR_NOMEM == r2) {
             return r2;
@@ -839,6 +918,7 @@ static pmix_status_t chain_fetch_appinfo(
             if (NULL != key) {
                 return rc;
             }
+            drop_shadowed_arrays(kvs, mark);
         }
     }
     return rc;

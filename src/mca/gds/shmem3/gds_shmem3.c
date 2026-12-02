@@ -5746,6 +5746,15 @@ job_changed_entries(
  * which is the whole point: without this, a host adding a resource
  * mid-run reaches only the namespaces registered afterwards.
  */
+static bool
+is_layout_entry(
+    const pmix_info_t *info
+) {
+    return (PMIX_CHECK_KEY(info, PMIX_NODE_INFO_ARRAY) ||
+            PMIX_CHECK_KEY(info, PMIX_APP_INFO_ARRAY) ||
+            PMIX_CHECK_KEY(info, PMIX_PROC_INFO_ARRAY));
+}
+
 static pmix_status_t
 server_add_job_data(
     const char *nspace,
@@ -5756,7 +5765,7 @@ server_add_job_data(
     pmix_status_t rc;
     size_t seg_size;
     pmix_info_t *changed;
-    size_t nchanged;
+    size_t nchanged, nlayout;
 
     if (NULL == nspace || 0 == ninfo || NULL == info) {
         return PMIX_SUCCESS;
@@ -5780,13 +5789,47 @@ server_add_job_data(
      * It also decides whether anything is published at all: a
      * restatement that changes nothing publishes nothing, which matters
      * because a published segment is never taken back. */
-    changed = NULL;
-    nchanged = job_changed_entries(job, info, ninfo, &changed);
-    if (SIZE_MAX == nchanged) {
-        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
-        return PMIX_ERR_NOMEM;
+    /* The job's layout - node, app and proc arrays - is diffed by the
+     * server before it gets here (pmix_server_job_layout.c), so each one
+     * is a change and goes into the segment as it is. Only the
+     * job-level values are compared here. */
+    nlayout = 0;
+    for (size_t n = 0; n < ninfo; n++) {
+        if (is_layout_entry(&info[n])) {
+            nlayout++;
+        }
     }
-    if (0 == nchanged) {
+    changed = NULL;
+    nchanged = 0;
+    if (nlayout < ninfo) {
+        pmix_info_t *jobvals = info;
+        size_t njobvals = ninfo;
+
+        if (0 < nlayout) {
+            jobvals = (pmix_info_t *) pmix_calloc(ninfo - nlayout, sizeof(pmix_info_t));
+            if (NULL == jobvals) {
+                PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+                return PMIX_ERR_NOMEM;
+            }
+            njobvals = 0;
+            for (size_t n = 0; n < ninfo; n++) {
+                if (!is_layout_entry(&info[n])) {
+                    /* shallow, borrowed */
+                    memcpy(&jobvals[njobvals], &info[n], sizeof(pmix_info_t));
+                    njobvals++;
+                }
+            }
+        }
+        nchanged = job_changed_entries(job, jobvals, njobvals, &changed);
+        if (jobvals != info) {
+            free(jobvals);
+        }
+        if (SIZE_MAX == nchanged) {
+            PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+            return PMIX_ERR_NOMEM;
+        }
+    }
+    if (0 == nchanged && 0 == nlayout) {
         PMIX_GDS_SHMEM3_VOUT(
             "%s: namespace=%s restated %zu job value%s, none of them "
             "changed - nothing published", __func__, nspace, ninfo,
@@ -5814,6 +5857,11 @@ server_add_job_data(
      * do the same or it is a smaller segment holding data of the same
      * kind. */
     size_t payload = 0;
+    /* keys: the job-level values, plus every entry of every layout
+     * array - each one is a key the segment's index has to hold */
+    size_t nkeys = nchanged;
+    /* hash-table elements: one per rank described, plus the job's */
+    size_t nranks = 0;
     {
         pmix_buffer_t sizer;
         PMIX_CONSTRUCT(&sizer, pmix_buffer_t);
@@ -5828,20 +5876,52 @@ server_add_job_data(
                 return prc;
             }
         }
+        for (size_t n = 0; n < ninfo; n++) {
+            pmix_status_t prc;
+            pmix_info_t *iptr;
+            size_t isize;
+
+            if (!is_layout_entry(&info[n])) {
+                continue;
+            }
+            if (!pmix_gds_base_info_array(&info[n].value, &iptr, &isize)) {
+                PMIX_ERROR_LOG(PMIX_ERR_TYPE_MISMATCH);
+                PMIX_DESTRUCT(&sizer);
+                free(changed);
+                return PMIX_ERR_TYPE_MISMATCH;
+            }
+            nkeys += isize;
+            if (PMIX_CHECK_KEY(&info[n], PMIX_PROC_INFO_ARRAY)) {
+                nranks++;
+            }
+            PMIX_BFROPS_PACK(prc, pmix_globals.mypeer, &sizer,
+                             &info[n], 1, PMIX_INFO);
+            if (PMIX_UNLIKELY(PMIX_SUCCESS != prc)) {
+                PMIX_ERROR_LOG(prc);
+                PMIX_DESTRUCT(&sizer);
+                free(changed);
+                return prc;
+            }
+        }
         payload = sizer.bytes_used;
         PMIX_DESTRUCT(&sizer);
     }
 
     /* Size it for what is being added rather than for the job. */
     seg_size = sizeof(pmix_gds_shmem3_shared_job_data_t);
-    seg_size += pmix_keyindex_sizeof_storage(nchanged);
+    seg_size += pmix_keyindex_sizeof_storage(nkeys);
     seg_size += 2 * sizeof(pmix_list_t);
     seg_size += sizeof(pmix_hash_table_t);
-    seg_size += pmix_hash_table_sizeof_storage(1);
-    seg_size += pmix_hash_sizeof_proc_storage();
-    seg_size += nchanged * (sizeof(pmix_kval_t) + sizeof(pmix_value_t)
-                            + pmix_hash_sizeof_key_entry(0)
-                            + 4 * (PMIX_MAX_KEYLEN + 1));
+    seg_size += pmix_hash_table_sizeof_storage(1 + nranks);
+    seg_size += (1 + nranks) * pmix_hash_sizeof_proc_storage();
+    /* a node or app tracker per layout array, at most */
+    seg_size += nlayout * (sizeof(pmix_gds_shmem3_nodeinfo_t)
+                           + sizeof(pmix_gds_shmem3_app_t)
+                           + 2 * sizeof(pmix_list_t)
+                           + (PMIX_MAX_KEYLEN + 1));
+    seg_size += nkeys * (sizeof(pmix_kval_t) + sizeof(pmix_value_t)
+                         + pmix_hash_sizeof_key_entry(0)
+                         + 4 * (PMIX_MAX_KEYLEN + 1));
     /* Four copies of every key string and two of every value, on the
      * same reasoning the registration estimate spells out. */
     seg_size += 5 * payload;
@@ -5862,9 +5942,9 @@ server_add_job_data(
         free(changed);
         return rc;
     }
-    /* one hash-table element: everything here is job-level, so it all
-     * hangs off the single PMIX_RANK_WILDCARD entry */
-    rc = job_smdata_construct(job, 1, nchanged);
+    /* the job-level values hang off the PMIX_RANK_WILDCARD element, and
+     * each rank a proc array describes has one of its own */
+    rc = job_smdata_construct(job, 1 + nranks, nkeys);
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
         PMIX_ERROR_LOG(rc);
         free(changed);
@@ -5905,6 +5985,28 @@ server_add_job_data(
         }
     }
     free(changed);
+
+    /* and the layout, filed where the registration's build files it, so
+     * the readers that walk the chain find it the same way */
+    for (size_t n = 0; n < ninfo; n++) {
+        pmix_kval_t lkv;
+
+        if (!is_layout_entry(&info[n])) {
+            continue;
+        }
+        /* borrowed: the stores copy what they keep into the segment */
+        PMIX_CONSTRUCT(&lkv, pmix_kval_t);
+        lkv.key = info[n].key;
+        lkv.value = &info[n].value;
+        rc = pmix_gds_shmem3_store_layout_entry(job, &lkv);
+        lkv.key = NULL;
+        lkv.value = NULL;
+        PMIX_DESTRUCT(&lkv);
+        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+            PMIX_ERROR_LOG(rc);
+            return rc;
+        }
+    }
 
     rc = pmix_gds_shmem3_publish_job_segment(job);
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {

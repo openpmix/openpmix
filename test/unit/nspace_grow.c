@@ -21,6 +21,13 @@
  *                  of the job was given; and a client still running
  *                  when the host describes the whole job again sees
  *                  what that description changed
+ * layout        -> the maps in an update are applied: this node's
+ *                  LOCAL_PEERS and LOCAL_SIZE follow them, a node the
+ *                  job grows onto is described (its peers, NUM_NODES,
+ *                  NODE_LIST), a new rank is given the HOSTNAME and
+ *                  LOCAL_RANK its place implies, a value the host gives
+ *                  in the same update wins over the derived one, and a
+ *                  node the job leaves is left with no peers
  * added rank    -> registering a rank past the namespace's count of
  *                  local procs raises the count
  * re-registered -> registering the namespace again with a larger count
@@ -71,62 +78,184 @@ static void report(const char *what, bool ok)
 /* the clients                                                         */
 /* ------------------------------------------------------------------ */
 
-static int read_size(uint32_t *out)
+#define OTHERNODE "grow-other-node"
+
+/* Read from THIS process's own datastore - PMIX_OPTIONAL keeps the
+ * request here. A node's value names the node with PMIX_HOSTNAME; NULL
+ * means this node. */
+static pmix_value_t *read_local(pmix_rank_t rank, const char *key, const char *node)
 {
     pmix_proc_t proc;
     pmix_value_t *val = NULL;
-    pmix_info_t opt;
+    pmix_info_t q[3];
+    size_t nq = 0;
+    bool flag = true;
     pmix_status_t rc;
 
-    PMIX_LOAD_PROCID(&proc, NSDATA, PMIX_RANK_WILDCARD);
-    PMIX_INFO_LOAD(&opt, PMIX_OPTIONAL, NULL, PMIX_BOOL);
-    rc = PMIx_Get(&proc, PMIX_JOB_SIZE, &opt, 1, &val);
-    PMIX_INFO_DESTRUCT(&opt);
-    if (PMIX_SUCCESS != rc || NULL == val) {
-        return -1;
+    PMIX_LOAD_PROCID(&proc, NSDATA, rank);
+    PMIX_INFO_LOAD(&q[nq], PMIX_OPTIONAL, &flag, PMIX_BOOL);
+    nq++;
+    if (NULL != node) {
+        PMIX_INFO_LOAD(&q[nq], PMIX_NODE_INFO, &flag, PMIX_BOOL);
+        nq++;
+        PMIX_INFO_LOAD(&q[nq], PMIX_HOSTNAME, node, PMIX_STRING);
+        nq++;
     }
-    rc = PMIx_Value_get_number(val, out, PMIX_UINT32);
-    PMIX_VALUE_RELEASE(val);
-    return (PMIX_SUCCESS == rc) ? 0 : -1;
+    rc = PMIx_Get(&proc, key, q, nq, &val);
+    for (size_t n = 0; n < nq; n++) {
+        PMIX_INFO_DESTRUCT(&q[n]);
+    }
+    return (PMIX_SUCCESS == rc) ? val : NULL;
+}
+
+static bool has_number(pmix_rank_t rank, const char *key, const char *node, uint32_t want)
+{
+    pmix_value_t *v = read_local(rank, key, node);
+    uint32_t got = UINT32_MAX;
+    bool ok;
+
+    if (NULL == v) {
+        return false;
+    }
+    ok = (PMIX_SUCCESS == PMIx_Value_get_number(v, &got, PMIX_UINT32) && want == got);
+    PMIX_VALUE_RELEASE(v);
+    return ok;
+}
+
+static bool has_string(pmix_rank_t rank, const char *key, const char *node, const char *want)
+{
+    pmix_value_t *v = read_local(rank, key, node);
+    bool ok;
+
+    if (NULL == v) {
+        return false;
+    }
+    ok = (PMIX_STRING == v->type && NULL != v->data.string && 0 == strcmp(want, v->data.string));
+    PMIX_VALUE_RELEASE(v);
+    return ok;
+}
+
+/* The whole of a node's description, read with a NULL key: exactly one
+ * PMIX_NODE_INFO_ARRAY - not one per place it has been published -
+ * whose LOCAL_PEERS is "peers" */
+static bool node_whole(const char *node, const char *peers)
+{
+    pmix_value_t *v = read_local(PMIX_RANK_UNDEF, NULL, node);
+    pmix_info_t *outer, *iptr;
+    size_t n, m, nouter, size, narrays = 0;
+    bool ok = false;
+
+    if (NULL == v) {
+        return false;
+    }
+    if (PMIX_DATA_ARRAY == v->type && NULL != v->data.darray &&
+        PMIX_INFO == v->data.darray->type) {
+        outer = (pmix_info_t *) v->data.darray->array;
+        nouter = v->data.darray->size;
+        for (n = 0; n < nouter; n++) {
+            if (!PMIX_CHECK_KEY(&outer[n], PMIX_NODE_INFO_ARRAY) ||
+                PMIX_DATA_ARRAY != outer[n].value.type ||
+                NULL == outer[n].value.data.darray ||
+                PMIX_INFO != outer[n].value.data.darray->type) {
+                continue;
+            }
+            narrays++;
+            iptr = (pmix_info_t *) outer[n].value.data.darray->array;
+            size = outer[n].value.data.darray->size;
+            for (m = 0; m < size; m++) {
+                if (PMIX_CHECK_KEY(&iptr[m], PMIX_LOCAL_PEERS)) {
+                    ok = (PMIX_STRING == iptr[m].value.type &&
+                          NULL != iptr[m].value.data.string &&
+                          0 == strcmp(peers, iptr[m].value.data.string));
+                }
+            }
+        }
+    }
+    PMIX_VALUE_RELEASE(v);
+    return ok && 1 == narrays;
+}
+
+/* what each phase of the host's changes should leave this client
+ * reading; 1 << n for the n-th check that fails */
+static uint32_t phase_failures(uint32_t phase)
+{
+    const pmix_rank_t wc = PMIX_RANK_WILDCARD;
+    uint32_t bad = 0;
+
+    switch (phase) {
+    case 2:
+    case 3:
+        bad |= has_number(wc, PMIX_JOB_SIZE, NULL, phase) ? 0 : 1;
+        break;
+    case 4:
+        bad |= has_number(wc, PMIX_JOB_SIZE, NULL, 4) ? 0 : 1;
+        bad |= has_string(wc, PMIX_LOCAL_PEERS, NULL, "0,1,2,3") ? 0 : 2;
+        bad |= has_number(wc, PMIX_LOCAL_SIZE, NULL, 4) ? 0 : 4;
+        /* described at registration and again now: one answer */
+        bad |= node_whole(pmix_globals.hostname, "0,1,2,3") ? 0 : 8;
+        break;
+    case 6:
+        bad |= has_number(wc, PMIX_JOB_SIZE, NULL, 6) ? 0 : 1;
+        bad |= has_number(wc, PMIX_NUM_NODES, NULL, 2) ? 0 : 2;
+        bad |= has_string(wc, PMIX_LOCAL_PEERS, OTHERNODE, "4,5") ? 0 : 4;
+        bad |= has_number(wc, PMIX_LOCAL_SIZE, OTHERNODE, 2) ? 0 : 8;
+        bad |= has_string(5, PMIX_HOSTNAME, NULL, OTHERNODE) ? 0 : 16;
+        bad |= has_number(5, PMIX_LOCAL_RANK, NULL, 1) ? 0 : 32;
+        /* the host's own word about rank 4, in the same update */
+        bad |= has_number(4, PMIX_LOCAL_RANK, NULL, 7) ? 0 : 64;
+        /* this node did not change */
+        bad |= has_string(wc, PMIX_LOCAL_PEERS, NULL, "0,1,2,3") ? 0 : 128;
+        break;
+    case 7:
+        bad |= has_number(wc, PMIX_JOB_SIZE, NULL, 4) ? 0 : 1;
+        bad |= has_number(wc, PMIX_NUM_NODES, NULL, 1) ? 0 : 2;
+        bad |= has_string(wc, PMIX_LOCAL_PEERS, OTHERNODE, "") ? 0 : 4;
+        bad |= has_number(wc, PMIX_LOCAL_SIZE, OTHERNODE, 0) ? 0 : 8;
+        bad |= node_whole(OTHERNODE, "") ? 0 : 16;
+        break;
+    default:
+        bad = 1u << 31;
+    }
+    return bad;
 }
 
 /* the release and the change travel on different channels, so poll */
-static int await_size(uint32_t want, uint32_t *got)
+static uint32_t await_phase(uint32_t phase)
 {
+    uint32_t bad = 0;
+
     for (int i = 0; i < 200; i++) {
-        if (0 == read_size(got) && want == *got) {
+        bad = phase_failures(phase);
+        if (0 == bad) {
             return 0;
         }
         usleep(25000);
     }
-    return -1;
+    return bad;
 }
 
-/* the client that runs through every revision: reads the size it
- * started with, then each one the host announces over the pipe */
+/* the client that runs through every revision: the host names a phase,
+ * and it reports which of that phase's checks still fail */
 static int run_long_client(int readyfd, int gofd)
 {
     pmix_proc_t me;
-    uint32_t v = 0, want;
+    uint32_t phase, bad;
     int rc = 0;
 
     if (PMIX_SUCCESS != PMIx_Init(&me, NULL, 0)) {
         return 1;
     }
     for (;;) {
-        if (sizeof(want) != read(gofd, &want, sizeof(want))) {
+        if (sizeof(phase) != read(gofd, &phase, sizeof(phase)) || 0 == phase) {
             break;
         }
-        if (0 == want) {
-            break;
-        }
-        if (0 != await_size(want, &v)) {
-            fprintf(stderr, "  client %u: wanted size %u, read %u\n",
-                    (unsigned) me.rank, (unsigned) want, (unsigned) v);
+        bad = await_phase(phase);
+        if (0 != bad) {
+            fprintf(stderr, "  client %u: phase %u checks failing: 0x%x\n",
+                    (unsigned) me.rank, (unsigned) phase, (unsigned) bad);
             rc = 2;
-            v = 0;
         }
-        if (sizeof(v) != write(readyfd, &v, sizeof(v))) {
+        if (sizeof(bad) != write(readyfd, &bad, sizeof(bad))) {
             break;
         }
     }
@@ -134,18 +263,24 @@ static int run_long_client(int readyfd, int gofd)
     return rc;
 }
 
-/* a client that starts, reads the size once, and reports it as its
- * exit status */
-static int run_short_client(void)
+/* A client that starts, reads one value, and reports it as its exit
+ * status: the job's size, or with "lrank" its own LOCAL_RANK */
+static int run_short_client(bool lrank)
 {
     pmix_proc_t me;
-    uint32_t v = 0;
+    uint32_t v = 254;
+    pmix_value_t *val;
 
     if (PMIX_SUCCESS != PMIx_Init(&me, NULL, 0)) {
         return 255;
     }
-    if (0 != read_size(&v)) {
-        v = 254;
+    val = read_local(lrank ? me.rank : PMIX_RANK_WILDCARD,
+                     lrank ? PMIX_LOCAL_RANK : PMIX_JOB_SIZE, NULL);
+    if (NULL != val) {
+        if (PMIX_SUCCESS != PMIx_Value_get_number(val, &v, PMIX_UINT32)) {
+            v = 253;
+        }
+        PMIX_VALUE_RELEASE(val);
     }
     PMIx_Finalize(NULL, 0);
     return (int) v;
@@ -166,24 +301,36 @@ static void progress_barrier(void)
     PMIX_VALUE_DESTRUCT(&v);
 }
 
-/* describe the job: nlocal < 0 revises only its size; otherwise the
- * whole description, with every rank on this node */
-static pmix_status_t describe(const char *nspace, int nlocal, uint32_t size)
+/* Describe the job: nlocal < 0 revises only its size, unless a layout
+ * is given; otherwise the whole description. The layout is the proc map
+ * - "0,1;2,3" - for this node and, if it has a second node's ranks,
+ * OTHERNODE; NULL puts every rank on this node. Any extra entries ride
+ * along. */
+static pmix_status_t describe_with(const char *nspace, int nlocal, uint32_t size,
+                                   const char *layout, pmix_info_t *extra, size_t nextra)
 {
-    pmix_info_t info[3];
-    char *nreg = NULL, *preg = NULL, ppn[256];
+    pmix_info_t info[8];
+    char *nreg = NULL, *preg = NULL, ppn[256], nodes[512];
     pmix_status_t rc;
     pmix_nspace_t ns;
     size_t n = 0, i;
 
-    if (0 <= nlocal) {
-        ppn[0] = '\0';
-        for (i = 0; i < size; i++) {
-            snprintf(ppn + strlen(ppn), sizeof(ppn) - strlen(ppn), "%s%u",
-                     (0 == i) ? "" : ",", (unsigned) i);
+    if (0 <= nlocal || NULL != layout) {
+        if (NULL == layout) {
+            ppn[0] = '\0';
+            for (i = 0; i < size; i++) {
+                snprintf(ppn + strlen(ppn), sizeof(ppn) - strlen(ppn), "%s%u",
+                         (0 == i) ? "" : ",", (unsigned) i);
+            }
+            layout = ppn;
         }
-        PMIx_generate_regex(pmix_globals.hostname, &nreg);
-        PMIx_generate_ppn(ppn, &preg);
+        if (NULL != strchr(layout, ';')) {
+            snprintf(nodes, sizeof(nodes), "%s,%s", pmix_globals.hostname, OTHERNODE);
+        } else {
+            snprintf(nodes, sizeof(nodes), "%s", pmix_globals.hostname);
+        }
+        PMIx_generate_regex(nodes, &nreg);
+        PMIx_generate_ppn(layout, &preg);
         PMIX_INFO_LOAD(&info[n], PMIX_NODE_MAP, nreg, PMIX_REGEX);
         n++;
         PMIX_INFO_LOAD(&info[n], PMIX_PROC_MAP, preg, PMIX_REGEX);
@@ -191,9 +338,14 @@ static pmix_status_t describe(const char *nspace, int nlocal, uint32_t size)
     }
     PMIX_INFO_LOAD(&info[n], PMIX_JOB_SIZE, &size, PMIX_UINT32);
     n++;
+    for (i = 0; i < nextra && n < 8; i++) {
+        /* shallow: the caller owns them */
+        memcpy(&info[n], &extra[i], sizeof(pmix_info_t));
+        n++;
+    }
     PMIX_LOAD_NSPACE(ns, nspace);
     rc = PMIx_server_register_nspace(ns, nlocal, info, n, NULL, NULL);
-    for (i = 0; i < n; i++) {
+    for (i = 0; i < n - nextra; i++) {
         PMIX_INFO_DESTRUCT(&info[i]);
     }
     free(nreg);
@@ -202,6 +354,11 @@ static pmix_status_t describe(const char *nspace, int nlocal, uint32_t size)
         rc = PMIX_SUCCESS;
     }
     return rc;
+}
+
+static pmix_status_t describe(const char *nspace, int nlocal, uint32_t size)
+{
+    return describe_with(nspace, nlocal, size, NULL, NULL, 0);
 }
 
 static pmix_status_t add_rank(const char *nspace, pmix_rank_t rank)
@@ -218,7 +375,7 @@ static pmix_status_t add_rank(const char *nspace, pmix_rank_t rank)
     return rc;
 }
 
-static pid_t start(pmix_rank_t rank, char *argv0, int readyfd, int gofd)
+static pid_t start(pmix_rank_t rank, char *argv0, int readyfd, int gofd, const char *mode)
 {
     pmix_proc_t p;
     char **env = PMIx_Argv_copy(environ);
@@ -239,7 +396,7 @@ static pid_t start(pmix_rank_t rank, char *argv0, int readyfd, int gofd)
         av[3] = gbuf;
         av[4] = NULL;
     } else {
-        av[1] = (char *) "short";
+        av[1] = (char *) mode;
         av[2] = NULL;
     }
     pid = fork();
@@ -251,22 +408,23 @@ static pid_t start(pmix_rank_t rank, char *argv0, int readyfd, int gofd)
     return pid;
 }
 
-/* tell the running client the size to expect, and hear what it read */
-static uint32_t ask(int gofd, int readyfd, uint32_t want)
+/* tell the running client which phase to check, and hear which of its
+ * checks failed - 0 for none */
+static uint32_t ask(int gofd, int readyfd, uint32_t phase)
 {
-    uint32_t got = 0;
+    uint32_t bad = UINT32_MAX;
 
-    if (sizeof(want) != write(gofd, &want, sizeof(want)) ||
-        sizeof(got) != read(readyfd, &got, sizeof(got))) {
-        return 0;
+    if (sizeof(phase) != write(gofd, &phase, sizeof(phase)) ||
+        sizeof(bad) != read(readyfd, &bad, sizeof(bad))) {
+        return UINT32_MAX;
     }
-    return got;
+    return bad;
 }
 
-static int run_short(pmix_rank_t rank, char *argv0)
+static int run_short(pmix_rank_t rank, char *argv0, const char *mode)
 {
     int status = 0;
-    pid_t pid = start(rank, argv0, -1, -1);
+    pid_t pid = start(rank, argv0, -1, -1, mode);
 
     if (0 > pid || pid != waitpid(pid, &status, 0) || !WIFEXITED(status)) {
         return -1;
@@ -413,30 +571,63 @@ static void data_cases(char *argv0)
            PMIX_SUCCESS == add_rank(NSDATA, 0) &&
            PMIX_SUCCESS == add_rank(NSDATA, 1));
 
-    longpid = start(0, argv0, readyp[1], gop[0]);
+    longpid = start(0, argv0, readyp[1], gop[0], NULL);
     close(readyp[1]);
     close(gop[0]);
-    report("rank 0 starts and reads size 2", 2 == ask(gop[1], readyp[0], 2));
+    report("rank 0 starts and reads size 2", 0 == ask(gop[1], readyp[0], 2));
 
     report("the host revises the size to 3", PMIX_SUCCESS == describe(NSDATA, -1, 3));
-    report("rank 0, running, reads size 3", 3 == ask(gop[1], readyp[0], 3));
-    report("rank 1, started after the revision, reads size 3", 3 == run_short(1, argv0));
+    report("rank 0, running, reads size 3", 0 == ask(gop[1], readyp[0], 3));
+    report("rank 1, started after the revision, reads size 3", 3 == run_short(1, argv0, "short"));
 
     report("the host adds rank 2", PMIX_SUCCESS == add_rank(NSDATA, 2));
     p = look(NSDATA, NULL);
     report("the job's local count rises to 3", 3 == p.nlocalprocs);
-    report("rank 2 reads size 3", 3 == run_short(2, argv0));
+    report("rank 2 reads size 3", 3 == run_short(2, argv0, "short"));
 
     report("the host describes the job again: 4 local, size 4",
            PMIX_SUCCESS == describe(NSDATA, 4, 4));
-    report("rank 0, running, reads size 4", 4 == ask(gop[1], readyp[0], 4));
+    report("rank 0, running, reads size 4 and this node's new peers",
+           0 == ask(gop[1], readyp[0], 4));
     p = look(NSDATA, NULL);
     report("the job's local count is 4", 4 == p.nlocalprocs);
     report("the host adds rank 3", PMIX_SUCCESS == add_rank(NSDATA, 3));
     p = look(NSDATA, NULL);
     report("rank 3 fills the count rather than raising it",
            4 == p.nlocalprocs && p.all_registered);
-    report("rank 3 reads size 4", 4 == run_short(3, argv0));
+    report("rank 3 reads size 4", 4 == run_short(3, argv0, "short"));
+    report("rank 3 reads the LOCAL_RANK its place gives it", 3 == run_short(3, argv0, "lrank"));
+
+    fprintf(stdout, "--- layout ---\n");
+    {
+        pmix_info_t extra;
+        pmix_data_array_t *da;
+        pmix_info_t *iptr;
+        pmix_rank_t r4 = 4;
+        uint16_t lr = 7;
+
+        /* the host's own word about rank 4, in the update that adds it */
+        da = PMIx_Data_array_create(2, PMIX_INFO);
+        iptr = (pmix_info_t *) da->array;
+        PMIX_INFO_LOAD(&iptr[0], PMIX_RANK, &r4, PMIX_PROC_RANK);
+        PMIX_INFO_LOAD(&iptr[1], PMIX_LOCAL_RANK, &lr, PMIX_UINT16);
+        PMIX_INFO_CONSTRUCT(&extra);
+        PMIX_LOAD_KEY(extra.key, PMIX_PROC_INFO_ARRAY);
+        extra.value.type = PMIX_DATA_ARRAY;
+        extra.value.data.darray = da;
+        report("the host grows the job onto a second node: size 6",
+               PMIX_SUCCESS == describe_with(NSDATA, -1, 6, "0,1,2,3;4,5", &extra, 1));
+        PMIX_INFO_DESTRUCT(&extra);
+    }
+    report("rank 0, running, reads the second node, the new ranks and the host's value",
+           0 == ask(gop[1], readyp[0], 6));
+    report("restating that description changes nothing",
+           PMIX_SUCCESS == describe_with(NSDATA, -1, 6, "0,1,2,3;4,5", NULL, 0) &&
+           0 == ask(gop[1], readyp[0], 6));
+    report("the host shrinks the job back off the second node: size 4",
+           PMIX_SUCCESS == describe_with(NSDATA, -1, 4, "0,1,2,3", NULL, 0));
+    report("rank 0, running, reads the second node with no peers",
+           0 == ask(gop[1], readyp[0], 7));
 
     if (sizeof(zero) != write(gop[1], &zero, sizeof(zero))) {
         report("release rank 0", false);
@@ -506,7 +697,10 @@ int main(int argc, char **argv)
         return run_long_client(atoi(argv[2]), atoi(argv[3]));
     }
     if (1 < argc && 0 == strcmp(argv[1], "short")) {
-        return run_short_client();
+        return run_short_client(false);
+    }
+    if (1 < argc && 0 == strcmp(argv[1], "lrank")) {
+        return run_short_client(true);
     }
 
     fprintf(stdout, "=== a job changes size on this node ===\n");
