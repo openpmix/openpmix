@@ -26,6 +26,7 @@ sources += \
         server/pmix_server_fabric.c \
         server/pmix_server_classes.c \
         server/pmix_server_registration.c \
+        server/pmix_server_job_layout.c \
         server/pmix_server_setup.c \
         server/pmix_server_dmodex.c \
         server/pmix_server_iof.c \

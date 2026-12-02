@@ -649,6 +649,28 @@ out:
     return rc;
 }
 
+/* One of a job's layout entries, into the job segment being built: a
+ * PMIX_NODE_INFO_ARRAY, PMIX_APP_INFO_ARRAY or PMIX_PROC_INFO_ARRAY,
+ * filed exactly where the registration's build files the same entry.
+ * For server_add_job_data(), which publishes a revision of the layout
+ * in a segment of its own. */
+pmix_status_t
+pmix_gds_shmem3_store_layout_entry(
+    pmix_gds_shmem3_job_t *job,
+    pmix_kval_t *kv
+) {
+    if (PMIX_CHECK_KEY(kv, PMIX_NODE_INFO_ARRAY)) {
+        return store_node_array(kv->value, job->smdata->nodeinfo);
+    }
+    if (PMIX_CHECK_KEY(kv, PMIX_APP_INFO_ARRAY)) {
+        return store_app_array(job, kv->value);
+    }
+    if (PMIX_CHECK_KEY(kv, PMIX_PROC_INFO_ARRAY)) {
+        return store_proc_data(job, kv);
+    }
+    return PMIX_ERR_BAD_PARAM;
+}
+
 pmix_status_t
 pmix_gds_shmem3_store_local_job_data_in_shmem3(
     pmix_gds_shmem3_job_t *job,
