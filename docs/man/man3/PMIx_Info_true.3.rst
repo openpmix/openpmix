@@ -64,6 +64,11 @@ Returns a :ref:`pmix_boolean_t(5) <man5-pmix_boolean_t>` enumerated value:
 Callers must distinguish all three results |mdash| in particular,
 ``PMIX_NON_BOOL`` must not be treated as equivalent to ``PMIX_BOOL_FALSE``.
 
+The result is not a C ``bool``, and ``PMIX_BOOL_TRUE`` is zero: a test such as
+``if (PMIx_Info_true(p))``, or assigning the result to a ``bool``, reads a
+"true" value as false and a "false" or non-boolean one as true. Compare the
+result against ``PMIX_BOOL_TRUE`` instead.
+
 
 NOTES
 -----
