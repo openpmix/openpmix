@@ -223,7 +223,9 @@ Scheduler, queues, and allocations:
   of a specific allocation. Requires a ``PMIX_ALLOC_ID`` qualifier, and accepts an
   optional ``PMIX_ALLOC_PROPERTY`` qualifier to select a single property.
 * ``PMIX_QUERY_MIN_ALLOC_UNIT`` (pmix_data_array_t*) |mdash| return the resources
-  composing the minimum allocatable unit for the system.
+  composing the minimum allocatable unit for the system, as an array of
+  ``pmix_resource_unit_t`` |mdash| the same form as ``PMIX_ALLOC_MAU`` and
+  ``PMIX_QUERY_RES_BLOCK_DEF``.
 * ``PMIX_QUERY_RES_BLOCKS`` (pmix_data_array_t*) |mdash| return the names of the
   currently defined resource blocks.
 * ``PMIX_QUERY_RES_BLOCK_DEF`` (pmix_data_array_t*) |mdash| given a resource block
