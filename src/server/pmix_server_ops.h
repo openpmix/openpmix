@@ -210,6 +210,10 @@ typedef struct {
     bool system_tmpdir_given; // the host named it, rather than it defaulting
     bool fence_localonly_opt; // local-only fence optimization
     pmix_list_t grp_collectives;  // group-op collectives
+    /* bumped each time a namespace's count of local procs grows - see
+     * pmix_server_rank_added(). Only ever compared for order, so it never
+     * needs resetting */
+    uint32_t grow_epoch;
     pmix_pointer_array_t monitors;  // monitoring operations
     // verbosity for server get operations
     int get_output;
@@ -1088,6 +1092,16 @@ PMIX_EXPORT void pmix_server_rank_lost(pmix_namespace_t *nptr, pmix_rank_info_t 
 /* A rank counted out by pmix_server_rank_lost is back - it connected
  * again, or the host registered it again: count it in again. */
 PMIX_EXPORT void pmix_server_rank_returned(pmix_namespace_t *nptr, pmix_rank_info_t *info);
+
+/* The host registered a rank its namespace's first registration did not
+ * count: the job grew onto this node. Count it in from here on; a
+ * collective counted before that growth (epoch) does not wait for it, but
+ * counts it if it calls (the two below). */
+PMIX_EXPORT void pmix_server_rank_added(pmix_namespace_t *nptr, pmix_rank_info_t *info);
+
+PMIX_EXPORT void pmix_server_trk_rank_added(const pmix_proc_t *proc, uint32_t epoch);
+
+PMIX_EXPORT void pmix_server_grp_rank_added(const pmix_proc_t *proc, uint32_t epoch);
 
 PMIX_EXPORT void pmix_server_grp_member_left(const char *grpid, const pmix_proc_t *proc);
 

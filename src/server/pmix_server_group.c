@@ -83,6 +83,7 @@ typedef struct {
                             //    complete on the survivors rather than hang.
                             //    See docs/how-things-work/collectives.
     pmix_list_t excluded;   // members left out of nlocal because they were lost
+    uint32_t grow_epoch;    // pmix_server_globals.grow_epoch when nlocal was counted
                             //    when the block was counted - one that comes
                             //    back and contributes is counted in then
     uint32_t nduplicate;    // calls on mbrs from a member that had already called
@@ -131,6 +132,7 @@ static void gbcon(grp_block_t *p)
     p->answered = false;
     p->def_complete = false;
     p->nlocal = 0;
+    p->grow_epoch = 0;
     p->listed = NULL;
     p->nlisted = 0;
     p->addmembers = false;
@@ -355,6 +357,8 @@ static void check_definition_complete(grp_block_t *blk)
     // if we get here, then we have completed definition of the block
     blk->def_complete = true;
     blk->nlocal = nlocal;
+    /* the growth this count includes - see pmix_server_grp_rank_added */
+    blk->grow_epoch = pmix_server_globals.grow_epoch;
 }
 
 /* The group analog of pmix_server_trk_complete: the block's definition must be
@@ -3590,6 +3594,32 @@ void pmix_server_grp_proc_lost(const pmix_proc_t *proc)
 
     PMIX_LIST_FOREACH_SAFE (blk, bnext, &pmix_server_globals.grp_collectives, grp_block_t) {
         account_departed(blk, proc);
+    }
+}
+
+/* The group half of pmix_server_trk_rank_added: a block whose count was
+ * settled before the growth that added this rank does not wait for it, and
+ * counts it in if it calls (grp_member_joined). A block not yet settled
+ * counts it when it is. */
+void pmix_server_grp_rank_added(const pmix_proc_t *proc, uint32_t epoch)
+{
+    grp_block_t *blk;
+    grp_trk_t *trk;
+    size_t n;
+
+    PMIX_LIST_FOREACH (blk, &pmix_server_globals.grp_collectives, grp_block_t) {
+        if (!blk->def_complete || blk->host_called || epoch <= blk->grow_epoch) {
+            continue;
+        }
+        trk = (grp_trk_t *) pmix_list_get_first(&blk->mbrs);
+        for (n = 0; n < trk->npcs; n++) {
+            if (0 == strncmp(trk->pcs[n].nspace, proc->nspace, PMIX_MAX_NSLEN) &&
+                (PMIX_RANK_WILDCARD == trk->pcs[n].rank ||
+                 proc->rank == trk->pcs[n].rank)) {
+                pmix_server_proclist_add(&blk->excluded, proc->nspace, proc->rank);
+                break;
+            }
+        }
     }
 }
 
