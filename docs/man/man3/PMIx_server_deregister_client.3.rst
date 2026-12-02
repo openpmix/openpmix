@@ -75,6 +75,13 @@ never returns is deregistered, a collective that names it waits until its
 What the server does when a client is deregistered is described in
 :doc:`/how-things-work/connections`.
 
+Deregistering a client is also how a host shrinks a running job on this node:
+the rank leaves the namespace's count of local processes, so collectives
+started afterwards do not wait for it, and one already waiting for it no
+longer does. The job's ``PMIX_JOB_SIZE`` is not changed; the host revises it
+with an update. See "Changing the number of processes in a job" in
+:ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`.
+
 Like other server registration APIs, this call thread-shifts the request onto
 the library's internal progress thread and supports both a non-blocking and a
 blocking mode, selected by the ``cbfunc`` argument:

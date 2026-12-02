@@ -189,6 +189,17 @@ disturbed. Per-process data such as binding and locality is updated with
 :ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`
 instead, as an update (negative ``nlocalprocs``).
 
+A host may add a process to a job that is already running by registering a
+new rank of its namespace here, then preparing and starting it as usual. If
+the rank takes the namespace past the number of local processes it was
+registered with, that number rises by one: collectives started from then on
+wait for the new process, and one already in progress counts it only if it
+calls. If the host first registered the namespace again with a larger
+``nlocalprocs``, the new ranks fill that count instead. The host revises the
+job's ``PMIX_JOB_SIZE`` separately, with an update. See "Changing the number
+of processes in a job" in
+:ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`.
+
 A process that was not registered cannot connect as a client or as a
 tool-client (a tool the host starts, which is registered with this function in
 the same way). Any process that connects as this namespace and rank must have

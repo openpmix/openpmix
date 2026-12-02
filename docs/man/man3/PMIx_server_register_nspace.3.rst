@@ -163,9 +163,22 @@ that is already running, so a process that called
 :ref:`PMIx_Init(3) <man3-PMIx_Init>` before the update will see the revised
 value from its own datastore without having to ask the server for it.
 
-A ``PMIX_PROC_INFO_ARRAY`` in an update revises the data of the single process
-that array describes, and a ``PMIX_JOB_INFO_ARRAY`` is unwrapped and its
-contents applied as job-level values.
+A ``PMIX_JOB_INFO_ARRAY`` is unwrapped and its contents applied as job-level
+values. A ``PMIX_PROC_INFO_ARRAY`` revises the data of the single process that
+array describes; that data is held by the server and given to a process that
+asks for it, but is not pushed to the clients already running, so a client
+that reads it with ``PMIX_OPTIONAL`` (which keeps the request in the client)
+does not see the revision.
+
+The rest of a job description is left as it was registered: the node and
+process maps (``PMIX_NODE_MAP``, ``PMIX_PROC_MAP``), the
+``PMIX_SESSION_INFO_ARRAY``, ``PMIX_APP_INFO_ARRAY`` and
+``PMIX_NODE_INFO_ARRAY`` arrays, and lone keys of the session, application and
+node realms. A host may include them, as in a restated description, but they
+change nothing. Values derived from the maps |mdash| a node's
+``PMIX_LOCAL_PEERS`` and ``PMIX_LOCAL_SIZE``, the job's node list, a process's
+``PMIX_LOCAL_RANK`` and ``PMIX_NODEID`` |mdash| keep the values the first
+registration gave them.
 
 .. note::
 
@@ -174,6 +187,87 @@ contents applied as job-level values.
    remains registered for the life of the namespace. Use
    :ref:`PMIx_server_deregister_resources(3) <man3-PMIx_server_deregister_resources>`
    for values that were registered as non-namespace resources.
+
+
+Changing the number of processes in a job
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A host may add processes to a running job, or end some of its processes,
+without a new namespace. There is no separate API for either: the host uses
+the registration calls it already makes, and each server it involves learns of
+the change from them.
+
+**Revising the job's size.** The job-level values that describe its size
+|mdash| ``PMIX_JOB_SIZE``, ``PMIX_MAX_PROCS``, ``PMIX_UNIV_SIZE`` |mdash| are
+revised with an update (negative ``nlocalprocs``), as described above. Every
+server hosting processes of the job must be told, since each answers its own
+clients. The library does not derive the size from the processes it is told
+about; the size is what the host says it is.
+
+**Saying where the processes are.** The library cannot work out where added
+processes run, or which processes have left a node: placement is the host's to
+give. When the job's membership changes, the host **must** supply the job's
+updated ``PMIX_NODE_MAP`` and ``PMIX_PROC_MAP`` in the update (or in the
+registration that restates the job), to every server hosting processes of the
+job, along with any per-node or per-process values it registered for the job
+that the change affects. This release does not yet apply maps given in an
+update, as described above, so the values derived from them stay as the first
+registration gave them until it does; a host that supplies the maps now needs
+no change when that support arrives.
+
+**Adding a process on this node.** The host registers the new rank with
+:ref:`PMIx_server_register_client(3) <man3-PMIx_server_register_client>`,
+prepares its environment with ``PMIx_server_setup_fork``, and starts it. The
+process calls :ref:`PMIx_Init(3) <man3-PMIx_Init>` exactly as the job's first
+processes did, and receives the job's current data. A rank beyond the number
+of local processes the namespace was registered with raises that number by
+one, so collectives started after it was added wait for it as well.
+
+Alternatively, the host may register the namespace again with a larger
+``nlocalprocs`` (zero or more) before registering the new ranks. A
+registration of a namespace this server already holds is applied as an
+update: the values it changes are stored and pushed to the running clients,
+as for a negative ``nlocalprocs``, and a larger ``nlocalprocs`` raises the
+local count to that value. The ranks then registered fill that count rather
+than raising it again. Until all of them are registered, a collective that
+names ranks of the job individually waits for them. A smaller ``nlocalprocs``
+does not lower the count; processes leave as described next.
+
+**Ending a process on this node.** Once the process has terminated, the host
+calls
+:ref:`PMIx_server_deregister_client(3) <man3-PMIx_server_deregister_client>`.
+That takes the rank out of the namespace's local count and out of every
+collective still waiting for it. The host revises ``PMIX_JOB_SIZE`` with an
+update if the job is now smaller.
+
+**Collectives already in progress.** A collective is counted when it starts. A
+rank added after that is not waited for: the new process may never make that
+call. If it does make it, it is counted then, and the collective completes
+with its contribution. A collective started once the rank is registered
+includes it.
+
+The order the host follows is therefore: revise the size and maps, register the new
+ranks (or the namespace again, then the ranks), and start the processes; or,
+when shrinking, deregister the ended ranks and revise the size and maps.
+
+.. note::
+
+   **Telling the running processes is an open question.** An update reaches
+   each running client's datastore, so a later ``PMIx_Get`` of
+   ``PMIX_JOB_SIZE`` returns the new value. But no event is raised when it
+   arrives, and nothing tells a process that the job it belongs to has changed.
+   A programming model or application that read the size once, at startup,
+   and keeps its own copy (the size of ``MPI_COMM_WORLD``, for instance) is
+   not told to refresh it, and processes may disagree about the job's
+   membership until each of them reads it again. Neither this library nor the
+   PMIx Standard yet defines how a job's processes learn of the change and
+   agree on when it takes effect. Until one does, that synchronization is for
+   the host and the programming model to arrange |mdash| for example, by a
+   host-defined event sent with
+   :ref:`PMIx_Notify_event(3) <man3-PMIx_Notify_event>` after the update, or
+   by a collective among the processes that are to see the new membership.
+   Clients built from PMIx releases before v7.0 are not sent updates at all, and
+   see a revised value only by asking the server.
 
 
 DIRECTIVES

@@ -71,6 +71,16 @@ of the process within the application. In addition, all startup information
 provided by the resource manager is made available to the client process via
 subsequent calls to :ref:`PMIx_Get(3) <man3-PMIx_Get>`.
 
+A process the host adds to a job that is already running initializes the same
+way. Nothing in the call says whether the namespace is new: the host has
+registered the process's rank with its server, and the process receives the
+job's data as it stands when it connects, including any revision the host has
+made since the job's first processes started. See "Changing the number of
+processes in a job" in
+:ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`.
+The processes already running are not told that it has joined; whether and how
+they learn of it is up to the host and the programming model.
+
 The ``info`` array is used to pass user directives pertaining to the
 initialization and subsequent operations. These commonly describe the transport
 by which the client is to rendezvous with the local server, or announce the
