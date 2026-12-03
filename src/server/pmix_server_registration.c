@@ -224,9 +224,256 @@ static bool carries_job_array(const pmix_info_t *info, size_t ninfo)
     return false;
 }
 
+/* The local count an update states (a non-negative nlocalprocs with
+ * PMIX_NSPACE_UPDATE): how many of the job's processes this node has once
+ * the update is carried out - a restart that maps processes onto this node,
+ * or off it, changes it.
+ *
+ * The ranks that are not yet here - restarting, or new - are room, filled
+ * as each is registered or reconnects (pmix_server_rank_added, and
+ * count_back_in for a rank coming back), so a rank the count already names
+ * is not counted a second time when it arrives, whichever comes first.
+ * Ranks that are still here count whatever the update says: each leaves
+ * when the host deregisters it (pmix_server_rank_lost), and lowering the
+ * count for it here as well would take it out twice. So a count below the
+ * ranks still here only drops the room. */
+static void set_local_count(pmix_namespace_t *nptr, size_t count)
+{
+    pmix_rank_info_t *rinfo;
+    size_t live = 0;
+
+    PMIX_LIST_FOREACH (rinfo, &nptr->ranks, pmix_rank_info_t) {
+        if (!rinfo->lost) {
+            ++live;
+        }
+    }
+    if (count < live) {
+        count = live;
+    }
+    if (count > nptr->nlocalprocs) {
+        /* a collective counted before this does not wait for the ranks
+         * the growth adds - see pmix_server_rank_added */
+        nptr->grow_epoch = ++pmix_server_globals.grow_epoch;
+    }
+    nptr->nlocalprocs = count;
+    nptr->grow_room = count - live;
+    nptr->all_registered = (0 == nptr->grow_room);
+}
+
+/* A rank counted out is expected again: it fills room an update or a
+ * registration of the namespace made for it, or else adds one.
+ *
+ * Either way a collective counted while the rank was out has no place for
+ * it - the rank was neither in its count nor, once the host deregistered
+ * it, on its excluded list - so it is treated exactly as a rank added to
+ * the job: such a collective lists it as excluded, and counts it in only
+ * if it does call. Without that, its call took the place of a participant
+ * that had not called, and the collective completed short. Room made by a
+ * growth (set_local_count, or a registration of the namespace) numbers the
+ * growth, and a collective counted since then has the rank in it. */
+static void count_back_in(pmix_namespace_t *nptr, pmix_rank_info_t *info)
+{
+    pmix_proc_t proc;
+
+    if (SIZE_MAX == nptr->nlocalprocs) {
+        return;
+    }
+    if (0 < nptr->grow_room) {
+        --nptr->grow_room;
+        if (0 == nptr->grow_room) {
+            nptr->all_registered = true;
+        }
+        info->grow_epoch = nptr->grow_epoch;
+    } else {
+        ++nptr->nlocalprocs;
+        info->grow_epoch = ++pmix_server_globals.grow_epoch;
+    }
+    PMIX_LOAD_PROCID(&proc, nptr->nspace, info->pname.rank);
+    pmix_server_trk_rank_added(&proc, info->grow_epoch);
+    pmix_server_grp_rank_added(&proc, info->grow_epoch);
+}
+
 static void no_job_size(const char *nspace)
 {
     pmix_show_help("help-pmix-server.txt", "register-nspace-no-job-size", true, nspace);
+}
+
+/* The session a job description names: a PMIX_SESSION_ID at the top level
+ * of the array, or as an element of a PMIX_SESSION_INFO_ARRAY. Returns
+ * PMIX_ERR_NOT_FOUND when it names none, and PMIX_ERR_BAD_PARAM for an
+ * identifier that is not a number */
+static pmix_status_t named_session(const pmix_info_t *info, size_t ninfo, uint32_t *sid)
+{
+    const pmix_info_t *iptr;
+    size_t n, m, ns;
+
+    for (n = 0; n < ninfo; n++) {
+        if (PMIX_CHECK_KEY(&info[n], PMIX_SESSION_ID)) {
+            if (PMIX_SUCCESS != PMIx_Value_get_number(&info[n].value, sid, PMIX_UINT32)) {
+                return PMIX_ERR_BAD_PARAM;
+            }
+            return PMIX_SUCCESS;
+        }
+        if (PMIX_CHECK_KEY(&info[n], PMIX_SESSION_INFO_ARRAY) &&
+            pmix_server_valid_darray(&info[n], PMIX_INFO, 0)) {
+            iptr = (const pmix_info_t *) info[n].value.data.darray->array;
+            ns = info[n].value.data.darray->size;
+            for (m = 0; m < ns; m++) {
+                if (PMIX_CHECK_KEY(&iptr[m], PMIX_SESSION_ID)) {
+                    if (PMIX_SUCCESS != PMIx_Value_get_number(&iptr[m].value, sid,
+                                                              PMIX_UINT32)) {
+                        return PMIX_ERR_BAD_PARAM;
+                    }
+                    return PMIX_SUCCESS;
+                }
+            }
+        }
+    }
+    return PMIX_ERR_NOT_FOUND;
+}
+
+/* Record the session a job's first description names, so that an update
+ * can find it - the datastores bind the job to it, but nothing here could
+ * ask them which one it is */
+static void record_session(pmix_namespace_t *nptr, const pmix_info_t *info, size_t ninfo)
+{
+    uint32_t sid;
+
+    if (PMIX_SUCCESS == named_session(info, ninfo, &sid)) {
+        nptr->sessionid = sid;
+    }
+}
+
+/* Whether the session value "entry" differs from what the server holds for
+ * the namespace's session - read through the namespace, which answers a
+ * session key from the session the job is bound to */
+static bool session_value_changed(const char *nspace, const pmix_info_t *entry)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_info_t opt;
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+    bool changed = true;
+
+    PMIX_INFO_LOAD(&opt, PMIX_OPTIONAL, NULL, PMIX_BOOL);
+    PMIX_LOAD_PROCID(&proc, nspace, PMIX_RANK_WILDCARD);
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    cb.proc = &proc;
+    cb.key = (char *) entry->key;
+    cb.scope = PMIX_INTERNAL;
+    cb.info = &opt;
+    cb.ninfo = 1;
+    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+    cb.info = NULL;
+    cb.ninfo = 0;
+    cb.key = NULL;
+    if (PMIX_SUCCESS == rc) {
+        kv = (pmix_kval_t *) pmix_list_get_first(&cb.kvs);
+        if (kv != (pmix_kval_t *) pmix_list_get_end(&cb.kvs) && NULL != kv->value &&
+            PMIX_EQUAL == PMIx_Value_compare(kv->value, (pmix_value_t *) &entry->value)) {
+            changed = false;
+        }
+    }
+    PMIX_DESTRUCT(&cb);
+    PMIX_INFO_DESTRUCT(&opt);
+    return changed;
+}
+
+/* Gather the session values an update carries - session-realm keys given
+ * alone or in a PMIX_SESSION_INFO_ARRAY - that differ from what the job's
+ * session holds, as a shallow array for PMIX_GDS_ADD_SESSION. A session
+ * identifier, if given, must be the job's own session: a job does not move
+ * from one session to another. Other contents of a session array, such as
+ * its node arrays, are not revised here, as before. Nothing is changed by
+ * this; it is checked before the update applies anything. */
+static pmix_status_t collect_session_update(pmix_namespace_t *nptr, const pmix_info_t *info,
+                                            size_t ninfo, pmix_info_t **out, size_t *nout)
+{
+    const pmix_info_t *iptr, *entries;
+    pmix_info_t *array = NULL;
+    size_t n, m, nentries, ncand = 0, nkeep = 0;
+    uint32_t sid;
+
+    *out = NULL;
+    *nout = 0;
+
+    /* two passes over the same entries: count, then fill */
+    for (int pass = 0; pass < 2; pass++) {
+        for (n = 0; n < ninfo; n++) {
+            if (PMIX_CHECK_KEY(&info[n], PMIX_SESSION_INFO_ARRAY)) {
+                if (!pmix_server_valid_darray(&info[n], PMIX_INFO, 0)) {
+                    return PMIX_ERR_BAD_PARAM;
+                }
+                entries = (const pmix_info_t *) info[n].value.data.darray->array;
+                nentries = info[n].value.data.darray->size;
+            } else {
+                entries = &info[n];
+                nentries = 1;
+            }
+            for (m = 0; m < nentries; m++) {
+                iptr = &entries[m];
+                if (PMIX_CHECK_KEY(iptr, PMIX_SESSION_ID)) {
+                    if (0 == pass) {
+                        if (PMIX_SUCCESS != PMIx_Value_get_number(&iptr->value, &sid, PMIX_UINT32)) {
+                            return PMIX_ERR_BAD_PARAM;
+                        }
+                        if (sid != nptr->sessionid) {
+                            char its[32];
+
+                            if (UINT32_MAX == nptr->sessionid) {
+                                snprintf(its, sizeof(its), "none named");
+                            } else {
+                                snprintf(its, sizeof(its), "%u",
+                                         (unsigned) nptr->sessionid);
+                            }
+                            pmix_show_help("help-pmix-server.txt",
+                                           "register-nspace-update-session", true,
+                                           nptr->nspace, (unsigned) sid, its);
+                            return PMIX_ERR_BAD_PARAM;
+                        }
+                    }
+                    continue;
+                }
+                if (!pmix_check_session_info(iptr->key)) {
+                    continue;
+                }
+                if (0 == pass) {
+                    ++ncand;
+                } else if (session_value_changed(nptr->nspace, iptr)) {
+                    memcpy(&array[nkeep], iptr, sizeof(pmix_info_t));
+                    ++nkeep;
+                }
+            }
+        }
+        if (0 == pass) {
+            if (0 == ncand) {
+                return PMIX_SUCCESS;
+            }
+            array = (pmix_info_t *) calloc(ncand, sizeof(pmix_info_t));
+            if (NULL == array) {
+                return PMIX_ERR_NOMEM;
+            }
+        }
+    }
+    if (0 == nkeep) {
+        free(array);
+        return PMIX_SUCCESS;
+    }
+    /* A job whose registration named no session (PMIX_SESSION_ID is
+     * required, but a host may omit it) holds its session values alone:
+     * UINT32_MAX is not a session, so there is no session to apply a
+     * revision to. A changed value is refused rather than dropped, so the
+     * host learns the change was not made */
+    if (UINT32_MAX == nptr->sessionid) {
+        pmix_show_help("help-pmix-server.txt", "register-nspace-update-no-session", true,
+                       nptr->nspace, array[0].key);
+        free(array);
+        return PMIX_ERR_BAD_PARAM;
+    }
+    *out = array;
+    *nout = nkeep;
+    return PMIX_SUCCESS;
 }
 
 /* Revise what we hold for a namespace that is already registered - the
@@ -238,14 +485,28 @@ static pmix_status_t update_job_data(pmix_setup_caddy_t *cd, pmix_namespace_t *n
 {
     pmix_gds_base_module_t *gds;
     pmix_status_t rc = PMIX_SUCCESS;
-    pmix_info_t *iptr, *jupdates = NULL, *all = NULL;
-    size_t i, m, ninfo, njupdates = 0, nall;
+    pmix_info_t *iptr, *jupdates = NULL, *all = NULL, *session = NULL;
+    size_t i, m, ninfo, njupdates = 0, nall, nsession = 0;
     pmix_kval_t *kv;
     pmix_proc_t proc;
     pmix_list_t layout;
+    bool first;
 
     /* constructed up front: every exit runs through "done" */
     PMIX_CONSTRUCT(&layout, pmix_list_t);
+
+    /* A namespace that has its job data revises it here, and an update's
+     * session values go to the job's session - gathered, and checked,
+     * before anything is changed. One registered without its data
+     * (PMIX_REGISTER_NODATA) is not yet bound to a session: the first
+     * job data it is given is cached as a registration's is */
+    first = !nptr->job_info_recvd;
+    if (!first) {
+        rc = collect_session_update(nptr, cd->info, cd->ninfo, &session, &nsession);
+        if (PMIX_SUCCESS != rc) {
+            goto done;
+        }
+    }
 
     /* this is just an update, so we store it
      * in our hash datastore until someone
@@ -338,6 +599,7 @@ static pmix_status_t update_job_data(pmix_setup_caddy_t *cd, pmix_namespace_t *n
                  * so a second update carrying job info cached the whole
                  * array all over again */
                 nptr->job_info_recvd = true;
+                record_session(nptr, cd->info, cd->ninfo);
             } else {
                 /* A plain job-level key. This arm did not exist, so
                  * every such entry was silently dropped - which is
@@ -397,6 +659,17 @@ static pmix_status_t update_job_data(pmix_setup_caddy_t *cd, pmix_namespace_t *n
             goto done;
         }
     }
+    /* The session values that changed, applied to the job's session as
+     * PMIx_server_register_session applies them - which also tells the
+     * clients already running, of this job and of any other in the
+     * session */
+    if (0 < nsession) {
+        PMIX_GDS_ADD_SESSION(rc, nptr->sessionid, session, nsession);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_ERROR_LOG(rc);
+            goto done;
+        }
+    }
     rc = PMIX_SUCCESS;
 
 done:
@@ -404,6 +677,9 @@ done:
      * go and their entries do not */
     if (NULL != jupdates) {
         free(jupdates);
+    }
+    if (NULL != session) {
+        free(session);
     }
     if (NULL != all) {
         free(all);
@@ -429,7 +705,7 @@ static void _register_nspace(int sd, short args, void *cbdata)
     bool prev_all_reg;
     pmix_info_t *hostinfo, *resolved = NULL, *filtered = NULL;
     size_t nhostinfo, nresolved = 0, nfiltered, nupdate;
-    bool created = false, update, update_given;
+    bool created = false, update, update_given, counted = false;
 
     PMIX_ACQUIRE_OBJECT(cd);
 
@@ -621,8 +897,31 @@ static void _register_nspace(int sd, short args, void *cbdata)
             rc = PMIX_ERR_BAD_PARAM;
             goto release;
         }
+        /* A count with the update is the job's number of processes on
+         * this node from now on; a negative one leaves it as it is. A
+         * self-started tool's namespace has no count to set */
+        counted = (0 <= cd->nlocalprocs && SIZE_MAX != nptr->nlocalprocs &&
+                   !nptr->self_started);
+        if (counted) {
+            prev_nlocal = nptr->nlocalprocs;
+            prev_all_reg = nptr->all_registered;
+            prev_room = nptr->grow_room;
+            prev_epoch = nptr->grow_epoch;
+            set_local_count(nptr, (size_t) cd->nlocalprocs);
+        }
         rc = update_job_data(cd, nptr);
-        goto release;
+        if (PMIX_SUCCESS != rc) {
+            if (counted) {
+                goto restore;
+            }
+            goto release;
+        }
+        if (!counted) {
+            goto release;
+        }
+        /* a collective may have been waiting on room the count dropped,
+         * or have a wildcard to count again */
+        goto sweep;
     }
     /* remember whether this namespace's local-process count was already
      * known, because that is exactly the question "has any live tracker
@@ -697,6 +996,7 @@ static void _register_nspace(int sd, short args, void *cbdata)
         }
         // record that we recvd the job-level info for this namespace
         nptr->job_info_recvd = true;
+        record_session(nptr, cd->info, cd->ninfo);
 
         /* output files this server cannot write for the job are reported
          * now, before any of its processes run */
@@ -709,6 +1009,7 @@ static void _register_nspace(int sd, short args, void *cbdata)
         }
     }
 
+sweep:
     /* check any pending trackers to see if they are
      * waiting for us. There is a slight race condition whereby
      * the host server could have spawned the local client and
@@ -1140,8 +1441,8 @@ void pmix_server_rank_returned(pmix_namespace_t *nptr, pmix_rank_info_t *info)
     /* the new process has published nothing yet: a direct-modex request
      * for it waits for its data, not the lost process's */
     info->modex_recvd = false;
-    if (NULL != nptr && SIZE_MAX != nptr->nlocalprocs) {
-        ++nptr->nlocalprocs;
+    if (NULL != nptr) {
+        count_back_in(nptr, info);
     }
 }
 
@@ -2328,9 +2629,7 @@ static void _register_client(int sd, short args, void *cbdata)
          * list is the record that it was counted out. */
         if (pmix_server_proclist_remove(&nptr->departed, nptr->nspace, cd->proc.rank)) {
             info->returned = true;
-            if (SIZE_MAX != nptr->nlocalprocs) {
-                ++nptr->nlocalprocs;
-            }
+            count_back_in(nptr, info);
         } else {
             /* a rank this namespace has not held - one the registration
              * counted, or one the host is adding to a running job */

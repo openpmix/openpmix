@@ -3134,7 +3134,7 @@ static void test_session_qualified_get(void)
         }
     }
     /* and a job that names no session, carrying a session-level value
-     * of its own, which puts it on the default session */
+     * of its own, which it holds alone */
     if (NULL != pb && PMIX_SUCCESS == rc) {
         nodemap = strdup(pmix_globals.hostname);
         procmap = strdup("0-1");
@@ -3172,19 +3172,18 @@ static void test_session_qualified_get(void)
     rc = fetch_univ(pa, "gds-sq-a", &nosid, &got);
     check_univ("a get naming UINT32_MAX answers from the job's own session", rc, got, size1);
 
-    /* the job of no session: whatever the default session says now is
-     * its value - other cases here describe that session too */
+    /* the job of no session: it answers its own value */
     rc = fetch_univ(pc, "gds-sq-c", NULL, &base);
-    report("a job of no session answers from the default session",
-           PMIX_SUCCESS == rc && size2 != base);
-    if (PMIX_SUCCESS != rc || size2 == base) {
+    report("a job of no session answers its own value",
+           PMIX_SUCCESS == rc && size0 == base);
+    if (PMIX_SUCCESS != rc || size0 != base) {
         fprintf(stdout, "        (%s, %u)\n", PMIx_Error_string(rc), (unsigned) base);
         goto done;
     }
     rc = fetch_univ(pc, "gds-sq-c", &sid2, &got);
     check_univ("a get for it naming a session answers from that session", rc, got, size2);
     rc = fetch_univ(pc, "gds-sq-c", NULL, &got);
-    check_univ("...and the job is not moved into it: it still answers from the default",
+    check_univ("...and the job is not moved into it: it still answers its own",
                rc, got, base);
     rc = fetch_univ(pc, "gds-sq-c", &nosid, &got);
     check_univ("...as does a get for it naming UINT32_MAX", rc, got, base);
@@ -3202,6 +3201,113 @@ done:
     }
     if (NULL != pc) {
         PMIX_GDS_DEL_NSPACE(rc, "gds-sq-c");
+        PMIX_RELEASE(pc);
+    }
+}
+
+/* Register a job of two procs on this node with the extra entries given,
+ * and a peer of it on "mod". NULL if either fails */
+static pmix_peer_t *register_job_with(const char *nsname, pmix_info_t *extra, size_t nextra,
+                                      pmix_gds_base_module_t *mod)
+{
+    pmix_info_t *info;
+    pmix_buffer_t *reply;
+    pmix_peer_t *peer = NULL;
+    pmix_nspace_t ns;
+    pmix_status_t rc;
+    uint32_t nprocs = 2;
+    size_t n;
+
+    PMIX_INFO_CREATE(info, 3 + nextra);
+    PMIX_INFO_LOAD(&info[0], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_NODE_MAP, pmix_globals.hostname, PMIX_STRING);
+    PMIX_INFO_LOAD(&info[2], PMIX_PROC_MAP, "0-1", PMIX_STRING);
+    for (n = 0; n < nextra; n++) {
+        PMIX_INFO_XFER(&info[3 + n], &extra[n]);
+    }
+    PMIX_LOAD_NSPACE(ns, nsname);
+    rc = PMIx_server_register_nspace(ns, nprocs, info, 3 + nextra, NULL, NULL);
+    PMIX_INFO_FREE(info, 3 + nextra);
+    if (registered(rc)) {
+        peer = mkgdspeer(nsname, nprocs, mod);
+        reply = PMIX_NEW(pmix_buffer_t);
+        PMIX_GDS_REGISTER_JOB_INFO(rc, peer, reply);
+        PMIX_RELEASE(reply);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_GDS_DEL_NSPACE(rc, nsname);
+            PMIX_RELEASE(peer);
+            peer = NULL;
+        }
+    }
+    return peer;
+}
+
+/* A job whose description names no session holds its session values
+ * alone. UINT32_MAX is not a session: it says none was named, so two
+ * such jobs share nothing, and each answers what it was given - in
+ * gds/hash as in gds/shmem3, which always kept them apart.
+ *
+ * And a description that gives a session value before it names the
+ * session puts the value in that session.
+ *
+ * Through whichever module is assigned, as the session cases above. */
+static void test_session_unnamed(void)
+{
+    pmix_gds_base_module_t *mod;
+    pmix_info_t extra[2];
+    pmix_peer_t *pa = NULL, *pb = NULL, *pc = NULL;
+    pmix_status_t rc;
+    uint32_t ua = 61, ub = 62, uc = 63, got = 0;
+    const uint32_t sid = 7311;
+
+    fprintf(stdout, "\n-- jobs that name no session --\n");
+
+    mod = pmix_gds_base_assign_module(NULL, 0);
+    if (NULL == mod) {
+        fprintf(stdout, "    SKIP  no gds module available\n");
+        return;
+    }
+
+    PMIX_INFO_LOAD(&extra[0], PMIX_UNIV_SIZE, &ua, PMIX_UINT32);
+    pa = register_job_with("gds-un-a", extra, 1, mod);
+    PMIX_INFO_DESTRUCT(&extra[0]);
+    PMIX_INFO_LOAD(&extra[0], PMIX_UNIV_SIZE, &ub, PMIX_UINT32);
+    pb = register_job_with("gds-un-b", extra, 1, mod);
+    PMIX_INFO_DESTRUCT(&extra[0]);
+    report("two jobs naming no session, each with its own universe, register",
+           NULL != pa && NULL != pb);
+    if (NULL != pa && NULL != pb) {
+        rc = fetch_univ(pa, "gds-un-a", NULL, &got);
+        check_univ("the first answers its own universe", rc, got, ua);
+        rc = fetch_univ(pb, "gds-un-b", NULL, &got);
+        check_univ("the second answers its own universe", rc, got, ub);
+    }
+
+    /* the value first, then the session it belongs to */
+    PMIX_INFO_LOAD(&extra[0], PMIX_UNIV_SIZE, &uc, PMIX_UINT32);
+    PMIX_INFO_LOAD(&extra[1], PMIX_SESSION_ID, &sid, PMIX_UINT32);
+    pc = register_job_with("gds-un-c", extra, 2, mod);
+    PMIX_INFO_DESTRUCT(&extra[0]);
+    PMIX_INFO_DESTRUCT(&extra[1]);
+    report("a job giving its universe before naming its session registers", NULL != pc);
+    if (NULL != pc) {
+        rc = fetch_univ(pc, "gds-un-c", NULL, &got);
+        check_univ("...and answers that universe", rc, got, uc);
+        rc = fetch_univ(pc, "gds-un-c", &sid, &got);
+        check_univ("...from the session it named", rc, got, uc);
+    }
+
+    PMIx_server_deregister_session(sid, NULL, NULL);
+    if (NULL != pa) {
+        PMIX_GDS_DEL_NSPACE(rc, "gds-un-a");
+        PMIX_RELEASE(pa);
+    }
+    if (NULL != pb) {
+        PMIX_GDS_DEL_NSPACE(rc, "gds-un-b");
+        PMIX_RELEASE(pb);
+    }
+    if (NULL != pc) {
+        PMIX_GDS_DEL_NSPACE(rc, "gds-un-c");
         PMIX_RELEASE(pc);
     }
 }
@@ -3634,6 +3740,7 @@ int main(int argc, char **argv)
     test_session_update();
     test_session_update_via_job();
     test_session_qualified_get();
+    test_session_unnamed();
     test_register_resources_after_nspace();
     test_qualified_deregistration();
 

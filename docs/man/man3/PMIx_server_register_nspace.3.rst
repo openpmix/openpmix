@@ -58,13 +58,16 @@ INPUT PARAMETERS
   collective operation is locally complete, even if the collective is called
   before all local processes have started.
 
-  The count is ignored when the call is an *update* to a namespace the
-  library already holds (``PMIX_NSPACE_UPDATE`` set to ``true``). See
+  In an *update* to a namespace the library already holds
+  (``PMIX_NSPACE_UPDATE`` set to ``true``), a count of zero or more is the
+  number of the namespace's processes on this node once the update is carried
+  out, and a **negative** count leaves the number as it is. See
   `Updating a registered namespace`_.
 
-  A **negative** value also makes the call an update. This is the form used
-  before ``PMIX_NSPACE_UPDATE`` was defined; it is deprecated, and is
-  described under `Backward compatibility`_.
+  A negative value given without ``PMIX_NSPACE_UPDATE`` also makes the call
+  an update, leaving the count as it is. This is the form used before
+  ``PMIX_NSPACE_UPDATE`` was defined; it is deprecated, and is described
+  under `Backward compatibility`_.
 * ``info``: Pointer to an array of :ref:`pmix_info_t(5) <man5-pmix_info_t>`
   structures conveying the session-, job-, application-, node-, and
   process-realm information for the namespace (see `DIRECTIVES`_). A ``NULL``
@@ -145,11 +148,38 @@ should use.
 
 Include ``PMIX_NSPACE_UPDATE`` set to ``true`` in the ``info`` array. The
 rest of the array is then read as a revision of what the library holds for
-``nspace`` rather than as a fresh registration. ``nlocalprocs`` is ignored,
-and no local process count is implied or changed.
+``nspace`` rather than as a fresh registration.
+
+An update can change how many of the job's processes this node has |mdash| a
+restart that maps processes onto this node or off it, or a job that grows
+here. ``nlocalprocs`` says so: a count of zero or more is the number of the
+job's processes on this node once the update is carried out, counting the
+ranks that are still to be registered here (a rank being restarted here, or
+added). A **negative** count leaves the number as it is, for an update that
+does not move processes. The count is applied as follows:
+
+* Ranks it counts that are not registered yet are waited for: a collective
+  over the whole job started after the update waits for them, and each fills
+  the count when it is registered, or connects again under its old rank,
+  rather than raising it again.
+* A rank registered here leaves the count only when the host deregisters it,
+  as described under *Ending a process on this node* below, whatever the
+  update says. A count below the number of ranks still registered is
+  reached as they are deregistered.
+* A count below what the library expected drops the ranks that are not
+  registered yet and are no longer coming |mdash| a rank the host had
+  counted here and then mapped elsewhere before it started. A collective
+  over the whole job that was already counted with that rank in it is not
+  changed, and goes on waiting for it.
 
 An update of a namespace the library does not hold fails with
-``PMIX_ERR_NOT_FOUND``, and the library is left as it was.
+``PMIX_ERR_NOT_FOUND``, and the library is left as it was. This matters when a
+job grows onto a node, or a process is restarted on a node, that had none of
+the job's processes before: that node's server has never been told about the
+namespace, so it has nothing to revise. The host knows which nodes are new to
+the job, and gives each of those servers a full registration of the namespace
+(without ``PMIX_NSPACE_UPDATE``, with its ``nlocalprocs`` and the whole job
+description), while the servers that already hold it receive the update.
 
 ``PMIX_NSPACE_UPDATE`` is a directive to this call, not part of the job's
 data: it is not stored for the job and cannot be read back with
@@ -206,10 +236,22 @@ Like job-level values, layout changes are pushed to every local client of the
 namespace that is already running, and only what differs from what the server
 holds is stored or sent.
 
-Session data is not revised through this call: a ``PMIX_SESSION_INFO_ARRAY``
-or a lone key of the session realm may be included, as in a restated
-description, but changes nothing. Use
-:ref:`PMIx_server_register_session(3) <man3-PMIx_server_register_session>`.
+**Session data.** A lone key of the session realm |mdash| ``PMIX_UNIV_SIZE``,
+for instance |mdash| or the values in a ``PMIX_SESSION_INFO_ARRAY`` revise the
+session the job was registered in: the one its ``PMIX_SESSION_ID`` named, at
+the top level or in its session array. The revision is applied as
+:ref:`PMIx_server_register_session(3) <man3-PMIx_server_register_session>`
+applies one, so it reaches the running clients of every job in that session,
+not only of this one, and either call may be used. As with job-level values,
+a session value restated unchanged changes nothing. A session array's other
+contents, such as its node arrays, are not revised here.
+
+An update that includes ``PMIX_SESSION_ID`` must name the job's own session; a
+job does not move from one session to another, and an update naming another
+session fails with ``PMIX_ERR_BAD_PARAM``. A job registered without the
+required ``PMIX_SESSION_ID`` holds its session values alone and has no session
+an update can revise: an update that changes one of its session values fails
+with ``PMIX_ERR_BAD_PARAM``. In both cases nothing in the update is applied.
 
 .. note::
 
@@ -229,11 +271,19 @@ the registration calls it already makes, and each server it involves learns of
 the change from them.
 
 **Revising the job's size.** The job-level values that describe its size
-|mdash| ``PMIX_JOB_SIZE``, ``PMIX_MAX_PROCS``, ``PMIX_UNIV_SIZE`` |mdash| are
-revised with an update (``PMIX_NSPACE_UPDATE``), as described above. Every
-server hosting processes of the job must be told, since each answers its own
-clients. The library does not derive the size from the processes it is told
-about; the size is what the host says it is.
+|mdash| ``PMIX_JOB_SIZE`` and ``PMIX_MAX_PROCS`` |mdash| are revised with an
+update (``PMIX_NSPACE_UPDATE``), as described above. Every server hosting
+processes of the job must be told, since each answers its own clients. The
+library does not derive the size from the processes it is told about; the size
+is what the host says it is.
+
+**Revising the universe.** ``PMIX_UNIV_SIZE`` belongs to the session, not the
+job. When the session's allocation grows or shrinks, the host revises it in an
+update or with
+:ref:`PMIx_server_register_session(3) <man3-PMIx_server_register_session>`,
+as described under *Session data* above. Either works without adding or
+removing a process, and the running clients of every job in the session see
+the new value.
 
 **Saying where the processes are.** The library cannot work out where added
 processes run, or which processes have left a node: placement is the host's to
@@ -277,15 +327,40 @@ that rank's data to the job's clients. A group operation that names the job
 by its wildcard rank covers the ranks the revised maps place, so the host
 supplies maps that account for every rank of the job.
 
+**Restarting a process.** A process that ended and is started again under
+its old rank is ended as above and then added as above: the host deregisters
+the rank once the old process has terminated, and registers it again before
+starting the new one. An update sent for the restart gives this node's count
+of the job's processes with the restarted rank in it, or a negative count;
+either way the rank is counted once when it is registered again. A restart in place leaves the maps unchanged, and the
+host need not restate them. Anything the host registered about the process
+that is different for the new one |mdash| ``PMIX_REINCARNATION``, its
+``PMIX_LOCALITY_STRING`` and CPU binding if it runs elsewhere on the node, and
+so the relative locality its peers compute from that string |mdash| goes in a
+``PMIX_PROC_INFO_ARRAY`` for the rank in an update, since
+:ref:`PMIx_server_register_client(3) <man3-PMIx_server_register_client>` takes
+no such data. Such an array carries only the keys that change, and the rest of
+what is held for the rank is kept. A process restarted on another node is
+moved by revised maps: the server it left takes it out of that node's peers,
+and the server of the node it joins counts it in when the rank is registered
+there (with a full registration of the namespace, if that node held none of
+the job's processes before). The update to each of those servers carries that
+node's count of the job's processes, so a collective started on the joining
+node after the update waits for the rank. In either case the update is best sent before
+the new process starts, so the process starts with its new values.
+
 **Collectives already in progress.** A collective is counted when it starts. A
-rank added after that is not waited for: the new process may never make that
-call. If it does make it, it is counted then, and the collective completes
-with its contribution. A collective started once the rank is registered
-includes it.
+rank added after that, or a rank that had been deregistered and is registered
+again, is not waited for: the new process may never make that call. If it does
+make it, it is counted then, and the collective completes with its
+contribution. A collective started once the rank is registered, or once an
+update has counted it, includes it.
 
 The order the host follows is therefore: revise the size and maps, register the new
 ranks (or the namespace again, then the ranks), and start the processes; or,
-when shrinking, deregister the ended ranks and revise the size and maps.
+when shrinking, deregister the ended ranks and revise the size and maps; or,
+when restarting, deregister the ended rank, revise what changed for it,
+register it again, and start the process.
 
 .. note::
 
@@ -321,8 +396,10 @@ libraries for use with this API:
   only; do not copy any job data. Used to pre-register a namespace whose data
   will follow later.
 * ``PMIX_NSPACE_UPDATE`` (bool) |mdash| the call is an update to a namespace
-  the library already holds, revising its data; ``nlocalprocs`` is ignored.
-  See `Updating a registered namespace`_. Defaults to ``false``.
+  the library already holds, revising its data; a non-negative
+  ``nlocalprocs`` is its new number of processes on this node, and a
+  negative one leaves that number as it is. See
+  `Updating a registered namespace`_. Defaults to ``false``.
 * ``PMIX_SESSION_INFO_ARRAY`` (pmix_data_array_t\*) |mdash| an array of
   session-realm information for the session containing this job. A
   session can also be registered on its own, before its first job and
@@ -345,8 +422,18 @@ Session-realm information
   the session.
 * ``PMIX_MAX_PROCS`` (uint32_t) |mdash| maximum number of processes; must be
   provided if ``PMIX_UNIV_SIZE`` is not given.
-* ``PMIX_SESSION_ID`` (uint32_t) |mdash| session identifier; required whenever
-  the PMIx server library may host multiple sessions.
+* ``PMIX_SESSION_ID`` (uint32_t) |mdash| identifier of the session the job
+  belongs to. **Required** whenever the job's data is registered, as it has
+  been since version 4.0 of the PMIx Standard. The library cannot work out a
+  job's session for itself: a host's own numbering decides what the session
+  is called (PRRTE's first session is 0, for instance), so only the host can
+  say. ``UINT32_MAX`` is not a session; it means none was given. The library
+  still accepts a registration without this attribute, as hosts written to
+  earlier versions of the Standard omit it, but the session values of a job
+  registered that way (``PMIX_UNIV_SIZE``, and anything in its
+  ``PMIX_SESSION_INFO_ARRAY``) belong to that job alone: no other job sees
+  them, no session-level call reaches them, and an update cannot revise them
+  (see *Session data* in `DESCRIPTION`_).
 
 Job-realm information
 ^^^^^^^^^^^^^^^^^^^^^
@@ -536,14 +623,15 @@ Before ``PMIX_NSPACE_UPDATE`` was defined, a host marked a call as an update
 by passing a **negative** ``nlocalprocs``. To remain compatible with hosts
 written that way, the library continues to recognize a negative
 ``nlocalprocs`` as an update, exactly as though ``PMIX_NSPACE_UPDATE`` had
-been given as ``true``. This form is **deprecated**: new code should use
-``PMIX_NSPACE_UPDATE``, and the meaning of a negative ``nlocalprocs`` may
-change in a future major release.
+been given as ``true`` with a negative count: the number of local processes
+is left as it is. This form is **deprecated**: new code should use
+``PMIX_NSPACE_UPDATE``.
 
 The two forms combine as follows:
 
 * ``PMIX_NSPACE_UPDATE`` ``true``: an update, whatever the value of
-  ``nlocalprocs``.
+  ``nlocalprocs``, which sets the number of local processes when it is zero
+  or more.
 * ``PMIX_NSPACE_UPDATE`` not given: an update if ``nlocalprocs`` is negative,
   a registration otherwise.
 * ``PMIX_NSPACE_UPDATE`` ``false``: a registration. A negative

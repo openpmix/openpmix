@@ -91,7 +91,12 @@ does not mention are kept. A session's resources change while it runs
 (it is extended, or a node is lost), and this is how the host says so.
 Clients that are already running are told of the change, and read the
 new values on their next ``PMIx_Get``. A registration that restates
-what the library already holds changes nothing.
+what the library already holds changes nothing. The session values in
+an update to a job registered in the session
+(:ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`
+with ``PMIX_NSPACE_UPDATE``) are applied the same way, so a host may
+use either call to tell running jobs that the session's universe size
+has changed.
 
 The call thread-shifts the request onto the library's progress thread.
 It supports a non-blocking and a blocking mode, selected by ``cbfunc``:

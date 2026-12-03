@@ -57,9 +57,10 @@
  *      carries no data and need not give it; the update that later
  *      brings that job's data must.
  *
- *   8. PMIX_NSPACE_UPDATE set true makes a registration an update, and
- *      the nlocalprocs count is then ignored. A negative nlocalprocs is
- *      still an update when the attribute is absent; the attribute set
+ *   8. PMIX_NSPACE_UPDATE set true makes a registration an update. Its
+ *      nlocalprocs, when zero or more, is the namespace's new local count,
+ *      and a negative one leaves the count as it was. A negative
+ *      nlocalprocs is still an update when the attribute is absent; the attribute set
  *      false with a negative count is refused, as is a value that is not
  *      a bool. The attribute is not stored as job data, and the host's
  *      array is left as it was.
@@ -390,7 +391,8 @@ static void test_nspace_update_attr(void)
            PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc);
     progress_barrier();
 
-    /* the attribute makes it an update, whatever the count */
+    /* the attribute makes it an update, whatever the count - and a count
+     * of zero or more is the namespace's new local count */
     flag = true;
     val = 11;
     PMIX_INFO_LOAD(&upd[0], PMIX_NSPACE_UPDATE, &flag, PMIX_BOOL);
@@ -402,8 +404,9 @@ static void test_nspace_update_attr(void)
     report("updattr: ...stores the value it carries",
            job_key(UANS, UAKEY, &got) && 11 == got);
     nptr = find_nspace(UANS);
-    report("updattr: ...and leaves the local count as it was",
-           NULL != nptr && 2 == nptr->nlocalprocs);
+    report("updattr: ...and sets the local count to the one it gives",
+           NULL != nptr && 7 == nptr->nlocalprocs && 7 == nptr->grow_room &&
+           !nptr->all_registered);
     report("updattr: ...and the attribute is not stored as job data",
            !job_key(UANS, PMIX_NSPACE_UPDATE, NULL));
     report("updattr: ...and the host's array is left as it was",
@@ -413,11 +416,24 @@ static void test_nspace_update_attr(void)
     PMIX_INFO_DESTRUCT(&upd[0]);
     PMIX_INFO_DESTRUCT(&upd[1]);
 
-    /* the attribute with no value is true */
+    /* a smaller count lowers it again: none of the ranks it dropped had
+     * registered here */
+    flag = true;
+    PMIX_INFO_LOAD(&upd[0], PMIX_NSPACE_UPDATE, &flag, PMIX_BOOL);
+    rc = PMIx_server_register_nspace(ns, 2, upd, 1, NULL, NULL);
+    progress_barrier();
+    nptr = find_nspace(UANS);
+    report("updattr: a smaller count lowers the local count",
+           (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) && NULL != nptr &&
+           2 == nptr->nlocalprocs && 2 == nptr->grow_room);
+    PMIX_INFO_DESTRUCT(&upd[0]);
+
+    /* the attribute with no value is true; a negative count leaves the
+     * local count as it is */
     val = 12;
     PMIX_INFO_LOAD(&upd[0], PMIX_NSPACE_UPDATE, NULL, PMIX_BOOL);
     PMIX_INFO_LOAD(&upd[1], UAKEY, &val, PMIX_UINT32);
-    rc = PMIx_server_register_nspace(ns, 0, upd, 2, NULL, NULL);
+    rc = PMIx_server_register_nspace(ns, -1, upd, 2, NULL, NULL);
     report("updattr: the attribute given with no value is an update",
            (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) &&
            job_key(UANS, UAKEY, &got) && 12 == got);
@@ -428,7 +444,7 @@ static void test_nspace_update_attr(void)
     /* the attribute alone: an update carrying nothing */
     flag = true;
     PMIX_INFO_LOAD(&upd[0], PMIX_NSPACE_UPDATE, &flag, PMIX_BOOL);
-    rc = PMIx_server_register_nspace(ns, 0, upd, 1, NULL, NULL);
+    rc = PMIx_server_register_nspace(ns, -1, upd, 1, NULL, NULL);
     report("updattr: an update carrying only the attribute is accepted",
            PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc);
     progress_barrier();
@@ -439,7 +455,7 @@ static void test_nspace_update_attr(void)
     /* the non-blocking form reports the same */
     PMIX_CONSTRUCT_LOCK(&oplock);
     opstatus = PMIX_ERR_NOT_SUPPORTED;
-    rc = PMIx_server_register_nspace(ns, 0, upd, 1, opcbfunc, NULL);
+    rc = PMIx_server_register_nspace(ns, -1, upd, 1, opcbfunc, NULL);
     if (PMIX_SUCCESS == rc) {
         PMIX_WAIT_THREAD(&oplock);
     }

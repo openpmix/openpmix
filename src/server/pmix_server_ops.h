@@ -1003,11 +1003,14 @@ PMIX_EXPORT bool pmix_server_count_local_participants(const pmix_proc_t *pcs, si
                                                       pmix_list_t *excluded);
 
 /* add a rank to, or take it off, a list of pmix_proclist_t - compared
- * exactly, and added once. Remove reports whether it was there. */
+ * exactly, and added once. Remove reports whether it was there, and has
+ * whether it is there. */
 PMIX_EXPORT bool pmix_server_proclist_add(pmix_list_t *list, const char *nspace,
                                           pmix_rank_t rank);
 PMIX_EXPORT bool pmix_server_proclist_remove(pmix_list_t *list, const char *nspace,
                                              pmix_rank_t rank);
+PMIX_EXPORT bool pmix_server_proclist_has(pmix_list_t *list, const char *nspace,
+                                          pmix_rank_t rank);
 
 /* the local participants a collective has accounted for - see
  * pmix_server_trk_complete */
