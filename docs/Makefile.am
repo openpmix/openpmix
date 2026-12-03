@@ -37,7 +37,8 @@ SPHINX_OPTS       ?= -W --keep-going -j auto
 
 # if you have any .txt files, list them here
 TEXT_SOURCE_FILES = \
-        $(srcdir)/availability.txt
+        $(srcdir)/availability.txt \
+        $(srcdir)/standard/baseline.txt
 
 MARKDOWN_SOURCE_FILES = \
         $(top_srcdir)/.github/CODE_OF_CONDUCT.md \
@@ -78,7 +79,9 @@ RST_SOURCE_FILES   = \
         $(srcdir)/man/man3/*.rst \
         $(srcdir)/man/man5/*.rst \
         $(srcdir)/news/*.rst \
-        $(srcdir)/release-notes/*.rst
+        $(srcdir)/release-notes/*.rst \
+        $(srcdir)/standard/*.rst \
+        $(srcdir)/standard/adr/*.rst
 
 
 EXTRA_DIST         = \
@@ -87,6 +90,9 @@ EXTRA_DIST         = \
         update-availability.py \
         _ext/pmix_domain.py \
         _ext/pmix_headers.py \
+        _ext/pmix_standard.py \
+        standard/new-adr.py \
+        standard/_html/index.html \
         $(SPHINX_CONFIG) \
         $(TEXT_SOURCE_FILES) \
         $(MARKDOWN_SOURCE_FILES) \

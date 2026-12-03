@@ -80,6 +80,7 @@ Table of contents
    admin/index
    hosts/index
    concepts/index
+   standard/index
    how-things-work/index
    release-notes
    history

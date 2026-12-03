@@ -144,6 +144,56 @@ extensions = ["sphinx_rtd_theme", "pmix_domain"]
 # shown as not yet released.
 if opmix_data['greek'] == '' or opmix_data['greek'].startswith('rc'):
     pmix_release = f"{opmix_data['major']}.{opmix_data['minor']}.{opmix_data['release']}"
+
+# The standalone PMIx Standard: "sphinx-build -t standard" for the
+# Standard as ratified, "-t standard_draft" for the Standard as it would
+# be if everything ready for vote were accepted.  Only the concepts,
+# the man pages of what is in the Standard, and its history are built;
+# see docs/standard/index.rst.
+pmix_standard_build = None
+if tags.has('standard'):
+    pmix_standard_build = 'ratified'
+elif tags.has('standard_draft'):
+    pmix_standard_build = 'draft'
+pmix_standard_excludes = ['standard/document.rst']
+if pmix_standard_build:
+    import pmix_standard
+    _std = pmix_standard.Standard(os.path.dirname(os.path.abspath(__file__)),
+                                  'standard/baseline.txt', 'standard/adr')
+    _draft = pmix_standard_build == 'draft'
+    pmix_std_ver = (f"draft following v{_std.versions()[-1]}" if _draft
+                    else f"v{_std.versions()[-1]}")
+    project = 'The PMIx Standard'
+    release = pmix_std_ver.lstrip('v')
+    version = release
+    latex_elements = {'releasename': 'Version'}
+    root_doc = 'standard/document'
+    pmix_standard_excludes = []
+    _keep_dirs = ('concepts', 'man/man3', 'man/man5')
+    _keep = {'standard/document.rst', 'standard/history.rst'}
+    for _root, _dirs, _files in os.walk('.'):
+        _dirs[:] = [d for d in _dirs if not d.startswith(('_', '.', 'venv', 'py'))]
+        for _f in _files:
+            if not _f.endswith('.rst'):
+                continue
+            _rel = os.path.relpath(os.path.join(_root, _f), '.').replace(os.sep, '/')
+            _dir = os.path.dirname(_rel)
+            _ok = _rel in _keep
+            if _dir in _keep_dirs and _rel not in ('concepts/api-history.rst',
+                                                   'man/man5/openpmix.5.rst'):
+                _names = pmix_standard.page_symbols(_rel)
+                # a page with no AVAILABILITY section (an index, the
+                # attribute catalog) is kept; its contents are filtered
+                _ok = not _names or any(_std.status(n).ready(_draft) for n in _names)
+            if not _ok:
+                pmix_standard_excludes.append(_rel)
+    # the toctrees of the pages kept still name the pages left out
+    suppress_warnings = ['toc.excluded']
+    html_extra_path = ['standard/_html']
+    latex_documents = [(root_doc, 'pmix-standard.tex', 'The PMIx Standard',
+                        'The PMIx Committee', 'manual')]
+else:
+    pmix_std_ver = '(library build)'
 pygments_style = 'sphinx'
 
 # Add any paths that contain templates here, relative to this directory.
@@ -155,7 +205,9 @@ templates_path = ['_templates']
 exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store', 'venv', 'py*/**',
                     # shared body text included by many man pages; not a
                     # document of its own
-                    'man/no-blocking-in-progress-thread.rst']
+                    'man/no-blocking-in-progress-thread.rst',
+                    # the template for new ADRs
+                    'standard/adr/0000-*'] + pmix_standard_excludes
 
 
 # -- Options for HTML output -------------------------------------------------
@@ -217,6 +269,7 @@ rst_prolog = f"""
 .. |opmix_ver| replace:: {opmix_ver}
 .. |opmix_series| replace:: {opmix_series}
 .. |std_ver| replace:: {std_ver}
+.. |pmix_std_ver| replace:: {pmix_std_ver}
 .. |hwloc_min_version| replace:: {hwloc_min_version}
 .. |event_min_version| replace:: {event_min_version}
 .. |automake_min_version| replace:: {automake_min_version}
