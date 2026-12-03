@@ -842,8 +842,11 @@ job_destruct(
         job->arena_size = 0;
     }
 
+    /* The job left its session when it came off the component's list
+     * (drop_job_tracker(), del_nspace()); this is only its reference */
     if (job->session) {
         PMIX_RELEASE(job->session);
+        job->session = NULL;
     }
 }
 
@@ -1129,6 +1132,9 @@ session_construct(
     pmix_gds_shmem3_session_t *s
 ) {
     s->id = UINT32_MAX;
+    s->uid = (uid_t)-1;
+    s->njobs = 0;
+    s->listed = false;
     s->sinfo = NULL;
     s->nsinfo = 0;
     s->described = false;
@@ -1145,14 +1151,15 @@ session_destruct(
     pmix_gds_shmem3_session_t *s
 ) {
     /* Nothing unlinks here. The component's list holds a reference of
-     * its own, so a session on it cannot reach this destructor; only
-     * del_session() takes that reference back, and then the object lives
-     * on until the last job in the session has let go too.
-     *
-     * That ordering is the point. A session is not over because its last
-     * job ended - a session with no jobs running is an ordinary state,
-     * and another job may be about to be launched into it - so only the
-     * host can say, through PMIx_server_deregister_session(). */
+     * its own, so a session on it cannot reach this destructor. For the
+     * session's own record, only del_session() takes that reference back:
+     * a session is not over because its last job ended - a session with
+     * no jobs running is an ordinary state, and another job may be about
+     * to be launched into it - so only the host can say, through
+     * PMIx_server_deregister_session(). A user's copy is let go sooner,
+     * when the last of that user's jobs in it is
+     * (pmix_gds_shmem3_session_leave): its segment files are that user's,
+     * and must not outlive the user's jobs. */
     /* Every segment describing this session. They are the session's own:
      * this used to be job_destruct()'s job, which works only while every
      * session has exactly one job - the first job destructed would unmap
@@ -1411,11 +1418,23 @@ modex_smdata_construct(
 }
 
 /**
- * Returns the base temp directory.
+ * Returns the base temp directory for a segment of job's.
+ *
+ * A job's own segments go in the job's directory (PMIX_NSDIR), which the
+ * host removes when the job ends. A session's segment must not: the
+ * session outlives the job that happened to describe it first, and every
+ * later job in the session is given that same segment - so once the first
+ * job's directory is gone, a client of a later job cannot open its own
+ * session's segment, and falls back to another datastore. A session's
+ * segment goes in the server's directory (PMIX_TMPDIR) instead, which
+ * lasts as long as the server; the session object removes the file when
+ * the last job of its user in the session ends, or the session does
+ * (pmix_gds_shmem3_session_t.uid).
  */
 static inline const char *
 fetch_base_tmpdir(
-    pmix_gds_shmem3_job_t *job
+    pmix_gds_shmem3_job_t *job,
+    bool session
 ) {
     pmix_status_t rc = PMIX_SUCCESS;
 
@@ -1429,7 +1448,7 @@ fetch_base_tmpdir(
     // Did we get a usable fetched key/value?
     bool fetched_kv = false;
 
-    for (int i = 0; NULL != fetch_keys[i]; ++i) {
+    for (int i = (session ? 1 : 0); NULL != fetch_keys[i]; ++i) {
         pmix_cb_t cb;
         PMIX_CONSTRUCT(&cb, pmix_cb_t);
 
@@ -1496,10 +1515,11 @@ fetch_base_tmpdir(
 static inline const char *
 get_shmem3_backing_path(
     pmix_gds_shmem3_job_t *job,
-    const char *id
+    const char *id,
+    bool session
 ) {
     static char path[PMIX_PATH_MAX] = {'\0'};
-    const char *basedir = fetch_base_tmpdir(job);
+    const char *basedir = fetch_base_tmpdir(job, session);
     // Now that we have the base path, append unique name.
     size_t nw = snprintf(
         path, PMIX_PATH_MAX, "%s/%s-gds-%s.%s-%s.%s.%d",
@@ -1662,6 +1682,12 @@ drop_job_tracker(
     pmix_mutex_lock(&component->joblock);
     pmix_list_remove_item(&component->jobs, &job->super);
     pmix_mutex_unlock(&component->joblock);
+    /* The job has left its session: a user's copy goes with the last of
+     * that user's jobs. This is said here, on the progress thread, and
+     * not in the job's destructor, which can run on whichever thread lets
+     * go of the job last - and leaving takes the copy off the component's
+     * session list, which the progress thread walks. */
+    pmix_gds_shmem3_session_leave(job->session);
     PMIX_RELEASE(job);
 }
 
@@ -1949,6 +1975,12 @@ shmem3_segment_attach_and_init(
  * Give the backing file to the job's owner, readable by its owner - and by
  * a group the job's access list names - and by no one else.
  *
+ * A session's segment is the exception to the group: it is a copy of the
+ * session for the job's user alone (pmix_gds_shmem3_session_t.uid), shared
+ * by every job of that user in the session, and one job's access list says
+ * nothing about who may read what the others share. A member of the
+ * group running a job of their own gets a copy of their own.
+ *
  * Only the server writes a segment; clients open it read-only (see
  * pmix_shmem_segment_attach), so no mode here grants write access, and
  * our own mapping was made before the mode changed. A client the mode
@@ -1960,7 +1992,8 @@ shmem3_segment_attach_and_init(
 static pmix_status_t
 shmem3_segment_fix_perms(
     pmix_gds_shmem3_job_t *job,
-    pmix_shmem_t *shmem3
+    pmix_shmem_t *shmem3,
+    bool session
 ) {
     pmix_status_t rc = PMIX_SUCCESS;
     uid_t uid = job->chown ? job->uid : (uid_t)-1;
@@ -1968,7 +2001,7 @@ shmem3_segment_fix_perms(
     bool listed = false;
 
     /* a group the owner allowed is the one to give read access to */
-    if (NULL != job->nspace && 0 < job->nspace->access.ngids) {
+    if (!session && NULL != job->nspace && 0 < job->nspace->access.ngids) {
         gid = (gid_t)job->nspace->access.gids[0];
         listed = true;
     }
@@ -2236,7 +2269,9 @@ shmem3_segment_create_and_attach(
     // Pad given size to fill remaining space on the last page.
     const size_t real_segsize = pmix_shmem_utils_pad_to_page(segment_size);
     // Find a unique path for the shared-memory backing file.
-    const char *segment_path = get_shmem3_backing_path(job, segment_name);
+    const char *segment_path = get_shmem3_backing_path(
+        job, segment_name, PMIX_GDS_SHMEM3_SESSION_ID == shmem3_id
+    );
     if (PMIX_UNLIKELY(!segment_path)) {
         rc = PMIX_ERROR;
         PMIX_ERROR_LOG(rc);
@@ -2389,7 +2424,8 @@ shmem3_segment_create_and_attach(
      * while leaving this segment attached and NOT marked MINE - so the
      * teardown below skipped its allocator context. Degrade, do not
      * break. */
-    if (PMIX_UNLIKELY(PMIX_SUCCESS != shmem3_segment_fix_perms(job, shmem3))) {
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != shmem3_segment_fix_perms(
+                          job, shmem3, PMIX_GDS_SHMEM3_SESSION_ID == shmem3_id))) {
         PMIX_GDS_SHMEM3_VOUT(
             "%s: could not set permissions on %s; a client that cannot "
             "open it will fall back to another GDS module",
@@ -5101,6 +5137,8 @@ del_nspace(
     }
     pmix_mutex_unlock(&component->joblock);
     if (NULL != found) {
+        /* The job has left its session - see drop_job_tracker() */
+        pmix_gds_shmem3_session_leave(found->session);
         PMIX_RELEASE(found);
     }
     return PMIX_SUCCESS;
@@ -5352,6 +5390,84 @@ out:
     return rc;
 }
 
+/* Apply a description to one copy of a session - see
+ * pmix_gds_shmem3_session_describe(). full is what a copy that has
+ * published nothing yet should hold: the whole description the session
+ * has been given, for a named session, or just this one for a private
+ * object. *published says a segment was published. */
+static pmix_status_t
+session_describe_copy(
+    pmix_gds_shmem3_session_t *sesh,
+    pmix_gds_shmem3_job_t *job,
+    pmix_info_t info[],
+    size_t ninfo,
+    const pmix_info_t full[],
+    size_t nfull,
+    bool *published
+) {
+    pmix_status_t rc = PMIX_SUCCESS;
+    pmix_info_t *changed = NULL;
+    size_t nchanged;
+
+    /* Nothing published yet: hold the description for the first job in
+     * the session to build its segment from. Replace whatever was held,
+     * so a job arriving later builds one segment carrying the current
+     * description rather than replaying every step that got there. */
+    if (NULL == pmix_gds_shmem3_chain_head(&sesh->segments)) {
+        if (NULL != sesh->sinfo) {
+            PMIX_INFO_FREE(sesh->sinfo, sesh->nsinfo);
+            sesh->sinfo = NULL;
+            sesh->nsinfo = 0;
+        }
+        if (0 == nfull) {
+            return PMIX_SUCCESS;
+        }
+        PMIX_INFO_CREATE(sesh->sinfo, nfull);
+        if (PMIX_UNLIKELY(NULL == sesh->sinfo)) {
+            return PMIX_ERR_NOMEM;
+        }
+        sesh->nsinfo = nfull;
+        for (size_t n = 0; n < nfull; n++) {
+            PMIX_INFO_XFER(&sesh->sinfo[n], (pmix_info_t *) &full[n]);
+        }
+        return PMIX_SUCCESS;
+    }
+
+    /* Only what differs from what the chain answers today. */
+    nchanged = session_changed_entries(sesh, info, ninfo, &changed);
+    if (0 == nchanged) {
+        PMIX_GDS_SHMEM3_VOUT(
+            "%s: session %u restated nothing new; no segment published",
+            __func__, (unsigned) sesh->id
+        );
+        return PMIX_SUCCESS;
+    }
+
+    /* A segment is placed in, and named after, a job - any job holding
+     * this copy will do, since the segment belongs to the copy. */
+    if (NULL == job) {
+        PMIX_LIST_FOREACH (job, &pmix_mca_gds_shmem3_component.jobs,
+                           pmix_gds_shmem3_job_t) {
+            if (job->session == sesh) {
+                break;
+            }
+        }
+    }
+    if (NULL == job || job->session != sesh) {
+        /* A published copy with no job left in it. Nothing can be
+         * reading it either, so there is nobody to tell. */
+        free(changed);
+        return PMIX_SUCCESS;
+    }
+
+    rc = publish_session_update(sesh, job, changed, nchanged);
+    free(changed);
+    if (PMIX_SUCCESS == rc) {
+        *published = true;
+    }
+    return rc;
+}
+
 /* Apply a session description from either source.
  *
  * There are two, and they are NOT distinguished here:
@@ -5376,82 +5492,59 @@ pmix_gds_shmem3_session_describe(
     pmix_info_t info[],
     size_t ninfo
 ) {
-    pmix_status_t rc = PMIX_SUCCESS;
-    pmix_info_t *changed = NULL;
-    size_t nchanged;
+    pmix_gds_shmem3_session_t *own, *copy;
+    pmix_status_t rc = PMIX_SUCCESS, lrc;
+    bool published = false;
 
     if (NULL == sesh || 0 == ninfo || NULL == info) {
         return PMIX_SUCCESS;
     }
 
-    /* Nothing published yet: hold the description for the first job in
-     * the session to build its segment from. Replace whatever was held,
-     * so a job arriving later builds one segment carrying the current
-     * description rather than replaying every step that got there. */
-    if (NULL == pmix_gds_shmem3_chain_head(&sesh->segments)) {
-        if (NULL != sesh->sinfo) {
-            PMIX_INFO_FREE(sesh->sinfo, sesh->nsinfo);
-            sesh->sinfo = NULL;
-            sesh->nsinfo = 0;
+    if (UINT32_MAX == sesh->id) {
+        /* a job's private object: no one else's to tell */
+        rc = session_describe_copy(sesh, job, info, ninfo, info, ninfo, &published);
+    } else {
+        /* A named session: the session's own record takes the whole
+         * description, for copies made later, and every user's copy
+         * already made is brought up to date with it - each publishing
+         * only what it does not already say. */
+        rc = pmix_gds_shmem3_session_record(sesh->id, info, ninfo);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
         }
-        PMIX_INFO_CREATE(sesh->sinfo, ninfo);
-        if (PMIX_UNLIKELY(NULL == sesh->sinfo)) {
-            return PMIX_ERR_NOMEM;
-        }
-        sesh->nsinfo = ninfo;
-        for (size_t n = 0; n < ninfo; n++) {
-            PMIX_INFO_XFER(&sesh->sinfo[n], &info[n]);
-        }
-        return PMIX_SUCCESS;
-    }
-
-    /* Only what differs from what the chain answers today. */
-    nchanged = session_changed_entries(sesh, info, ninfo, &changed);
-    if (0 == nchanged) {
-        PMIX_GDS_SHMEM3_VOUT(
-            "%s: session %u restated nothing new; no segment published",
-            __func__, (unsigned) sesh->id
-        );
-        return PMIX_SUCCESS;
-    }
-
-    /* A segment is placed in, and named after, a job - any job in the
-     * session will do, since the segment belongs to the session. */
-    if (NULL == job) {
-        PMIX_LIST_FOREACH (job, &pmix_mca_gds_shmem3_component.jobs,
-                           pmix_gds_shmem3_job_t) {
-            if (job->session == sesh) {
-                break;
+        own = pmix_gds_shmem3_find_session(sesh->id, false);
+        PMIX_LIST_FOREACH (copy, &pmix_mca_gds_shmem3_component.sessions,
+                           pmix_gds_shmem3_session_t) {
+            if (copy->id != sesh->id || (uid_t)-1 == copy->uid) {
+                continue;
+            }
+            lrc = session_describe_copy(copy, (copy == sesh) ? job : NULL, info, ninfo,
+                                        (NULL == own) ? info : own->sinfo,
+                                        (NULL == own) ? ninfo : own->nsinfo,
+                                        &published);
+            if (PMIX_SUCCESS != lrc && PMIX_SUCCESS == rc) {
+                rc = lrc;
             }
         }
     }
-    if (NULL == job || job->session != sesh) {
-        /* A published session with no job left in it. Nothing can be
-         * reading it either, so there is nobody to tell. */
-        free(changed);
-        return PMIX_SUCCESS;
-    }
 
-    rc = publish_session_update(sesh, job, changed, nchanged);
-    free(changed);
-    if (PMIX_SUCCESS != rc) {
-        return rc;
+    if (published) {
+        /* Clients already attached hold what the session said when they
+         * attached, so they have to be told - otherwise a job launched
+         * after this change sees the new value and one already running
+         * does not.
+         *
+         * Every local client is told, not just those in this session: a
+         * session spans namespaces, so there is no one nspace to name
+         * here. The cost of telling one whose session did not change is a
+         * pack it already holds and a walk that skips every segment - and
+         * a session changes when an allocation grows or shrinks, not in
+         * any loop. Both paths into this function end here, so a
+         * description arriving through a job registration reaches attached
+         * clients exactly as one from PMIx_server_register_session does. */
+        pmix_server_notify_gds_update(NULL);
     }
-
-    /* Clients already attached hold what the session said when they
-     * attached, so they have to be told - otherwise a job launched after
-     * this change sees the new value and one already running does not.
-     *
-     * Every local client is told, not just those in this session: a
-     * session spans namespaces, so there is no one nspace to name here.
-     * The cost of telling one whose session did not change is a pack it
-     * already holds and a walk that skips every segment - and a session
-     * changes when an allocation grows or shrinks, not in any loop.
-     * Both paths into this function end here, so a description arriving
-     * through a job registration reaches attached clients exactly as one
-     * from PMIx_server_register_session does. */
-    pmix_server_notify_gds_update(NULL);
-    return PMIX_SUCCESS;
+    return rc;
 }
 
 static pmix_status_t
@@ -5484,12 +5577,15 @@ static pmix_status_t
 server_del_session(
     uint32_t sessionID
 ) {
-    pmix_gds_shmem3_session_t *sesh;
+    pmix_gds_shmem3_session_t *sesh, *next;
 
     PMIX_GDS_SHMEM3_VVOUT_HERE();
 
-    PMIX_LIST_FOREACH (sesh, &pmix_mca_gds_shmem3_component.sessions,
-                       pmix_gds_shmem3_session_t) {
+    /* The session's own record and every user's copy of it. Finding none
+     * is not an error: a host deregisters a session across every daemon,
+     * and this one may have had no job in it. */
+    PMIX_LIST_FOREACH_SAFE (sesh, next, &pmix_mca_gds_shmem3_component.sessions,
+                            pmix_gds_shmem3_session_t) {
         if (sesh->id != sessionID) {
             continue;
         }
@@ -5498,14 +5594,12 @@ server_del_session(
          * mapped, so the mapping survives until the last of them is
          * deregistered - which lets a host end a session and tear its
          * jobs down in either order. */
+        sesh->listed = false;
         pmix_list_remove_item(
             &pmix_mca_gds_shmem3_component.sessions, &sesh->super
         );
         PMIX_RELEASE(sesh);
-        return PMIX_SUCCESS;
     }
-    /* Not an error. A host deregisters a session across every daemon,
-     * and this one may have had no job in it. */
     return PMIX_SUCCESS;
 }
 
