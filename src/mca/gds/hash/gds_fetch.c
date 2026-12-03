@@ -656,6 +656,29 @@ static bool keep_remote(pmix_rank_t rank, void *ctx)
     return PMIX_GDS_LOC_LOCAL != rank_locality((pmix_job_t *) ctx, rank);
 }
 
+/* Where a walk over a job's ranks has to stop: one past the highest
+ * rank either table holds, or the job's size if that is larger. The
+ * size alone is not enough - a host that shrinks a running job lowers
+ * PMIX_JOB_SIZE without renumbering the ranks that remain, so a live
+ * rank can sit at or above it. "t2" may be NULL. */
+static pmix_rank_t job_rank_bound(pmix_job_t *trk, pmix_hash_table_t *t1,
+                                  pmix_hash_table_t *t2)
+{
+    pmix_rank_t bound = trk->nptr->nprocs, r;
+
+    r = pmix_hash_rank_bound(t1);
+    if (bound < r) {
+        bound = r;
+    }
+    if (NULL != t2) {
+        r = pmix_hash_rank_bound(t2);
+        if (bound < r) {
+            bound = r;
+        }
+    }
+    return bound;
+}
+
 /* PMIX_RANK_UNDEF: any rank of the namespace. The rule is applied rank by
  * rank - a local rank's "remote" table, and a remote rank's "local" one,
  * are never read - and a scope narrows the ranks searched: PMIX_LOCAL to
@@ -665,17 +688,16 @@ static pmix_status_t fetch_visible_any(pmix_job_t *trk, pmix_scope_t scope,
                                        const char *key, pmix_info_t *qualifiers,
                                        size_t nqual, pmix_list_t *kvs)
 {
-    const pmix_rank_t nprocs = trk->nptr->nprocs;
     const size_t mark = pmix_list_get_size(kvs);
     pmix_gds_base_locality_t loc;
     pmix_status_t rc;
-    pmix_rank_t rnk;
+    pmix_rank_t rnk, bound;
 
     if (PMIX_SCOPE_UNDEF == scope || PMIX_GLOBAL == scope) {
         /* what the host said about the job, and about each rank */
         if (NULL != key) {
-            rc = pmix_hash_fetch_lowest_rank(&trk->internal, nprocs, key, qualifiers, nqual,
-                                             kvs, NULL);
+            rc = pmix_hash_fetch_lowest_rank(&trk->internal, PMIX_RANK_VALID, key,
+                                             qualifiers, nqual, kvs, NULL);
             if (PMIX_SUCCESS == rc || PMIX_ERR_NOMEM == rc) {
                 return rc;
             }
@@ -685,7 +707,8 @@ static pmix_status_t fetch_visible_any(pmix_job_t *trk, pmix_scope_t scope,
                 return rc;
             }
         } else {
-            for (rnk = 0; rnk < nprocs; rnk++) {
+            bound = job_rank_bound(trk, &trk->internal, NULL);
+            for (rnk = 0; rnk < bound; rnk++) {
                 rc = pmix_hash_fetch(&trk->internal, rnk, NULL, NULL, 0, kvs, NULL);
                 if (PMIX_ERR_NOMEM == rc) {
                     return rc;
@@ -709,12 +732,14 @@ static pmix_status_t fetch_visible_any(pmix_job_t *trk, pmix_scope_t scope,
         PMIX_CONSTRUCT(&lk, pmix_list_t);
         PMIX_CONSTRUCT(&rk, pmix_list_t);
         if (PMIX_REMOTE != scope) {
-            lrc = pmix_hash_fetch_lowest_rank_if(&trk->local, nprocs, key, qualifiers, nqual,
-                                                 &lk, NULL, keep_local, trk, &lrank);
+            lrc = pmix_hash_fetch_lowest_rank_if(&trk->local, PMIX_RANK_VALID, key,
+                                                 qualifiers, nqual, &lk, NULL,
+                                                 keep_local, trk, &lrank);
         }
         if (PMIX_ERR_NOMEM != lrc && PMIX_LOCAL != scope) {
-            rrc = pmix_hash_fetch_lowest_rank_if(&trk->remote, nprocs, key, qualifiers, nqual,
-                                                 &rk, NULL, keep_remote, trk, &rrank);
+            rrc = pmix_hash_fetch_lowest_rank_if(&trk->remote, PMIX_RANK_VALID, key,
+                                                 qualifiers, nqual, &rk, NULL,
+                                                 keep_remote, trk, &rrank);
         }
         if (PMIX_ERR_NOMEM == lrc || PMIX_ERR_NOMEM == rrc) {
             PMIX_LIST_DESTRUCT(&lk);
@@ -741,11 +766,11 @@ static pmix_status_t fetch_visible_any(pmix_job_t *trk, pmix_scope_t scope,
              * reader. A legacy key is unique to the job, so this is the
              * poster's copy. */
             PMIX_CONSTRUCT(&lk, pmix_list_t);
-            lrc = pmix_hash_fetch_lowest_rank(&trk->local, nprocs, key, qualifiers, nqual,
-                                              &lk, NULL);
+            lrc = pmix_hash_fetch_lowest_rank(&trk->local, PMIX_RANK_VALID, key,
+                                              qualifiers, nqual, &lk, NULL);
             if (PMIX_SUCCESS != lrc && PMIX_ERR_NOMEM != lrc) {
-                lrc = pmix_hash_fetch_lowest_rank(&trk->remote, nprocs, key, qualifiers, nqual,
-                                                  &lk, NULL);
+                lrc = pmix_hash_fetch_lowest_rank(&trk->remote, PMIX_RANK_VALID, key,
+                                                  qualifiers, nqual, &lk, NULL);
             }
             PMIX_LIST_DESTRUCT(&lk);
             if (PMIX_ERR_NOMEM == lrc) {
@@ -759,7 +784,8 @@ static pmix_status_t fetch_visible_any(pmix_job_t *trk, pmix_scope_t scope,
         /* "everything from every rank" is an aggregate: each rank gives
          * what this process may see of it, in rank order */
         rc = PMIX_SUCCESS;
-        for (rnk = 0; rnk < nprocs && PMIX_ERR_NOMEM != rc; rnk++) {
+        bound = job_rank_bound(trk, &trk->local, &trk->remote);
+        for (rnk = 0; rnk < bound && PMIX_ERR_NOMEM != rc; rnk++) {
             loc = rank_locality(trk, rnk);
             if (pmix_gds_base_scope_contradicts(scope, loc)) {
                 continue;
@@ -790,7 +816,7 @@ pmix_status_t pmix_gds_hash_fetch(struct pmix_peer_t *pr,
     pmix_info_t *iptr;
     size_t n, ninfo, niptr;
     pmix_hash_table_t *ht;
-    pmix_rank_t rnk;
+    pmix_rank_t rnk, bound;
     pmix_list_t rkvs;
     bool sessioninfo = false;
     bool nodeinfo = false;
@@ -844,7 +870,8 @@ pmix_status_t pmix_gds_hash_fetch(struct pmix_peer_t *pr,
             return rc;
         }
         /* finally, we need the job-level info for each rank in the job */
-        for (rnk = 0; rnk < trk->nptr->nprocs; rnk++) {
+        bound = job_rank_bound(trk, &trk->internal, NULL);
+        for (rnk = 0; rnk < bound; rnk++) {
             PMIX_CONSTRUCT(&rkvs, pmix_list_t);
             rc = pmix_hash_fetch(&trk->internal, rnk, NULL, NULL, 0, &rkvs, NULL);
             if (PMIX_ERR_NOMEM == rc) {
@@ -966,7 +993,7 @@ doover:
              * PMIx_Get(NULL, key) spends its time at scale. The helper
              * returns the lowest-numbered match, which is what the
              * ascending loop this replaces produced. */
-            rc = pmix_hash_fetch_lowest_rank(ht, trk->nptr->nprocs, key,
+            rc = pmix_hash_fetch_lowest_rank(ht, PMIX_RANK_VALID, key,
                                              qualifiers, nqual, kvs, NULL);
             if (PMIX_ERR_NOMEM == rc) {
                 return rc;
@@ -979,7 +1006,8 @@ doover:
              * search: each rank contributes, and the order they land in
              * the list is visible to the caller. Keep collecting them in
              * rank order. */
-            for (rnk = 0; rnk < trk->nptr->nprocs; rnk++) {
+            bound = job_rank_bound(trk, ht, NULL);
+            for (rnk = 0; rnk < bound; rnk++) {
                 rc = pmix_hash_fetch(ht, rnk, key, qualifiers, nqual, kvs, NULL);
                 if (PMIX_ERR_NOMEM == rc) {
                     return rc;
