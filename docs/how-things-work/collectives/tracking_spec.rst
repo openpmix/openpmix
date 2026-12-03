@@ -306,6 +306,74 @@ that had not yet been deregistered, and so waited for a process that was
 gone. And one left out and then lost again before contributing is not
 counted as departed either, since it was never counted as expected.
 
+When an update changes the count
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The host can also change ``nlocalprocs`` itself. An update
+(``PMIx_server_register_nspace`` with ``PMIX_NSPACE_UPDATE``) carrying a
+count of zero or more gives the job's number of processes on this node
+after a restart or a growth; ``set_local_count()`` applies it. It never
+goes below the ranks still registered: each of those leaves through
+``pmix_server_rank_lost()`` when the host deregisters it, and lowering the
+count for it here as well would take it out twice. What is above them is
+*room* - places for ranks that have not arrived.
+
+**Room is kept by the growth that made it.** A whole-namespace collective
+counts ``nlocalprocs`` when it is counted, so whether it waits for a given
+unarrived rank depends on whether that rank's place existed then. Room as
+a single number cannot say that, so ``nptr->room`` holds one
+``pmix_grow_room_t`` per growth: the growth's number, taken from the
+server-wide ``grow_epoch`` counter, and how many of its places are still
+empty; ``nptr->grow_room`` is their total. A fence tracker records the
+counter's value when it counts a namespace (its ``nslist`` entry), and a
+group block when it counts its members, so a collective counted a growth's
+places exactly when its recorded value is at least the growth's number.
+The places the registration itself counted carry no growth - every
+collective that counted the namespace counted them - and are what is left
+of ``nlocalprocs`` after the live ranks and ``grow_room``.
+
+**A rank takes the place it was counted in.** A rank registering for the
+first time (``pmix_server_rank_added()``) fills one of the registration's
+places while any is left, and only then the oldest growth's. A rank
+coming back (``count_back_in()``) takes a growth's place, or a new one:
+it left ``nlocalprocs`` when it was lost, so the registration's places
+were never its. The rank carries the number of the place it filled, and a
+collective counted before that growth puts it on ``excluded`` rather than
+waiting for it, to be counted in if it joins - the returning-rank rules
+above. Filling a growth's place first would give a rank the registration
+counted a number a collective counted before the growth did not cover:
+that collective would exclude a rank it was waiting for, and go on
+waiting for the growth's rank, which it never counted.
+
+**A count below what is outstanding drops places, and every collective
+that counted one stops waiting for it.** ``room_drop()`` takes the newest
+growth's places first, then the registration's, and for each it hands
+``pmix_server_trk_room_dropped()`` and ``pmix_server_grp_room_dropped()``
+the growth's number and how many places went. Each lowers ``nlocal`` on
+every collective in flight that counted those places and names the
+namespace with ``PMIX_RANK_WILDCARD``, and hands it on if that leaves it
+complete - ``PMIX_EXECUTE_COLLECTIVE`` for a tracker, ``forward_to_host``
+for a group block. A collective that names ranks individually is not
+touched: it counts a namespace only once every rank it names is
+registered, which no outstanding room allows. Without this, a collective
+counted with a dropped place waited for a rank that was not coming,
+bounded only by ``PMIX_TIMEOUT``.
+
+Two orderings follow from dropping room being able to complete a
+collective:
+
+* The update applies its count only after the rest of it has been
+  stored. A collective handed to the host cannot be taken back if the
+  update then fails.
+* ``pmix_server_execute_collective`` drops a tracker that is already
+  ``host_called`` or ``completion_fired``. The drop, like the
+  registration sweeps, queues the tracker, and a contribution that
+  arrives before the queued run finds it complete and hands it on first.
+
+The "dropped room" cases in ``test/unit/rank_lost`` (fence) and
+``test/unit/server_group`` (group) and the "room an update adds" phase of
+``test/unit/nspace_grow`` (which place a rank fills) cover this.
+
 Status reporting on loss
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -405,7 +473,8 @@ spawn a client that calls in before the local ``register_client`` event
 fires). The paths that raise ``nlocal`` / grow ``expected`` on late
 registration and then re-test completion must use the same identity-based
 predicate, so that a late registration and a concurrent loss cannot
-combine to complete a collective early.
+combine to complete a collective early. An update that drops room lowers
+``nlocal`` and re-tests completion through the same predicate.
 
 **Interaction with the host handoff.** Once a tracker has been forwarded
 to the host (``host_called`` is set), local completion has already
