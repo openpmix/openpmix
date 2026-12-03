@@ -107,7 +107,7 @@ available to other processes, use :ref:`PMIx_Put(3) <man3-PMIx_Put>` followed by
 
    Job data is revised with
    :ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`,
-   passing a negative ``nlocalprocs``, which reaches every datastore holding
+   with ``PMIX_NSPACE_UPDATE`` set to ``true``, which reaches every datastore holding
    that namespace and pushes the change to the clients already running.
 
 
