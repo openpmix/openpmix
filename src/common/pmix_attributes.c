@@ -1532,6 +1532,23 @@ static void _get_fns(pmix_list_t *lst, char *key, pmix_list_t *attrs)
     PMIx_Argv_free(fns);
 }
 
+/* Note a qualifier the server must answer. One the caller gave is passed
+ * on as it was: the attribute levels carry, in their value, the functions
+ * whose attributes are wanted, and a server handed only the key answers
+ * for every function. With no qualifier, all at that level are wanted. */
+static void forward_qual(pmix_list_t *fwd, const char *key, const pmix_info_t *qual)
+{
+    pmix_infolist_t *ip;
+
+    ip = PMIX_NEW(pmix_infolist_t);
+    if (NULL != qual) {
+        PMIX_INFO_XFER(&ip->info, qual);
+    } else {
+        PMIX_INFO_LOAD(&ip->info, key, NULL, PMIX_BOOL);
+    }
+    pmix_list_append(fwd, &ip->super);
+}
+
 // called from within an event
 PMIX_EXPORT void pmix_attrs_query_support(pmix_query_caddy_t *cd,
                                           pmix_query_t *query,
@@ -1545,9 +1562,12 @@ PMIX_EXPORT void pmix_attrs_query_support(pmix_query_caddy_t *cd,
     pmix_data_array_t *darray;
     pmix_status_t rc;
     pmix_kval_t *kv;
-    char **cache = NULL;
+    pmix_list_t fwd;
 
     // this is called from within an event, so no need to lock
+
+    /* what only our server can answer */
+    PMIX_CONSTRUCT(&fwd, pmix_list_t);
 
     // if the qualifiers are NULL, then they want it all
     if (NULL == query->qualifiers) {
@@ -1565,10 +1585,10 @@ PMIX_EXPORT void pmix_attrs_query_support(pmix_query_caddy_t *cd,
             _get_attrs(&kyresults, NULL, &host_attrs);
             _get_fns(&kyresults, PMIX_HOST_FUNCTIONS, &host_attrs);
         } else {
-            PMIx_Argv_append_nosize(&cache, PMIX_SERVER_ATTRIBUTES);
-            PMIx_Argv_append_nosize(&cache, PMIX_SERVER_FUNCTIONS);
-            PMIx_Argv_append_nosize(&cache, PMIX_HOST_ATTRIBUTES);
-            PMIx_Argv_append_nosize(&cache, PMIX_HOST_FUNCTIONS);
+            forward_qual(&fwd, PMIX_SERVER_ATTRIBUTES, NULL);
+            forward_qual(&fwd, PMIX_SERVER_FUNCTIONS, NULL);
+            forward_qual(&fwd, PMIX_HOST_ATTRIBUTES, NULL);
+            forward_qual(&fwd, PMIX_HOST_FUNCTIONS, NULL);
         }
         // if I am a tool...
         if (PMIX_PEER_IS_TOOL(pmix_globals.mypeer)) {
@@ -1592,10 +1612,7 @@ PMIX_EXPORT void pmix_attrs_query_support(pmix_query_caddy_t *cd,
             pmix_list_append(&cd->results, &kv->super);
         }
         PMIX_LIST_DESTRUCT(&kyresults);
-        if (NULL != cache) {
-            goto request;
-        }
-        return;
+        goto request;
     }
 
     // otherwise, search for the ones they want
@@ -1614,7 +1631,7 @@ PMIX_EXPORT void pmix_attrs_query_support(pmix_query_caddy_t *cd,
             if (PMIX_PEER_IS_SERVER(pmix_globals.mypeer)) {
                 _get_attrs(&kyresults, &query->qualifiers[m], &server_attrs);
             } else {
-                PMIx_Argv_append_nosize(&cache, PMIX_SERVER_ATTRIBUTES);
+                forward_qual(&fwd, PMIX_SERVER_ATTRIBUTES, &query->qualifiers[m]);
             }
 
         } else if (PMIX_CHECK_KEY(&query->qualifiers[m], PMIX_SERVER_FUNCTIONS)) {
@@ -1622,7 +1639,7 @@ PMIX_EXPORT void pmix_attrs_query_support(pmix_query_caddy_t *cd,
             if (PMIX_PEER_IS_SERVER(pmix_globals.mypeer)) {
                 _get_fns(&kyresults, PMIX_SERVER_FUNCTIONS, &server_attrs);
             } else {
-                PMIx_Argv_append_nosize(&cache, PMIX_SERVER_FUNCTIONS);
+                forward_qual(&fwd, PMIX_SERVER_FUNCTIONS, &query->qualifiers[m]);
             }
 
         } else if (PMIX_CHECK_KEY(&query->qualifiers[m], PMIX_TOOL_ATTRIBUTES)) {
@@ -1640,7 +1657,7 @@ PMIX_EXPORT void pmix_attrs_query_support(pmix_query_caddy_t *cd,
             if (PMIX_PEER_IS_SERVER(pmix_globals.mypeer)) {
                 _get_attrs(&kyresults, &query->qualifiers[m], &host_attrs);
             } else {
-                PMIx_Argv_append_nosize(&cache, PMIX_HOST_ATTRIBUTES);
+                forward_qual(&fwd, PMIX_HOST_ATTRIBUTES, &query->qualifiers[m]);
             }
 
         } else if (PMIX_CHECK_KEY(&query->qualifiers[m], PMIX_HOST_FUNCTIONS)) {
@@ -1648,7 +1665,7 @@ PMIX_EXPORT void pmix_attrs_query_support(pmix_query_caddy_t *cd,
             if (PMIX_PEER_IS_SERVER(pmix_globals.mypeer)) {
                 _get_fns(&kyresults, PMIX_HOST_FUNCTIONS, &host_attrs);
             } else {
-                PMIx_Argv_append_nosize(&cache, PMIX_HOST_FUNCTIONS);
+                forward_qual(&fwd, PMIX_HOST_FUNCTIONS, &query->qualifiers[m]);
             }
         }
 
@@ -1671,7 +1688,8 @@ PMIX_EXPORT void pmix_attrs_query_support(pmix_query_caddy_t *cd,
 
 request:
     // if we don't need help then we are done
-    if (NULL == cache) {
+    if (0 == pmix_list_get_size(&fwd)) {
+        PMIX_LIST_DESTRUCT(&fwd);
         return;
     }
 
@@ -1680,15 +1698,17 @@ request:
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
         PMIX_RELEASE(qry);
-        PMIx_Argv_free(cache);
+        PMIX_LIST_DESTRUCT(&fwd);
         return;
     }
-    qry->query.nqual = PMIx_Argv_count(cache);
+    qry->query.nqual = pmix_list_get_size(&fwd);
     PMIX_INFO_CREATE(qry->query.qualifiers, qry->query.nqual);
-    for (n=0; NULL != cache[n]; n++) {
-        PMIX_INFO_LOAD(&qry->query.qualifiers[n], cache[n], NULL, PMIX_BOOL);
+    n = 0;
+    PMIX_LIST_FOREACH (info, &fwd, pmix_infolist_t) {
+        PMIX_INFO_XFER(&qry->query.qualifiers[n], &info->info);
+        ++n;
     }
-    PMIx_Argv_free(cache);
+    PMIX_LIST_DESTRUCT(&fwd);
     pmix_list_append(unresolved, &qry->super);
 
     return;
