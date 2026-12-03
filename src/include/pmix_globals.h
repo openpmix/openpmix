@@ -503,12 +503,15 @@ typedef struct {
     pmix_access_t access; // who may access this namespace - see pmix_access_t
     bool jobdata_hash_valid; // jobdata_hash describes the job-level data we hold
     uint64_t jobdata_hash;   // PMIX_JOB_DATA_HASH of that data, computed when needed
-    /* A server's: local procs a registration of this namespace added to
-     * its count (the job grew onto this node) that have not been
-     * registered yet, and the growth that added them - see
+    /* A server's: local procs an update or a registration of this
+     * namespace added to its count (the job grew onto this node, or a
+     * process is to restart here) that have not arrived yet, and the
+     * growths that added them - a pmix_grow_room_t each, oldest first, so
+     * the room a rank fills or an update drops says which collectives
+     * counted it. grow_room is their total. See set_local_count() and
      * pmix_server_rank_added() */
     size_t grow_room;
-    uint32_t grow_epoch;
+    pmix_list_t room;
     /* A server's: the session the job's registration named
      * (PMIX_SESSION_ID, given alone or in its PMIX_SESSION_INFO_ARRAY), or
      * UINT32_MAX when it named none - which is not a session, and leaves
@@ -517,6 +520,16 @@ typedef struct {
     uint32_t sessionid;
 } pmix_namespace_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_namespace_t);
+
+/* A server's: room one growth of a namespace's count of local procs made -
+ * pmix_server_globals.grow_epoch when it was made, and how many of the
+ * procs it counted have not arrived yet */
+typedef struct {
+    pmix_list_item_t super;
+    uint32_t epoch;
+    size_t n;
+} pmix_grow_room_t;
+PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_grow_room_t);
 
 /* define a caddy for quickly creating a list of pmix_namespace_t
  * objects for local, dedicated purposes */

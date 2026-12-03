@@ -169,8 +169,9 @@ does not move processes. The count is applied as follows:
 * A count below what the library expected drops the ranks that are not
   registered yet and are no longer coming |mdash| a rank the host had
   counted here and then mapped elsewhere before it started. A collective
-  over the whole job that was already counted with that rank in it is not
-  changed, and goes on waiting for it.
+  over the whole job that was already counted with that rank in it stops
+  waiting for it, and completes if every other participant it counted has
+  called.
 
 An update of a namespace the library does not hold fails with
 ``PMIX_ERR_NOT_FOUND``, and the library is left as it was. This matters when a

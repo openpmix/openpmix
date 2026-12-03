@@ -224,6 +224,110 @@ static bool carries_job_array(const pmix_info_t *info, size_t ninfo)
     return false;
 }
 
+/* The ranks of a namespace still expected here: registered, and not lost */
+static size_t count_live(pmix_namespace_t *nptr)
+{
+    pmix_rank_info_t *rinfo;
+    size_t live = 0;
+
+    PMIX_LIST_FOREACH (rinfo, &nptr->ranks, pmix_rank_info_t) {
+        if (!rinfo->lost) {
+            ++live;
+        }
+    }
+    return live;
+}
+
+/* Room is kept by the growth that made it, because a collective counted
+ * between two growths waits for the first one's ranks and not the
+ * second's - so a rank filling room, and room an update drops, each have
+ * to say which growth they belong to. Slots of one growth are alike; the
+ * ranks are not named, so a growth is a count.
+ *
+ * Room is filled oldest first and dropped newest first. Either order would
+ * keep the books, since each slot carries its growth wherever it is taken
+ * from; this one leaves the collectives counted earliest - the ones waiting
+ * longest - with the most of their room filled.
+ *
+ * The procs a namespace's own registration counted are not room: every
+ * collective that counted the namespace counted them, they arrive through
+ * pmix_server_rank_added without a growth of their own, and an update
+ * that drops them takes them from every such collective. */
+static pmix_grow_room_t *room_add(pmix_namespace_t *nptr, size_t n)
+{
+    pmix_grow_room_t *gr;
+
+    gr = PMIX_NEW(pmix_grow_room_t);
+    if (NULL == gr) {
+        return NULL;
+    }
+    /* a collective counted before this does not wait for the ranks the
+     * growth adds - see pmix_server_rank_added */
+    gr->epoch = ++pmix_server_globals.grow_epoch;
+    gr->n = n;
+    pmix_list_append(&nptr->room, &gr->super);
+    nptr->grow_room += n;
+    return gr;
+}
+
+/* Fill one slot of room, oldest first. Returns false when there is none */
+static bool room_take(pmix_namespace_t *nptr, uint32_t *epoch)
+{
+    pmix_grow_room_t *gr;
+
+    gr = (pmix_grow_room_t *) pmix_list_get_first(&nptr->room);
+    if (gr == (pmix_grow_room_t *) pmix_list_get_end(&nptr->room)) {
+        return false;
+    }
+    *epoch = gr->epoch;
+    --gr->n;
+    --nptr->grow_room;
+    if (0 == gr->n) {
+        pmix_list_remove_item(&nptr->room, &gr->super);
+        PMIX_RELEASE(gr);
+    }
+    return true;
+}
+
+/* Drop n procs that have not arrived from the count, newest growth first,
+ * then those of the namespace's own registration. Each is taken out of
+ * every collective that counted it - see pmix_server_trk_room_dropped */
+static void room_drop(pmix_namespace_t *nptr, size_t n)
+{
+    pmix_grow_room_t *gr;
+    size_t k;
+
+    while (0 < n) {
+        gr = (pmix_grow_room_t *) pmix_list_get_last(&nptr->room);
+        if (gr == (pmix_grow_room_t *) pmix_list_get_end(&nptr->room)) {
+            /* the registration's own: every collective counted these */
+            pmix_server_trk_room_dropped(nptr->nspace, 0, n);
+            pmix_server_grp_room_dropped(nptr->nspace, 0, n);
+            return;
+        }
+        k = (gr->n < n) ? gr->n : n;
+        pmix_server_trk_room_dropped(nptr->nspace, gr->epoch, k);
+        pmix_server_grp_room_dropped(nptr->nspace, gr->epoch, k);
+        gr->n -= k;
+        nptr->grow_room -= k;
+        n -= k;
+        if (0 == gr->n) {
+            pmix_list_remove_item(&nptr->room, &gr->super);
+            PMIX_RELEASE(gr);
+        }
+    }
+}
+
+/* After a rank has filled room: is everyone the count names here? */
+static void room_filled(pmix_namespace_t *nptr)
+{
+    if (0 < nptr->grow_room) {
+        nptr->all_registered = false;
+        return;
+    }
+    nptr->all_registered = (count_live(nptr) >= nptr->nlocalprocs);
+}
+
 /* The local count an update states (a non-negative nlocalprocs with
  * PMIX_NSPACE_UPDATE): how many of the job's processes this node has once
  * the update is carried out - a restart that maps processes onto this node,
@@ -236,28 +340,35 @@ static bool carries_job_array(const pmix_info_t *info, size_t ninfo)
  * Ranks that are still here count whatever the update says: each leaves
  * when the host deregisters it (pmix_server_rank_lost), and lowering the
  * count for it here as well would take it out twice. So a count below the
- * ranks still here only drops the room. */
+ * ranks still here only drops the room.
+ *
+ * Room the count drops is taken out of the collectives that counted it,
+ * which would otherwise wait for a rank that is not coming. One left with
+ * every participant it still counts may now complete; the caller's sweep
+ * hands it on. */
 static void set_local_count(pmix_namespace_t *nptr, size_t count)
 {
-    pmix_rank_info_t *rinfo;
-    size_t live = 0;
+    size_t live, unfilled, want;
 
-    PMIX_LIST_FOREACH (rinfo, &nptr->ranks, pmix_rank_info_t) {
-        if (!rinfo->lost) {
-            ++live;
-        }
-    }
+    live = count_live(nptr);
     if (count < live) {
         count = live;
     }
-    if (count > nptr->nlocalprocs) {
-        /* a collective counted before this does not wait for the ranks
-         * the growth adds - see pmix_server_rank_added */
-        nptr->grow_epoch = ++pmix_server_globals.grow_epoch;
+    unfilled = (nptr->nlocalprocs > live) ? nptr->nlocalprocs - live : 0;
+    want = count - live;
+    if (want > unfilled && NULL == room_add(nptr, want - unfilled)) {
+        /* the count cannot be raised, so leave it as it was rather than
+         * name ranks no collective can account for */
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        return;
     }
+    /* settled before any room is dropped: a collective the drop
+     * completes is handed on with the count as it now stands */
     nptr->nlocalprocs = count;
-    nptr->grow_room = count - live;
-    nptr->all_registered = (0 == nptr->grow_room);
+    nptr->all_registered = (0 == want);
+    if (want < unfilled) {
+        room_drop(nptr, unfilled - want);
+    }
 }
 
 /* A rank counted out is expected again: it fills room an update or a
@@ -278,12 +389,8 @@ static void count_back_in(pmix_namespace_t *nptr, pmix_rank_info_t *info)
     if (SIZE_MAX == nptr->nlocalprocs) {
         return;
     }
-    if (0 < nptr->grow_room) {
-        --nptr->grow_room;
-        if (0 == nptr->grow_room) {
-            nptr->all_registered = true;
-        }
-        info->grow_epoch = nptr->grow_epoch;
+    if (room_take(nptr, &info->grow_epoch)) {
+        room_filled(nptr);
     } else {
         ++nptr->nlocalprocs;
         info->grow_epoch = ++pmix_server_globals.grow_epoch;
@@ -699,8 +806,8 @@ static void _register_nspace(int sd, short args, void *cbdata)
     pmix_namespace_t *ns;
     pmix_trkr_caddy_t *tcd;
     pmix_proc_t proc;
-    size_t prev_nlocal, prev_room;
-    uint32_t prev_epoch;
+    size_t prev_nlocal;
+    pmix_grow_room_t *grown = NULL;
     bool nodata, reregistered;
     bool prev_all_reg;
     pmix_info_t *hostinfo, *resolved = NULL, *filtered = NULL;
@@ -902,23 +1009,14 @@ static void _register_nspace(int sd, short args, void *cbdata)
          * self-started tool's namespace has no count to set */
         counted = (0 <= cd->nlocalprocs && SIZE_MAX != nptr->nlocalprocs &&
                    !nptr->self_started);
-        if (counted) {
-            prev_nlocal = nptr->nlocalprocs;
-            prev_all_reg = nptr->all_registered;
-            prev_room = nptr->grow_room;
-            prev_epoch = nptr->grow_epoch;
-            set_local_count(nptr, (size_t) cd->nlocalprocs);
-        }
         rc = update_job_data(cd, nptr);
-        if (PMIX_SUCCESS != rc) {
-            if (counted) {
-                goto restore;
-            }
+        if (PMIX_SUCCESS != rc || !counted) {
             goto release;
         }
-        if (!counted) {
-            goto release;
-        }
+        /* only once the update has been applied: dropping room can hand
+         * a collective on, which cannot be taken back if the update then
+         * failed */
+        set_local_count(nptr, (size_t) cd->nlocalprocs);
         /* a collective may have been waiting on room the count dropped,
          * or have a wildcard to count again */
         goto sweep;
@@ -930,8 +1028,6 @@ static void _register_nspace(int sd, short args, void *cbdata)
      * created before this call */
     prev_nlocal = nptr->nlocalprocs;
     prev_all_reg = nptr->all_registered;
-    prev_room = nptr->grow_room;
-    prev_epoch = nptr->grow_epoch;
 
     /* A namespace whose count and job data we already hold, registered
      * again: the host is restating the job, usually because it has
@@ -947,8 +1043,11 @@ static void _register_nspace(int sd, short args, void *cbdata)
     reregistered = (SIZE_MAX != prev_nlocal && nptr->job_info_recvd);
     if (reregistered) {
         if ((size_t) cd->nlocalprocs > nptr->nlocalprocs) {
-            nptr->grow_room += (size_t) cd->nlocalprocs - nptr->nlocalprocs;
-            nptr->grow_epoch = ++pmix_server_globals.grow_epoch;
+            grown = room_add(nptr, (size_t) cd->nlocalprocs - nptr->nlocalprocs);
+            if (NULL == grown) {
+                rc = PMIX_ERR_NOMEM;
+                goto release;
+            }
             nptr->nlocalprocs = cd->nlocalprocs;
             /* a collective naming the new ranks one by one cannot be
              * counted until they are registered */
@@ -1133,8 +1232,12 @@ restore:
      * flag derived from it above, back where they were. */
     nptr->nlocalprocs = prev_nlocal;
     nptr->all_registered = prev_all_reg;
-    nptr->grow_room = prev_room;
-    nptr->grow_epoch = prev_epoch;
+    if (NULL != grown) {
+        /* nothing has filled it: no rank is registered during this call */
+        nptr->grow_room -= grown->n;
+        pmix_list_remove_item(&nptr->room, &grown->super);
+        PMIX_RELEASE(grown);
+    }
 
 release:
     if (NULL != filtered) {
@@ -1469,29 +1572,27 @@ void pmix_server_rank_returned(pmix_namespace_t *nptr, pmix_rank_info_t *info)
  * which counts it in only if it does call. */
 void pmix_server_rank_added(pmix_namespace_t *nptr, pmix_rank_info_t *info)
 {
-    pmix_rank_info_t *rinfo;
     pmix_proc_t proc;
-    size_t live = 0;
+    size_t live;
 
     if (NULL == nptr || NULL == info || SIZE_MAX == nptr->nlocalprocs) {
         return;
     }
-    if (0 < nptr->grow_room) {
-        --nptr->grow_room;
-        info->grow_epoch = nptr->grow_epoch;
-        if (0 == nptr->grow_room) {
-            /* every rank the growth counted is here */
-            nptr->all_registered = true;
-        }
+    /* counting this rank - it is on the namespace's list already */
+    live = count_live(nptr);
+    if (live + nptr->grow_room <= nptr->nlocalprocs) {
+        /* a proc the registration itself counted: every collective that
+         * counted the namespace counted it. Filled before any growth's
+         * room - a rank the registration named, taking a growth's place,
+         * would be left out by the collectives counted before that
+         * growth, and those would then wait for the growth's rank */
+        info->grow_epoch = 0;
+        nptr->all_registered = (0 == nptr->grow_room && live >= nptr->nlocalprocs);
+        return;
+    }
+    if (room_take(nptr, &info->grow_epoch)) {
+        room_filled(nptr);
     } else {
-        PMIX_LIST_FOREACH (rinfo, &nptr->ranks, pmix_rank_info_t) {
-            if (!rinfo->lost) {
-                ++live;
-            }
-        }
-        if (live <= nptr->nlocalprocs) {
-            return;
-        }
         nptr->nlocalprocs = live;
         info->grow_epoch = ++pmix_server_globals.grow_epoch;
     }
@@ -2365,6 +2466,14 @@ void pmix_server_execute_collective(int sd, short args, void *cbdata)
     if (!collective_is_pending(trk)) {
         pmix_output_verbose(2, pmix_server_globals.base_output,
                             "pmix:server execute_collective on a retired tracker - discarding");
+        PMIX_RELEASE(tcd);
+        return;
+    }
+    /* Queued as locally complete, and a contribution arriving before this
+     * ran found it complete too and handed it on itself - the handlers
+     * act on a complete tracker at once. Handing it to the host again
+     * would give the host two operations on one tracker */
+    if (trk->host_called || trk->completion_fired) {
         PMIX_RELEASE(tcd);
         return;
     }
