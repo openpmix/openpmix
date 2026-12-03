@@ -524,8 +524,8 @@ AVAILABILITY
 
 .. pmix:availability::
 
-   PMIx_Get     1.0
-   PMIx_Get_nb  1.0
+   PMIx_Get
+   PMIx_Get_nb
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

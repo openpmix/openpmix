@@ -178,7 +178,7 @@ AVAILABILITY
 
 .. pmix:availability::
 
-   PMIx_Put  1.0
+   PMIx_Put
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

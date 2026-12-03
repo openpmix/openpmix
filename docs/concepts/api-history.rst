@@ -3,17 +3,15 @@
 API history
 ===========
 
-The PMIx release in which each function and data structure first
-appeared, and its current status:
+The OpenPMIx release in which each documented function and data
+structure first appeared. Entries that are in no release yet are listed
+first, as *not yet released*, and deprecated entries |mdash| still
+provided, but scheduled for removal |mdash| are marked as such. The
+same information appears in the ``AVAILABILITY`` section of each man
+page, and for every attribute in
+:ref:`pmix_attributes(5) <man5-pmix_attributes>`.
 
-* **stable** |mdash| a supported part of the API. Changes are
-  backward compatible.
-* **provisional** |mdash| available for use, but its definition may
-  still change in an incompatible way as experience is gained.
-* **deprecated** |mdash| still provided, but scheduled for removal.
-  Each entry's man page names its replacement.
-
-This table is assembled from the ``AVAILABILITY`` section of each man
-page when the documentation is built.
+Release numbers come from the OpenPMIx release tags, and deprecations
+from ``pmix_deprecated.h``.
 
 .. pmix:availability-index::

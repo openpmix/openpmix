@@ -138,6 +138,12 @@ import sphinx_rtd_theme
 # cross-references, and API availability records).
 sys.path.insert(0, os.path.abspath('_ext'))
 extensions = ["sphinx_rtd_theme", "pmix_domain"]
+
+# When building a release (or release candidate), a public symbol that
+# no earlier release contained is new in this one.  Otherwise it is
+# shown as not yet released.
+if opmix_data['greek'] == '' or opmix_data['greek'].startswith('rc'):
+    pmix_release = f"{opmix_data['major']}.{opmix_data['minor']}.{opmix_data['release']}"
 pygments_style = 'sphinx'
 
 # Add any paths that contain templates here, relative to this directory.

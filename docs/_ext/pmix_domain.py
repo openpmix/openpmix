@@ -7,35 +7,44 @@
 #
 # A small Sphinx domain for the PMIx documentation.
 #
-# It supplies the information the man pages cannot express in plain
-# RST, and that used to live only in the LaTeX PMIx Standard:
+# It supplies what the man pages cannot express in plain RST:
 #
 #   .. pmix:attribute-catalog:: ../include/pmix_common.h.in
 #      :deprecated: ../include/pmix_deprecated.h
 #
-#       Builds the attribute reference straight from the header, so the
+#       Builds the attribute reference straight from the headers, so the
 #       name, string value, type and description of every attribute come
 #       from the one place they are already maintained.
 #
 #   :pmix:attr:`PMIX_TIMEOUT`
 #
 #       Links to that attribute's catalog entry.  An attribute that is
-#       not in the header is a build warning, so a typo or a removed
+#       not in the headers is a build warning, so a typo or a removed
 #       attribute in a man page fails the -W build.
 #
 #   .. pmix:availability::
 #
-#      PMIx_Get        1.0
-#      PMIx_Foo        6.0  provisional
+#      PMIx_Get
+#      PMIx_Get_nb
 #
-#       Records when each symbol on a page first appeared and its status
-#       (stable, provisional, deprecated).  Renders as a short list on
-#       the page and feeds the index below.
+#       Lists the symbols a page documents.  Each is shown with the
+#       first release that contained it, or as not yet released, and
+#       flagged if it is deprecated.  Renders as a short list on the page
+#       and feeds the index below.
 #
 #   .. pmix:availability-index::
 #
-#       A table of every recorded symbol across the whole documentation,
-#       grouped by the version that introduced it.
+#       Every symbol listed by a pmix:availability directive, grouped by
+#       the release that introduced it.
+#
+# Where the facts come from:
+#
+#   - release:     docs/availability.txt, generated from the git release
+#                  tags by docs/update-availability.py.  A symbol missing
+#                  from it is not yet released - or, when building a
+#                  release (pmix_release set in conf.py), new in it.
+#   - deprecated:  defined in pmix_deprecated.h.
+#   - exists:      defined in a public header (pmix_headers.py).
 
 import os
 import re
@@ -52,9 +61,11 @@ from sphinx.util import logging
 from sphinx.util.docutils import SphinxDirective
 from sphinx.util.nodes import make_refnode, nested_parse_with_titles
 
+import pmix_headers
+
 logger = logging.getLogger(__name__)
 
-STATUSES = ('stable', 'provisional', 'deprecated')
+UNRELEASED = 'unreleased'
 
 
 def attr_anchor(name):
@@ -70,9 +81,44 @@ def rst_escape(text):
     # or a trailing _ as markup.
     return re.sub(r'([\\*`|_])', r'\\\1', text)
 
+###########################################################################
+# Facts about symbols, loaded once per build
+###########################################################################
 
-def version_key(ver):
-    return tuple(int(p) if p.isdigit() else 0 for p in ver.split('.'))
+class SymbolInfo:
+
+    def __init__(self, app):
+        include = os.path.normpath(os.path.join(app.srcdir,
+                                                app.config.pmix_include_dir))
+        avail = os.path.join(app.srcdir, app.config.pmix_availability_file)
+        self.files = [os.path.join(include, h) for h in pmix_headers.PUBLIC_HEADERS] \
+            + [avail]
+        self.defined = pmix_headers.public_symbols(include)
+        self.deprecated = pmix_headers.deprecated_symbols(include)
+        self.versions = pmix_headers.read_versions(avail)
+        self.this_release = app.config.pmix_release
+
+    def release(self, name):
+        """First release containing name, or UNRELEASED."""
+        if name in self.versions:
+            return self.versions[name]
+        return self.this_release or UNRELEASED
+
+    def describe(self, name):
+        """Short text: 'first released in v1.0.0', 'not yet released'."""
+        rel = self.release(name)
+        if rel == UNRELEASED:
+            return 'not yet released'
+        return f'first released in v{rel}'
+
+
+def symbols(env):
+    return env.app.pmix_symbols
+
+
+def note_sources(env):
+    for f in symbols(env).files:
+        env.note_dependency(f)
 
 ###########################################################################
 # Attributes
@@ -86,11 +132,11 @@ class PMIxAttribute(ObjectDescription):
     option_spec = {
         'string': directives.unchanged,
         'type': directives.unchanged,
-        'status': lambda v: directives.choice(v, STATUSES),
     }
 
     def handle_signature(self, sig, signode):
         name = sig.strip()
+        info = symbols(self.env)
         signode += addnodes.desc_name(name, name)
         if 'string' in self.options:
             s = f'  "{self.options["string"]}"'
@@ -98,9 +144,11 @@ class PMIxAttribute(ObjectDescription):
         if 'type' in self.options:
             t = f'  ({self.options["type"]})'
             signode += addnodes.desc_annotation(t, t)
-        if self.options.get('status', 'stable') != 'stable':
-            st = f'  [{self.options["status"]}]'
-            signode += addnodes.desc_annotation(st, st)
+        rel = info.release(name)
+        note = 'not yet released' if rel == UNRELEASED else f'v{rel}'
+        if name in info.deprecated:
+            note += ', deprecated'
+        signode += addnodes.desc_annotation(f'  [{note}]', f'  [{note}]')
         return name
 
     def add_target_and_index(self, name, sig, signode):
@@ -117,7 +165,7 @@ class PMIxAttribute(ObjectDescription):
 
 
 def parse_header(path):
-    """Yield ('section', title) and ('attr', name, string, type, desc)."""
+    """Yield ('section', title) and ['attr', name, string, desc]."""
     with open(path) as fp:
         lines = fp.read().splitlines()
 
@@ -163,6 +211,16 @@ def parse_header(path):
         yield current
 
 
+def parse_header_all(path):
+    """Every attribute define in a file (pmix_deprecated.h has no markers)."""
+    define = re.compile(r'^#define\s+(PMIX_\w+)\s+"(pmix[^"]*)"\s*(?://\s*(.*))?$')
+    with open(path) as fp:
+        for line in fp:
+            m = define.match(line.rstrip())
+            if m:
+                yield ('attr', m.group(1), m.group(2), m.group(3) or '')
+
+
 def section_title(text):
     # "query keys - value type shown is the ..." -> "Query keys"
     title = re.split(r' - |;|\(|:|\. ', text)[0].strip().rstrip('.')
@@ -182,13 +240,12 @@ class PMIxAttributeCatalog(SphinxDirective):
     option_spec = {'deprecated': directives.unchanged}
 
     def run(self):
+        note_sources(self.env)
         header = os.path.normpath(os.path.join(self.env.srcdir, self.arguments[0]))
-        self.env.note_dependency(header)
         deprecated = {}
         if 'deprecated' in self.options:
             dep = os.path.normpath(os.path.join(self.env.srcdir,
                                                 self.options['deprecated']))
-            self.env.note_dependency(dep)
             for item in parse_header_all(dep):
                 deprecated[item[1]] = item
 
@@ -196,7 +253,6 @@ class PMIxAttributeCatalog(SphinxDirective):
         pending = []        # entries of the current section
         title = None
         seen = set()
-
         used_titles = set()
 
         def emit_section():
@@ -214,8 +270,6 @@ class PMIxAttributeCatalog(SphinxDirective):
                 out.append(f'   :string: {string}')
                 if typ:
                     out.append(f'   :type: {typ}')
-                if name in deprecated:
-                    out.append('   :status: deprecated')
                 out.append('')
                 if text:
                     out.append('   ' + rst_escape(text))
@@ -239,23 +293,12 @@ class PMIxAttributeCatalog(SphinxDirective):
             title = 'Deprecated attributes'
             for _, name, string, desc in rest:
                 pending.append((name, string, desc))
-            # everything in this section is deprecated by construction
             emit_section()
 
         node = nodes.section()
         node.document = self.state.document
         nested_parse_with_titles(self.state, StringList(out, source=header), node)
         return node.children
-
-
-def parse_header_all(path):
-    """Every attribute define in a file (pmix_deprecated.h has no markers)."""
-    define = re.compile(r'^#define\s+(PMIX_\w+)\s+"(pmix[^"]*)"\s*(?://\s*(.*))?$')
-    with open(path) as fp:
-        for line in fp:
-            m = define.match(line.rstrip())
-            if m:
-                yield ('attr', m.group(1), m.group(2), m.group(3) or '')
 
 ###########################################################################
 # Availability
@@ -270,6 +313,8 @@ class PMIxAvailability(SphinxDirective):
     has_content = True
 
     def run(self):
+        note_sources(self.env)
+        info = symbols(self.env)
         domain = self.env.get_domain('pmix')
         items = nodes.bullet_list()
         targets = []
@@ -277,24 +322,24 @@ class PMIxAvailability(SphinxDirective):
             parts = line.split()
             if not parts:
                 continue
-            if len(parts) < 2 or len(parts) > 3 or \
-               (len(parts) == 3 and parts[2] not in STATUSES):
+            location = (self.env.docname, self.content_offset + n + 1)
+            if len(parts) != 1:
                 logger.warning(f'bad pmix:availability line: {line!r} '
-                               '(want: NAME VERSION [stable|provisional|deprecated])',
-                               location=(self.env.docname, self.content_offset + n + 1))
+                               '(want one symbol name per line)', location=location)
                 continue
-            name, ver = parts[0], parts[1].lstrip('v')
-            status = parts[2] if len(parts) == 3 else 'stable'
-            domain.availability[name] = (self.env.docname, api_anchor(name),
-                                         ver, status)
+            name = parts[0]
+            if name not in info.defined:
+                logger.warning(f'{name} is not defined in the public PMIx headers',
+                               location=location, type='pmix', subtype='symbol')
+            domain.availability[name] = (self.env.docname, api_anchor(name))
             targets.append(nodes.target('', '', ids=[api_anchor(name)]))
 
             para = nodes.paragraph()
             para += nodes.literal(name, name)
-            para += nodes.Text(f' — introduced in PMIx v{ver}')
-            if status != 'stable':
+            para += nodes.Text(f' — {info.describe(name)}')
+            if name in info.deprecated:
                 para += nodes.Text(' (')
-                para += nodes.emphasis(status, status)
+                para += nodes.emphasis('deprecated', 'deprecated')
                 para += nodes.Text(')')
             items += nodes.list_item('', para)
         return targets + [items]
@@ -303,40 +348,37 @@ class PMIxAvailability(SphinxDirective):
 class PMIxAvailabilityIndex(SphinxDirective):
 
     def run(self):
+        note_sources(self.env)
         return [availability_index('')]
 
 
 def process_availability_index(app, doctree, fromdocname):
     domain = app.env.get_domain('pmix')
+    info = app.pmix_symbols
     for node in doctree.findall(availability_index):
-        by_version = {}
-        for name, (doc, anchor, ver, status) in domain.availability.items():
-            by_version.setdefault(ver, []).append((name, doc, anchor, status))
+        by_release = {}
+        for name, (doc, anchor) in domain.availability.items():
+            by_release.setdefault(info.release(name), []).append((name, doc, anchor))
+
+        # newest first, with what is not yet released at the top
+        def order(rel):
+            return (1,) if rel == UNRELEASED else (0,) + pmix_headers.version_key(rel)
 
         content = []
-        for ver in sorted(by_version, key=version_key):
-            table = nodes.table()
-            tgroup = nodes.tgroup(cols=2)
-            table += tgroup
-            tgroup += nodes.colspec(colwidth=40)
-            tgroup += nodes.colspec(colwidth=20)
-            thead = nodes.thead()
-            tgroup += thead
-            row = nodes.row()
-            for h in ('Symbol', 'Status'):
-                row += nodes.entry('', nodes.paragraph(text=h))
-            thead += row
-            tbody = nodes.tbody()
-            tgroup += tbody
-            for name, doc, anchor, status in sorted(by_version[ver]):
-                row = nodes.row()
-                ref = make_refnode(app.builder, fromdocname, doc, anchor,
-                                   nodes.literal(name, name))
-                row += nodes.entry('', nodes.paragraph('', '', ref))
-                row += nodes.entry('', nodes.paragraph(text=status))
-                tbody += row
-            content.append(nodes.rubric(text=f'Introduced in PMIx v{ver}'))
-            content.append(table)
+        for rel in sorted(by_release, key=order, reverse=True):
+            title = 'Not yet released' if rel == UNRELEASED else f'First released in v{rel}'
+            content.append(nodes.rubric(text=title))
+            blist = nodes.bullet_list()
+            for name, doc, anchor in sorted(by_release[rel], key=lambda e: e[0].lower()):
+                para = nodes.paragraph()
+                para += make_refnode(app.builder, fromdocname, doc, anchor,
+                                     nodes.literal(name, name))
+                if name in info.deprecated:
+                    para += nodes.Text(' (')
+                    para += nodes.emphasis('deprecated', 'deprecated')
+                    para += nodes.Text(')')
+                blist += nodes.list_item('', para)
+            content.append(blist)
         node.replace_self(content)
 
 ###########################################################################
@@ -407,9 +449,19 @@ class PMIxDomain(Domain):
             yield (name, name, 'attribute', doc, anchor, 1)
 
 
+def load_symbols(app):
+    app.pmix_symbols = SymbolInfo(app)
+
+
 def setup(app):
+    app.add_config_value('pmix_include_dir', '../include', 'env')
+    app.add_config_value('pmix_availability_file', 'availability.txt', 'env')
+    # set when building a release: symbols in no earlier release are
+    # then shown as new in this one rather than as not yet released
+    app.add_config_value('pmix_release', None, 'env')
     app.add_domain(PMIxDomain)
     app.add_node(availability_index)
+    app.connect('builder-inited', load_symbols)
     app.connect('doctree-resolved', process_availability_index)
-    return {'version': '0.1', 'parallel_read_safe': True,
+    return {'version': '0.2', 'parallel_read_safe': True,
             'parallel_write_safe': True}

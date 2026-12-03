@@ -36,7 +36,8 @@ SPHINX_OPTS       ?= -W --keep-going -j auto
 # However, it is necessary to list $(srcdir) when using wildcards.
 
 # if you have any .txt files, list them here
-TEXT_SOURCE_FILES =
+TEXT_SOURCE_FILES = \
+        $(srcdir)/availability.txt
 
 MARKDOWN_SOURCE_FILES = \
         $(top_srcdir)/.github/CODE_OF_CONDUCT.md \
@@ -81,7 +82,9 @@ RST_SOURCE_FILES   = \
 EXTRA_DIST         = \
         requirements.txt \
         generate-rst-from-md.py \
+        update-availability.py \
         _ext/pmix_domain.py \
+        _ext/pmix_headers.py \
         $(SPHINX_CONFIG) \
         $(TEXT_SOURCE_FILES) \
         $(MARKDOWN_SOURCE_FILES) \

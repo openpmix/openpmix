@@ -76,7 +76,7 @@ AVAILABILITY
 
 .. pmix:availability::
 
-   pmix_proc_t  1.0
+   pmix_proc_t
 
 
 .. seealso::
