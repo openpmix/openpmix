@@ -261,7 +261,9 @@ That takes the rank out of the namespace's local count and out of every
 collective still waiting for it. The host revises ``PMIX_JOB_SIZE`` with an
 update if the job is now smaller. The ranks that remain keep their numbers,
 so a running rank can be at or above the revised size; PMIx still delivers
-that rank's data to the job's clients.
+that rank's data to the job's clients. A group operation that names the job
+by its wildcard rank covers the ranks the revised maps place, so the host
+supplies maps that account for every rank of the job.
 
 **Collectives already in progress.** A collective is counted when it starts. A
 rank added after that is not waited for: the new process may never make that
