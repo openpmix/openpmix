@@ -710,7 +710,13 @@ PMIX_EXPORT pmix_status_t PMIx_parse_regex2(const pmix_regex2_t *regex,
  * that will be launched within this nspace. This is required
  * for the PMIx server library to correctly handle collectives
  * as a collective operation call can occur before all the
- * procs have been started */
+ * procs have been started
+ *
+ * Including PMIX_NSPACE_UPDATE set to true in the info array
+ * makes the call an update that revises the data of a namespace
+ * already registered, and nlocalprocs is then ignored. A negative
+ * nlocalprocs also makes the call an update - this form is
+ * deprecated and may change in a future major release */
 PMIX_EXPORT pmix_status_t PMIx_server_register_nspace(const pmix_nspace_t nspace, int nlocalprocs,
                                           pmix_info_t info[], size_t ninfo,
                                           pmix_op_cbfunc_t cbfunc, void *cbdata);

@@ -821,7 +821,8 @@ The registration side keeps the split too: `_register_client` refuses a
 self-started tool's namespace, and a **full** `_register_nspace` of one
 takes the name back - `release_nspace` tears the tool's namespace down,
 closing any tool still connected in it, and the host's job is built
-fresh. An update (`nlocalprocs < 0`) leaves it be.
+fresh. An update (`PMIX_NSPACE_UPDATE`, or the deprecated negative
+`nlocalprocs`) leaves it be.
 
 A self-started tool's namespace lasts only while one of its processes is
 connected: `lost_connection` hands every departing peer of one to
