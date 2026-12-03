@@ -1085,6 +1085,61 @@ void pmix_server_trk_rank_added(const pmix_proc_t *proc, uint32_t epoch)
     }
 }
 
+/* An update has lowered a namespace's count of local procs, dropping n
+ * procs that had not arrived - from the growth numbered epoch, or from the
+ * registration's own count when epoch is 0. A collective that counted the
+ * namespace at or after that growth is waiting for them, and they are not
+ * coming: take them out of its count. One that counted the namespace
+ * before the growth never counted them.
+ *
+ * Only a collective naming the whole namespace (PMIX_RANK_WILDCARD) counts
+ * procs that have not arrived; one naming ranks is counted once all of
+ * them are registered (pmix_server_count_local_participants), which no
+ * room outstanding allows. A collective left with every participant it
+ * still counts goes on as one completed by a registration does. */
+void pmix_server_trk_room_dropped(const char *nspace, uint32_t epoch, size_t n)
+{
+    pmix_server_trkr_t *trk;
+    pmix_nspace_caddy_t *nm;
+    pmix_trkr_caddy_t *tcd;
+    bool counted, wildcard;
+    size_t i;
+
+    PMIX_LIST_FOREACH (trk, &pmix_server_globals.collectives, pmix_server_trkr_t) {
+        if (trk->host_called || trk->completion_fired) {
+            continue;
+        }
+        counted = false;
+        PMIX_LIST_FOREACH (nm, &trk->nslist, pmix_nspace_caddy_t) {
+            if (0 == strcmp(nm->ns->nspace, nspace)) {
+                counted = (epoch <= nm->grow_epoch);
+                break;
+            }
+        }
+        if (!counted) {
+            continue;
+        }
+        wildcard = false;
+        for (i = 0; i < trk->npcs; i++) {
+            if (PMIX_RANK_WILDCARD == trk->pcs[i].rank &&
+                0 == strncmp(trk->pcs[i].nspace, nspace, PMIX_MAX_NSLEN)) {
+                wildcard = true;
+                break;
+            }
+        }
+        if (!wildcard) {
+            continue;
+        }
+        trk->nlocal -= (n < trk->nlocal) ? (uint32_t) n : trk->nlocal;
+        pmix_output_verbose(5, pmix_server_globals.fence_output,
+                            "pmix_server_trk_room_dropped: %lu of %s dropped (nlocal now %u)",
+                            (unsigned long) n, nspace, trk->nlocal);
+        if (pmix_server_trk_complete(trk)) {
+            PMIX_EXECUTE_COLLECTIVE(tcd, trk, pmix_server_execute_collective);
+        }
+    }
+}
+
 static void fence_timeout(int sd, short args, void *cbdata)
 {
     pmix_server_trkr_t *trk = (pmix_server_trkr_t *) cbdata;

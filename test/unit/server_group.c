@@ -1015,6 +1015,7 @@ static bool nothing_parked(void)
 typedef struct {
     pmix_event_t ev;
     pmix_lock_t lock;
+    const char *ns; // NULL: GRPRET_NSPACE
     pmix_rank_t rank;
     int sd;
     bool returning;
@@ -1023,12 +1024,12 @@ typedef struct {
     bool result;
 } member_t;
 
-static pmix_namespace_t *find_ret_ns(void)
+static pmix_namespace_t *find_ret_ns(const char *name)
 {
     pmix_namespace_t *ns;
 
     PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
-        if (0 == strcmp(ns->nspace, GRPRET_NSPACE)) {
+        if (0 == strcmp(ns->nspace, (NULL == name) ? GRPRET_NSPACE : name)) {
             return ns;
         }
     }
@@ -1038,7 +1039,7 @@ static pmix_namespace_t *find_ret_ns(void)
 static void do_member(int sd, short args, void *cbdata)
 {
     member_t *m = (member_t *) cbdata;
-    pmix_namespace_t *nptr = find_ret_ns();
+    pmix_namespace_t *nptr = find_ret_ns(m->ns);
     pmix_rank_info_t *info, *found = NULL;
     pmix_peer_t *p;
 
@@ -1091,14 +1092,23 @@ static void run_member(member_t *m)
     PMIX_DESTRUCT_LOCK(&m->lock);
 }
 
+/* a connected member of namespace ns (NULL: GRPRET_NSPACE) */
+static pmix_peer_t *member_of(const char *ns, pmix_rank_t rank, int *other, bool returning);
+
 /* a connected member - with a socket whose other end is in *other, so it
  * can be lost, when other is non-NULL - or one that is coming back */
 static pmix_peer_t *member(pmix_rank_t rank, int *other, bool returning)
+{
+    return member_of(NULL, rank, other, returning);
+}
+
+static pmix_peer_t *member_of(const char *ns, pmix_rank_t rank, int *other, bool returning)
 {
     member_t m;
     int sv[2] = {-1, -1};
 
     memset(&m, 0, sizeof(m));
+    m.ns = ns;
     if (NULL != other) {
         if (0 != socketpair(AF_UNIX, SOCK_STREAM, 0, sv)) {
             return NULL;
@@ -1248,6 +1258,58 @@ static void test_returning_member(void)
         report("lost before count: nothing is parked",
                baseline == pmix_list_get_size(&pmix_server_globals.grp_collectives));
     }
+}
+
+/* --- room an update drops -------------------------------------------
+ *
+ * A job registered with three local clients, two of them registered. A
+ * construct over the whole job is counted at three, so it waits for the
+ * third. An update that moves the third elsewhere - a count of two here -
+ * means it is not coming: the block must stop waiting for it, and with
+ * both members already called, go to the host. An unfixed library kept
+ * the count of three and the block parked until its members gave up. */
+#define GRPDROP_NSPACE "grpdrop.ns"
+
+static void test_dropped_room(void)
+{
+    pmix_peer_t *r0, *r1;
+    pmix_proc_t p, wild;
+    pmix_info_t upd;
+    pmix_nspace_t ns;
+    pmix_status_t rc;
+    size_t baseline;
+    bool flag = true;
+    pmix_rank_t r;
+
+    if (PMIX_SUCCESS != register_nspace_n(GRPDROP_NSPACE, 3)) {
+        report("dropped room: the job registers", 0);
+        return;
+    }
+    for (r = 0; r < 2; r++) {
+        PMIX_LOAD_PROCID(&p, GRPDROP_NSPACE, r);
+        (void) PMIx_server_register_client(&p, geteuid(), getegid(), NULL, NULL, NULL);
+    }
+    progress_barrier();
+    baseline = pmix_list_get_size(&pmix_server_globals.grp_collectives);
+    r0 = member_of(GRPDROP_NSPACE, 0, NULL, false);
+    r1 = member_of(GRPDROP_NSPACE, 1, NULL, false);
+    PMIX_LOAD_PROCID(&wild, GRPDROP_NSPACE, PMIX_RANK_WILDCARD);
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpdrop.grp", &wild, 1, r0);
+    report("dropped room: the first call parks", PMIX_SUCCESS == rc && !group_fired);
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpdrop.grp", &wild, 1, r1);
+    report("dropped room: the second call parks - the third rank is expected",
+           PMIX_SUCCESS == rc && !group_fired);
+
+    PMIX_LOAD_NSPACE(ns, GRPDROP_NSPACE);
+    PMIX_INFO_LOAD(&upd, PMIX_NSPACE_UPDATE, &flag, PMIX_BOOL);
+    group_fired = false;
+    rc = PMIx_server_register_nspace(ns, 2, &upd, 1, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&upd);
+    progress_barrier();
+    report("dropped room: an update counting 2 here sends the block to the host",
+           (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) && group_fired);
+    report("dropped room: nothing is parked",
+           baseline == pmix_list_get_size(&pmix_server_globals.grp_collectives));
 }
 
 int main(int argc, char **argv)
@@ -2114,6 +2176,7 @@ int main(int argc, char **argv)
     nheld = 0;
 
     test_returning_member();
+    test_dropped_room();
 
     if (NULL != two0) {
         PMIX_RELEASE(two0);

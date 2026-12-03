@@ -3668,6 +3668,44 @@ void pmix_server_grp_rank_added(const pmix_proc_t *proc, uint32_t epoch)
     }
 }
 
+/* The group half of pmix_server_trk_room_dropped: a block whose count was
+ * settled at or after the growth that made the dropped room, over a
+ * membership naming the whole namespace, stops waiting for those procs -
+ * and goes up if that leaves it complete */
+void pmix_server_grp_room_dropped(const char *nspace, uint32_t epoch, size_t n)
+{
+    grp_block_t *blk, *bnext;
+    grp_trk_t *trk;
+    bool wildcard;
+    size_t i;
+
+    PMIX_LIST_FOREACH_SAFE (blk, bnext, &pmix_server_globals.grp_collectives, grp_block_t) {
+        if (!blk->def_complete || blk->host_called || epoch > blk->grow_epoch ||
+            0 == blk->nlocal) {
+            continue;
+        }
+        trk = (grp_trk_t *) pmix_list_get_first(&blk->mbrs);
+        if (trk == (grp_trk_t *) pmix_list_get_end(&blk->mbrs)) {
+            continue;
+        }
+        wildcard = false;
+        for (i = 0; i < trk->npcs; i++) {
+            if (PMIX_RANK_WILDCARD == trk->pcs[i].rank &&
+                0 == strncmp(trk->pcs[i].nspace, nspace, PMIX_MAX_NSLEN)) {
+                wildcard = true;
+                break;
+            }
+        }
+        if (!wildcard) {
+            continue;
+        }
+        blk->nlocal -= (n < blk->nlocal) ? (uint32_t) n : blk->nlocal;
+        if (grp_blk_locally_complete(blk)) {
+            forward_to_host(blk);
+        }
+    }
+}
+
 /* Account for a member voluntarily leaving a group (via PMIx_Group_leave, which
  * generates a PMIX_GROUP_LEFT event that the server intercepts). A voluntary
  * leave is the deliberate cousin of a lost participant: any in-flight
