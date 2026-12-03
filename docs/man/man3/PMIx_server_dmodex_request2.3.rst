@@ -68,9 +68,9 @@ The host names the process the request is being made for, as the
 requesting server named it in its ``direct_modex`` up-call (see
 :ref:`pmix_server_module_t(5) <man5-pmix_server_module_t>`):
 
-* ``PMIX_USERID`` (``uint32_t``) |mdash| the requester's user ID.
-* ``PMIX_GRPID`` (``uint32_t``) |mdash| the requester's group ID.
-* ``PMIX_REQUESTOR`` (:ref:`pmix_proc_t(5) <man5-pmix_proc_t>`) |mdash| the
+* :pmix:attr:`PMIX_USERID` (``uint32_t``) |mdash| the requester's user ID.
+* :pmix:attr:`PMIX_GRPID` (``uint32_t``) |mdash| the requester's group ID.
+* :pmix:attr:`PMIX_REQUESTOR` (:ref:`pmix_proc_t(5) <man5-pmix_proc_t>`) |mdash| the
   requesting process.
 
 
@@ -120,6 +120,14 @@ status delivered to ``cbfunc`` may additionally be:
   target job's data.
 * ``PMIX_ERR_BAD_PARAM`` |mdash| a directive naming the requester had the
   wrong type.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_dmodex_request2
 
 
 .. seealso::

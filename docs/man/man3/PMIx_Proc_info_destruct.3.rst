@@ -66,6 +66,14 @@ NOTES
 function.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Proc_info_destruct
+
+
 .. seealso::
    :ref:`PMIx_Proc_info_construct(3) <man3-PMIx_Proc_info_construct>`,
    :ref:`PMIx_Proc_info_create(3) <man3-PMIx_Proc_info_create>`,

@@ -109,6 +109,14 @@ across differing PMIx implementations. It should be treated as an opaque blob to
 be handed back to :ref:`PMIx_Data_decompress(3) <man3-PMIx_Data_decompress>`.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Data_compress
+
+
 .. seealso::
    :ref:`PMIx_Data_decompress(3) <man3-PMIx_Data_decompress>`,
    :ref:`pmix_status_t(5) <man5-pmix_status_t>`

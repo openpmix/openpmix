@@ -61,6 +61,14 @@ Returns a pointer to a constant, statically-allocated character string. The poin
 is always non-``NULL`` and must not be freed by the caller.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Value_comparison_string
+
+
 .. seealso::
    :ref:`PMIx_Value_get_number(3) <man3-PMIx_Value_get_number>`,
    :ref:`pmix_value_t(5) <man5-pmix_value_t>`,

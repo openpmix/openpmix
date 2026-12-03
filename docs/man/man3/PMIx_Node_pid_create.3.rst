@@ -80,6 +80,14 @@ Create and later free an array:
     PMIx_Node_pid_free(array, 4);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Node_pid_create
+
+
 .. seealso::
    :ref:`PMIx_Node_pid_free(3) <man3-PMIx_Node_pid_free>`,
    :ref:`PMIx_Node_pid_construct(3) <man3-PMIx_Node_pid_construct>`,

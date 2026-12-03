@@ -68,6 +68,14 @@ The ``proc`` argument is dereferenced directly and is not checked for ``NULL``; 
 caller must supply a valid pointer.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Proc_string
+
+
 .. seealso::
    :ref:`PMIx_Resolve_peers(3) <man3-PMIx_Resolve_peers>`,
    :ref:`PMIx_Info_string(3) <man3-PMIx_Info_string>`,

@@ -124,11 +124,11 @@ DIRECTIVES
 
 The following attributes are relevant to this operation:
 
-* ``PMIX_GROUP_NOTIFY_TERMINATION`` (bool) |mdash| report, rather than error, a
+* :pmix:attr:`PMIX_GROUP_NOTIFY_TERMINATION` (bool) |mdash| report, rather than error, a
   member lost before it calls destruct (see `Member failure`_). Supplied at
   construct time and re-applied here automatically; may also be passed directly to
   this call.
-* ``PMIX_TIMEOUT`` (int) |mdash| return an error if the group does not destruct
+* :pmix:attr:`PMIX_TIMEOUT` (int) |mdash| return an error if the group does not destruct
   within the specified number of seconds. This targets the scenario where a process
   fails to call ``PMIx_Group_destruct`` due to hanging.
 
@@ -163,6 +163,15 @@ returned.
 
 Any other value indicates an appropriate error condition, such as the failure of a
 member process when ``PMIX_GROUP_NOTIFY_TERMINATION`` was not requested.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Group_destruct
+   PMIx_Group_destruct_nb
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

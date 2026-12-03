@@ -59,6 +59,14 @@ following views are defined:
    relative position of that interface on the specific fabric cabling.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_coord_view_t
+
+
 .. seealso::
    :ref:`pmix_coord_t(5) <man5-pmix_coord_t>`,
    :ref:`pmix_geometry_t(5) <man5-pmix_geometry_t>`

@@ -73,6 +73,14 @@ a new entry could not be allocated, or any error returned while copying the
 value.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_list_add_value_unique
+
+
 .. seealso::
    :ref:`PMIx_Info_list_start(3) <man3-PMIx_Info_list_start>`,
    :ref:`PMIx_Info_list_add_value(3) <man3-PMIx_Info_list_add_value>`,

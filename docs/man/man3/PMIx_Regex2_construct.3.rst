@@ -84,6 +84,14 @@ Construct a structure:
     PMIx_Regex2_construct(&rex);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Regex2_construct
+
+
 .. seealso::
    :ref:`PMIx_Regex2_destruct(3) <man3-PMIx_Regex2_destruct>`,
    :ref:`PMIx_Regex2_create(3) <man3-PMIx_Regex2_create>`,

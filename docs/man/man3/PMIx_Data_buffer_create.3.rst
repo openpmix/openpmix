@@ -52,6 +52,14 @@ Standard-defined interface for this operation is the ``PMIX_DATA_BUFFER_CREATE``
 macro, which is implemented as an assignment from a call to this function.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Data_buffer_create
+
+
 .. seealso::
    :ref:`PMIx_Data_buffer_release(3) <man3-PMIx_Data_buffer_release>`,
    :ref:`PMIx_Data_buffer_construct(3) <man3-PMIx_Data_buffer_construct>`,

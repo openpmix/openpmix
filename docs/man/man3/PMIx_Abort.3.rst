@@ -111,6 +111,14 @@ Any other negative value indicates an appropriate error condition. PMIx error
 constants are defined in ``pmix_common.h``.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Abort
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

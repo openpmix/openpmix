@@ -68,6 +68,14 @@ left unchanged; or a negative PMIx error constant such as ``PMIX_ERR_NOMEM`` if
 a new entry could not be allocated.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_list_xfer_unique
+
+
 .. seealso::
    :ref:`PMIx_Info_list_start(3) <man3-PMIx_Info_list_start>`,
    :ref:`PMIx_Info_list_xfer(3) <man3-PMIx_Info_list_xfer>`,

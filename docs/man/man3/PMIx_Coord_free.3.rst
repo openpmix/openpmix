@@ -64,6 +64,14 @@ The convenience macro ``PMIX_COORD_FREE`` wraps this function and additionally
 sets the caller's pointer to ``NULL``.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Coord_free
+
+
 .. seealso::
    :ref:`PMIx_Coord_create(3) <man3-PMIx_Coord_create>`,
    :ref:`PMIx_Coord_construct(3) <man3-PMIx_Coord_construct>`,

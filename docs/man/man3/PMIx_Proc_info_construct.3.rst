@@ -78,6 +78,14 @@ Construct a structure:
     PMIx_Proc_info_construct(&pinfo);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Proc_info_construct
+
+
 .. seealso::
    :ref:`PMIx_Proc_info_destruct(3) <man3-PMIx_Proc_info_destruct>`,
    :ref:`PMIx_Proc_info_create(3) <man3-PMIx_Proc_info_create>`,

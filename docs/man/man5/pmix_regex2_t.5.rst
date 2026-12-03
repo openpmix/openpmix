@@ -95,6 +95,14 @@ and ``len`` to ``0``:
    pmix_regex2_t regex = PMIX_REGEX2_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_regex2_t
+
+
 .. seealso::
    :ref:`PMIx_generate_regex2(3) <man3-PMIx_generate_regex2>`,
    :ref:`PMIx_parse_regex2(3) <man3-PMIx_parse_regex2>`,

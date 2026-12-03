@@ -60,6 +60,14 @@ the array storage itself |mdash| use :ref:`PMIx_Regex2_free(3)
 <man3-PMIx_Regex2_free>` instead.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Regex2_destruct
+
+
 .. seealso::
    :ref:`PMIx_Regex2_construct(3) <man3-PMIx_Regex2_construct>`,
    :ref:`PMIx_Regex2_create(3) <man3-PMIx_Regex2_create>`,

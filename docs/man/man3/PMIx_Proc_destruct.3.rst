@@ -65,6 +65,14 @@ Because a :ref:`pmix_proc_t <man5-pmix_proc_t>` owns no allocated memory, callin
 this function is functionally equivalent to re-constructing the structure.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Proc_destruct
+
+
 .. seealso::
    :ref:`PMIx_Proc_construct(3) <man3-PMIx_Proc_construct>`,
    :ref:`PMIx_Proc_create(3) <man3-PMIx_Proc_create>`,

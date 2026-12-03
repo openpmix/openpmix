@@ -67,6 +67,14 @@ NOTES
 implementation of the ``PMIX_LOAD_PROCID`` macro.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Load_procid
+
+
 .. seealso::
    :ref:`PMIx_Proc_load(3) <man3-PMIx_Proc_load>`,
    :ref:`PMIx_Xfer_procid(3) <man3-PMIx_Xfer_procid>`,

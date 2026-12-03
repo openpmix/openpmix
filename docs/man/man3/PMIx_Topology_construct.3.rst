@@ -77,6 +77,14 @@ Construct a structure:
     PMIx_Topology_construct(&topo);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Topology_construct
+
+
 .. seealso::
    :ref:`PMIx_Topology_destruct(3) <man3-PMIx_Topology_destruct>`,
    :ref:`PMIx_Topology_create(3) <man3-PMIx_Topology_create>`,

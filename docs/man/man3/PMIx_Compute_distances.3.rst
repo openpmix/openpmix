@@ -169,15 +169,15 @@ DIRECTIVES
 The following attributes are optional for PMIx implementations and may be passed
 in the ``info`` array to select the devices whose distances are to be computed:
 
-* ``PMIX_DEVICE_DISTANCES`` (``"pmix.dev.dist"``) |mdash| request the return of an
+* :pmix:attr:`PMIX_DEVICE_DISTANCES` (``"pmix.dev.dist"``) |mdash| request the return of an
   array of ``pmix_device_distance_t`` describing the distances to devices on the
   local node.
-* ``PMIX_DEVICE_TYPE`` (``"pmix.dev.type"``) |mdash| a ``pmix_device_type_t``
+* :pmix:attr:`PMIX_DEVICE_TYPE` (``"pmix.dev.type"``) |mdash| a ``pmix_device_type_t``
   bitmask specifying the type(s) of device whose distances are to be computed.
   Values include ``PMIX_DEVTYPE_BLOCK``, ``PMIX_DEVTYPE_GPU``,
   ``PMIX_DEVTYPE_NETWORK``, ``PMIX_DEVTYPE_OPENFABRICS``, ``PMIX_DEVTYPE_DMA``,
   ``PMIX_DEVTYPE_COPROC``, and others defined in ``pmix_common.h``.
-* ``PMIX_DEVICE_ID`` (``"pmix.dev.id"``) |mdash| the device(s) whose
+* :pmix:attr:`PMIX_DEVICE_ID` (``"pmix.dev.id"``) |mdash| the device(s) whose
   distances are to be computed: a ``char*`` naming one device, a
   :ref:`pmix_device_t(5) <man5-pmix_device_t>`, or a ``pmix_data_array_t`` of
   ``pmix_device_t`` naming each of its elements. The array is the form
@@ -187,7 +187,7 @@ in the ``info`` array to select the devices whose distances are to be computed:
   devices. See `NAMING A DEVICE`_ below for what a name may contain. Any other
   value type, a device carrying neither an ``osname`` nor a ``uuid``, and an
   empty array return ``PMIX_ERR_BAD_PARAM``.
-* ``PMIX_DEVICE_DIST_ORIGIN`` (``"pmix.dev.dist.origin"``) |mdash| the device
+* :pmix:attr:`PMIX_DEVICE_DIST_ORIGIN` (``"pmix.dev.dist.origin"``) |mdash| the device
   from which distances are to be computed, in place of a process location, in
   any of the forms accepted by ``PMIX_DEVICE_ID``; an array must hold exactly
   one device. The ``cpuset`` argument is ignored when this directive is given.
@@ -365,6 +365,15 @@ functions.
 A process whose threads are not all bound to the same location may return
 inconsistent results from calls to this API by different threads if the
 ``PMIX_CPUBIND_THREAD`` binding envelope was used when generating the ``cpuset``.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Compute_distances
+   PMIx_Compute_distances_nb
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

@@ -62,6 +62,14 @@ creation. For releasing a single app structure, :ref:`PMIx_App_release(3)
 ``PMIx_App_free(p, 1)``.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_App_free
+
+
 .. seealso::
    :ref:`PMIx_App_construct(3) <man3-PMIx_App_construct>`,
    :ref:`PMIx_App_destruct(3) <man3-PMIx_App_destruct>`,

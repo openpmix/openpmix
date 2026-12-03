@@ -66,6 +66,14 @@ a ``pmix_data_array_t`` structure that was itself heap-allocated by
 elements and then frees the structure.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Data_array_destruct
+
+
 .. seealso::
    :ref:`PMIx_Data_array_init(3) <man3-PMIx_Data_array_init>`,
    :ref:`PMIx_Data_array_construct(3) <man3-PMIx_Data_array_construct>`,

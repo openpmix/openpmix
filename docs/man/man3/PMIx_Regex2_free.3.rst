@@ -58,6 +58,14 @@ single caller-owned structure without freeing its storage, use
 :ref:`PMIx_Regex2_destruct(3) <man3-PMIx_Regex2_destruct>` instead.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Regex2_free
+
+
 .. seealso::
    :ref:`PMIx_Regex2_create(3) <man3-PMIx_Regex2_create>`,
    :ref:`PMIx_Regex2_construct(3) <man3-PMIx_Regex2_construct>`,

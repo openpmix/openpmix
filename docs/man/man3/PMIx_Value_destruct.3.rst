@@ -66,6 +66,14 @@ corresponding macro-style interface for this operation is
 ``PMIX_VALUE_DESTRUCT``.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Value_destruct
+
+
 .. seealso::
    :ref:`PMIx_Value_construct(3) <man3-PMIx_Value_construct>`,
    :ref:`PMIx_Value_create(3) <man3-PMIx_Value_create>`,

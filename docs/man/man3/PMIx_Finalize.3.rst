@@ -70,7 +70,7 @@ DIRECTIVES
 The following attribute is relevant to this operation. Support for it is optional
 and depends on how the PMIx implementation was built.
 
-* ``PMIX_EMBED_BARRIER`` (bool) |mdash| execute a blocking fence operation across
+* :pmix:attr:`PMIX_EMBED_BARRIER` (bool) |mdash| execute a blocking fence operation across
   the caller's namespace as part of the finalize operation. ``PMIx_Finalize``
   performs no internal barrier by default; setting this attribute to ``true``
   directs it to run the equivalent of a :ref:`PMIx_Fence(3) <man3-PMIx_Fence>`
@@ -115,6 +115,14 @@ NOTES
 is intended for use by *client* processes. Processes that initialized as *tools*
 should instead call ``PMIx_tool_finalize``, and processes hosting a PMIx server
 should call ``PMIx_server_finalize``.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Finalize
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

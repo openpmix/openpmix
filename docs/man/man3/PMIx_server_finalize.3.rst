@@ -83,6 +83,14 @@ issued after the reference count reaches zero and the library has been torn
 down.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_finalize
+
+
 .. seealso::
    :ref:`PMIx_server_init(3) <man3-PMIx_server_init>`,
    :ref:`PMIx_server_deregister_nspace(3) <man3-PMIx_server_deregister_nspace>`,

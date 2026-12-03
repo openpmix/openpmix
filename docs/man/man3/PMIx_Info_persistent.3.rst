@@ -72,6 +72,14 @@ source notes is retained "for historical reasons": the library owns and releases
 the contained value unless this flag is explicitly set.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_persistent
+
+
 .. seealso::
    :ref:`PMIx_Info_is_persistent(3) <man3-PMIx_Info_is_persistent>`,
    :ref:`PMIx_Info_destruct(3) <man3-PMIx_Info_destruct>`,

@@ -69,6 +69,14 @@ The ``unit`` argument is dereferenced directly and is not checked for ``NULL``; 
 caller must supply a valid pointer.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Resource_unit_string
+
+
 .. seealso::
    :ref:`PMIx_Resource_block(3) <man3-PMIx_Resource_block>`,
    :ref:`PMIx_Info_string(3) <man3-PMIx_Info_string>`,

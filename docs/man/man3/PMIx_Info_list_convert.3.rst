@@ -107,6 +107,14 @@ EXAMPLES
     PMIx_Info_list_release(ilist);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_list_convert
+
+
 .. seealso::
    :ref:`PMIx_Info_list_start(3) <man3-PMIx_Info_list_start>`,
    :ref:`PMIx_Info_list_add(3) <man3-PMIx_Info_list_add>`,

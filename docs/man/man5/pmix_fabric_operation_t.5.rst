@@ -53,6 +53,14 @@ defined values are:
   (the ``PMIX_FABRIC_INDEX`` attribute) must be provided.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_fabric_operation_t
+
+
 .. seealso::
    :ref:`PMIx_Fabric_register(3) <man3-PMIx_Fabric_register>`,
    :ref:`PMIx_Fabric_update(3) <man3-PMIx_Fabric_update>`,

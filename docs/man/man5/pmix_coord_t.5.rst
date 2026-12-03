@@ -86,6 +86,14 @@ A statically declared ``pmix_coord_t`` may be initialized with the
    pmix_coord_t coord = PMIX_COORD_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_coord_t
+
+
 .. seealso::
    :ref:`pmix_coord_view_t(5) <man5-pmix_coord_view_t>`,
    :ref:`pmix_geometry_t(5) <man5-pmix_geometry_t>`,

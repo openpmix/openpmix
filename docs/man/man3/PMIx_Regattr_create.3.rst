@@ -77,6 +77,14 @@ Create, load, and free an array of registration-attribute structures:
     PMIx_Regattr_free(attrs, 1);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Regattr_create
+
+
 .. seealso::
    :ref:`PMIx_Regattr_construct(3) <man3-PMIx_Regattr_construct>`,
    :ref:`PMIx_Regattr_destruct(3) <man3-PMIx_Regattr_destruct>`,

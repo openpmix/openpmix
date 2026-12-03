@@ -102,6 +102,14 @@ owns the contents populated into the ``cpuset`` structure and must release
 them when no longer needed.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_generate_cpuset
+
+
 .. seealso::
    :ref:`PMIx_server_init(3) <man3-PMIx_server_init>`,
    :ref:`PMIx_server_generate_cpuset_string(3) <man3-PMIx_server_generate_cpuset_string>`,

@@ -109,6 +109,14 @@ The returned ``output`` string is owned by the caller and must be released
 with ``free()`` when no longer needed.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_parse_regex2
+
+
 .. seealso::
    :ref:`PMIx_generate_regex2(3) <man3-PMIx_generate_regex2>`,
    :ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`,

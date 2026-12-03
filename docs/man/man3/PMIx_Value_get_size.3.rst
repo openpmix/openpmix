@@ -85,6 +85,14 @@ size of its data payload. When the value references a PMIx-defined structure
 structure and its contents.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Value_get_size
+
+
 .. seealso::
    :ref:`PMIx_Info_get_size(3) <man3-PMIx_Info_get_size>`,
    :ref:`PMIx_Value_unload(3) <man3-PMIx_Value_unload>`,

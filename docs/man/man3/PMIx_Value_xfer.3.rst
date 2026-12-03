@@ -78,6 +78,14 @@ NOTES
 macro-style interface for this operation is ``PMIX_VALUE_XFER``.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Value_xfer
+
+
 .. seealso::
    :ref:`PMIx_Value_load(3) <man3-PMIx_Value_load>`,
    :ref:`PMIx_Value_unload(3) <man3-PMIx_Value_unload>`,

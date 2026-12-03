@@ -53,6 +53,14 @@ Returns ``true`` if the ``PMIX_INFO_REQD`` flag is *not* set in the structure,
 and ``false`` if it is set.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_is_optional
+
+
 .. seealso::
    :ref:`PMIx_Info_optional(3) <man3-PMIx_Info_optional>`,
    :ref:`PMIx_Info_required(3) <man3-PMIx_Info_required>`,

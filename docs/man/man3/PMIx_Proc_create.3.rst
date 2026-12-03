@@ -78,6 +78,14 @@ Allocate an array of proc structures and release it when done:
     PMIx_Proc_free(procs, nprocs);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Proc_create
+
+
 .. seealso::
    :ref:`PMIx_Proc_free(3) <man3-PMIx_Proc_free>`,
    :ref:`PMIx_Proc_construct(3) <man3-PMIx_Proc_construct>`,

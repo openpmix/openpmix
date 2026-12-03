@@ -76,6 +76,14 @@ Create and later free an array:
     PMIx_Regex2_free(rex, 2);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Regex2_create
+
+
 .. seealso::
    :ref:`PMIx_Regex2_free(3) <man3-PMIx_Regex2_free>`,
    :ref:`PMIx_Regex2_construct(3) <man3-PMIx_Regex2_construct>`,

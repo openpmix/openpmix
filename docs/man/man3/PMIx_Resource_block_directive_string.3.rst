@@ -61,6 +61,14 @@ The pointer remains valid for the lifetime of the process and must not be
 freed.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Resource_block_directive_string
+
+
 .. seealso::
    :ref:`PMIx_Resource_block(3) <man3-PMIx_Resource_block>`,
    :ref:`pmix_resource_block_directive_t(5) <man5-pmix_resource_block_directive_t>`

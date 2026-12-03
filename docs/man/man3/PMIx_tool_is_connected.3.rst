@@ -63,6 +63,14 @@ return a ``pmix_status_t`` and never fails; if the tool library has not been
 initialized the returned value is simply ``false``.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_tool_is_connected
+
+
 .. seealso::
    :ref:`PMIx_tool_init(3) <man3-PMIx_tool_init>`,
    :ref:`PMIx_tool_attach_to_server(3) <man3-PMIx_tool_attach_to_server>`,

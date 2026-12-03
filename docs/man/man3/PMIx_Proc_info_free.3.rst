@@ -67,6 +67,14 @@ NOTES
 pointer to ``NULL``.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Proc_info_free
+
+
 .. seealso::
    :ref:`PMIx_Proc_info_create(3) <man3-PMIx_Proc_info_create>`,
    :ref:`PMIx_Proc_info_construct(3) <man3-PMIx_Proc_info_construct>`,

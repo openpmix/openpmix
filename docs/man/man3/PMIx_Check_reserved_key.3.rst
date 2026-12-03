@@ -59,6 +59,14 @@ must point to a valid string of at least four characters; the routine
 performs no ``NULL`` checking.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Check_reserved_key
+
+
 .. seealso::
    :ref:`PMIx_Check_key(3) <man3-PMIx_Check_key>`,
    :ref:`PMIx_Load_key(3) <man3-PMIx_Load_key>`,

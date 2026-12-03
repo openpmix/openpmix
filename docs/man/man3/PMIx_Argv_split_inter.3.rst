@@ -80,6 +80,14 @@ EXAMPLES
    PMIx_Argv_free(argv);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Argv_split_inter
+
+
 .. seealso::
    :ref:`PMIx_Argv_split(3) <man3-PMIx_Argv_split>`,
    :ref:`PMIx_Argv_split_with_empty(3) <man3-PMIx_Argv_split_with_empty>`,

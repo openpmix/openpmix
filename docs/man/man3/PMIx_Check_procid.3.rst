@@ -70,6 +70,14 @@ NOTES
 implementation of the ``PMIX_CHECK_PROCID`` macro.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Check_procid
+
+
 .. seealso::
    :ref:`PMIx_Check_procid_strict(3) <man3-PMIx_Check_procid_strict>`,
    :ref:`PMIx_Load_procid(3) <man3-PMIx_Load_procid>`,

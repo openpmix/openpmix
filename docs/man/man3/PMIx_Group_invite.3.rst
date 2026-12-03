@@ -184,14 +184,14 @@ DIRECTIVES
 
 The following attributes are relevant to this operation:
 
-* ``PMIX_GROUP_OPTIONAL`` (bool) |mdash| govern the outcome when an invitee fails
+* :pmix:attr:`PMIX_GROUP_OPTIONAL` (bool) |mdash| govern the outcome when an invitee fails
   to accept (declines, terminates, or times out). By default (``false``) the
   construct is all-or-nothing: any such failure aborts the whole operation, every
   participant receives ``PMIX_GROUP_CONSTRUCT_ABORT``, and no group forms. When set
   to ``true``, the failed invitees are simply excluded and the group forms on those
   that accepted, each receiving ``PMIX_GROUP_CONSTRUCT_COMPLETE`` with the reduced
   membership.
-* ``PMIX_GROUP_ASSIGN_CONTEXT_ID`` (bool) |mdash| request that the resource
+* :pmix:attr:`PMIX_GROUP_ASSIGN_CONTEXT_ID` (bool) |mdash| request that the resource
   manager assign a unique numerical (``size_t``) context ID to the group. The
   value is returned in the ``PMIX_GROUP_CONSTRUCT_COMPLETE`` event, and so in
   the ``results`` handed to a pending :ref:`PMIx_Group_join(3)
@@ -204,7 +204,7 @@ The following attributes are relevant to this operation:
   support the request is not fatal: the group still forms, and forms without an
   ID. The announcement therefore waits on one host round trip, which is not
   considered a concern on this path.
-* ``PMIX_TIMEOUT`` (int) |mdash| bound how long the leader's library waits for a
+* :pmix:attr:`PMIX_TIMEOUT` (int) |mdash| bound how long the leader's library waits for a
   live invitee to respond. An invitee that does not respond within the specified
   number of seconds is treated as a failed invitation (see
   ``PMIX_GROUP_OPTIONAL``).
@@ -232,6 +232,15 @@ was successfully accepted for processing; the final status is delivered to
 * ``PMIX_ERR_INIT`` |mdash| the PMIx library has not been initialized.
 
 Any other value indicates an appropriate error condition.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Group_invite
+   PMIx_Group_invite_nb
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

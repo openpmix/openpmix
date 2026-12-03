@@ -84,6 +84,14 @@ Load a proc structure with a namespace and rank:
     PMIx_Proc_load(&proc, "myapp.job", 3);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Proc_load
+
+
 .. seealso::
    :ref:`PMIx_Proc_construct(3) <man3-PMIx_Proc_construct>`,
    :ref:`PMIx_Proc_destruct(3) <man3-PMIx_Proc_destruct>`,

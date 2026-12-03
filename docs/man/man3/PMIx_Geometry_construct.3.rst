@@ -79,6 +79,14 @@ Construct a structure:
     PMIx_Geometry_construct(&geo);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Geometry_construct
+
+
 .. seealso::
    :ref:`PMIx_Geometry_destruct(3) <man3-PMIx_Geometry_destruct>`,
    :ref:`PMIx_Geometry_create(3) <man3-PMIx_Geometry_create>`,

@@ -393,37 +393,37 @@ Realm information may be passed either as individual
 attribute. The following attributes are required to be supported by all PMIx
 libraries for use with this API:
 
-* ``PMIX_REGISTER_NODATA`` (bool) |mdash| the registration is for the namespace
+* :pmix:attr:`PMIX_REGISTER_NODATA` (bool) |mdash| the registration is for the namespace
   only; do not copy any job data. Used to pre-register a namespace whose data
   will follow later.
-* ``PMIX_NSPACE_UPDATE`` (bool) |mdash| the call is an update to a namespace
+* :pmix:attr:`PMIX_NSPACE_UPDATE` (bool) |mdash| the call is an update to a namespace
   the library already holds, revising its data; a non-negative
   ``nlocalprocs`` is its new number of processes on this node, and a
   negative one leaves that number as it is. See
   `Updating a registered namespace`_. Defaults to ``false``.
-* ``PMIX_SESSION_INFO_ARRAY`` (pmix_data_array_t\*) |mdash| an array of
+* :pmix:attr:`PMIX_SESSION_INFO_ARRAY` (pmix_data_array_t\*) |mdash| an array of
   session-realm information for the session containing this job. A
   session can also be registered on its own, before its first job and
   beyond its last: see
   :ref:`PMIx_server_register_session(3) <man3-PMIx_server_register_session>`.
-* ``PMIX_JOB_INFO_ARRAY`` (pmix_data_array_t\*) |mdash| an array of job-realm
+* :pmix:attr:`PMIX_JOB_INFO_ARRAY` (pmix_data_array_t\*) |mdash| an array of job-realm
   information for this namespace.
-* ``PMIX_APP_INFO_ARRAY`` (pmix_data_array_t\*) |mdash| an array of
+* :pmix:attr:`PMIX_APP_INFO_ARRAY` (pmix_data_array_t\*) |mdash| an array of
   application-realm information; required (one array per application) when the
   job contains more than one application.
-* ``PMIX_PROC_INFO_ARRAY`` (pmix_data_array_t\*) |mdash| an array of
+* :pmix:attr:`PMIX_PROC_INFO_ARRAY` (pmix_data_array_t\*) |mdash| an array of
   process-realm information for a process in the job.
-* ``PMIX_NODE_INFO_ARRAY`` (pmix_data_array_t\*) |mdash| an array of node-realm
+* :pmix:attr:`PMIX_NODE_INFO_ARRAY` (pmix_data_array_t\*) |mdash| an array of node-realm
   information for a node participating in the job.
 
 Session-realm information
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-* ``PMIX_UNIV_SIZE`` (uint32_t) |mdash| number of process slots allocated to
+* :pmix:attr:`PMIX_UNIV_SIZE` (uint32_t) |mdash| number of process slots allocated to
   the session.
-* ``PMIX_MAX_PROCS`` (uint32_t) |mdash| maximum number of processes; must be
+* :pmix:attr:`PMIX_MAX_PROCS` (uint32_t) |mdash| maximum number of processes; must be
   provided if ``PMIX_UNIV_SIZE`` is not given.
-* ``PMIX_SESSION_ID`` (uint32_t) |mdash| identifier of the session the job
+* :pmix:attr:`PMIX_SESSION_ID` (uint32_t) |mdash| identifier of the session the job
   belongs to. **Required** whenever the job's data is registered, as it has
   been since version 4.0 of the PMIx Standard. The library cannot work out a
   job's session for itself: a host's own numbering decides what the session
@@ -439,36 +439,36 @@ Session-realm information
 Job-realm information
 ^^^^^^^^^^^^^^^^^^^^^
 
-* ``PMIX_NSPACE`` (char\*) |mdash| namespace of the job being registered.
-* ``PMIX_JOBID`` (char\*) |mdash| job identifier assigned by the resource
+* :pmix:attr:`PMIX_NSPACE` (char\*) |mdash| namespace of the job being registered.
+* :pmix:attr:`PMIX_JOBID` (char\*) |mdash| job identifier assigned by the resource
   manager.
-* ``PMIX_JOB_SIZE`` (uint32_t) |mdash| total number of processes in the job.
+* :pmix:attr:`PMIX_JOB_SIZE` (uint32_t) |mdash| total number of processes in the job.
   **Required** whenever the job's data is registered; see `DESCRIPTION`_.
-* ``PMIX_NODE_MAP`` (char\*) |mdash| regular-expression representation of the
+* :pmix:attr:`PMIX_NODE_MAP` (char\*) |mdash| regular-expression representation of the
   nodes hosting the job (see ``PMIx_generate_regex2``).
-* ``PMIX_PROC_MAP`` (char\*) |mdash| regular-expression representation of the
+* :pmix:attr:`PMIX_PROC_MAP` (char\*) |mdash| regular-expression representation of the
   process-to-node mapping.
-* ``PMIX_NODE_MAP_RAW`` (char\*) |mdash| comma-delimited list of the nodes
+* :pmix:attr:`PMIX_NODE_MAP_RAW` (char\*) |mdash| comma-delimited list of the nodes
   containing processes for this job, provided as an alternative to the
   regular-expression form in ``PMIX_NODE_MAP``.
-* ``PMIX_PROC_MAP_RAW`` (char\*) |mdash| semicolon-delimited list of strings,
+* :pmix:attr:`PMIX_PROC_MAP_RAW` (char\*) |mdash| semicolon-delimited list of strings,
   each a comma-delimited list of the ranks on the corresponding node, provided
   as an alternative to the regular-expression form in ``PMIX_PROC_MAP``.
-* ``PMIX_ANL_MAP`` (char\*) |mdash| process mapping in ANL notation, as used by
+* :pmix:attr:`PMIX_ANL_MAP` (char\*) |mdash| process mapping in ANL notation, as used by
   PMI-1 and PMI-2. A host need not supply it: when a local process asks for
   it and it was not registered, the server works it out from the job's node
   list and per-node local peers, keeps it as job-level data, and answers
   from it. No value is produced when that data does not place every rank or
   when the mapping cannot be expressed within the 1024 bytes a PMI-2 value
   may occupy.
-* ``PMIX_APP_MAP_TYPE`` (char\*) |mdash| type of mapping used to lay out the
+* :pmix:attr:`PMIX_APP_MAP_TYPE` (char\*) |mdash| type of mapping used to lay out the
   application (e.g., ``cyclic``).
-* ``PMIX_APP_MAP_REGEX`` (char\*) |mdash| regular expression describing the
+* :pmix:attr:`PMIX_APP_MAP_REGEX` (char\*) |mdash| regular expression describing the
   result of the mapping.
-* ``PMIX_JOB_NUM_APPS`` (uint32_t) |mdash| number of applications in the job;
+* :pmix:attr:`PMIX_JOB_NUM_APPS` (uint32_t) |mdash| number of applications in the job;
   required when the job contains more than one application.
-* ``PMIX_SERVER_NSPACE`` (char\*) |mdash| namespace of the PMIx server itself.
-* ``PMIX_SERVER_RANK`` (pmix_rank_t) |mdash| rank of the PMIx server itself.
+* :pmix:attr:`PMIX_SERVER_NSPACE` (char\*) |mdash| namespace of the PMIx server itself.
+* :pmix:attr:`PMIX_SERVER_RANK` (pmix_rank_t) |mdash| rank of the PMIx server itself.
 
 The host environment is expected to supply a broad range of additional
 session-, job-, application-, node-, and process-realm information as required
@@ -486,7 +486,7 @@ spawn, and only sees what the host registers with it. For a spawned job, the
 host therefore registers the namespace with every server that may receive its
 output for a tool, and includes:
 
-* ``PMIX_PARENT_ID`` (pmix_proc_t\*) |mdash| the process that spawned the job,
+* :pmix:attr:`PMIX_PARENT_ID` (pmix_proc_t\*) |mdash| the process that spawned the job,
   in the job-level or per-process data. This is how the server finds the
   subscriptions the job inherits.
 * the **output formatting directives** the spawn request carried |mdash|
@@ -630,12 +630,12 @@ is left as it is. This form is **deprecated**: new code should use
 
 The two forms combine as follows:
 
-* ``PMIX_NSPACE_UPDATE`` ``true``: an update, whatever the value of
+* :pmix:attr:`PMIX_NSPACE_UPDATE` ``true``: an update, whatever the value of
   ``nlocalprocs``, which sets the number of local processes when it is zero
   or more.
-* ``PMIX_NSPACE_UPDATE`` not given: an update if ``nlocalprocs`` is negative,
+* :pmix:attr:`PMIX_NSPACE_UPDATE` not given: an update if ``nlocalprocs`` is negative,
   a registration otherwise.
-* ``PMIX_NSPACE_UPDATE`` ``false``: a registration. A negative
+* :pmix:attr:`PMIX_NSPACE_UPDATE` ``false``: a registration. A negative
   ``nlocalprocs`` contradicts it, and the call is refused with
   ``PMIX_ERR_BAD_PARAM``.
 
@@ -644,6 +644,14 @@ can test for ``PMIX_CAP_NSPACE_UPDATE`` in ``pmix_version.h``, which is
 defined by releases that recognize it. An older release does not recognize
 ``PMIX_NSPACE_UPDATE`` and would read the call as a registration, so such a
 host passes a negative ``nlocalprocs`` when the flag is absent.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_register_nspace
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

@@ -154,11 +154,11 @@ operation, but any provided attributes are passed to the host environment for
 processing. The following attributes are optional and depend on the
 implementation and host environment:
 
-* ``PMIX_ALL_CLONES_PARTICIPATE`` (bool) |mdash| all clones of the calling process
+* :pmix:attr:`PMIX_ALL_CLONES_PARTICIPATE` (bool) |mdash| all clones of the calling process
   must participate in the collective operation. Has no effect in this
   implementation: a server accepts one connection per rank, so a process has no
   clones.
-* ``PMIX_TIMEOUT`` (int) |mdash| maximum time, in seconds, for the connect to
+* :pmix:attr:`PMIX_TIMEOUT` (int) |mdash| maximum time, in seconds, for the connect to
   complete before the host declares an error. This helps avoid "hangs" caused by a
   programming error that prevents one or more processes from reaching the connect.
 
@@ -203,6 +203,15 @@ all jobs that were terminated as a result.
 By default, the processes created by :ref:`PMIx_Spawn(3) <man3-PMIx_Spawn>` are
 connected to the parent process upon successful launch, following the same
 semantics described here.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Connect
+   PMIx_Connect_nb
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

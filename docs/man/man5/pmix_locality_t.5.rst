@@ -91,6 +91,14 @@ A `pmix_locality_t` value is computed by
 locality strings of two processes.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_locality_t
+
+
 .. seealso::
    :ref:`PMIx_Get_relative_locality(3) <man3-PMIx_Get_relative_locality>`,
    :ref:`pmix_cpuset_t(5) <man5-pmix_cpuset_t>`,

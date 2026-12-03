@@ -65,6 +65,14 @@ when known, or the unmodified input pointer when the key is unknown or the
 dictionary is not yet initialized. The pointer must not be freed by the caller.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Get_attribute_name
+
+
 .. seealso::
    :ref:`PMIx_Get_attribute_string(3) <man3-PMIx_Get_attribute_string>`,
    :ref:`PMIx_Query_info(3) <man3-PMIx_Query_info>`

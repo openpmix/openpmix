@@ -82,6 +82,14 @@ be used, as the copy operation is dispatched through the buffer-operations
 machinery selected at initialization.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Data_copy_payload
+
+
 .. seealso::
    :ref:`PMIx_Data_copy(3) <man3-PMIx_Data_copy>`,
    :ref:`PMIx_Data_print(3) <man3-PMIx_Data_print>`,

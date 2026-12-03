@@ -90,6 +90,14 @@ Construct an array of four :ref:`pmix_info_t(5) <man5-pmix_info_t>` elements:
     PMIx_Data_array_destruct(&darray);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Data_array_construct
+
+
 .. seealso::
    :ref:`PMIx_Data_array_init(3) <man3-PMIx_Data_array_init>`,
    :ref:`PMIx_Data_array_destruct(3) <man3-PMIx_Data_array_destruct>`,

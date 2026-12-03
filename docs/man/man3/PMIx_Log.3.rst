@@ -98,38 +98,38 @@ Each ``data`` element specifies the logging "channel" to be used (its key) plus 
 output via that channel (its value). The channel is selected by the *key* of the data item; a caller
 never names a component directly. Supported channels include:
 
-* ``PMIX_LOG_STDERR`` |mdash| output the message on the ``stderr`` file descriptor.
-* ``PMIX_LOG_STDOUT`` |mdash| output the message on the ``stdout`` file descriptor.
-* ``PMIX_LOG_SYSLOG`` |mdash| output the message to syslog. Defaults to ``ERROR`` priority. Will log
+* :pmix:attr:`PMIX_LOG_STDERR` |mdash| output the message on the ``stderr`` file descriptor.
+* :pmix:attr:`PMIX_LOG_STDOUT` |mdash| output the message on the ``stdout`` file descriptor.
+* :pmix:attr:`PMIX_LOG_SYSLOG` |mdash| output the message to syslog. Defaults to ``ERROR`` priority. Will log
   to the global syslog if available, otherwise to the local syslog.
-* ``PMIX_LOG_LOCAL_SYSLOG`` |mdash| output the message to the local syslog. Defaults to ``ERROR``
+* :pmix:attr:`PMIX_LOG_LOCAL_SYSLOG` |mdash| output the message to the local syslog. Defaults to ``ERROR``
   priority.
-* ``PMIX_LOG_GLOBAL_SYSLOG`` |mdash| forward the message to the system "master" and output it to that
+* :pmix:attr:`PMIX_LOG_GLOBAL_SYSLOG` |mdash| forward the message to the system "master" and output it to that
   node's syslog. Defaults to ``ERROR`` priority. The relay to the gateway node is performed by the
   *host environment*, not by PMIx |mdash| the library has no way of knowing which daemon sits on the
   gateway. A PMIx server writes the entry itself only when it is the gateway (see
   ``PMIX_SERVER_GATEWAY``); otherwise it passes the request up to its host, and reports an error if
   there is no host to take it.
-* ``PMIX_LOG_EMAIL`` (pmix_data_array_t\*) |mdash| send the message via email, described by an array
+* :pmix:attr:`PMIX_LOG_EMAIL` (pmix_data_array_t\*) |mdash| send the message via email, described by an array
   of :ref:`pmix_info_t(5) <man5-pmix_info_t>` using the following ``PMIX_LOG_EMAIL_*`` attributes:
 
-  * ``PMIX_LOG_EMAIL_ADDR`` (char*) |mdash| comma-delimited list of recipient email addresses.
-  * ``PMIX_LOG_EMAIL_SENDER_ADDR`` (char*) |mdash| the sender's return email address.
-  * ``PMIX_LOG_EMAIL_SUBJECT`` (char*) |mdash| the subject line for the email.
-  * ``PMIX_LOG_EMAIL_MSG`` (char*) |mdash| the message body to be included in the email.
-  * ``PMIX_LOG_EMAIL_SERVER`` (char*) |mdash| hostname or IP address of the eSMTP server.
-  * ``PMIX_LOG_EMAIL_SRVR_PORT`` (int32_t) |mdash| the port on which the email server is listening.
+  * :pmix:attr:`PMIX_LOG_EMAIL_ADDR` (char*) |mdash| comma-delimited list of recipient email addresses.
+  * :pmix:attr:`PMIX_LOG_EMAIL_SENDER_ADDR` (char*) |mdash| the sender's return email address.
+  * :pmix:attr:`PMIX_LOG_EMAIL_SUBJECT` (char*) |mdash| the subject line for the email.
+  * :pmix:attr:`PMIX_LOG_EMAIL_MSG` (char*) |mdash| the message body to be included in the email.
+  * :pmix:attr:`PMIX_LOG_EMAIL_SERVER` (char*) |mdash| hostname or IP address of the eSMTP server.
+  * :pmix:attr:`PMIX_LOG_EMAIL_SRVR_PORT` (int32_t) |mdash| the port on which the email server is listening.
 
   When the PMIx library sends the email itself (the ``smtp`` ``plog`` component), the site's MCA
   parameters decide who it goes to and who it comes from:
 
-  * ``PMIX_LOG_EMAIL_ADDR`` is required, and every address in it must be one of the addresses in the
+  * :pmix:attr:`PMIX_LOG_EMAIL_ADDR` is required, and every address in it must be one of the addresses in the
     ``plog_smtp_to`` parameter (compared ignoring case). Otherwise the request fails with
     ``PMIX_ERR_BAD_PARAM`` (no addresses given) or ``PMIX_ERR_NO_PERMISSIONS`` (an address not in the
     list), and no email is sent.
-  * ``PMIX_LOG_EMAIL_SENDER_ADDR`` is ignored. The email comes from the ``plog_smtp_from_addr`` address,
+  * :pmix:attr:`PMIX_LOG_EMAIL_SENDER_ADDR` is ignored. The email comes from the ``plog_smtp_from_addr`` address,
     and its ``From`` header names the process that made the request.
-  * ``PMIX_LOG_EMAIL_SERVER`` and ``PMIX_LOG_EMAIL_SRVR_PORT`` are ignored. The mail server is set by the
+  * :pmix:attr:`PMIX_LOG_EMAIL_SERVER` and :pmix:attr:`PMIX_LOG_EMAIL_SRVR_PORT` are ignored. The mail server is set by the
     ``plog_smtp_server`` and ``plog_smtp_port`` parameters.
   * Control characters in the subject are replaced with spaces.
 
@@ -139,17 +139,17 @@ never names a component directly. Supported channels include:
 Additional channels defined for future use, whose availability depends on host environment support,
 include:
 
-* ``PMIX_LOG_JOB_RECORD`` |mdash| insert the message in the resource manager's job record. Many host
+* :pmix:attr:`PMIX_LOG_JOB_RECORD` |mdash| insert the message in the resource manager's job record. Many host
   environments maintain a database or other log that includes data on job start/end times, resources
   used, and other statistics, and may support injecting application-provided messages into that record
   for historical purposes.
-* ``PMIX_LOG_GLOBAL_DATASTORE`` |mdash| record the message in a host-provided global datastore.
+* :pmix:attr:`PMIX_LOG_GLOBAL_DATASTORE` |mdash| record the message in a host-provided global datastore.
 
 In addition to the destination channels above, a ``data`` element may carry its message content
 using one of the following keys:
 
-* ``PMIX_LOG_MSG`` (pmix_byte_object_t) |mdash| a message blob to be logged.
-* ``PMIX_LOG_KEY`` (char*) / ``PMIX_LOG_VAL`` (char*) |mdash| the key and value of a structured
+* :pmix:attr:`PMIX_LOG_MSG` (pmix_byte_object_t) |mdash| a message blob to be logged.
+* :pmix:attr:`PMIX_LOG_KEY` (char*) / :pmix:attr:`PMIX_LOG_VAL` (char*) |mdash| the key and value of a structured
   (key/value) log message. Used together.
 
 Channel availability
@@ -176,20 +176,20 @@ Directives
 
 The ``directives`` array qualifies how the request is handled. Commonly used directives include:
 
-* ``PMIX_LOG_ONCE`` (bool) |mdash| log the request via only the first channel that can successfully
+* :pmix:attr:`PMIX_LOG_ONCE` (bool) |mdash| log the request via only the first channel that can successfully
   service it, rather than via every matching channel. Channel order is significant only in this case
   (see ``plog_base_order`` under `MCA PARAMETERS`_).
-* ``PMIX_LOG_GENERATE_TIMESTAMP`` (bool) |mdash| generate a timestamp for the log entry.
-* ``PMIX_LOG_TIMESTAMP`` (time_t) |mdash| use the provided timestamp for the log entry.
-* ``PMIX_LOG_TAG_OUTPUT`` (bool) |mdash| label the output with its channel name (e.g., ``stdout``).
-* ``PMIX_LOG_TIMESTAMP_OUTPUT`` (bool) |mdash| prefix the printed output with a timestamp.
-* ``PMIX_LOG_XML_OUTPUT`` (bool) |mdash| emit the output in XML format.
-* ``PMIX_LOG_SYSLOG_PRI`` (int) |mdash| set the syslog priority level for syslog channels.
-* ``PMIX_LOG_SOURCE`` (pmix_proc_t\*) |mdash| identify the process that is the source of the log
+* :pmix:attr:`PMIX_LOG_GENERATE_TIMESTAMP` (bool) |mdash| generate a timestamp for the log entry.
+* :pmix:attr:`PMIX_LOG_TIMESTAMP` (time_t) |mdash| use the provided timestamp for the log entry.
+* :pmix:attr:`PMIX_LOG_TAG_OUTPUT` (bool) |mdash| label the output with its channel name (e.g., ``stdout``).
+* :pmix:attr:`PMIX_LOG_TIMESTAMP_OUTPUT` (bool) |mdash| prefix the printed output with a timestamp.
+* :pmix:attr:`PMIX_LOG_XML_OUTPUT` (bool) |mdash| emit the output in XML format.
+* :pmix:attr:`PMIX_LOG_SYSLOG_PRI` (int) |mdash| set the syslog priority level for syslog channels.
+* :pmix:attr:`PMIX_LOG_SOURCE` (pmix_proc_t\*) |mdash| identify the process that is the source of the log
   request. A server sets this itself for a request a client or tool sends it, naming that
   process, and drops any the request carried; it does the same with ``PMIX_LOG_TIMESTAMP``,
   using the timestamp sent with the request, if any.
-* ``PMIX_LOG_AGG`` (bool) |mdash| aggregate log messages and suppress duplicates based on their
+* :pmix:attr:`PMIX_LOG_AGG` (bool) |mdash| aggregate log messages and suppress duplicates based on their
   key/value pairs (see ``PMIX_LOG_KEY`` / ``PMIX_LOG_VAL``). Aggregation is on by default for a
   request that carries both ``PMIX_LOG_KEY`` and ``PMIX_LOG_VAL``; set this to ``false`` to log
   every copy. The first message with a given key and value is logged, later ones are counted, and
@@ -206,7 +206,7 @@ The ``directives`` array qualifies how the request is handled. Commonly used dir
   of messages recorded is bounded by the ``plog_base_max_suppressed`` MCA parameter (see
   `MCA PARAMETERS`_).
 
-* ``PMIX_LOG_TARGET`` (pmix_data_array_t\* of pmix_proc_t) |mdash| the only processes a
+* :pmix:attr:`PMIX_LOG_TARGET` (pmix_data_array_t\* of pmix_proc_t) |mdash| the only processes a
   ``PMIX_LOG_STDOUT`` or ``PMIX_LOG_STDERR`` message logged by a PMIx server is to reach. A
   server's own output goes to every tool registered for it, and every tool that connects to the
   server is registered for it; with this directive, only the registrations of the named
@@ -221,13 +221,13 @@ The ``directives`` array qualifies how the request is handled. Commonly used dir
 The following directives request that the launcher log specific runtime events on the requestor's
 behalf using ``PMIx_Log``:
 
-* ``PMIX_LOG_JOB_EVENTS`` (bool) |mdash| log the ``PMIX_EVENT_JOB_START``, ``PMIX_LAUNCH_COMPLETE``,
+* :pmix:attr:`PMIX_LOG_JOB_EVENTS` (bool) |mdash| log the ``PMIX_EVENT_JOB_START``, ``PMIX_LAUNCH_COMPLETE``,
   and ``PMIX_EVENT_JOB_END`` events.
-* ``PMIX_LOG_COMPLETION`` (bool) |mdash| log the ``PMIX_EVENT_JOB_END`` event for the normal or
+* :pmix:attr:`PMIX_LOG_COMPLETION` (bool) |mdash| log the ``PMIX_EVENT_JOB_END`` event for the normal or
   abnormal termination of the spawned job, including the returned status code.
-* ``PMIX_LOG_PROC_TERMINATION`` (bool) |mdash| log the ``PMIX_EVENT_PROC_TERMINATED`` event whenever
+* :pmix:attr:`PMIX_LOG_PROC_TERMINATION` (bool) |mdash| log the ``PMIX_EVENT_PROC_TERMINATED`` event whenever
   a process terminates, whether normally or abnormally.
-* ``PMIX_LOG_PROC_ABNORMAL_TERMINATION`` (bool) |mdash| log the ``PMIX_EVENT_PROC_TERMINATED`` event
+* :pmix:attr:`PMIX_LOG_PROC_ABNORMAL_TERMINATION` (bool) |mdash| log the ``PMIX_EVENT_PROC_TERMINATED`` event
   only when a process terminates abnormally.
 
 It is possible to log messages to different channels using a single call to
@@ -341,6 +341,15 @@ generated timestamp:
     PMIx_Info_destruct(&data[0]);
     PMIx_Info_destruct(&data[1]);
     PMIx_Info_destruct(&directive);
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Log
+   PMIx_Log_nb
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

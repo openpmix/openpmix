@@ -128,6 +128,14 @@ The ``iofhdlr`` passed here must be the identifier returned by the matching
 identifier results in an error.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_IOF_deregister
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

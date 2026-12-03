@@ -96,6 +96,14 @@ Load a registration-attribute structure:
     PMIx_Regattr_destruct(&attr);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Regattr_load
+
+
 .. seealso::
    :ref:`PMIx_Regattr_construct(3) <man3-PMIx_Regattr_construct>`,
    :ref:`PMIx_Regattr_destruct(3) <man3-PMIx_Regattr_destruct>`,

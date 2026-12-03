@@ -89,6 +89,14 @@ Attach a single qualifier to a query:
                    "myjob", PMIX_STRING);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Query_qualifiers_create
+
+
 .. seealso::
    :ref:`PMIx_Query_construct(3) <man3-PMIx_Query_construct>`,
    :ref:`PMIx_Query_destruct(3) <man3-PMIx_Query_destruct>`,

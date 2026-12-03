@@ -82,6 +82,14 @@ Allocate and later release an array:
     PMIx_Info_free(info, 3);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_free
+
+
 .. seealso::
    :ref:`PMIx_Info_create(3) <man3-PMIx_Info_create>`,
    :ref:`PMIx_Info_construct(3) <man3-PMIx_Info_construct>`,

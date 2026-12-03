@@ -100,6 +100,14 @@ handed to the buffer, :ref:`PMIx_Data_load(3) <man3-PMIx_Data_load>` avoids the
 copy.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Data_embed
+
+
 .. seealso::
    :ref:`PMIx_Data_load(3) <man3-PMIx_Data_load>`,
    :ref:`PMIx_Data_unload(3) <man3-PMIx_Data_unload>`,

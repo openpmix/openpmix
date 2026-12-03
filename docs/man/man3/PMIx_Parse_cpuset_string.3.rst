@@ -89,6 +89,14 @@ intentional exception: the operation is a purely local parse of a string into
 a bitmap and takes no attributes.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Parse_cpuset_string
+
+
 .. seealso::
    :ref:`PMIx_Get(3) <man3-PMIx_Get>`,
    :ref:`PMIx_Get_cpuset(3) <man3-PMIx_Get_cpuset>`,

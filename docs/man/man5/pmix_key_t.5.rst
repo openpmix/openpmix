@@ -61,6 +61,14 @@ using ``sizeof(pmix_key_t)`` and instead rely on the ``PMIX_MAX_KEYLEN``
 constant.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_key_t
+
+
 .. seealso::
    :ref:`pmix_info_t(5) <man5-pmix_info_t>`,
    :ref:`pmix_nspace_t(5) <man5-pmix_nspace_t>`

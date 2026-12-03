@@ -81,6 +81,14 @@ elements:
     PMIx_Data_array_free(darray);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Data_array_create
+
+
 .. seealso::
    :ref:`PMIx_Data_array_init(3) <man3-PMIx_Data_array_init>`,
    :ref:`PMIx_Data_array_construct(3) <man3-PMIx_Data_array_construct>`,

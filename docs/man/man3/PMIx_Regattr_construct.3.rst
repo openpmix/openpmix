@@ -73,6 +73,14 @@ Construct a structure:
     PMIx_Regattr_construct(&attr);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Regattr_construct
+
+
 .. seealso::
    :ref:`PMIx_Regattr_destruct(3) <man3-PMIx_Regattr_destruct>`,
    :ref:`PMIx_Regattr_create(3) <man3-PMIx_Regattr_create>`,

@@ -150,50 +150,50 @@ individual ``pmix_app_t`` (to apply to that application only).
 Host environments are **required** to support the following attributes when
 present:
 
-* ``PMIX_WDIR`` (char\*) |mdash| working directory in which to start the spawned
+* :pmix:attr:`PMIX_WDIR` (char\*) |mdash| working directory in which to start the spawned
   processes.
-* ``PMIX_SET_SESSION_CWD`` (bool) |mdash| set the application's current working
+* :pmix:attr:`PMIX_SET_SESSION_CWD` (bool) |mdash| set the application's current working
   directory to the session working directory assigned by the RM.
-* ``PMIX_PREFIX`` (char\*) |mdash| prefix directory to use when looking for the
+* :pmix:attr:`PMIX_PREFIX` (char\*) |mdash| prefix directory to use when looking for the
   application's executables and libraries.
-* ``PMIX_HOST`` (char\*) |mdash| comma-delimited list of hosts to use for the
+* :pmix:attr:`PMIX_HOST` (char\*) |mdash| comma-delimited list of hosts to use for the
   spawned processes.
-* ``PMIX_HOSTFILE`` (char\*) |mdash| hostfile naming the resources to use for the
+* :pmix:attr:`PMIX_HOSTFILE` (char\*) |mdash| hostfile naming the resources to use for the
   spawned processes.
 
 The following attributes are **optional** for host environments that support this
 operation. Placement, mapping, and resource selection:
 
-* ``PMIX_ADD_HOST`` (char\*) / ``PMIX_ADD_HOSTFILE`` (char\*) |mdash| add the named
+* :pmix:attr:`PMIX_ADD_HOST` (char\*) / :pmix:attr:`PMIX_ADD_HOSTFILE` (char\*) |mdash| add the named
   hosts, or the hosts named in the given hostfile, to the existing allocation.
-* ``PMIX_PRELOAD_BIN`` (bool) |mdash| preload the application binaries onto the
+* :pmix:attr:`PMIX_PRELOAD_BIN` (bool) |mdash| preload the application binaries onto the
   target nodes.
-* ``PMIX_PRELOAD_FILES`` (char\*) |mdash| comma-delimited list of files to
+* :pmix:attr:`PMIX_PRELOAD_FILES` (char\*) |mdash| comma-delimited list of files to
   pre-position on the target nodes.
-* ``PMIX_PERSONALITY`` (char\*) |mdash| name of the programming-model personality
+* :pmix:attr:`PMIX_PERSONALITY` (char\*) |mdash| name of the programming-model personality
   to assume for the application (e.g., ``"ompi"``).
-* ``PMIX_MAPBY`` (char\*) / ``PMIX_RANKBY`` (char\*) / ``PMIX_BINDTO`` (char\*)
+* :pmix:attr:`PMIX_MAPBY` (char\*) / :pmix:attr:`PMIX_RANKBY` (char\*) / :pmix:attr:`PMIX_BINDTO` (char\*)
   |mdash| mapping, ranking, and binding policies for the spawned processes.
-* ``PMIX_MEMBIND`` (char\*) |mdash| memory attribute (e.g., ``"latency"`` or
+* :pmix:attr:`PMIX_MEMBIND` (char\*) |mdash| memory attribute (e.g., ``"latency"`` or
   ``"bandwidth"``) to be used when selecting the memory targets to which each
   spawned process is to be bound.
-* ``PMIX_PPR`` (char\*) |mdash| number of processes to spawn on each identified
+* :pmix:attr:`PMIX_PPR` (char\*) |mdash| number of processes to spawn on each identified
   resource.
-* ``PMIX_CPUS_PER_PROC`` (uint32_t) |mdash| number of CPUs to assign to each rank.
-* ``PMIX_CPU_LIST`` (char\*) |mdash| list of CPUs to use for this job.
-* ``PMIX_NO_PROCS_ON_HEAD`` (bool) |mdash| do not place any processes on the head
+* :pmix:attr:`PMIX_CPUS_PER_PROC` (uint32_t) |mdash| number of CPUs to assign to each rank.
+* :pmix:attr:`PMIX_CPU_LIST` (char\*) |mdash| list of CPUs to use for this job.
+* :pmix:attr:`PMIX_NO_PROCS_ON_HEAD` (bool) |mdash| do not place any processes on the head
   node.
-* ``PMIX_NO_OVERSUBSCRIBE`` (bool) |mdash| do not oversubscribe the CPUs.
-* ``PMIX_COLOCATE_PROCS`` (pmix_data_array_t\*) |mdash| array of ``pmix_proc_t``
+* :pmix:attr:`PMIX_NO_OVERSUBSCRIBE` (bool) |mdash| do not oversubscribe the CPUs.
+* :pmix:attr:`PMIX_COLOCATE_PROCS` (pmix_data_array_t\*) |mdash| array of ``pmix_proc_t``
   identifying the processes with which the new job's processes are to be
   colocated.
-* ``PMIX_COLOCATE_NPERPROC`` (uint16_t) / ``PMIX_COLOCATE_NPERNODE`` (uint16_t)
+* :pmix:attr:`PMIX_COLOCATE_NPERPROC` (uint16_t) / :pmix:attr:`PMIX_COLOCATE_NPERNODE` (uint16_t)
   |mdash| number of processes to colocate with each identified process, or on the
   node of each identified process, respectively.
-* ``PMIX_SPAWN_TARGET`` (varies) |mdash| specify the allocation(s) to use when
+* :pmix:attr:`PMIX_SPAWN_TARGET` (varies) |mdash| specify the allocation(s) to use when
   mapping the applications. The value is a ``char*`` ``PMIX_ALLOC_ID``, or a
   ``pmix_data_array_t`` of such allocation-ID strings.
-* ``PMIX_SPAWN_ALLOC`` (pmix_data_array_t\*) |mdash| an entire allocation
+* :pmix:attr:`PMIX_SPAWN_ALLOC` (pmix_data_array_t\*) |mdash| an entire allocation
   request, to be executed *before* the applications are spawned: the host
   obtains the allocation, waits for it, and only then spawns into it. The array
   is of :ref:`pmix_info_t(5) <man5-pmix_info_t>` and begins with the request's
@@ -212,54 +212,54 @@ operation. Placement, mapping, and resource selection:
   spawned job's: it lasts as long as the job and ends with it, whether or
   not the process that asked for the spawn is still there. A launcher that
   detaches from its job leaves the job its allocation.
-* ``PMIX_APP_ARGV`` (char\*) |mdash| the consolidated ``argv`` passed to the spawn
+* :pmix:attr:`PMIX_APP_ARGV` (char\*) |mdash| the consolidated ``argv`` passed to the spawn
   command for the given application.
-* ``PMIX_INDEX_ARGV`` (bool) |mdash| mark each process's ``argv`` with the rank of
+* :pmix:attr:`PMIX_INDEX_ARGV` (bool) |mdash| mark each process's ``argv`` with the rank of
   the process.
-* ``PMIX_WDIR_USER_SPECIFIED`` (bool) |mdash| indicate that the working directory
+* :pmix:attr:`PMIX_WDIR_USER_SPECIFIED` (bool) |mdash| indicate that the working directory
   was explicitly specified by the user (accompanies ``PMIX_WDIR``).
-* ``PMIX_DISPLAY_MAP`` (bool) |mdash| display the resulting process placement map
+* :pmix:attr:`PMIX_DISPLAY_MAP` (bool) |mdash| display the resulting process placement map
   upon spawn.
-* ``PMIX_DISPLAY_MAP_DETAILED`` (bool) |mdash| display a highly detailed placement
+* :pmix:attr:`PMIX_DISPLAY_MAP_DETAILED` (bool) |mdash| display a highly detailed placement
   map upon spawn.
-* ``PMIX_STDIN_TGT`` (pmix_proc_t\*) |mdash| the process that is to receive
+* :pmix:attr:`PMIX_STDIN_TGT` (pmix_proc_t\*) |mdash| the process that is to receive
   forwarded stdin.
 
 Diagnostic and dry-run output:
 
-* ``PMIX_DISPLAY_ALLOCATION`` (bool) |mdash| display the resource allocation.
-* ``PMIX_DISPLAY_TOPOLOGY`` (char\*) |mdash| comma-delimited list of hosts whose
+* :pmix:attr:`PMIX_DISPLAY_ALLOCATION` (bool) |mdash| display the resource allocation.
+* :pmix:attr:`PMIX_DISPLAY_TOPOLOGY` (char\*) |mdash| comma-delimited list of hosts whose
   topology is to be displayed.
-* ``PMIX_DISPLAY_PROCESSORS`` (char\*) |mdash| comma-delimited list of hosts whose
+* :pmix:attr:`PMIX_DISPLAY_PROCESSORS` (char\*) |mdash| comma-delimited list of hosts whose
   available CPUs are to be displayed.
-* ``PMIX_DISPLAY_PARSEABLE_OUTPUT`` (bool) |mdash| render the requested display
+* :pmix:attr:`PMIX_DISPLAY_PARSEABLE_OUTPUT` (bool) |mdash| render the requested display
   information in a format more amenable to machine parsing.
-* ``PMIX_REPORT_BINDINGS`` (bool) |mdash| report the binding of each individual
+* :pmix:attr:`PMIX_REPORT_BINDINGS` (bool) |mdash| report the binding of each individual
   process.
-* ``PMIX_REPORT_PHYSICAL_CPUS`` (bool) |mdash| report bindings using physical CPU
+* :pmix:attr:`PMIX_REPORT_PHYSICAL_CPUS` (bool) |mdash| report bindings using physical CPU
   IDs.
-* ``PMIX_SHOW_LAUNCH_PROGRESS`` (bool) |mdash| provide periodic progress reports on
+* :pmix:attr:`PMIX_SHOW_LAUNCH_PROGRESS` (bool) |mdash| provide periodic progress reports on
   the job launch procedure (e.g., after every 100 processes have been spawned).
-* ``PMIX_DO_NOT_LAUNCH`` (bool) |mdash| execute all procedures to prepare the
+* :pmix:attr:`PMIX_DO_NOT_LAUNCH` (bool) |mdash| execute all procedures to prepare the
   requested job for launch, but do not launch it. Typically combined with
   ``PMIX_DISPLAY_MAP`` or ``PMIX_DISPLAY_MAP_DETAILED`` for debugging.
-* ``PMIX_AGGREGATE_HELP`` (bool) |mdash| aggregate help messages, reporting each
+* :pmix:attr:`PMIX_AGGREGATE_HELP` (bool) |mdash| aggregate help messages, reporting each
   unique message once accompanied by the number of processes that reported it.
 
 Environment control:
 
-* ``PMIX_SET_ENVAR`` / ``PMIX_ADD_ENVAR`` / ``PMIX_PREPEND_ENVAR`` /
-  ``PMIX_APPEND_ENVAR`` (pmix_envar_t\*) |mdash| set, add, prepend to, or append to
+* :pmix:attr:`PMIX_SET_ENVAR` / :pmix:attr:`PMIX_ADD_ENVAR` / :pmix:attr:`PMIX_PREPEND_ENVAR` /
+  :pmix:attr:`PMIX_APPEND_ENVAR` (pmix_envar_t\*) |mdash| set, add, prepend to, or append to
   an environment variable in the spawned processes' environment.
-* ``PMIX_FIRST_ENVAR`` (pmix_envar_t\*) |mdash| ensure the given value appears
+* :pmix:attr:`PMIX_FIRST_ENVAR` (pmix_envar_t\*) |mdash| ensure the given value appears
   first in the specified environment variable, using the provided separator.
-* ``PMIX_UNSET_ENVAR`` (char\*) |mdash| unset the named environment variable in
+* :pmix:attr:`PMIX_UNSET_ENVAR` (char\*) |mdash| unset the named environment variable in
   the spawned processes' environment, if present.
-* ``PMIX_ENVARS_HARVESTED`` (bool) |mdash| indicates that the requestor has already
+* :pmix:attr:`PMIX_ENVARS_HARVESTED` (bool) |mdash| indicates that the requestor has already
   harvested and included the relevant environment variables.
-* ``PMIX_FWD_ENVIRONMENT`` (bool) |mdash| forward the local environment to each
+* :pmix:attr:`PMIX_FWD_ENVIRONMENT` (bool) |mdash| forward the local environment to each
   spawned process.
-* ``PMIX_SETUP_APP_ENVARS`` (bool) |mdash| direct the spawn library to harvest the
+* :pmix:attr:`PMIX_SETUP_APP_ENVARS` (bool) |mdash| direct the spawn library to harvest the
   environment variables relevant to the application's programming model and include
   them with the request. May be placed in the ``job_info`` array or in an individual
   application's ``info`` array. The full set of application-setup-data attributes is
@@ -268,27 +268,27 @@ Environment control:
 
 Behavior, restart, and tool support:
 
-* ``PMIX_JOB_RECOVERABLE`` (bool) |mdash| the application supports recoverable
+* :pmix:attr:`PMIX_JOB_RECOVERABLE` (bool) |mdash| the application supports recoverable
   operations.
-* ``PMIX_MAX_RESTARTS`` (uint32_t) |mdash| maximum number of times to restart a
+* :pmix:attr:`PMIX_MAX_RESTARTS` (uint32_t) |mdash| maximum number of times to restart a
   failed process.
-* ``PMIX_COSPAWN_APP`` (bool) |mdash| the designated application is to be spawned
+* :pmix:attr:`PMIX_COSPAWN_APP` (bool) |mdash| the designated application is to be spawned
   as a disconnected job.
-* ``PMIX_JOB_CONTINUOUS`` (bool) |mdash| the application is continuous; any failed
+* :pmix:attr:`PMIX_JOB_CONTINUOUS` (bool) |mdash| the application is continuous; any failed
   processes should be immediately restarted.
-* ``PMIX_ABORT_NON_ZERO_TERM`` (bool) |mdash| abort the spawned job if any process
+* :pmix:attr:`PMIX_ABORT_NON_ZERO_TERM` (bool) |mdash| abort the spawned job if any process
   terminates with non-zero status.
-* ``PMIX_SPAWN_CHILD_SEP`` (bool) |mdash| treat the spawned job as independent from
+* :pmix:attr:`PMIX_SPAWN_CHILD_SEP` (bool) |mdash| treat the spawned job as independent from
   the parent |mdash| i.e., do not terminate it if the parent terminates.
-* ``PMIX_REPORT_CHILD_SEP`` (bool) |mdash| report the exit status of any child jobs
+* :pmix:attr:`PMIX_REPORT_CHILD_SEP` (bool) |mdash| report the exit status of any child jobs
   separately. If ``false``, the reported status is zero when the primary and all
   child jobs exit normally, or the first non-zero status returned by any of them.
-* ``PMIX_RUNTIME_OPTIONS`` (char\*) |mdash| environment-specific runtime directives
+* :pmix:attr:`PMIX_RUNTIME_OPTIONS` (char\*) |mdash| environment-specific runtime directives
   that control job behavior.
-* ``PMIX_FORKEXEC_AGENT`` (char\*) |mdash| command line of a fork/exec agent to be
+* :pmix:attr:`PMIX_FORKEXEC_AGENT` (char\*) |mdash| command line of a fork/exec agent to be
   used for starting local processes.
-* ``PMIX_SPAWN_TOOL`` (bool) |mdash| the job being spawned is a tool.
-* ``PMIX_CMD_LINE`` (char\*) |mdash| the command line executing in the specified
+* :pmix:attr:`PMIX_SPAWN_TOOL` (bool) |mdash| the job being spawned is a tool.
+* :pmix:attr:`PMIX_CMD_LINE` (char\*) |mdash| the command line executing in the specified
   namespace. This is informational |mdash| e.g., recorded for, or retrieved from, a
   running job |mdash| rather than a launch directive.
 
@@ -297,28 +297,28 @@ Debugger support:
 These attributes support co-launching an application under debugger control and
 spawning debugger daemons alongside it.
 
-* ``PMIX_DEBUG_STOP_ON_EXEC`` (varies) |mdash| stop the specified rank(s) upon
+* :pmix:attr:`PMIX_DEBUG_STOP_ON_EXEC` (varies) |mdash| stop the specified rank(s) upon
   ``exec`` and notify that they are ready to be debugged. The value may be a
   ``bool`` (``true`` for all ranks, ``false`` for none), a ``pmix_rank_t`` (a
   single rank, or ``PMIX_RANK_WILDCARD`` for all), or a ``pmix_data_array_t`` of
   individual processes.
-* ``PMIX_DEBUG_STOP_IN_INIT`` (varies) |mdash| stop the specified rank(s) inside
+* :pmix:attr:`PMIX_DEBUG_STOP_IN_INIT` (varies) |mdash| stop the specified rank(s) inside
   ``PMIx_Init`` and notify that they are ready to be debugged. Same value forms
   as ``PMIX_DEBUG_STOP_ON_EXEC``. A stopped process continues when it receives
   a ``PMIX_DEBUGGER_RELEASE`` event. The server accepts that event from a client
   or tool only if its user may access the job of every process the event can
   reach - see :doc:`/hosts/access-control`.
-* ``PMIX_DEBUG_STOP_IN_APP`` (varies) |mdash| direct the specified rank(s) to
+* :pmix:attr:`PMIX_DEBUG_STOP_IN_APP` (varies) |mdash| direct the specified rank(s) to
   stop at an application-defined point and notify that they are ready to be
   debugged. Same value forms as ``PMIX_DEBUG_STOP_ON_EXEC``.
-* ``PMIX_DEBUG_TARGET`` (pmix_proc_t\*) |mdash| identifier of the process(es) to
+* :pmix:attr:`PMIX_DEBUG_TARGET` (pmix_proc_t\*) |mdash| identifier of the process(es) to
   be debugged. A launcher spawning debugger daemons places this in the daemons'
   job-level information so the daemons can self-determine their specific targets.
-* ``PMIX_DEBUG_DAEMONS_PER_PROC`` (uint16_t) |mdash| number of debugger daemons
+* :pmix:attr:`PMIX_DEBUG_DAEMONS_PER_PROC` (uint16_t) |mdash| number of debugger daemons
   to spawn per application process.
-* ``PMIX_DEBUG_DAEMONS_PER_NODE`` (uint16_t) |mdash| number of debugger daemons
+* :pmix:attr:`PMIX_DEBUG_DAEMONS_PER_NODE` (uint16_t) |mdash| number of debugger daemons
   to spawn on each node where the target job is executing.
-* ``PMIX_DEBUGGER_DAEMONS`` (bool) |mdash| the spawned application consists of
+* :pmix:attr:`PMIX_DEBUGGER_DAEMONS` (bool) |mdash| the spawned application consists of
   debugger daemons.
 
 When a process stopped by one of the ``PMIX_DEBUG_STOP_*`` directives is ready to
@@ -326,37 +326,37 @@ be debugged, it generates a ``PMIX_READY_FOR_DEBUG`` event accompanied by the
 following OUT attribute (delivered to the debugger's event handler, not passed to
 ``PMIx_Spawn``):
 
-* ``PMIX_BREAKPOINT`` (char\*) |mdash| string identifier of the breakpoint at
+* :pmix:attr:`PMIX_BREAKPOINT` (char\*) |mdash| string identifier of the breakpoint at
   which the process(es) are waiting.
 
 Timeouts:
 
-* ``PMIX_TIMEOUT`` (int) |mdash| time, in seconds, before the operation should be
+* :pmix:attr:`PMIX_TIMEOUT` (int) |mdash| time, in seconds, before the operation should be
   declared to have timed out (``0`` means infinite).
-* ``PMIX_JOB_TIMEOUT`` (int) |mdash| time, in seconds, before the spawned job
+* :pmix:attr:`PMIX_JOB_TIMEOUT` (int) |mdash| time, in seconds, before the spawned job
   should time out.
-* ``PMIX_SPAWN_TIMEOUT`` (int) |mdash| time, in seconds, before the spawn operation
+* :pmix:attr:`PMIX_SPAWN_TIMEOUT` (int) |mdash| time, in seconds, before the spawn operation
   itself should time out.
-* ``PMIX_TIMEOUT_STACKTRACES`` (bool) |mdash| include process stacktraces in the
+* :pmix:attr:`PMIX_TIMEOUT_STACKTRACES` (bool) |mdash| include process stacktraces in the
   timeout report from a job.
-* ``PMIX_TIMEOUT_REPORT_STATE`` (bool) |mdash| report process states in the timeout
+* :pmix:attr:`PMIX_TIMEOUT_REPORT_STATE` (bool) |mdash| report process states in the timeout
   report from a job.
 
 Completion and termination notification:
 
-* ``PMIX_NOTIFY_COMPLETION`` (bool) |mdash| notify the parent process when the
+* :pmix:attr:`PMIX_NOTIFY_COMPLETION` (bool) |mdash| notify the parent process when the
   spawned job terminates, either normally or with an error.
-* ``PMIX_NOTIFY_PROC_TERMINATION`` (bool) |mdash| request that the launcher
+* :pmix:attr:`PMIX_NOTIFY_PROC_TERMINATION` (bool) |mdash| request that the launcher
   generate a ``PMIX_EVENT_PROC_TERMINATED`` event whenever any process in the
   spawned job terminates, normally or abnormally.
-* ``PMIX_NOTIFY_PROC_ABNORMAL_TERMINATION`` (bool) |mdash| request that the launcher
+* :pmix:attr:`PMIX_NOTIFY_PROC_ABNORMAL_TERMINATION` (bool) |mdash| request that the launcher
   generate a ``PMIX_EVENT_PROC_TERMINATED`` event only when a process terminates
   abnormally.
-* ``PMIX_NOTIFY_JOB_EVENTS`` (bool) |mdash| request that the launcher generate the
+* :pmix:attr:`PMIX_NOTIFY_JOB_EVENTS` (bool) |mdash| request that the launcher generate the
   ``PMIX_EVENT_JOB_START``, ``PMIX_LAUNCH_COMPLETE``, and ``PMIX_EVENT_JOB_END``
   events, each including at least the job's namespace and a
   ``PMIX_EVENT_TIMESTAMP``.
-* ``PMIX_EVENT_SILENT_TERMINATION`` (bool) |mdash| suppress the event that is
+* :pmix:attr:`PMIX_EVENT_SILENT_TERMINATION` (bool) |mdash| suppress the event that is
   otherwise generated when this job terminates normally. See
   :ref:`PMIx_Notify_event(3) <man3-PMIx_Notify_event>` for the notification-side
   description of this attribute.
@@ -368,11 +368,11 @@ was one of its descendants or somebody else's work sharing the same session.
 Host environments are therefore encouraged to describe the *spawn tree* in each
 ``PMIX_EVENT_JOB_END`` notification:
 
-* ``PMIX_SPAWN_TREE_ROOT`` (char*) |mdash| namespace of the process or tool from
+* :pmix:attr:`PMIX_SPAWN_TREE_ROOT` (char*) |mdash| namespace of the process or tool from
   which the terminating job descends by one or more spawns. A job nobody spawned
   is the root of its own tree and so names itself. Two jobs carrying the same
   value belong to the same tree.
-* ``PMIX_SPAWN_TREE_ACTIVE`` (uint32_t) |mdash| number of jobs in that tree which
+* :pmix:attr:`PMIX_SPAWN_TREE_ACTIVE` (uint32_t) |mdash| number of jobs in that tree which
   have yet to terminate, not counting the one being reported. Because a job can
   only be spawned by a process that is still running, a value of zero means the
   reported job is the last of its tree and no further job can join it |mdash|
@@ -441,38 +441,38 @@ information the host registers for the new job (see
 host that does not register them leaves the child formatted exactly as its
 parent is.
 
-* ``PMIX_FWD_STDIN`` (bool) |mdash| forward this process's ``stdin`` to the target
+* :pmix:attr:`PMIX_FWD_STDIN` (bool) |mdash| forward this process's ``stdin`` to the target
   processes. This is the opposite direction and has no bearing on the output
   inheritance described above.
-* ``PMIX_FWD_STDOUT`` (bool) |mdash| forward the spawned processes' ``stdout``:
+* :pmix:attr:`PMIX_FWD_STDOUT` (bool) |mdash| forward the spawned processes' ``stdout``:
   to this process if it is a tool, and otherwise to wherever this process's own
   job's output is forwarded.
-* ``PMIX_FWD_STDERR`` (bool) |mdash| forward the spawned processes' ``stderr``,
+* :pmix:attr:`PMIX_FWD_STDERR` (bool) |mdash| forward the spawned processes' ``stderr``,
   to the same place.
-* ``PMIX_FWD_STDDIAG`` (bool) |mdash| if a diagnostic channel exists, forward its
+* :pmix:attr:`PMIX_FWD_STDDIAG` (bool) |mdash| if a diagnostic channel exists, forward its
   output from the spawned processes, to the same place.
 
 Formatting and destination of the forwarded output:
 
-* ``PMIX_IOF_TAG_OUTPUT`` (bool) |mdash| tag each line of output with the
+* :pmix:attr:`PMIX_IOF_TAG_OUTPUT` (bool) |mdash| tag each line of output with the
   ``[local jobid,rank]`` of its source and the channel it came from.
-* ``PMIX_IOF_TAG_DETAILED_OUTPUT`` (bool) |mdash| tag output with the
+* :pmix:attr:`PMIX_IOF_TAG_DETAILED_OUTPUT` (bool) |mdash| tag output with the
   ``[local jobid,rank][hostname:pid]`` and channel of its source.
-* ``PMIX_IOF_TAG_FULLNAME_OUTPUT`` (bool) |mdash| tag output with the
+* :pmix:attr:`PMIX_IOF_TAG_FULLNAME_OUTPUT` (bool) |mdash| tag output with the
   ``[nspace,rank]`` and channel of its source.
-* ``PMIX_IOF_RANK_OUTPUT`` (bool) |mdash| tag output with the rank it came from.
-* ``PMIX_IOF_TIMESTAMP_OUTPUT`` (bool) |mdash| timestamp each line of output.
-* ``PMIX_IOF_MERGE_STDERR_STDOUT`` (bool) |mdash| merge the ``stderr`` stream
+* :pmix:attr:`PMIX_IOF_RANK_OUTPUT` (bool) |mdash| tag output with the rank it came from.
+* :pmix:attr:`PMIX_IOF_TIMESTAMP_OUTPUT` (bool) |mdash| timestamp each line of output.
+* :pmix:attr:`PMIX_IOF_MERGE_STDERR_STDOUT` (bool) |mdash| merge the ``stderr`` stream
   into the ``stdout`` stream of the application processes.
-* ``PMIX_IOF_XML_OUTPUT`` (bool) |mdash| format the forwarded output in XML.
-* ``PMIX_IOF_OUTPUT_RAW`` (bool) |mdash| do not buffer output into complete
+* :pmix:attr:`PMIX_IOF_XML_OUTPUT` (bool) |mdash| format the forwarded output in XML.
+* :pmix:attr:`PMIX_IOF_OUTPUT_RAW` (bool) |mdash| do not buffer output into complete
   lines; emit characters as the stream delivers them.
-* ``PMIX_IOF_LOCAL_OUTPUT`` (bool) |mdash| write the output streams to the local
+* :pmix:attr:`PMIX_IOF_LOCAL_OUTPUT` (bool) |mdash| write the output streams to the local
   ``stdout``/``stderr``.
-* ``PMIX_IOF_OUTPUT_TO_FILE`` (char\*) |mdash| direct application output into
+* :pmix:attr:`PMIX_IOF_OUTPUT_TO_FILE` (char\*) |mdash| direct application output into
   files of the form ``<filename>.rank``, with both ``stdout`` and ``stderr``
   redirected into it.
-* ``PMIX_IOF_OUTPUT_TO_DIRECTORY`` (char\*) |mdash| direct application output
+* :pmix:attr:`PMIX_IOF_OUTPUT_TO_DIRECTORY` (char\*) |mdash| direct application output
   into files of the form ``<directory>/<jobid>/rank.<rank>/stdout[err]``.
   The named directory is used as given; the ``<jobid>`` and ``rank.<rank>``
   directories beneath it (and any directory levels a
@@ -488,12 +488,12 @@ Formatting and destination of the forwarded output:
   itself, where the tool runs (see ``PMIX_IOF_FILE_WRITER``); otherwise a
   server that cannot act as the job's owner writes none. See
   :doc:`/hosts/access-control`.
-* ``PMIX_IOF_FILE_PATTERN`` (bool) |mdash| treat the ``PMIX_IOF_OUTPUT_TO_FILE``
+* :pmix:attr:`PMIX_IOF_FILE_PATTERN` (bool) |mdash| treat the ``PMIX_IOF_OUTPUT_TO_FILE``
   value as a pattern, suppressing the automatic annotation by nspace, rank, or
   other parameters.
-* ``PMIX_IOF_FILE_ONLY`` (bool) |mdash| output only into the designated files; do
+* :pmix:attr:`PMIX_IOF_FILE_ONLY` (bool) |mdash| output only into the designated files; do
   not also emit a copy to ``stdout``/``stderr``.
-* ``PMIX_IOF_FILE_WRITER`` (pmix_proc_t\*) |mdash| the process that writes the
+* :pmix:attr:`PMIX_IOF_FILE_WRITER` (pmix_proc_t\*) |mdash| the process that writes the
   job's output files, as itself. Added by the PMIx library of a tool that
   spawns a job, naming the tool; a server accepts it
   only from the process it names, and only when the job's output is sent
@@ -512,10 +512,10 @@ Formatting and destination of the forwarded output:
 
 Pseudo-terminal:
 
-* ``PMIX_SPAWN_PTY`` (bool) |mdash| spawn the processes under a pseudo-terminal.
-* ``PMIX_PTY_TERMIO`` (pmix_byte_object_t) |mdash| the contents of a ``termio``
+* :pmix:attr:`PMIX_SPAWN_PTY` (bool) |mdash| spawn the processes under a pseudo-terminal.
+* :pmix:attr:`PMIX_PTY_TERMIO` (pmix_byte_object_t) |mdash| the contents of a ``termio``
   structure describing the terminal settings for the pseudo-terminal.
-* ``PMIX_PTY_WSIZE`` (pmix_byte_object_t) |mdash| the contents of a window-size
+* :pmix:attr:`PMIX_PTY_WSIZE` (pmix_byte_object_t) |mdash| the contents of a window-size
   structure for the pseudo-terminal.
 
 
@@ -584,6 +584,15 @@ therefore have to report success and say nothing about what was started, which t
 caller could neither use nor detect. A host environment that answers the
 ``pmix_server_spawn_fn_t`` up-call with ``PMIX_OPERATION_SUCCEEDED`` is refused for
 the same reason, and its spawn fails with ``PMIX_ERR_NOT_SUPPORTED``.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Spawn
+   PMIx_Spawn_nb
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

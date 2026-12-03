@@ -104,6 +104,14 @@ the caller should inspect the returned ``source`` field to verify that the
 returned topology description is compatible with the caller's code.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Load_topology
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

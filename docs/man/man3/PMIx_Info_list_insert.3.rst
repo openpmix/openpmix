@@ -73,6 +73,14 @@ list, and is responsible for freeing that memory itself. Converting the list via
 independent deep copy in the resulting array.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_list_insert
+
+
 .. seealso::
    :ref:`PMIx_Info_list_start(3) <man3-PMIx_Info_list_start>`,
    :ref:`PMIx_Info_list_add(3) <man3-PMIx_Info_list_add>`,

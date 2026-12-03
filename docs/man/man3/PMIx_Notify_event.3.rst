@@ -139,23 +139,23 @@ DIRECTIVES
 The following attributes are required to be supported by all PMIx libraries and
 will be passed, when relevant, to all invoked handlers:
 
-* ``PMIX_EVENT_NON_DEFAULT`` (bool) |mdash| the event is not to be delivered to
+* :pmix:attr:`PMIX_EVENT_NON_DEFAULT` (bool) |mdash| the event is not to be delivered to
   default event handlers, only to those that explicitly registered for it.
-* ``PMIX_EVENT_CUSTOM_RANGE`` (pmix_data_array_t*) |mdash| array of
+* :pmix:attr:`PMIX_EVENT_CUSTOM_RANGE` (pmix_data_array_t*) |mdash| array of
   ``pmix_proc_t`` identifying the processes that are to receive the notification
   when a ``range`` of ``PMIX_RANGE_CUSTOM`` is specified.
-* ``PMIX_EVENT_DO_NOT_CACHE`` (bool) |mdash| instruct the PMIx server not to cache
+* :pmix:attr:`PMIX_EVENT_DO_NOT_CACHE` (bool) |mdash| instruct the PMIx server not to cache
   the event for later delivery to processes that have not yet started.
-* ``PMIX_EVENT_PROXY`` (pmix_proc_t*) |mdash| the process that relayed the event on
+* :pmix:attr:`PMIX_EVENT_PROXY` (pmix_proc_t*) |mdash| the process that relayed the event on
   behalf of the original source.
-* ``PMIX_EVENT_TEXT_MESSAGE`` (char*) |mdash| a human-readable text message
+* :pmix:attr:`PMIX_EVENT_TEXT_MESSAGE` (char*) |mdash| a human-readable text message
   describing the event, suitable for reporting to the user.
-* ``PMIX_EVENT_TIMESTAMP`` (time_t) |mdash| the system time at which the associated
+* :pmix:attr:`PMIX_EVENT_TIMESTAMP` (time_t) |mdash| the system time at which the associated
   event occurred.
-* ``PMIX_EVENT_STAYS_LOCAL`` (bool) |mdash| the event is not to be passed up to the
+* :pmix:attr:`PMIX_EVENT_STAYS_LOCAL` (bool) |mdash| the event is not to be passed up to the
   host environment. Used together with a custom range to also indicate a range of
   "local" and to prevent infinite notification loops with the host.
-* ``PMIX_EVENT_SILENT_TERMINATION`` (bool) |mdash| suppress the event that is
+* :pmix:attr:`PMIX_EVENT_SILENT_TERMINATION` (bool) |mdash| suppress the event that is
   otherwise generated when a job terminates normally. This is typically supplied in
   a job's launch-time information (e.g., to :ref:`PMIx_Spawn(3) <man3-PMIx_Spawn>`)
   rather than passed to ``PMIx_Notify_event`` directly.
@@ -163,23 +163,23 @@ will be passed, when relevant, to all invoked handlers:
 Host environments that implement support for PMIx event notification are required
 to provide the following attributes for all events they generate:
 
-* ``PMIX_EVENT_AFFECTED_PROC`` (pmix_proc_t*) |mdash| single process affected by
+* :pmix:attr:`PMIX_EVENT_AFFECTED_PROC` (pmix_proc_t*) |mdash| single process affected by
   the event.
-* ``PMIX_EVENT_AFFECTED_PROCS`` (pmix_data_array_t*) |mdash| array of
+* :pmix:attr:`PMIX_EVENT_AFFECTED_PROCS` (pmix_data_array_t*) |mdash| array of
   ``pmix_proc_t`` identifying the processes affected by the event.
 
 The following attributes may optionally be included by a host environment to
 indicate its intended response to an environmental or SMS event:
 
-* ``PMIX_EVENT_TERMINATE_SESSION`` (bool) |mdash| the RM intends to terminate the
+* :pmix:attr:`PMIX_EVENT_TERMINATE_SESSION` (bool) |mdash| the RM intends to terminate the
   session.
-* ``PMIX_EVENT_TERMINATE_JOB`` (bool) |mdash| the RM intends to terminate the
+* :pmix:attr:`PMIX_EVENT_TERMINATE_JOB` (bool) |mdash| the RM intends to terminate the
   entire job.
-* ``PMIX_EVENT_TERMINATE_NODE`` (bool) |mdash| the RM intends to terminate all
+* :pmix:attr:`PMIX_EVENT_TERMINATE_NODE` (bool) |mdash| the RM intends to terminate all
   processes on the affected node.
-* ``PMIX_EVENT_TERMINATE_PROC`` (bool) |mdash| the RM intends to terminate just the
+* :pmix:attr:`PMIX_EVENT_TERMINATE_PROC` (bool) |mdash| the RM intends to terminate just the
   affected process(es).
-* ``PMIX_EVENT_ACTION_TIMEOUT`` (int) |mdash| the time, in seconds, before the RM
+* :pmix:attr:`PMIX_EVENT_ACTION_TIMEOUT` (int) |mdash| the time, in seconds, before the RM
   will execute the indicated termination action.
 
 
@@ -222,6 +222,14 @@ Event handlers are registered with
 :ref:`PMIx_Register_event_handler(3) <man3-PMIx_Register_event_handler>` and
 removed with
 :ref:`PMIx_Deregister_event_handler(3) <man3-PMIx_Deregister_event_handler>`.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Notify_event
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

@@ -57,6 +57,14 @@ Returns a pointer to a constant, statically-allocated character string. The poin
 is always non-``NULL`` and must not be freed by the caller.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Group_operation_string
+
+
 .. seealso::
    :ref:`PMIx_Group_construct(3) <man3-PMIx_Group_construct>`,
    :ref:`PMIx_Group_destruct(3) <man3-PMIx_Group_destruct>`,

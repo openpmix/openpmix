@@ -76,9 +76,9 @@ DIRECTIVES
 
 The following attributes are required to be supported by all PMIx libraries.
 
-* ``PMIX_WAIT_FOR_CONNECTION`` (bool) |mdash| wait until the specified
+* :pmix:attr:`PMIX_WAIT_FOR_CONNECTION` (bool) |mdash| wait until the specified
   connection has been made before completing the operation.
-* ``PMIX_TIMEOUT`` (int) |mdash| time, in seconds, before the operation
+* :pmix:attr:`PMIX_TIMEOUT` (int) |mdash| time, in seconds, before the operation
   should time out and return an error. A value of zero indicates that the
   operation should never time out.
 
@@ -112,6 +112,14 @@ unique, valid assignment.
 
 This function is available only to processes that initialized as *tools*
 via :ref:`PMIx_tool_init(3) <man3-PMIx_tool_init>`.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_tool_set_server
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

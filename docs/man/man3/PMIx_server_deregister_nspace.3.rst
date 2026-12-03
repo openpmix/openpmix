@@ -119,6 +119,14 @@ caller that was given one and never heard back would wait forever.
 
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_deregister_nspace
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

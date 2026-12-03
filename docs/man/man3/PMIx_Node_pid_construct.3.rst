@@ -78,6 +78,14 @@ Construct a structure:
     PMIx_Node_pid_construct(&np);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Node_pid_construct
+
+
 .. seealso::
    :ref:`PMIx_Node_pid_destruct(3) <man3-PMIx_Node_pid_destruct>`,
    :ref:`PMIx_Node_pid_create(3) <man3-PMIx_Node_pid_create>`,

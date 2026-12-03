@@ -68,6 +68,14 @@ array storage itself |mdash| use :ref:`PMIx_Regattr_free(3)
 <man3-PMIx_Regattr_free>` instead.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Regattr_destruct
+
+
 .. seealso::
    :ref:`PMIx_Regattr_construct(3) <man3-PMIx_Regattr_construct>`,
    :ref:`PMIx_Regattr_create(3) <man3-PMIx_Regattr_create>`,

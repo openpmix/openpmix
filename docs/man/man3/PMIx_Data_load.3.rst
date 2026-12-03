@@ -95,6 +95,14 @@ payload must be preserved for the caller; unlike ``PMIx_Data_load``, embed copie
 the payload into the buffer and leaves the source byte object unaltered.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Data_load
+
+
 .. seealso::
    :ref:`PMIx_Data_unload(3) <man3-PMIx_Data_unload>`,
    :ref:`PMIx_Data_embed(3) <man3-PMIx_Data_embed>`,

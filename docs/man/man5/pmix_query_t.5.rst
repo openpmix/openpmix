@@ -79,6 +79,14 @@ A statically declared ``pmix_query_t`` may be initialized with the
    pmix_query_t query = PMIX_QUERY_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_query_t
+
+
 .. seealso::
    :ref:`PMIx_Query_info(3) <man3-PMIx_Query_info>`,
    :ref:`pmix_info_t(5) <man5-pmix_info_t>`

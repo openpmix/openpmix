@@ -87,6 +87,14 @@ The :ref:`PMIx_Alloc_directive_string(3) <man3-PMIx_Alloc_directive_string>`
 function returns a string representation of a `pmix_alloc_directive_t` value.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_alloc_directive_t
+
+
 .. seealso::
    :ref:`PMIx_Allocation_request(3) <man3-PMIx_Allocation_request>`,
    :ref:`PMIx_Alloc_directive_string(3) <man3-PMIx_Alloc_directive_string>`,

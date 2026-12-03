@@ -72,6 +72,14 @@ A statically declared ``pmix_node_pid_t`` may be initialized with the
    pmix_node_pid_t npid = PMIX_NODE_PID_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_node_pid_t
+
+
 .. seealso::
    :ref:`PMIx_Process_monitor(3) <man3-PMIx_Process_monitor>`,
    :ref:`pmix_proc_t(5) <man5-pmix_proc_t>`

@@ -63,6 +63,14 @@ The convenience macro ``PMIX_COORD_DESTRUCT`` is provided as a direct wrapper
 around this function.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Coord_destruct
+
+
 .. seealso::
    :ref:`PMIx_Coord_construct(3) <man3-PMIx_Coord_construct>`,
    :ref:`PMIx_Coord_create(3) <man3-PMIx_Coord_create>`,

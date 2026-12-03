@@ -68,6 +68,14 @@ disabled. When PMIx is running its own progress thread, calling this function is
 unnecessary.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Progress
+
+
 .. seealso::
    :ref:`PMIx_Init(3) <man3-PMIx_Init>`,
    :ref:`PMIx_Progress_thread_stop(3) <man3-PMIx_Progress_thread_stop>`

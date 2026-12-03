@@ -74,6 +74,14 @@ NOTES
 ``PMIx_Value_true`` is an OpenPMIx convenience routine.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Value_true
+
+
 .. seealso::
    :ref:`PMIx_Value_compare(3) <man3-PMIx_Value_compare>`,
    :ref:`PMIx_Value_load(3) <man3-PMIx_Value_load>`,

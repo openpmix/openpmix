@@ -115,9 +115,9 @@ environment variables. ``PMIx_Init`` takes them out of the process's
 environment as it begins, before it reads them, and keeps them for this
 process:
 
-* ``PMIX_NAMESPACE`` and ``PMIX_RANK``, and ``PMIX_SERVER_NSPACE`` and
-  ``PMIX_SERVER_RANK``;
-* every ``PMIX_SERVER_URI`` variable (``PMIX_SERVER_URI41``,
+* ``PMIX_NAMESPACE`` and :pmix:attr:`PMIX_RANK`, and :pmix:attr:`PMIX_SERVER_NSPACE` and
+  :pmix:attr:`PMIX_SERVER_RANK`;
+* every :pmix:attr:`PMIX_SERVER_URI` variable (``PMIX_SERVER_URI41``,
   ``PMIX_SERVER_URI5``, and so on) and ``PMIX_SERVER_LOCAL_URI``;
 * ``PMIX_CONNECT_TOKEN``, whose value is also overwritten where the
   environment held it;
@@ -173,20 +173,20 @@ These attributes describe how the client is to rendezvous with the local PMIx
 server. They are consumed during connection establishment and are not typically
 retrievable via :ref:`PMIx_Get(3) <man3-PMIx_Get>`.
 
-* ``PMIX_TCP_URI`` (char\*) |mdash| the URI of the PMIx server to connect to, or
+* :pmix:attr:`PMIX_TCP_URI` (char\*) |mdash| the URI of the PMIx server to connect to, or
   a file name containing it in the form ``file:<name of file>``.
-* ``PMIX_TCP_REPORT_URI`` (char\*) |mdash| direct that the client's TCP URI be
+* :pmix:attr:`PMIX_TCP_REPORT_URI` (char\*) |mdash| direct that the client's TCP URI be
   reported, and indicate the method: ``'-'`` for stdout, ``'+'`` for stderr, or
   a filename.
-* ``PMIX_TCP_IF_INCLUDE`` (char\*) |mdash| comma-delimited list of devices and/or
+* :pmix:attr:`PMIX_TCP_IF_INCLUDE` (char\*) |mdash| comma-delimited list of devices and/or
   CIDR notation to include when establishing the TCP connection.
-* ``PMIX_TCP_IF_EXCLUDE`` (char\*) |mdash| comma-delimited list of devices and/or
+* :pmix:attr:`PMIX_TCP_IF_EXCLUDE` (char\*) |mdash| comma-delimited list of devices and/or
   CIDR notation to exclude when establishing the TCP connection.
-* ``PMIX_TCP_IPV4_PORT`` (int) |mdash| the IPv4 port to be used.
-* ``PMIX_TCP_IPV6_PORT`` (int) |mdash| the IPv6 port to be used.
-* ``PMIX_TCP_DISABLE_IPV4`` (bool) |mdash| set to ``true`` to disable the IPv4
+* :pmix:attr:`PMIX_TCP_IPV4_PORT` (int) |mdash| the IPv4 port to be used.
+* :pmix:attr:`PMIX_TCP_IPV6_PORT` (int) |mdash| the IPv6 port to be used.
+* :pmix:attr:`PMIX_TCP_DISABLE_IPV4` (bool) |mdash| set to ``true`` to disable the IPv4
   family of addresses.
-* ``PMIX_TCP_DISABLE_IPV6`` (bool) |mdash| set to ``true`` to disable the IPv6
+* :pmix:attr:`PMIX_TCP_DISABLE_IPV6` (bool) |mdash| set to ``true`` to disable the IPv6
   family of addresses.
 
 A client given ``PMIX_SERVER_LOCAL_URI`` by its server connects to the
@@ -206,23 +206,23 @@ deprecated ``PMIX_USOCK_DISABLE`` and ``PMIX_SINGLE_LISTENER`` have no effect.
 Runtime attributes
 ^^^^^^^^^^^^^^^^^^
 
-* ``PMIX_GDS_MODULE`` (char\*) |mdash| select the generalized data store (GDS)
+* :pmix:attr:`PMIX_GDS_MODULE` (char\*) |mdash| select the generalized data store (GDS)
   component(s) the client is to use for storing and retrieving job-level and
   peer data. If not provided, the value of the ``PMIX_GDS_MODULE70``
   environment variable is honored - or, from a server of a release before
   v7.0, ``PMIX_GDS_MODULE`` - defaulting to the ``hash`` component.
-* ``PMIX_EVENT_BASE`` (void\*) |mdash| pointer to an ``event_base`` to use in
+* :pmix:attr:`PMIX_EVENT_BASE` (void\*) |mdash| pointer to an ``event_base`` to use in
   place of the internal progress thread. The event base **must** be compatible
   with the libevent library the PMIx implementation was
   built against.
-* ``PMIX_EXTERNAL_PROGRESS`` (bool) |mdash| the host will progress the PMIx
+* :pmix:attr:`PMIX_EXTERNAL_PROGRESS` (bool) |mdash| the host will progress the PMIx
   library as needed via calls to ``PMIx_Progress`` (see PMIx_Progress(3)),
   rather than PMIx spawning its own internal progress thread.
-* ``PMIX_BIND_PROGRESS_THREAD`` (char\*) |mdash| comma-delimited ranges of CPUs to
+* :pmix:attr:`PMIX_BIND_PROGRESS_THREAD` (char\*) |mdash| comma-delimited ranges of CPUs to
   which the internal PMIx progress thread is to be bound.
-* ``PMIX_BIND_REQUIRED`` (bool) |mdash| return an error if the internal PMIx
+* :pmix:attr:`PMIX_BIND_REQUIRED` (bool) |mdash| return an error if the internal PMIx
   progress thread cannot be bound as requested.
-* ``PMIX_EXTERNAL_AUX_EVENT_BASE`` (void\*) |mdash| pointer to an ``event_base``
+* :pmix:attr:`PMIX_EXTERNAL_AUX_EVENT_BASE` (void\*) |mdash| pointer to an ``event_base``
   the library is to use for auxiliary functions (e.g., capturing signals) that
   would otherwise interfere with the host.
 
@@ -234,25 +234,25 @@ system for inter-library coordination |mdash| for example, so that an MPI and an
 OpenMP runtime co-located in the same process can discover one another via a
 ``PMIX_MODEL_DECLARED`` event.
 
-* ``PMIX_PROGRAMMING_MODEL`` (char\*) |mdash| programming model being initialized
+* :pmix:attr:`PMIX_PROGRAMMING_MODEL` (char\*) |mdash| programming model being initialized
   (e.g., ``"MPI"`` or ``"OpenMP"``).
-* ``PMIX_MODEL_LIBRARY_NAME`` (char\*) |mdash| programming model implementation ID
+* :pmix:attr:`PMIX_MODEL_LIBRARY_NAME` (char\*) |mdash| programming model implementation ID
   (e.g., ``"OpenMPI"`` or ``"MPICH"``).
-* ``PMIX_MODEL_LIBRARY_VERSION`` (char\*) |mdash| programming model version string
+* :pmix:attr:`PMIX_MODEL_LIBRARY_VERSION` (char\*) |mdash| programming model version string
   (e.g., ``"2.1.1"``).
-* ``PMIX_THREADING_MODEL`` (char\*) |mdash| threading model used (e.g.,
+* :pmix:attr:`PMIX_THREADING_MODEL` (char\*) |mdash| threading model used (e.g.,
   ``"pthreads"``).
-* ``PMIX_MODEL_NUM_THREADS`` (uint64_t) |mdash| number of active threads being
+* :pmix:attr:`PMIX_MODEL_NUM_THREADS` (uint64_t) |mdash| number of active threads being
   used by the model.
-* ``PMIX_MODEL_NUM_CPUS`` (uint64_t) |mdash| number of CPUs being used by the
+* :pmix:attr:`PMIX_MODEL_NUM_CPUS` (uint64_t) |mdash| number of CPUs being used by the
   model.
-* ``PMIX_MODEL_CPU_TYPE`` (char\*) |mdash| granularity: ``"hwthread"``,
+* :pmix:attr:`PMIX_MODEL_CPU_TYPE` (char\*) |mdash| granularity: ``"hwthread"``,
   ``"core"``, etc.
-* ``PMIX_MODEL_AFFINITY_POLICY`` (char\*) |mdash| thread affinity policy, e.g.
+* :pmix:attr:`PMIX_MODEL_AFFINITY_POLICY` (char\*) |mdash| thread affinity policy, e.g.
   ``"master"``, ``"close"``, or ``"spread"``.
-* ``PMIX_MODEL_PHASE_NAME`` (char\*) |mdash| user-assigned name for a phase in the
+* :pmix:attr:`PMIX_MODEL_PHASE_NAME` (char\*) |mdash| user-assigned name for a phase in the
   application's execution (e.g., ``"cfd reduction"``).
-* ``PMIX_MODEL_PHASE_TYPE`` (char\*) |mdash| type of phase being executed (e.g.,
+* :pmix:attr:`PMIX_MODEL_PHASE_TYPE` (char\*) |mdash| type of phase being executed (e.g.,
   ``"matrix multiply"``).
 
 
@@ -349,6 +349,14 @@ were registered with a PMIx server before being started. Processes acting as
 *tools* (debuggers, profilers, workflow managers) should instead call
 ``PMIx_tool_init``, and processes hosting a PMIx server should call
 ``PMIx_server_init``.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Init
 
 
 .. seealso::

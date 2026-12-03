@@ -64,6 +64,14 @@ the backing implementation of the ``PMIX_MULTICLUSTER_NSPACE_PARSE`` macro.
 The ``cluster`` and ``nspace`` output arrays must be supplied by the caller.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Multicluster_nspace_parse
+
+
 .. seealso::
    :ref:`PMIx_Multicluster_nspace_construct(3) <man3-PMIx_Multicluster_nspace_construct>`,
    :ref:`PMIx_Load_nspace(3) <man3-PMIx_Load_nspace>`,

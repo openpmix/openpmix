@@ -75,6 +75,14 @@ Construct a structure:
     PMIx_Coord_construct(&coord);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Coord_construct
+
+
 .. seealso::
    :ref:`PMIx_Coord_destruct(3) <man3-PMIx_Coord_destruct>`,
    :ref:`PMIx_Coord_create(3) <man3-PMIx_Coord_create>`,

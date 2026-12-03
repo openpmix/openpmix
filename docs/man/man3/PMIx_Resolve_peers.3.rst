@@ -126,6 +126,14 @@ The returned ``procs`` array is owned by the caller and must be released with
 the node hosts no processes in the requested namespace |mdash| it is not an error.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Resolve_peers
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

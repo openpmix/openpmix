@@ -53,12 +53,12 @@ for driving the library itself, for example via
 The behavior of the operation may be adjusted through the ``info`` array. The
 following attributes are recognized:
 
-* ``PMIX_PROGRESS_THREAD_FLUSH`` (``bool``) |mdash| complete all pending events
+* :pmix:attr:`PMIX_PROGRESS_THREAD_FLUSH` (``bool``) |mdash| complete all pending events
   before stopping. This is the default behavior when the attribute is not
   supplied: a marker event is posted to the end of the thread's event list and
   the call blocks until that marker is reached, ensuring that events already
   queued are processed before the thread is halted.
-* ``PMIX_PROGRESS_THREAD_NAME`` (``char*``) |mdash| the name of a specific
+* :pmix:attr:`PMIX_PROGRESS_THREAD_NAME` (``char*``) |mdash| the name of a specific
   progress thread to stop. If this attribute is not provided, the library's
   shared (default) progress thread is stopped.
 
@@ -82,6 +82,14 @@ Once the internal progress thread has been stopped, PMIx APIs that rely on the
 progress engine will no longer be serviced automatically. The host must either
 restart progress or drive it explicitly (see
 :ref:`PMIx_Progress(3) <man3-PMIx_Progress>`) to keep operations moving.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Progress_thread_stop
 
 
 .. seealso::

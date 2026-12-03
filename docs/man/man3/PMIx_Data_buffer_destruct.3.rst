@@ -63,6 +63,14 @@ Standard-defined interface for this operation is the ``PMIX_DATA_BUFFER_DESTRUCT
 macro, which is implemented as a direct call to this function.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Data_buffer_destruct
+
+
 .. seealso::
    :ref:`PMIx_Data_buffer_construct(3) <man3-PMIx_Data_buffer_construct>`,
    :ref:`PMIx_Data_buffer_create(3) <man3-PMIx_Data_buffer_create>`,

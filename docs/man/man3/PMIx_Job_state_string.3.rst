@@ -60,6 +60,14 @@ Returns a pointer to a constant, statically-allocated character string. The poin
 is always non-``NULL`` and must not be freed by the caller.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Job_state_string
+
+
 .. seealso::
    ``PMIx_IOF_channel_string(3)``,
    ``PMIx_Link_state_string(3)``,

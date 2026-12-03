@@ -60,6 +60,14 @@ NOTES
 implementation of the ``PMIX_LOAD_KEY`` macro.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Load_key
+
+
 .. seealso::
    :ref:`PMIx_Check_key(3) <man3-PMIx_Check_key>`,
    :ref:`PMIx_Check_reserved_key(3) <man3-PMIx_Check_reserved_key>`,

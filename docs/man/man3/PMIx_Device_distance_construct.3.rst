@@ -86,6 +86,14 @@ Construct a structure:
     PMIx_Device_distance_construct(&dist);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Device_distance_construct
+
+
 .. seealso::
    :ref:`PMIx_Device_distance_destruct(3) <man3-PMIx_Device_distance_destruct>`,
    :ref:`PMIx_Device_distance_create(3) <man3-PMIx_Device_distance_create>`,

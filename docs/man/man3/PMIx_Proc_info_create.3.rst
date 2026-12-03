@@ -80,6 +80,14 @@ Allocate an array of proc info structures and release it when done:
     PMIx_Proc_info_free(pinfo, ninfo);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Proc_info_create
+
+
 .. seealso::
    :ref:`PMIx_Proc_info_free(3) <man3-PMIx_Proc_info_free>`,
    :ref:`PMIx_Proc_info_construct(3) <man3-PMIx_Proc_info_construct>`,

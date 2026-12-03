@@ -92,6 +92,14 @@ EXAMPLES
    PMIx_Argv_free(argv);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Argv_append_nosize
+
+
 .. seealso::
    :ref:`PMIx_Argv_prepend_nosize(3) <man3-PMIx_Argv_prepend_nosize>`,
    :ref:`PMIx_Argv_append_unique_nosize(3) <man3-PMIx_Argv_append_unique_nosize>`,

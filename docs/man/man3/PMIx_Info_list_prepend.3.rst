@@ -60,6 +60,14 @@ failure |mdash| most commonly ``PMIX_ERR_NOMEM`` if the entry could not be
 allocated.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_list_prepend
+
+
 .. seealso::
    :ref:`PMIx_Info_list_start(3) <man3-PMIx_Info_list_start>`,
    :ref:`PMIx_Info_list_add(3) <man3-PMIx_Info_list_add>`,

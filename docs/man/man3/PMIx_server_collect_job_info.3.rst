@@ -111,6 +111,14 @@ Standard. It is available only after the server library has been initialized
 with :ref:`PMIx_server_init(3) <man3-PMIx_server_init>`.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_collect_job_info
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

@@ -86,6 +86,14 @@ EXAMPLES
     } while (NULL != nxt);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_list_get_info
+
+
 .. seealso::
    :ref:`PMIx_Info_list_start(3) <man3-PMIx_Info_list_start>`,
    :ref:`PMIx_Info_list_get_size(3) <man3-PMIx_Info_list_get_size>`,

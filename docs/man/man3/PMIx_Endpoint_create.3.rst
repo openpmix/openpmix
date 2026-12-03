@@ -74,6 +74,14 @@ Create and later release an array of endpoint structures:
     PMIx_Endpoint_free(eps, 2);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Endpoint_create
+
+
 .. seealso::
    :ref:`PMIx_Endpoint_free(3) <man3-PMIx_Endpoint_free>`,
    :ref:`PMIx_Endpoint_construct(3) <man3-PMIx_Endpoint_construct>`,

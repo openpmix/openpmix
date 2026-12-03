@@ -134,6 +134,14 @@ will equal 16 as that is the size of the structure.
 
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Value_unload
+
+
 .. seealso::
    :ref:`pmix_value_t(5) <man5-pmix_value_t>`,
    :ref:`pmix_byte_object_t(5) <man5-pmix_byte_object_t>`

@@ -59,6 +59,14 @@ Because the returned string is owned by the library, callers must never pass it 
 ``free()``.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Get_version
+
+
 .. seealso::
    :ref:`PMIx_Init(3) <man3-PMIx_Init>`,
    :ref:`PMIx_Error_string(3) <man3-PMIx_Error_string>`,

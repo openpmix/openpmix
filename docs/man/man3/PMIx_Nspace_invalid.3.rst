@@ -55,6 +55,14 @@ implementation of the ``PMIX_NSPACE_INVALID`` macro. It is safe to call with
 a ``NULL`` argument.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Nspace_invalid
+
+
 .. seealso::
    :ref:`PMIx_Load_nspace(3) <man3-PMIx_Load_nspace>`,
    :ref:`PMIx_Check_nspace(3) <man3-PMIx_Check_nspace>`,

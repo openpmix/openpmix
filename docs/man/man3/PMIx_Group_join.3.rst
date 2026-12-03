@@ -213,6 +213,15 @@ and the callback is not invoked if any other value is returned.
 Any other value indicates an appropriate error condition.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Group_join
+   PMIx_Group_join_nb
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

@@ -66,6 +66,14 @@ The pointer remains valid for the lifetime of the process and must not be
 freed.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Data_range_string
+
+
 .. seealso::
    :ref:`PMIx_Notify_event(3) <man3-PMIx_Notify_event>`,
    :ref:`PMIx_Publish(3) <man3-PMIx_Publish>`,

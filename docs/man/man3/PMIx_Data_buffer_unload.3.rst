@@ -75,6 +75,14 @@ Standard-defined interface for this operation is the ``PMIX_DATA_BUFFER_UNLOAD``
 macro, which is implemented in terms of this function.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Data_buffer_unload
+
+
 .. seealso::
    :ref:`PMIx_Data_buffer_load(3) <man3-PMIx_Data_buffer_load>`,
    :ref:`PMIx_Data_buffer_create(3) <man3-PMIx_Data_buffer_create>`,

@@ -78,6 +78,14 @@ Create and later free an array:
     PMIx_Envar_free(envars, 4);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Envar_create
+
+
 .. seealso::
    :ref:`PMIx_Envar_free(3) <man3-PMIx_Envar_free>`,
    :ref:`PMIx_Envar_construct(3) <man3-PMIx_Envar_construct>`,

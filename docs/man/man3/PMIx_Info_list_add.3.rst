@@ -67,6 +67,14 @@ because :ref:`PMIx_Info_list_convert(3) <man3-PMIx_Info_list_convert>`
 reports it.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_list_add
+
+
 .. seealso::
    :ref:`PMIx_Info_list_start(3) <man3-PMIx_Info_list_start>`,
    :ref:`PMIx_Info_list_add_unique(3) <man3-PMIx_Info_list_add_unique>`,

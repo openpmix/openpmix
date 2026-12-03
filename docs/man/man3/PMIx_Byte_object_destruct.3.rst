@@ -66,6 +66,14 @@ The convenience macro ``PMIX_BYTE_OBJECT_DESTRUCT`` is provided as a direct
 wrapper around this function.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Byte_object_destruct
+
+
 .. seealso::
    :ref:`PMIx_Byte_object_construct(3) <man3-PMIx_Byte_object_construct>`,
    :ref:`PMIx_Byte_object_create(3) <man3-PMIx_Byte_object_create>`,

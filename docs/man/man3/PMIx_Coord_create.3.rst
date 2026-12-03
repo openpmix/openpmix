@@ -85,6 +85,14 @@ Create a single three-dimensional coordinate and release it:
     PMIx_Coord_free(coord, 1);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Coord_create
+
+
 .. seealso::
    :ref:`PMIx_Coord_free(3) <man3-PMIx_Coord_free>`,
    :ref:`PMIx_Coord_construct(3) <man3-PMIx_Coord_construct>`,

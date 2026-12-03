@@ -70,6 +70,14 @@ Construct, use, and destruct a structure:
     PMIx_Pdata_destruct(&pdata);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Pdata_destruct
+
+
 .. seealso::
    :ref:`PMIx_Pdata_construct(3) <man3-PMIx_Pdata_construct>`,
    :ref:`PMIx_Pdata_create(3) <man3-PMIx_Pdata_create>`,

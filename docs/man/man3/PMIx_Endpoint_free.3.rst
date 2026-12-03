@@ -68,6 +68,14 @@ releases only the contents of a structure, ``PMIx_Endpoint_free`` also frees
 the memory occupied by the array itself.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Endpoint_free
+
+
 .. seealso::
    :ref:`PMIx_Endpoint_create(3) <man3-PMIx_Endpoint_create>`,
    :ref:`PMIx_Endpoint_construct(3) <man3-PMIx_Endpoint_construct>`,

@@ -79,6 +79,14 @@ EXAMPLES
    }
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Argv_idx
+
+
 .. seealso::
    :ref:`PMIx_Argv_count(3) <man3-PMIx_Argv_count>`,
    :ref:`PMIx_Argv_append_nosize(3) <man3-PMIx_Argv_append_nosize>`,

@@ -81,6 +81,14 @@ Construct a structure:
     PMIx_Value_construct(&val);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Value_construct
+
+
 .. seealso::
    :ref:`PMIx_Value_destruct(3) <man3-PMIx_Value_destruct>`,
    :ref:`PMIx_Value_create(3) <man3-PMIx_Value_create>`,

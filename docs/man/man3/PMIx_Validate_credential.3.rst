@@ -126,7 +126,7 @@ The following attributes are relevant to this operation. There are no required
 attributes; implementations may internally integrate with a security environment
 (for example, contacting a *munge* server).
 
-* ``PMIX_TIMEOUT`` (int) |mdash| maximum time, in seconds, to wait for validation
+* :pmix:attr:`PMIX_TIMEOUT` (int) |mdash| maximum time, in seconds, to wait for validation
   before timing out and returning an error. Optional for host environments that
   support the operation.
 
@@ -171,6 +171,15 @@ its issuer. The information array returned by validation typically contains, at 
 minimum, entries for the ``PMIX_USERID`` and ``PMIX_GRPID`` of the client
 described in the credential, though the precise contents depend on the host
 environment and its associated security system.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Validate_credential
+   PMIx_Validate_credential_nb
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

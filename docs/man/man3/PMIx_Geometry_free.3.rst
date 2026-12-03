@@ -65,6 +65,14 @@ merely constructed with :ref:`PMIx_Geometry_construct(3)
 not allocated by the library.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Geometry_free
+
+
 .. seealso::
    :ref:`PMIx_Geometry_create(3) <man3-PMIx_Geometry_create>`,
    :ref:`PMIx_Geometry_construct(3) <man3-PMIx_Geometry_construct>`,

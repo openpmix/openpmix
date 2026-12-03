@@ -72,6 +72,14 @@ The returned buffer must be freed with ``free()``; do not pass it to
 ``PMIX_RELEASE`` or any other PMIx destructor macro.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_directives_string
+
+
 .. seealso::
    :ref:`PMIx_Info_construct(3) <man3-PMIx_Info_construct>`,
    :ref:`PMIx_Info_string(3) <man3-PMIx_Info_string>`

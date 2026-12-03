@@ -98,31 +98,31 @@ identifying attribute must be supplied.
 Target server attributes
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-* ``PMIX_CONNECT_TO_SYSTEM`` (bool) |mdash| connect solely to the system-level
+* :pmix:attr:`PMIX_CONNECT_TO_SYSTEM` (bool) |mdash| connect solely to the system-level
   PMIx server.
-* ``PMIX_CONNECT_SYSTEM_FIRST`` (bool) |mdash| preferentially look for a
+* :pmix:attr:`PMIX_CONNECT_SYSTEM_FIRST` (bool) |mdash| preferentially look for a
   system-level PMIx server first, and then fall back to a server identified by
   another attribute.
-* ``PMIX_SERVER_URI`` (char\*) |mdash| connect to the server at the given URI.
-* ``PMIX_SERVER_NSPACE`` (char\*) |mdash| connect to the server of the given
+* :pmix:attr:`PMIX_SERVER_URI` (char\*) |mdash| connect to the server at the given URI.
+* :pmix:attr:`PMIX_SERVER_NSPACE` (char\*) |mdash| connect to the server of the given
   namespace.
-* ``PMIX_SERVER_PIDINFO`` (pid_t) |mdash| connect to the server embedded in the
+* :pmix:attr:`PMIX_SERVER_PIDINFO` (pid_t) |mdash| connect to the server embedded in the
   process with the given PID.
-* ``PMIX_TCP_URI`` (char\*) |mdash| URI of the server to connect to, or a file
+* :pmix:attr:`PMIX_TCP_URI` (char\*) |mdash| URI of the server to connect to, or a file
   name containing it in the form ``file:<name of file>``. For this and
   ``PMIX_SERVER_URI``, a TCP URI is refused with ``PMIX_ERR_NOT_SUPPORTED``
   and no connection is made: pass the server's local-socket (``usock://``)
   URI, or, for a server of a release before v7.0, its file.
-* ``PMIX_TOOL_ATTACHMENT_FILE`` (char\*) |mdash| file containing the connection
+* :pmix:attr:`PMIX_TOOL_ATTACHMENT_FILE` (char\*) |mdash| file containing the connection
   information to be used for attaching to the server.
 
 Connection-control attributes
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-* ``PMIX_PRIMARY_SERVER`` (bool) |mdash| designate the server being attached as
+* :pmix:attr:`PMIX_PRIMARY_SERVER` (bool) |mdash| designate the server being attached as
   the tool's primary server. When set, the tool's active server is switched to
   the new connection and the tool is marked as connected.
-* ``PMIX_TIMEOUT`` (int) |mdash| time, in seconds, to wait for the connection to
+* :pmix:attr:`PMIX_TIMEOUT` (int) |mdash| time, in seconds, to wait for the connection to
   be established before returning an error. 0, or no ``PMIX_TIMEOUT``, waits as
   long as the ``ptl_base_handshake_wait_time`` parameter says (60 seconds by
   default, and no bound if it is 0).
@@ -155,6 +155,14 @@ may hold connections to multiple servers simultaneously; use
 :ref:`PMIx_tool_set_server(3) <man3-PMIx_tool_set_server>` to select the active
 server among them, and
 :ref:`PMIx_tool_disconnect(3) <man3-PMIx_tool_disconnect>` to drop a connection.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_tool_attach_to_server
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

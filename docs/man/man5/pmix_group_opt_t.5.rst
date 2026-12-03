@@ -47,6 +47,14 @@ invitation. The defined values are:
 * ``PMIX_GROUP_ACCEPT`` (value 1) |mdash| accept the invitation.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_group_opt_t
+
+
 .. seealso::
    :ref:`PMIx_Group_invite(3) <man3-PMIx_Group_invite>`,
    :ref:`PMIx_Group_join(3) <man3-PMIx_Group_join>`

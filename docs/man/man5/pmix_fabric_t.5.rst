@@ -82,6 +82,14 @@ A statically declared ``pmix_fabric_t`` may be initialized with the
    pmix_fabric_t fabric = PMIX_FABRIC_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_fabric_t
+
+
 .. seealso::
    :ref:`PMIx_Fabric_register(3) <man3-PMIx_Fabric_register>`,
    :ref:`PMIx_Fabric_update(3) <man3-PMIx_Fabric_update>`,

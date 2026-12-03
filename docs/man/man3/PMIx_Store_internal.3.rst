@@ -111,6 +111,14 @@ available to other processes, use :ref:`PMIx_Put(3) <man3-PMIx_Put>` followed by
    that namespace and pushes the change to the clients already running.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Store_internal
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

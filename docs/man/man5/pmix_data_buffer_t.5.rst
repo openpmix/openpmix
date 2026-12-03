@@ -122,6 +122,14 @@ A statically declared ``pmix_data_buffer_t`` may be initialized with the
    pmix_data_buffer_t buffer = PMIX_DATA_BUFFER_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_data_buffer_t
+
+
 .. seealso::
    :ref:`PMIx_Data_pack(3) <man3-PMIx_Data_pack>`,
    :ref:`PMIx_Data_unpack(3) <man3-PMIx_Data_unpack>`,

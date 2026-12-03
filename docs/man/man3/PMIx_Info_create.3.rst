@@ -57,5 +57,13 @@ Allocate an array:
     info = PMIx_Info_create(3);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_create
+
+
 .. seealso::
    :ref:`pmix_info_t(5) <man5-pmix_info_t>`

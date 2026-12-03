@@ -101,6 +101,14 @@ exception: the operation is a purely local comparison of two strings and takes
 no attributes.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Get_relative_locality
+
+
 .. seealso::
    :ref:`PMIx_Get(3) <man3-PMIx_Get>`,
    :ref:`PMIx_Get_cpuset(3) <man3-PMIx_Get_cpuset>`,

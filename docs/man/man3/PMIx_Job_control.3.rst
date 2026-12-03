@@ -125,31 +125,31 @@ first group; the remainder are optional.
 
 Required of supporting host environments:
 
-* ``PMIX_JOB_CTRL_ID`` (char*) |mdash| a string identifier for this request,
+* :pmix:attr:`PMIX_JOB_CTRL_ID` (char*) |mdash| a string identifier for this request,
   allowing its status to later be queried or the operation to be cancelled.
-* ``PMIX_JOB_CTRL_PAUSE`` (bool) |mdash| pause the specified processes.
-* ``PMIX_JOB_CTRL_RESUME`` (bool) |mdash| resume ("un-pause") the specified
+* :pmix:attr:`PMIX_JOB_CTRL_PAUSE` (bool) |mdash| pause the specified processes.
+* :pmix:attr:`PMIX_JOB_CTRL_RESUME` (bool) |mdash| resume ("un-pause") the specified
   processes.
-* ``PMIX_JOB_CTRL_KILL`` (bool) |mdash| forcibly terminate the specified
+* :pmix:attr:`PMIX_JOB_CTRL_KILL` (bool) |mdash| forcibly terminate the specified
   processes and clean up.
-* ``PMIX_JOB_CTRL_TERMINATE`` (bool) |mdash| politely terminate the specified
+* :pmix:attr:`PMIX_JOB_CTRL_TERMINATE` (bool) |mdash| politely terminate the specified
   processes.
-* ``PMIX_JOB_CTRL_SIGNAL`` (int) |mdash| send the given signal to the specified
+* :pmix:attr:`PMIX_JOB_CTRL_SIGNAL` (int) |mdash| send the given signal to the specified
   processes.
-* ``PMIX_REGISTER_CLEANUP`` (char*) |mdash| comma-delimited list of files to be
+* :pmix:attr:`PMIX_REGISTER_CLEANUP` (char*) |mdash| comma-delimited list of files to be
   removed upon termination of the specified processes.
-* ``PMIX_REGISTER_CLEANUP_DIR`` (char*) |mdash| comma-delimited list of
+* :pmix:attr:`PMIX_REGISTER_CLEANUP_DIR` (char*) |mdash| comma-delimited list of
   directories to be removed upon termination of the specified processes.
-* ``PMIX_CLEANUP_RECURSIVE`` (bool) |mdash| recursively clean up all
+* :pmix:attr:`PMIX_CLEANUP_RECURSIVE` (bool) |mdash| recursively clean up all
   subdirectories under the specified one(s) |mdash| i.e., remove all files
   and then the directories that contained them.  Mutually exclusive with
   ``PMIX_CLEANUP_EMPTY``.
-* ``PMIX_CLEANUP_EMPTY`` (bool) |mdash| remove all empty directories under
+* :pmix:attr:`PMIX_CLEANUP_EMPTY` (bool) |mdash| remove all empty directories under
   the specified one(s), leaving every file in place.  Mutually exclusive
   with ``PMIX_CLEANUP_RECURSIVE``.
-* ``PMIX_CLEANUP_IGNORE`` (char*) |mdash| comma-delimited list of filenames that
+* :pmix:attr:`PMIX_CLEANUP_IGNORE` (char*) |mdash| comma-delimited list of filenames that
   are not to be removed.
-* ``PMIX_CLEANUP_LEAVE_TOPDIR`` (bool) |mdash| when recursively cleaning
+* :pmix:attr:`PMIX_CLEANUP_LEAVE_TOPDIR` (bool) |mdash| when recursively cleaning
   subdirectories, do not remove the top-level directory.
 
 A request naming both ``PMIX_CLEANUP_RECURSIVE`` and ``PMIX_CLEANUP_EMPTY``
@@ -160,33 +160,33 @@ or not at all |mdash| none of its directives take effect.
 
 Optional for supporting host environments:
 
-* ``PMIX_JOB_CTRL_CANCEL`` (char*) |mdash| cancel the request whose
+* :pmix:attr:`PMIX_JOB_CTRL_CANCEL` (char*) |mdash| cancel the request whose
   ``PMIX_JOB_CTRL_ID`` matches the provided value; a ``NULL`` value cancels all
   requests from this requestor.
-* ``PMIX_JOB_CTRL_RESTART`` (char*) |mdash| restart the specified processes using
+* :pmix:attr:`PMIX_JOB_CTRL_RESTART` (char*) |mdash| restart the specified processes using
   the given checkpoint ID.
-* ``PMIX_JOB_CTRL_CHECKPOINT`` (char*) |mdash| checkpoint the specified processes
+* :pmix:attr:`PMIX_JOB_CTRL_CHECKPOINT` (char*) |mdash| checkpoint the specified processes
   and assign the given ID to it.
-* ``PMIX_JOB_CTRL_CHECKPOINT_EVENT`` (bool) |mdash| use event notification to
+* :pmix:attr:`PMIX_JOB_CTRL_CHECKPOINT_EVENT` (bool) |mdash| use event notification to
   trigger the process checkpoint.
-* ``PMIX_JOB_CTRL_CHECKPOINT_SIGNAL`` (int) |mdash| use the given signal to
+* :pmix:attr:`PMIX_JOB_CTRL_CHECKPOINT_SIGNAL` (int) |mdash| use the given signal to
   trigger the process checkpoint.
-* ``PMIX_JOB_CTRL_CHECKPOINT_TIMEOUT`` (int) |mdash| time, in seconds, to wait
+* :pmix:attr:`PMIX_JOB_CTRL_CHECKPOINT_TIMEOUT` (int) |mdash| time, in seconds, to wait
   for the checkpoint to complete.
-* ``PMIX_JOB_CTRL_CHECKPOINT_METHOD`` (pmix_data_array_t*) |mdash| array of
+* :pmix:attr:`PMIX_JOB_CTRL_CHECKPOINT_METHOD` (pmix_data_array_t*) |mdash| array of
   ``pmix_info_t`` declaring each checkpoint method and value supported by the
   application.
-* ``PMIX_JOB_CTRL_PROVISION`` (char*) |mdash| regular expression identifying nodes
+* :pmix:attr:`PMIX_JOB_CTRL_PROVISION` (char*) |mdash| regular expression identifying nodes
   that are to be provisioned.
-* ``PMIX_JOB_CTRL_PROVISION_IMAGE`` (char*) |mdash| name of the image that is to
+* :pmix:attr:`PMIX_JOB_CTRL_PROVISION_IMAGE` (char*) |mdash| name of the image that is to
   be provisioned.
-* ``PMIX_JOB_CTRL_PREEMPTIBLE`` (bool) |mdash| register the job as available for
+* :pmix:attr:`PMIX_JOB_CTRL_PREEMPTIBLE` (bool) |mdash| register the job as available for
   preemption.
-* ``PMIX_JOB_CTRL_DEFINE_PSET`` (char*) |mdash| process set name to be assigned
+* :pmix:attr:`PMIX_JOB_CTRL_DEFINE_PSET` (char*) |mdash| process set name to be assigned
   to the target processes.
-* ``PMIX_JOB_CTRL_SEP`` (bool) |mdash| separate the specified namespace from its
+* :pmix:attr:`PMIX_JOB_CTRL_SEP` (bool) |mdash| separate the specified namespace from its
   parent |mdash| i.e., allow the two to terminate independently.
-* ``PMIX_REQUESTOR`` (pmix_proc_t\*) |mdash| identifier of the process on whose
+* :pmix:attr:`PMIX_REQUESTOR` (pmix_proc_t\*) |mdash| identifier of the process on whose
   behalf the request is being made, used when one process relays the operation
   to the PMIx library on behalf of another (the API itself takes no requestor
   parameter).
@@ -236,6 +236,15 @@ the allocation APIs to build coordinated responses to failures and other events
 |mdash| for example, requesting replacement resources with
 ``PMIx_Allocation_request(3)`` while directing that a checkpoint event be
 delivered to the affected processes.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Job_control
+   PMIx_Job_control_nb
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

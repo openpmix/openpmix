@@ -84,6 +84,14 @@ Construct and register a fabric object:
     PMIx_Fabric_register(&fabric, NULL, 0);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Fabric_construct
+
+
 .. seealso::
    :ref:`PMIx_Fabric_register(3) <man3-PMIx_Fabric_register>`,
    :ref:`PMIx_Fabric_update(3) <man3-PMIx_Fabric_update>`,

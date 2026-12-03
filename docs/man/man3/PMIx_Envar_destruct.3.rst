@@ -60,6 +60,14 @@ the array storage itself |mdash| use :ref:`PMIx_Envar_free(3)
 <man3-PMIx_Envar_free>` instead.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Envar_destruct
+
+
 .. seealso::
    :ref:`PMIx_Envar_construct(3) <man3-PMIx_Envar_construct>`,
    :ref:`PMIx_Envar_create(3) <man3-PMIx_Envar_create>`,

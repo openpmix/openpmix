@@ -103,6 +103,14 @@ Load a string value under a key:
     PMIx_Info_destruct(&info);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_load
+
+
 .. seealso::
    :ref:`PMIx_Info_construct(3) <man3-PMIx_Info_construct>`,
    :ref:`PMIx_Info_destruct(3) <man3-PMIx_Info_destruct>`,

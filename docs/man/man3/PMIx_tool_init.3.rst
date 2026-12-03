@@ -116,7 +116,7 @@ the capabilities of the host environment.
 Tool identity attributes
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-* ``PMIX_TOOL_NSPACE`` (char\*) |mdash| namespace to use for this tool. Must be
+* :pmix:attr:`PMIX_TOOL_NSPACE` (char\*) |mdash| namespace to use for this tool. Must be
   accompanied by ``PMIX_TOOL_RANK``; providing one without the other returns an
   error. If not given, the identity is taken from the ``PMIX_NAMESPACE``
   and ``PMIX_RANK`` environment variables (set when the tool was launched by a
@@ -153,15 +153,15 @@ Tool identity attributes
   of its name holds - must use that namespace's wire format: every process of
   a namespace is sent the same. A tool whose library does not have it is
   refused with ``PMIX_ERR_NOT_SUPPORTED``.
-* ``PMIX_TOOL_RANK`` (uint32_t) |mdash| rank of this tool within its namespace.
-* ``PMIX_LAUNCHER`` (bool) |mdash| the tool is a launcher; causes the
+* :pmix:attr:`PMIX_TOOL_RANK` (uint32_t) |mdash| rank of this tool within its namespace.
+* :pmix:attr:`PMIX_LAUNCHER` (bool) |mdash| the tool is a launcher; causes the
   server-side infrastructure to be initialized, including a listener. Which
   rendezvous files it writes, and whether it accepts the tools that read them,
   is decided as for a server, by the attributes in `Launcher attributes`_ and
   those :ref:`PMIx_server_init(3) <man3-PMIx_server_init>` takes - among them
   ``PMIX_SERVER_TOOL_SUPPORT``, without which the launcher refuses every tool
   that connects to it. See :ref:`label-settings-matrix`.
-* ``PMIX_SERVER_SCHEDULER`` (bool) |mdash| the process is hosted by the system
+* :pmix:attr:`PMIX_SERVER_SCHEDULER` (bool) |mdash| the process is hosted by the system
   scheduler and intends to act as the system-level server. The runtimes that
   find it connect as tools, so it implies ``PMIX_SERVER_TOOL_SUPPORT``;
   passing that attribute false as well fails the init.
@@ -172,46 +172,46 @@ Connection attributes
 These attributes govern whether and how the tool rendezvous with a PMIx server
 during initialization.
 
-* ``PMIX_TOOL_DO_NOT_CONNECT`` (bool) |mdash| the tool wants to use internal PMIx
+* :pmix:attr:`PMIX_TOOL_DO_NOT_CONNECT` (bool) |mdash| the tool wants to use internal PMIx
   support but does not want to connect to a server. The tool takes the
   namespace and rank it was given, or else self-assigns its identity.
-* ``PMIX_TOOL_CONNECT_OPTIONAL`` (bool) |mdash| the tool shall connect to a
+* :pmix:attr:`PMIX_TOOL_CONNECT_OPTIONAL` (bool) |mdash| the tool shall connect to a
   server if one is available, but otherwise shall continue (with the namespace
   and rank it was given, or else self-assigning its identity) rather than
   returning an error. This covers a connection that is
   attempted and fails; it does not cover a malformed connection directive,
   which is reported as ``PMIX_ERR_BAD_PARAM`` whether or not the connection is
   optional.
-* ``PMIX_CONNECT_TO_SYSTEM`` (bool) |mdash| connect solely to the system-level
+* :pmix:attr:`PMIX_CONNECT_TO_SYSTEM` (bool) |mdash| connect solely to the system-level
   PMIx server.
-* ``PMIX_CONNECT_SYSTEM_FIRST`` (bool) |mdash| preferentially look for a
+* :pmix:attr:`PMIX_CONNECT_SYSTEM_FIRST` (bool) |mdash| preferentially look for a
   system-level PMIx server first, then fall back to a server identified by
   another attribute.
-* ``PMIX_SERVER_URI`` (char\*) |mdash| connect to the server at the given URI.
+* :pmix:attr:`PMIX_SERVER_URI` (char\*) |mdash| connect to the server at the given URI.
   The server must be on this host: a TCP address that is not this host's is
   not dialled, and the tool fails with ``PMIX_ERR_UNREACH``.
-* ``PMIX_SERVER_NSPACE`` (char\*) |mdash| connect to the server of the given
+* :pmix:attr:`PMIX_SERVER_NSPACE` (char\*) |mdash| connect to the server of the given
   namespace.
-* ``PMIX_SERVER_PIDINFO`` (pid_t) |mdash| connect to the server embedded in the
+* :pmix:attr:`PMIX_SERVER_PIDINFO` (pid_t) |mdash| connect to the server embedded in the
   process with the given PID.
-* ``PMIX_TCP_URI`` (char\*) |mdash| URI of the server to connect to, or a file
+* :pmix:attr:`PMIX_TCP_URI` (char\*) |mdash| URI of the server to connect to, or a file
   name containing it in the form ``file:<name of file>``. For this and
   ``PMIX_SERVER_URI``, a TCP URI is refused with ``PMIX_ERR_NOT_SUPPORTED``
   and no connection is made: pass the server's local-socket (``usock://``)
   URI, or, for a server of a release before v7.0, its file.
-* ``PMIX_TOOL_ATTACHMENT_FILE`` (char\*) |mdash| file containing the connection
+* :pmix:attr:`PMIX_TOOL_ATTACHMENT_FILE` (char\*) |mdash| file containing the connection
   information to be used for attaching to a server.
-* ``PMIX_CONNECT_TO_SCHEDULER`` (bool) |mdash| connect to the system scheduler.
-* ``PMIX_CONNECT_TO_SYS_CONTROLLER`` (bool) |mdash| connect to the system
+* :pmix:attr:`PMIX_CONNECT_TO_SCHEDULER` (bool) |mdash| connect to the system scheduler.
+* :pmix:attr:`PMIX_CONNECT_TO_SYS_CONTROLLER` (bool) |mdash| connect to the system
   controller.
-* ``PMIX_SERVER_HOSTNAME`` (char\*) |mdash| the node on which the target server is
+* :pmix:attr:`PMIX_SERVER_HOSTNAME` (char\*) |mdash| the node on which the target server is
   located.
-* ``PMIX_MYSERVER_URI`` (char\*) |mdash| the URI of this process's own local
+* :pmix:attr:`PMIX_MYSERVER_URI` (char\*) |mdash| the URI of this process's own local
   socket, used when the process itself accepts connections. It is the URI
   to hand a process of this release that is to connect back, such as a
   launcher (``PMIX_LAUNCHER_RNDZ_URI``). To give this process's address to
   a process of a release before v7.0, use ``PMIX_SERVER_URI`` instead.
-* ``PMIX_CONNECTION_ORDER`` (char\*) |mdash| comma-delimited list of
+* :pmix:attr:`PMIX_CONNECTION_ORDER` (char\*) |mdash| comma-delimited list of
   connection-target attributes (e.g., ``PMIX_CONNECT_TO_SCHEDULER``,
   ``PMIX_CONNECT_TO_SYS_CONTROLLER``, ``PMIX_CONNECT_TO_SYSTEM``) defining the
   order, first to last, in which connections are attempted. Unless the final entry
@@ -220,15 +220,15 @@ during initialization.
   ``PMIX_CONNECT_TO_SYSTEM``, ``PMIX_CONNECT_TO_SCHEDULER`` or
   ``PMIX_CONNECT_TO_SYS_CONTROLLER``, given by name or by its string value,
   with no surrounding spaces; any other entry is ``PMIX_ERR_BAD_PARAM``.
-* ``PMIX_CONNECT_MAX_RETRIES`` (uint32_t) |mdash| maximum number of times to
+* :pmix:attr:`PMIX_CONNECT_MAX_RETRIES` (uint32_t) |mdash| maximum number of times to
   attempt connecting to the server.
-* ``PMIX_CONNECT_RETRY_DELAY`` (uint32_t) |mdash| time, in seconds, between
+* :pmix:attr:`PMIX_CONNECT_RETRY_DELAY` (uint32_t) |mdash| time, in seconds, between
   connection attempts.
-* ``PMIX_TIMEOUT`` (int) |mdash| time, in seconds, to wait for the connection to
+* :pmix:attr:`PMIX_TIMEOUT` (int) |mdash| time, in seconds, to wait for the connection to
   be established. 0, or no ``PMIX_TIMEOUT``, waits as long as the
   ``ptl_base_handshake_wait_time`` parameter says (60 seconds by default, and no
   bound if it is 0).
-* ``PMIX_PRIMARY_SERVER`` (bool) |mdash| designate the server being connected to as
+* :pmix:attr:`PMIX_PRIMARY_SERVER` (bool) |mdash| designate the server being connected to as
   the tool's primary server once the connection is established.
 
 Launcher attributes
@@ -237,44 +237,44 @@ Launcher attributes
 These attributes apply to a tool that declares itself a launcher via
 ``PMIX_LAUNCHER``.
 
-* ``PMIX_LAUNCHER_RENDEZVOUS_FILE`` (char\*) |mdash| pathname of the file in which
+* :pmix:attr:`PMIX_LAUNCHER_RENDEZVOUS_FILE` (char\*) |mdash| pathname of the file in which
   the launcher's connection information is to be stored. The launcher writes it
   whether or not it connects to a server (``PMIX_TOOL_DO_NOT_CONNECT``). A file
   already at the name is replaced if the process that wrote it no longer runs;
   one that a running process holds fails the init, with a message.
-* ``PMIX_LAUNCHER_DAEMON`` (char\*) |mdash| path to an executable to use as the
+* :pmix:attr:`PMIX_LAUNCHER_DAEMON` (char\*) |mdash| path to an executable to use as the
   launcher's backend daemon, replacing the launcher's own. The user is responsible
   for ensuring compatibility with the host launcher.
-* ``PMIX_EXEC_AGENT`` (char\*) |mdash| path to an executable that the launcher's
+* :pmix:attr:`PMIX_EXEC_AGENT` (char\*) |mdash| path to an executable that the launcher's
   backend daemons fork/exec in place of the actual application processes. The
   daemon passes the application's full command line to the exec agent, which is
   responsible for exec'ing the application in its own place and does not connect
   back to the daemon.
-* ``PMIX_LAUNCH_DIRECTIVES`` (pmix_data_array_t\*) |mdash| an array of
+* :pmix:attr:`PMIX_LAUNCH_DIRECTIVES` (pmix_data_array_t\*) |mdash| an array of
   ``pmix_info_t`` containing directives for the launcher; a convenience attribute
   allowing all directives to be retrieved with a single ``PMIx_Get`` call.
 
 Behavioral attributes
 ^^^^^^^^^^^^^^^^^^^^^^
 
-* ``PMIX_FWD_STDIN`` (bool) |mdash| forward this process's ``stdin`` to the
+* :pmix:attr:`PMIX_FWD_STDIN` (bool) |mdash| forward this process's ``stdin`` to the
   target processes.
-* ``PMIX_NOHUP`` (bool) |mdash| any processes started on behalf of the calling
+* :pmix:attr:`PMIX_NOHUP` (bool) |mdash| any processes started on behalf of the calling
   tool (or the specified namespace) should continue running after the tool
   disconnects from its server.
-* ``PMIX_IOF_LOCAL_OUTPUT`` (bool) |mdash| write forwarded output streams to the
+* :pmix:attr:`PMIX_IOF_LOCAL_OUTPUT` (bool) |mdash| write forwarded output streams to the
   local ``stdout``/``stderr`` (the default for tools).
-* ``PMIX_SERVER_TMPDIR`` (char\*) |mdash| temporary directory where the PMIx
+* :pmix:attr:`PMIX_SERVER_TMPDIR` (char\*) |mdash| temporary directory where the PMIx
   server places its rendezvous connection files. Defaults to the
   ``PMIX_SERVER_TMPDIR`` environment variable, if set.
-* ``PMIX_SYSTEM_TMPDIR`` (char\*) |mdash| temporary directory used for the
+* :pmix:attr:`PMIX_SYSTEM_TMPDIR` (char\*) |mdash| temporary directory used for the
   system-level server rendezvous point. Defaults to the ``PMIX_SYSTEM_TMPDIR``
   environment variable, if set.
-* ``PMIX_BIND_PROGRESS_THREAD`` (char\*) |mdash| comma-delimited ranges of CPUs to
+* :pmix:attr:`PMIX_BIND_PROGRESS_THREAD` (char\*) |mdash| comma-delimited ranges of CPUs to
   which the internal PMIx progress thread is to be bound.
-* ``PMIX_BIND_REQUIRED`` (bool) |mdash| return an error if the internal PMIx
+* :pmix:attr:`PMIX_BIND_REQUIRED` (bool) |mdash| return an error if the internal PMIx
   progress thread cannot be bound as requested.
-* ``PMIX_EXTERNAL_AUX_EVENT_BASE`` (void\*) |mdash| pointer to an ``event_base``
+* :pmix:attr:`PMIX_EXTERNAL_AUX_EVENT_BASE` (void\*) |mdash| pointer to an ``event_base``
   the library is to use for auxiliary functions (e.g., capturing signals) that
   would otherwise interfere with the host.
 
@@ -339,6 +339,14 @@ interacting with a server's data store.
 After initialization, a tool may establish additional server connections with
 :ref:`PMIx_tool_attach_to_server(3) <man3-PMIx_tool_attach_to_server>` and select
 among them with :ref:`PMIx_tool_set_server(3) <man3-PMIx_tool_set_server>`.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_tool_init
 
 
 .. seealso::

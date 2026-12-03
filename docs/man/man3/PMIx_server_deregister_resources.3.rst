@@ -113,7 +113,7 @@ nothing it runs or serves belongs to that user any longer.
 An element whose value **is** a ``pmix_data_array_t`` of ``pmix_info_t`` narrows
 the removal. Two kinds of member are recognized within it:
 
-* ``PMIX_NODEID`` (uint32_t) or ``PMIX_HOSTNAME`` (char*) |mdash| *identifiers*.
+* :pmix:attr:`PMIX_NODEID` (uint32_t) or :pmix:attr:`PMIX_HOSTNAME` (char*) |mdash| *identifiers*.
   They restrict the removal to the registered entries describing that node. A
   hostname must match exactly; ``PMIX_HOSTNAME_ALIASES`` is not consulted. An
   array carrying no identifier applies to every entry with that key, which is how
@@ -206,6 +206,14 @@ There the host has asked for part of a value to go, so the correct propagation
 is the pruned value, not a deletion |mdash| pushing a removal would take more
 away from a running namespace than was asked for. A pruning therefore still
 governs only the namespaces registered **after** the call.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_deregister_resources
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

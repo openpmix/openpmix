@@ -71,6 +71,14 @@ share the single ``PMIX_MAX_NSLEN`` budget of a
 components must together be short enough to leave room for the separator.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Multicluster_nspace_construct
+
+
 .. seealso::
    :ref:`PMIx_Multicluster_nspace_parse(3) <man3-PMIx_Multicluster_nspace_parse>`,
    :ref:`PMIx_Load_nspace(3) <man3-PMIx_Load_nspace>`,

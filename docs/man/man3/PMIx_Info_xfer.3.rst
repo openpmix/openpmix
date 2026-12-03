@@ -81,6 +81,14 @@ payload, that payload is not released by this call and should be destructed
 beforehand to avoid a leak.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_xfer
+
+
 .. seealso::
    :ref:`PMIx_Info_load(3) <man3-PMIx_Info_load>`,
    :ref:`PMIx_Info_construct(3) <man3-PMIx_Info_construct>`,

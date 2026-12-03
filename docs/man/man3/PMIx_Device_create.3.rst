@@ -73,6 +73,14 @@ Create and later release an array of three device structures:
     PMIx_Device_free(devs, 3);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Device_create
+
+
 .. seealso::
    :ref:`PMIx_Device_free(3) <man3-PMIx_Device_free>`,
    :ref:`PMIx_Device_construct(3) <man3-PMIx_Device_construct>`,

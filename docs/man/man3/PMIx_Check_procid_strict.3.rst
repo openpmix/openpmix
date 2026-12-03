@@ -93,6 +93,14 @@ earlier, for instance, where ``ns/0`` and ``ns/WILDCARD`` are different
 participant lists and must not be confused for one another.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Check_procid_strict
+
+
 .. seealso::
    :ref:`PMIx_Check_procid(3) <man3-PMIx_Check_procid>`,
    :ref:`PMIx_Check_nspace_strict(3) <man3-PMIx_Check_nspace_strict>`,

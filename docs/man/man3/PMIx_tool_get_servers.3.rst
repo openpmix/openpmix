@@ -86,6 +86,14 @@ and should be freed with ``PMIX_PROC_FREE(servers, nservers)``; the Python
 binding returns an ordinary list and frees the underlying array automatically.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_tool_get_servers
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

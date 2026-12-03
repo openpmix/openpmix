@@ -75,6 +75,14 @@ Create and later release an array of cpusets:
     PMIx_Cpuset_free(array, 2);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Cpuset_create
+
+
 .. seealso::
    :ref:`PMIx_Cpuset_free(3) <man3-PMIx_Cpuset_free>`,
    :ref:`PMIx_Cpuset_construct(3) <man3-PMIx_Cpuset_construct>`,

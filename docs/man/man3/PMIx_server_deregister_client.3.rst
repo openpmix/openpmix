@@ -126,6 +126,14 @@ status of its own, so the callback is the only way a caller can be told, and a
 caller that was given one and never heard back would wait forever.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_deregister_client
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

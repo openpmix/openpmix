@@ -51,6 +51,14 @@ Returns ``true`` if the ``PMIX_INFO_QUALIFIER`` flag is set in the structure,
 and ``false`` otherwise.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_is_qualifier
+
+
 .. seealso::
    :ref:`PMIx_Info_qualifier(3) <man3-PMIx_Info_qualifier>`,
    :ref:`pmix_info_t(5) <man5-pmix_info_t>`

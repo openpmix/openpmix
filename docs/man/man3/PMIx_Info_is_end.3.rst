@@ -50,6 +50,14 @@ Returns ``true`` if the ``PMIX_INFO_ARRAY_END`` flag is set in the structure,
 and ``false`` otherwise.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_is_end
+
+
 .. seealso::
    :ref:`PMIx_Info_set_end(3) <man3-PMIx_Info_set_end>`,
    :ref:`pmix_info_t(5) <man5-pmix_info_t>`

@@ -82,6 +82,14 @@ A statically declared ``pmix_proc_info_t`` may be initialized with the
    pmix_proc_info_t pinfo = PMIX_PROC_INFO_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_proc_info_t
+
+
 .. seealso::
    :ref:`pmix_proc_t(5) <man5-pmix_proc_t>`,
    :ref:`pmix_proc_state_t(5) <man5-pmix_proc_state_t>`

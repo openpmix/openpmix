@@ -67,6 +67,14 @@ NOTES
 macro-style interface for this operation is ``PMIX_VALUE_FREE``.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Value_free
+
+
 .. seealso::
    :ref:`PMIx_Value_create(3) <man3-PMIx_Value_create>`,
    :ref:`PMIx_Value_construct(3) <man3-PMIx_Value_construct>`,

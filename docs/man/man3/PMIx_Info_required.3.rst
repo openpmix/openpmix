@@ -59,6 +59,14 @@ NOTES
 for backward compatibility and simply expands to a call to this function.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_required
+
+
 .. seealso::
    :ref:`PMIx_Info_optional(3) <man3-PMIx_Info_optional>`,
    :ref:`PMIx_Info_is_required(3) <man3-PMIx_Info_is_required>`,

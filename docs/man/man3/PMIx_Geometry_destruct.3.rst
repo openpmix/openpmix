@@ -62,6 +62,14 @@ including the array storage itself, use :ref:`PMIx_Geometry_free(3)
 <man3-PMIx_Geometry_free>` instead.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Geometry_destruct
+
+
 .. seealso::
    :ref:`PMIx_Geometry_construct(3) <man3-PMIx_Geometry_construct>`,
    :ref:`PMIx_Geometry_create(3) <man3-PMIx_Geometry_create>`,

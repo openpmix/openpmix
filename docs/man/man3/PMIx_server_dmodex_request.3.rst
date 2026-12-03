@@ -142,6 +142,14 @@ the ``direct_modex`` up-call of the requesting server - should pass it with
 :ref:`PMIx_server_dmodex_request2(3) <man3-PMIx_server_dmodex_request2>`.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_dmodex_request
+
+
 .. seealso::
    :ref:`PMIx_server_dmodex_request2(3) <man3-PMIx_server_dmodex_request2>`,
    :ref:`PMIx_server_init(3) <man3-PMIx_server_init>`,

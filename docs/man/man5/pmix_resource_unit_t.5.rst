@@ -70,6 +70,14 @@ A statically declared ``pmix_resource_unit_t`` may be initialized with the
    pmix_resource_unit_t unit = PMIX_RESOURCE_UNIT_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_resource_unit_t
+
+
 .. seealso::
    :ref:`PMIx_Resource_unit_string(3) <man3-PMIx_Resource_unit_string>`,
    :ref:`PMIx_Allocation_request(3) <man3-PMIx_Allocation_request>`,

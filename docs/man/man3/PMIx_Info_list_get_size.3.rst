@@ -48,6 +48,14 @@ Returns the number of entries currently on the list. A newly started list, or a
 list from which all entries have been removed, returns ``0``.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_list_get_size
+
+
 .. seealso::
    :ref:`PMIx_Info_list_start(3) <man3-PMIx_Info_list_start>`,
    :ref:`PMIx_Info_list_get_info(3) <man3-PMIx_Info_list_get_info>`,

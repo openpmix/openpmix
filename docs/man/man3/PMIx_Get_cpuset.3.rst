@@ -94,6 +94,14 @@ exception: the operation queries the local topology directly and takes no
 attributes.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Get_cpuset
+
+
 .. seealso::
    :ref:`PMIx_Get(3) <man3-PMIx_Get>`,
    :ref:`PMIx_Parse_cpuset_string(3) <man3-PMIx_Parse_cpuset_string>`,

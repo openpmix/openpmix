@@ -114,6 +114,14 @@ A statically declared ``pmix_device_t`` may be initialized with the
    pmix_device_t device = PMIX_DEVICE_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_device_t
+
+
 .. seealso::
    :ref:`pmix_device_type_t(5) <man5-pmix_device_type_t>`,
    :ref:`pmix_device_distance_t(5) <man5-pmix_device_distance_t>`,

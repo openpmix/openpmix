@@ -59,6 +59,14 @@ NOTES
 this function.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_qualifier
+
+
 .. seealso::
    :ref:`PMIx_Info_is_qualifier(3) <man3-PMIx_Info_is_qualifier>`,
    :ref:`pmix_info_t(5) <man5-pmix_info_t>`

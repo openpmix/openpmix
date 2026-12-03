@@ -58,6 +58,14 @@ RETURN VALUE
 ``PMIx_Device_distance_destruct`` returns no value (``void``).
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Device_distance_destruct
+
+
 .. seealso::
    :ref:`PMIx_Device_distance_construct(3) <man3-PMIx_Device_distance_construct>`,
    :ref:`PMIx_Device_distance_create(3) <man3-PMIx_Device_distance_create>`,

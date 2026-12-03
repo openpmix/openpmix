@@ -56,6 +56,14 @@ The `pmix_bind_envelope_t` value is passed to
 considered when populating a :ref:`pmix_cpuset_t(5) <man5-pmix_cpuset_t>`.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_bind_envelope_t
+
+
 .. seealso::
    :ref:`PMIx_Get_cpuset(3) <man3-PMIx_Get_cpuset>`,
    :ref:`pmix_cpuset_t(5) <man5-pmix_cpuset_t>`

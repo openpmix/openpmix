@@ -66,6 +66,14 @@ NOTES
 to ``NULL``.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Proc_free
+
+
 .. seealso::
    :ref:`PMIx_Proc_create(3) <man3-PMIx_Proc_create>`,
    :ref:`PMIx_Proc_construct(3) <man3-PMIx_Proc_construct>`,

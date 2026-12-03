@@ -98,16 +98,16 @@ DIRECTIVES
 The following attributes may appear in the ``info`` array to describe the
 forwarded data. Unrecognized attributes are ignored.
 
-* ``PMIX_IOF_COMPLETE`` (bool) |mdash| indicates that the specified source I/O
+* :pmix:attr:`PMIX_IOF_COMPLETE` (bool) |mdash| indicates that the specified source I/O
   channel has been closed; no further data will be forwarded from it.
-* ``PMIX_IOF_TAG_OUTPUT`` (bool) |mdash| the output should be tagged with the
+* :pmix:attr:`PMIX_IOF_TAG_OUTPUT` (bool) |mdash| the output should be tagged with the
   identity (namespace/rank) and channel of its source.
-* ``PMIX_IOF_RANK_OUTPUT`` (bool) |mdash| the output should be tagged with the
+* :pmix:attr:`PMIX_IOF_RANK_OUTPUT` (bool) |mdash| the output should be tagged with the
   rank from which it originated.
-* ``PMIX_IOF_XML_OUTPUT`` (bool) |mdash| the output should be formatted in XML.
-* ``PMIX_IOF_OUTPUT_RAW`` (bool) |mdash| deliver the output without buffering it
+* :pmix:attr:`PMIX_IOF_XML_OUTPUT` (bool) |mdash| the output should be formatted in XML.
+* :pmix:attr:`PMIX_IOF_OUTPUT_RAW` (bool) |mdash| deliver the output without buffering it
   into complete lines.
-* ``PMIX_IOF_LOCAL_OUTPUT`` (bool) |mdash| whether this server is to write the
+* :pmix:attr:`PMIX_IOF_LOCAL_OUTPUT` (bool) |mdash| whether this server is to write the
   payload to its own ``stdout``/``stderr`` and to any output files the source
   namespace was registered with, in addition to delivering it to registered
   clients. Absent this attribute the server writes locally exactly as it does
@@ -171,6 +171,14 @@ This function is the server-side counterpart to the client I/O-forwarding
 registration API :ref:`PMIx_IOF_pull(3) <man3-PMIx_IOF_pull>`: the host RM
 collects output from remote processes and injects it here, and the library
 routes it to whichever local clients requested it.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_IOF_deliver
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

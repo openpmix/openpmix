@@ -76,6 +76,14 @@ Construct a structure:
     PMIx_Endpoint_construct(&ep);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Endpoint_construct
+
+
 .. seealso::
    :ref:`PMIx_Endpoint_destruct(3) <man3-PMIx_Endpoint_destruct>`,
    :ref:`PMIx_Endpoint_create(3) <man3-PMIx_Endpoint_create>`,

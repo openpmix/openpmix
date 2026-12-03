@@ -54,5 +54,13 @@ Construct a structure:
     PMIx_Info_construct(&info);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_construct
+
+
 .. seealso::
    :ref:`pmix_info_t(5) <man5-pmix_info_t>`

@@ -65,6 +65,14 @@ NOTES
 :ref:`PMIx_App_release(3) <man3-PMIx_App_release>` for a single app.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_App_destruct
+
+
 .. seealso::
    :ref:`PMIx_App_construct(3) <man3-PMIx_App_construct>`,
    :ref:`PMIx_App_create(3) <man3-PMIx_App_create>`,

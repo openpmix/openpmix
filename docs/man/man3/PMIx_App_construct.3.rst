@@ -73,6 +73,14 @@ Construct a structure:
     PMIx_App_construct(&app);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_App_construct
+
+
 .. seealso::
    :ref:`PMIx_App_destruct(3) <man3-PMIx_App_destruct>`,
    :ref:`PMIx_App_create(3) <man3-PMIx_App_create>`,

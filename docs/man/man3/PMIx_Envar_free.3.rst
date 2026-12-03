@@ -60,6 +60,14 @@ single caller-owned structure without freeing its storage, use
 :ref:`PMIx_Envar_destruct(3) <man3-PMIx_Envar_destruct>` instead.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Envar_free
+
+
 .. seealso::
    :ref:`PMIx_Envar_create(3) <man3-PMIx_Envar_create>`,
    :ref:`PMIx_Envar_construct(3) <man3-PMIx_Envar_construct>`,
