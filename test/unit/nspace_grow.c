@@ -175,6 +175,38 @@ static bool node_whole(const char *node, const char *peers)
     return ok && 1 == narrays;
 }
 
+/* a key only rank 3 is given, and its value */
+#define R3KEY "nsgrow.r3"
+#define R3VAL 33
+
+/* Everything the job holds, read for any rank with a NULL key, includes
+ * "key" with the value "want" */
+static bool all_has(const char *key, uint32_t want)
+{
+    pmix_value_t *v = read_local(PMIX_RANK_UNDEF, NULL, NULL);
+    pmix_info_t *iptr;
+    size_t n, size;
+    uint32_t got;
+    bool found = false;
+
+    if (NULL == v) {
+        return false;
+    }
+    if (PMIX_DATA_ARRAY == v->type && NULL != v->data.darray &&
+        PMIX_INFO == v->data.darray->type) {
+        iptr = (pmix_info_t *) v->data.darray->array;
+        size = v->data.darray->size;
+        for (n = 0; n < size && !found; n++) {
+            found = (PMIX_CHECK_KEY(&iptr[n], key) &&
+                     PMIX_SUCCESS == PMIx_Value_get_number(&iptr[n].value, &got,
+                                                           PMIX_UINT32) &&
+                     want == got);
+        }
+    }
+    PMIX_VALUE_RELEASE(v);
+    return found;
+}
+
 /* what each phase of the host's changes should leave this client
  * reading; 1 << n for the n-th check that fails */
 static uint32_t phase_failures(uint32_t phase)
@@ -212,6 +244,15 @@ static uint32_t phase_failures(uint32_t phase)
         bad |= has_string(wc, PMIX_LOCAL_PEERS, OTHERNODE, "") ? 0 : 4;
         bad |= has_number(wc, PMIX_LOCAL_SIZE, OTHERNODE, 0) ? 0 : 8;
         bad |= node_whole(OTHERNODE, "") ? 0 : 16;
+        break;
+    case 8:
+        /* rank 1 has gone and the size is 3, but rank 3 is still here */
+        bad |= has_number(wc, PMIX_JOB_SIZE, NULL, 3) ? 0 : 1;
+        bad |= has_string(wc, PMIX_LOCAL_PEERS, NULL, "0,2,3") ? 0 : 2;
+        bad |= has_number(3, PMIX_LOCAL_RANK, NULL, 2) ? 0 : 4;
+        /* found by searching for it, and in the whole of the job */
+        bad |= has_number(PMIX_RANK_UNDEF, R3KEY, NULL, R3VAL) ? 0 : 8;
+        bad |= all_has(R3KEY, R3VAL) ? 0 : 16;
         break;
     default:
         bad = 1u << 31;
@@ -628,6 +669,40 @@ static void data_cases(char *argv0)
            PMIX_SUCCESS == describe_with(NSDATA, -1, 4, "0,1,2,3", NULL, 0));
     report("rank 0, running, reads the second node with no peers",
            0 == ask(gop[1], readyp[0], 7));
+
+    /* A shrink does not renumber the ranks that remain, so a live rank
+     * can sit at or above the job's new size */
+    fprintf(stdout, "--- a rank leaves from the middle ---\n");
+    {
+        pmix_proc_t gone;
+
+        PMIX_LOAD_PROCID(&gone, NSDATA, 1);
+        PMIx_server_deregister_client(&gone, NULL, NULL);
+        progress_barrier();
+    }
+    {
+        pmix_info_t extra;
+        pmix_data_array_t *da;
+        pmix_info_t *iptr;
+        pmix_rank_t r3 = 3;
+        uint32_t r3val = R3VAL;
+
+        da = PMIx_Data_array_create(2, PMIX_INFO);
+        iptr = (pmix_info_t *) da->array;
+        PMIX_INFO_LOAD(&iptr[0], PMIX_RANK, &r3, PMIX_PROC_RANK);
+        PMIX_INFO_LOAD(&iptr[1], R3KEY, &r3val, PMIX_UINT32);
+        PMIX_INFO_CONSTRUCT(&extra);
+        PMIX_LOAD_KEY(extra.key, PMIX_PROC_INFO_ARRAY);
+        extra.value.type = PMIX_DATA_ARRAY;
+        extra.value.data.darray = da;
+        report("the host removes rank 1: size 3, ranks 0,2,3",
+               PMIX_SUCCESS == describe_with(NSDATA, -1, 3, "0,2,3", &extra, 1));
+        PMIX_INFO_DESTRUCT(&extra);
+    }
+    report("rank 0, running, reads the new size and rank 3's place",
+           0 == ask(gop[1], readyp[0], 8));
+    report("rank 3, started after the change, reads the LOCAL_RANK its place gives it",
+           2 == run_short(3, argv0, "lrank"));
 
     if (sizeof(zero) != write(gop[1], &zero, sizeof(zero))) {
         report("release rank 0", false);
