@@ -329,11 +329,15 @@ static pmix_status_t append_unique(pmix_list_t *list, const pmix_proc_t *proc)
 }
 
 /* The member at group rank "rank". A member with a wildcard rank stands
- * for every process of its job, counted in rank order */
+ * for every process of its job, counted in rank order - and the job's
+ * ranks need not be 0 through its size less one, since a job that shrank
+ * keeps the numbers of the ranks that remain */
 static pmix_status_t group_rank(const pmix_group_t *grp, pmix_rank_t rank, pmix_proc_t *proc)
 {
     pmix_namespace_t *ns, *nptr;
-    size_t i, cnt = 0;
+    pmix_rank_t *ranks;
+    size_t i, cnt = 0, nranks;
+    pmix_status_t rc;
 
     for (i = 0; i < grp->nmbrs; i++) {
         if (PMIX_RANK_WILDCARD != grp->members[i].rank) {
@@ -355,11 +359,17 @@ static pmix_status_t group_rank(const pmix_group_t *grp, pmix_rank_t rank, pmix_
             /* without the job's size there is no counting past it */
             return PMIX_ERR_NOT_FOUND;
         }
-        if (cnt + nptr->nprocs > rank) {
-            PMIX_LOAD_PROCID(proc, grp->members[i].nspace, rank - cnt);
+        rc = pmix_server_job_ranks(nptr, &ranks, &nranks);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+        if (cnt + nranks > rank) {
+            PMIX_LOAD_PROCID(proc, grp->members[i].nspace, ranks[rank - cnt]);
+            free(ranks);
             return PMIX_SUCCESS;
         }
-        cnt += nptr->nprocs;
+        free(ranks);
+        cnt += nranks;
     }
     /* the group rank lies beyond the membership */
     return PMIX_ERR_NOT_FOUND;

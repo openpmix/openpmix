@@ -87,6 +87,9 @@
 #include <unistd.h>
 
 #define INVNS "srvinv-x"
+/* a job whose ranks are 0, 2 and 3 - as one that has shrunk from four,
+ * losing rank 1, has them */
+#define HOLENS "srvinv-holes"
 
 static int npass = 0;
 static int nfail = 0;
@@ -477,6 +480,34 @@ static void terminated(const pmix_proc_t *source, const pmix_proc_t *lost)
     PMIX_INFO_DESTRUCT(&info[1]);
 }
 
+/* register a job of three procs on this node, ranks 0, 2 and 3 */
+static pmix_status_t reg_holes(void)
+{
+    pmix_info_t info[3];
+    pmix_nspace_t ns;
+    pmix_status_t rc;
+    char *noderegex = NULL, *ppnregex = NULL;
+    uint32_t nprocs = 3;
+    size_t n;
+
+    PMIx_generate_regex(pmix_globals.hostname, &noderegex);
+    PMIx_generate_ppn("0,2,3", &ppnregex);
+    PMIX_INFO_LOAD(&info[0], PMIX_NODE_MAP, noderegex, PMIX_REGEX);
+    PMIX_INFO_LOAD(&info[1], PMIX_PROC_MAP, ppnregex, PMIX_REGEX);
+    PMIX_INFO_LOAD(&info[2], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
+    free(noderegex);
+    free(ppnregex);
+    PMIX_LOAD_NSPACE(ns, HOLENS);
+    rc = PMIx_server_register_nspace(ns, 3, info, 3, NULL, NULL);
+    if (PMIX_OPERATION_SUCCEEDED == rc) {
+        rc = PMIX_SUCCESS;
+    }
+    for (n = 0; n < 3; n++) {
+        PMIX_INFO_DESTRUCT(&info[n]);
+    }
+    return rc;
+}
+
 int main(int argc, char **argv)
 {
     pmix_proc_t procs[3], p1, p2;
@@ -541,6 +572,27 @@ int main(int argc, char **argv)
         rc = invite("srvinv-d2", twice, 2);
         report("an invitation naming only the leader, twice, is resolved at once",
                PMIX_SUCCESS == rc && saw_complete("srvinv-d2", 40));
+    }
+
+    /* --- a job's wildcard is the ranks the job has --- */
+    {
+        pmix_proc_t whole[2], h0, h2, h3;
+
+        report("a job with ranks 0, 2 and 3 is registered", PMIX_SUCCESS == reg_holes());
+        PMIX_LOAD_PROCID(&h0, HOLENS, 0);
+        PMIX_LOAD_PROCID(&h2, HOLENS, 2);
+        PMIX_LOAD_PROCID(&h3, HOLENS, 3);
+        reset_host();
+        memcpy(&whole[0], &procs[0], sizeof(pmix_proc_t));
+        PMIX_LOAD_PROCID(&whole[1], HOLENS, PMIX_RANK_WILDCARD);
+        rc = invite("srvinv-w1", whole, 2);
+        report("an invitation naming that job by its wildcard starts", PMIX_SUCCESS == rc);
+        answer(PMIX_GROUP_INVITE_ACCEPTED, &h0, "srvinv-w1", NULL);
+        answer(PMIX_GROUP_INVITE_ACCEPTED, &h2, "srvinv-w1", NULL);
+        report("...waits for rank 3", !saw_outcome("srvinv-w1", 6));
+        answer(PMIX_GROUP_INVITE_ACCEPTED, &h3, "srvinv-w1", NULL);
+        report("...and ranks 0, 2 and 3 accepting completes it",
+               saw_complete("srvinv-w1", 40));
     }
 
     /* --- an invitation goes with its leader --- */
