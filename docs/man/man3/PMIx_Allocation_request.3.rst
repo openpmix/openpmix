@@ -295,9 +295,15 @@ Controlling ownership, sharing, and inheritance:
 * ``PMIX_ALLOC_SHARE`` (bool) |mdash| if true, make the allocated resources
   generally available within the requestor's session rather than reserving them
   solely for the requestor's namespace (false by default).
-* ``PMIX_ALLOC_CHILD_SEP`` (bool) |mdash| treat the resulting allocation as
-  independent from its parent |mdash| i.e., do not terminate the allocation
-  upon termination of the parent.
+* ``PMIX_ALLOC_CHILD_SEP`` (bool) |mdash| whether the resulting allocation is
+  independent from its parent, the requester. True asks that it not end when
+  the requester terminates: it then lasts until it is released, its time
+  limit expires, or the host ends it. False asks that it end with the
+  requester, its resources then disposed of as ``PMIX_ALLOC_INHERITANCE``
+  says. When the attribute is not given the host decides, and should
+  document what it does. A host that grants allocations to tools will
+  usually make them independent, since a tool typically exits as soon as it
+  has its answer and the allocation is for what runs in it next.
 * ``PMIX_ALLOC_INHERITANCE`` (pmix_alloc_inheritance_t) |mdash| inheritance
   rules to be applied to the allocated resources. If not provided, defaults to
   ``PMIX_ALLOC_INHERIT_DEFAULT``.
