@@ -73,6 +73,9 @@
 
 #define NS_A   "grpmbr-a"
 #define NS_B   "grpmbr-b"
+/* a job whose ranks are 0, 2 and 3 - as one that has shrunk from four,
+ * losing rank 1, has them */
+#define NS_C   "grpmbr-c"
 #define NPROCS 4
 
 static int npass = 0;
@@ -110,17 +113,16 @@ static pmix_namespace_t *find_ns(const char *name)
     return NULL;
 }
 
-static pmix_status_t reg(const char *name)
+static pmix_status_t reg_map(const char *name, const char *map, uint32_t nprocs)
 {
     pmix_info_t info[4];
     pmix_nspace_t ns;
     pmix_status_t rc;
-    char *noderegex = NULL, *ppnregex = NULL;
-    uint32_t nprocs = NPROCS;
+    char *noderegex = NULL, *ppnregex = NULL, **ranks;
     size_t n;
 
     PMIx_generate_regex(pmix_globals.hostname, &noderegex);
-    PMIx_generate_ppn("0,1,2,3", &ppnregex);
+    PMIx_generate_ppn(map, &ppnregex);
     PMIX_INFO_LOAD(&info[0], PMIX_NODE_MAP, noderegex, PMIX_REGEX);
     PMIX_INFO_LOAD(&info[1], PMIX_PROC_MAP, ppnregex, PMIX_REGEX);
     PMIX_INFO_LOAD(&info[2], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
@@ -128,7 +130,7 @@ static pmix_status_t reg(const char *name)
     free(noderegex);
     free(ppnregex);
     PMIX_LOAD_NSPACE(ns, name);
-    rc = PMIx_server_register_nspace(ns, NPROCS, info, 4, NULL, NULL);
+    rc = PMIx_server_register_nspace(ns, (int) nprocs, info, 4, NULL, NULL);
     if (PMIX_OPERATION_SUCCEEDED == rc) {
         rc = PMIX_SUCCESS;
     }
@@ -137,17 +139,24 @@ static pmix_status_t reg(const char *name)
         PMIX_INFO_DESTRUCT(&info[n]);
     }
     /* and its clients, so a collective knows which ranks are here */
-    for (n = 0; PMIX_SUCCESS == rc && n < NPROCS; n++) {
+    ranks = PMIx_Argv_split(map, ',');
+    for (n = 0; PMIX_SUCCESS == rc && NULL != ranks && NULL != ranks[n]; n++) {
         pmix_proc_t p;
 
-        PMIX_LOAD_PROCID(&p, name, (pmix_rank_t) n);
+        PMIX_LOAD_PROCID(&p, name, (pmix_rank_t) strtoul(ranks[n], NULL, 10));
         rc = PMIx_server_register_client(&p, geteuid(), getegid(), NULL, NULL, NULL);
         if (PMIX_OPERATION_SUCCEEDED == rc) {
             rc = PMIX_SUCCESS;
         }
     }
+    PMIx_Argv_free(ranks);
     progress_barrier();
     return rc;
+}
+
+static pmix_status_t reg(const char *name)
+{
+    return reg_map(name, "0,1,2,3", NPROCS);
 }
 
 /* a connected client of job nsname, with no socket */
@@ -272,6 +281,20 @@ static void test_expand(void)
                same(&out[1], "", PMIX_RANK_WILDCARD));
     PMIX_PROC_FREE(out, nout);
     pmix_server_grp_drop("exp");
+
+    /* all of C - ranks 0, 2 and 3 - then B:0: group ranks 0..2 | 3 */
+    PMIX_LOAD_PROCID(&mbrs[0], NS_C, PMIX_RANK_WILDCARD);
+    PMIX_LOAD_PROCID(&mbrs[1], NS_B, 0);
+    pmix_server_grp_record("exp3", mbrs, 2, SIZE_MAX, false, false);
+    PMIX_LOAD_PROCID(&in[0], "exp3", 1);
+    PMIX_LOAD_PROCID(&in[1], "exp3", 2);
+    PMIX_LOAD_PROCID(&in[2], "exp3", 3);
+    rc = pmix_server_grp_expand(in, 3, &out, &nout);
+    report("a job's group ranks are the ranks it has, not 0 through its size",
+           PMIX_SUCCESS == rc && 3 == nout && same(&out[0], NS_C, 2) &&
+               same(&out[1], NS_C, 3) && same(&out[2], NS_B, 0));
+    PMIX_PROC_FREE(out, nout);
+    pmix_server_grp_drop("exp3");
 
     PMIX_LOAD_PROCID(&mbrs[0], "grpmbr-unregistered", PMIX_RANK_WILDCARD);
     pmix_server_grp_record("exp2", mbrs, 1, SIZE_MAX, false, false);
@@ -779,7 +802,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "PMIx_server_init failed: %s\n", PMIx_Error_string(rc));
         return 1;
     }
-    if (PMIX_SUCCESS != reg(NS_A) || PMIX_SUCCESS != reg(NS_B)) {
+    if (PMIX_SUCCESS != reg(NS_A) || PMIX_SUCCESS != reg(NS_B) ||
+        PMIX_SUCCESS != reg_map(NS_C, "0,2,3", 3)) {
         fprintf(stderr, "could not register the jobs\n");
         PMIx_server_finalize();
         return 1;

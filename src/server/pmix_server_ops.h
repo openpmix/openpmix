@@ -1110,6 +1110,16 @@ PMIX_EXPORT pmix_status_t pmix_server_job_layout_update(pmix_namespace_t *nptr,
                                                         pmix_info_t info[], size_t ninfo,
                                                         pmix_list_t *out);
 
+/* The ranks of a job, in ascending order - what its wildcard rank
+ * stands for. A host that shrinks a running job does not renumber the
+ * ranks that remain, so they need not be 0 through the job's size less
+ * one. They are the ranks the host's maps place on the job's nodes when
+ * those account for the whole job, and 0 through the size less one
+ * otherwise. *ranks is NULL, and *nranks zero, for a job of no known
+ * size. The caller frees *ranks. See pmix_server_job_layout.c. */
+PMIX_EXPORT pmix_status_t pmix_server_job_ranks(pmix_namespace_t *nptr, pmix_rank_t **ranks,
+                                                size_t *nranks);
+
 PMIX_EXPORT void pmix_server_trk_rank_added(const pmix_proc_t *proc, uint32_t epoch);
 
 PMIX_EXPORT void pmix_server_grp_rank_added(const pmix_proc_t *proc, uint32_t epoch);
