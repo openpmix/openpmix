@@ -69,7 +69,8 @@ PMIX_EXPORT pmix_status_t pmix_hash_fetch(pmix_hash_table_t *table, pmix_rank_t 
  * "maxrank" bounds the search to real ranks, which is what keeps the
  * PMIX_RANK_WILDCARD and PMIX_RANK_UNDEF pseudo-rank entries - and the
  * job-level data they carry - from answering a per-rank question. Pass
- * the namespace's proc count; a zero matches nothing.
+ * PMIX_RANK_VALID to search every real rank the table holds; a zero
+ * matches nothing.
  *
  * "key" must not be NULL: "all data for a rank" has no lowest-rank
  * answer, and a caller wanting every rank's contribution wants
@@ -99,6 +100,17 @@ PMIX_EXPORT pmix_status_t pmix_hash_fetch_lowest_rank_if(pmix_hash_table_t *tabl
                                                          pmix_hash_rank_filter_fn_t keep,
                                                          void *ctx,
                                                          pmix_rank_t *answered);
+
+/* One past the highest real rank this table holds data for, or zero
+ * if it holds none. The pseudo-rank entries (PMIX_RANK_WILDCARD and
+ * the others at or above PMIX_RANK_VALID) are not counted.
+ *
+ * A job's ranks need not lie below its size: a host that shrinks a
+ * running job lowers PMIX_JOB_SIZE but does not renumber the ranks that
+ * remain, so a live rank can sit at or above the new size. A caller
+ * that walks a job's ranks one by one bounds the walk with the larger
+ * of this and the job's size. */
+PMIX_EXPORT pmix_rank_t pmix_hash_rank_bound(pmix_hash_table_t *table);
 
 /* remove the specified key-value from the given hash_table.
  * A NULL key will result in removal of all data for the

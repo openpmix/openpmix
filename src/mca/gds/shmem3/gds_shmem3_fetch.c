@@ -996,6 +996,60 @@ static pmix_status_t job_fetch(
     return rc;
 }
 
+static pmix_rank_t
+chain_rank_bound(
+    pmix_gds_shmem3_chain_t *chain,
+    bool jobdata,
+    pmix_rank_t bound
+) {
+    pmix_gds_shmem3_seg_t *seg;
+    pmix_hash_table_t *ht;
+    pmix_rank_t r;
+
+    for (seg = pmix_gds_shmem3_chain_head(chain);
+         NULL != seg; seg = seg->prior) {
+        if (NULL == seg->smdata) {
+            continue;
+        }
+        if (jobdata) {
+            ht = ((pmix_gds_shmem3_shared_job_data_t *)seg->smdata)->local_hashtab;
+        } else {
+            ht = ((pmix_gds_shmem3_shared_modex_data_t *)seg->smdata)->hashtab;
+        }
+        if (NULL == ht) {
+            continue;
+        }
+        r = pmix_hash_rank_bound(ht);
+        if (bound < r) {
+            bound = r;
+        }
+    }
+    return bound;
+}
+
+/* Where a walk over this job's ranks has to stop: one past the highest
+ * rank any of its stores holds, or the job's size if that is larger.
+ * The size alone is not enough - a host that shrinks a running job
+ * lowers PMIX_JOB_SIZE without renumbering the ranks that remain, so a
+ * live rank can sit at or above it.
+ *
+ * The size is read ONCE: it lives on the shared namespace object and
+ * gds/hash assigns it from PMIX_JOB_SIZE on the progress thread, while
+ * a walk can be running on the application's. The segments are complete
+ * before they are published and never written again, so walking their
+ * tables needs nothing more. */
+static pmix_rank_t
+job_rank_bound(
+    pmix_gds_shmem3_job_t *job
+) {
+    pmix_rank_t bound = job->nspace->nprocs;
+
+    bound = chain_rank_bound(&job->job_chain, true, bound);
+    bound = chain_rank_bound(&job->local_chain, false, bound);
+    bound = chain_rank_bound(&job->modex_chain, false, bound);
+    return bound;
+}
+
 /* Remove entries added at or after "mark" whose value is PMIX_UNDEF, and
  * say whether there were any.
  *
@@ -1348,7 +1402,7 @@ visible_fetch_any(
     size_t nqual,
     pmix_list_t *kvs
 ) {
-    const pmix_rank_t nranks = job->nspace->nprocs;
+    const pmix_rank_t nranks = job_rank_bound(job);
     const size_t mark = pmix_list_get_size(kvs);
     pmix_status_t rc;
     bool excluded = false;
@@ -1494,8 +1548,8 @@ store_fetch_rank(
     if (PMIX_RANK_UNDEF != rank) {
         return store_fetch(job, store, rank, key, qualifiers, nqual, kvs);
     }
-    /* read once - see the note on the whole-job case above */
-    const pmix_rank_t nranks = job->nspace->nprocs;
+    /* read once - see the note on job_rank_bound() */
+    const pmix_rank_t nranks = job_rank_bound(job);
     for (pmix_rank_t rnk = 0; rnk < nranks; rnk++) {
         rc = store_fetch(job, store, rnk, key, qualifiers, nqual, kvs);
         if (PMIX_ERR_NOMEM == rc) {
@@ -1592,14 +1646,11 @@ shmem3_fetch_from_job(
             return rc;
         }
         // Finally, we need the job-level info for each rank in the job.
-        /* Read the bound ONCE. It lives on the shared namespace object
-         * and gds/hash assigns it from PMIX_JOB_SIZE on the progress
-         * thread, while this walk can be running on the application's -
-         * so re-reading it per iteration lets the range move underneath
-         * the loop. One read gives the loop a bound that does not change
-         * while it runs; which of the two values it gets is the ordinary
-         * "answered just before the update" question every reader has. */
-        const pmix_rank_t nranks = job->nspace->nprocs;
+        /* Read the bound ONCE: re-reading it per iteration lets the
+         * range move underneath the loop - see job_rank_bound(). Which
+         * of two values it gets is the ordinary "answered just before
+         * the update" question every reader has. */
+        const pmix_rank_t nranks = job_rank_bound(job);
         for (pmix_rank_t rank = 0; rank < nranks; rank++) {
             pmix_list_t rkvs;
             PMIX_CONSTRUCT(&rkvs, pmix_list_t);
