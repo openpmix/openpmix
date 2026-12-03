@@ -341,6 +341,11 @@
  * PMIX_DEVTYPE_PACKAGE and PMIX_DEVTYPE_NUMA device types */
 #define PMIX_CAP_NODE_RESOURCES 59
 
+/* PMIX_NSPACE_UPDATE: PMIx_server_register_nspace takes the attribute
+ * set true as an update to a namespace already registered. Without it,
+ * an update is made by passing a negative nlocalprocs */
+#define PMIX_CAP_NSPACE_UPDATE 60
+
 /* Defined when PMIx was configured with --enable-legacy-clients (or
  * --enable-legacy-peers): a server can take clients and tools of
  * releases before v7.0, which it then does only when

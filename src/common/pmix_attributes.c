@@ -1171,6 +1171,7 @@ static pmix_attr_init_t server_fns[] = {
     {.function = "PMIx_generate_ppn", .attrs = (char *[]){"N/A", NULL}},
     {.function = "PMIx_server_register_nspace",
      .attrs = (char *[]){"PMIX_REGISTER_NODATA",
+                         "PMIX_NSPACE_UPDATE",
                          "PMIX_SESSION_INFO_ARRAY",
                          "PMIX_JOB_INFO_ARRAY",
                          "PMIX_APP_INFO_ARRAY",
