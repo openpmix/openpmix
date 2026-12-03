@@ -475,7 +475,8 @@ static pmix_status_t grp_sorted_set(const pmix_proc_t *procs, size_t nprocs,
 static bool grp_names_whole_job(const pmix_proc_t *seg, size_t n)
 {
     pmix_namespace_t *ns, *nptr = NULL;
-    size_t i;
+    pmix_rank_t *ranks = NULL;
+    size_t i, nranks = 0;
 
     PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
         if (NULL != ns->nspace && 0 == strncmp(ns->nspace, seg[0].nspace, PMIX_MAX_NSLEN)) {
@@ -486,12 +487,19 @@ static bool grp_names_whole_job(const pmix_proc_t *seg, size_t n)
     if (NULL == nptr || 0 == nptr->nprocs || n != nptr->nprocs) {
         return false;
     }
+    /* the job's ranks need not be 0 through its size less one - a job
+     * that shrank keeps the numbers of the ranks that remain */
+    if (PMIX_SUCCESS != pmix_server_job_ranks(nptr, &ranks, &nranks) || n != nranks) {
+        free(ranks);
+        return false;
+    }
     for (i = 0; i < n; i++) {
-        if (seg[i].rank != (pmix_rank_t) i) {
-            return false;
+        if (seg[i].rank != ranks[i]) {
+            break;
         }
     }
-    return true;
+    free(ranks);
+    return (i == n);
 }
 
 /* Whether two memberships, each sorted and without repeats
@@ -2347,8 +2355,8 @@ pmix_status_t pmix_server_group_invite(pmix_server_caddy_t *cd,
     };
     char *grpid = NULL;
     pmix_proc_t *procs = NULL;
-    size_t nprocs = 0, n, i;
-    uint32_t k;
+    size_t nprocs = 0, n, i, k, nranks;
+    pmix_rank_t *ranks = NULL;
     uint32_t timeout = 0;
     bool optional = false, assignid = false, haveendpts = false;
     pmix_server_invite_t *inv = NULL;
@@ -2496,7 +2504,15 @@ pmix_status_t pmix_server_group_invite(pmix_server_caddy_t *cd,
                 PMIX_ERROR_LOG(rc);
                 goto done;
             }
-            inv->nmembers += nptr->nprocs;
+            /* its ranks need not be 0 through its size less one - a job
+             * that shrank keeps the numbers of the ranks that remain */
+            rc = pmix_server_job_ranks(nptr, &ranks, &nranks);
+            if (PMIX_SUCCESS != rc) {
+                goto done;
+            }
+            free(ranks);
+            ranks = NULL;
+            inv->nmembers += nranks;
         } else {
             ++inv->nmembers;
         }
@@ -2520,10 +2536,16 @@ pmix_status_t pmix_server_group_invite(pmix_server_caddy_t *cd,
                 rc = PMIX_ERR_BAD_PARAM;
                 goto done;
             }
-            for (k = 0; k < nptr->nprocs; k++) {
-                PMIX_LOAD_PROCID(&inv->members[i], procs[n].nspace, (pmix_rank_t) k);
+            rc = pmix_server_job_ranks(nptr, &ranks, &nranks);
+            if (PMIX_SUCCESS != rc) {
+                goto done;
+            }
+            for (k = 0; k < nranks && i < inv->nmembers; k++) {
+                PMIX_LOAD_PROCID(&inv->members[i], procs[n].nspace, ranks[k]);
                 ++i;
             }
+            free(ranks);
+            ranks = NULL;
         } else {
             memcpy(&inv->members[i], &procs[n], sizeof(pmix_proc_t));
             ++i;

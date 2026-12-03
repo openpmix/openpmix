@@ -198,6 +198,115 @@ static uint32_t node_id(const char *nspace, const char *host)
     return nid;
 }
 
+static int rank_order(const void *a, const void *b)
+{
+    const pmix_rank_t ra = *(const pmix_rank_t *) a, rb = *(const pmix_rank_t *) b;
+
+    return (ra < rb) ? -1 : ((ra > rb) ? 1 : 0);
+}
+
+/* The ranks the host's maps place on the job's nodes - the union of
+ * each node's PMIX_LOCAL_PEERS - sorted and without repeats. Zero if
+ * the job has no node list here. */
+static pmix_status_t mapped_ranks(pmix_namespace_t *nptr, pmix_rank_t **ranks, size_t *nranks)
+{
+    pmix_list_t kvs;
+    pmix_kval_t *kv;
+    char **nodes = NULL, **peers, *s, *end;
+    pmix_rank_t *r = NULL, *tmp;
+    size_t n, m, cnt = 0, cap = 0;
+    unsigned long v;
+
+    *ranks = NULL;
+    *nranks = 0;
+    PMIX_CONSTRUCT(&kvs, pmix_list_t);
+    fetch_current(nptr->nspace, PMIX_RANK_WILDCARD, PMIX_NODE_LIST, NULL, 0,
+                  PMIX_REALM_JOB, &kvs);
+    kv = first_kv(&kvs);
+    if (NULL != kv && NULL != kv->value && PMIX_STRING == kv->value->type &&
+        NULL != kv->value->data.string) {
+        nodes = PMIx_Argv_split(kv->value->data.string, ',');
+    }
+    PMIX_LIST_DESTRUCT(&kvs);
+
+    for (n = 0; NULL != nodes && NULL != nodes[n]; n++) {
+        s = node_string(nptr->nspace, nodes[n], PMIX_LOCAL_PEERS);
+        if (NULL == s) {
+            continue;
+        }
+        peers = PMIx_Argv_split(s, ',');
+        free(s);
+        for (m = 0; NULL != peers && NULL != peers[m]; m++) {
+            v = strtoul(peers[m], &end, 10);
+            if (end == peers[m] || '\0' != *end || !PMIX_RANK_IS_VALID(v)) {
+                continue;
+            }
+            if (cnt == cap) {
+                cap = (0 == cap) ? 64 : 2 * cap;
+                tmp = (pmix_rank_t *) realloc(r, cap * sizeof(pmix_rank_t));
+                if (NULL == tmp) {
+                    free(r);
+                    PMIx_Argv_free(peers);
+                    PMIx_Argv_free(nodes);
+                    return PMIX_ERR_NOMEM;
+                }
+                r = tmp;
+            }
+            r[cnt++] = (pmix_rank_t) v;
+        }
+        PMIx_Argv_free(peers);
+    }
+    PMIx_Argv_free(nodes);
+
+    if (0 < cnt) {
+        qsort(r, cnt, sizeof(pmix_rank_t), rank_order);
+        for (n = 1, m = 1; n < cnt; n++) {
+            if (r[n] != r[m - 1]) {
+                r[m++] = r[n];
+            }
+        }
+        cnt = m;
+    }
+    *ranks = r;
+    *nranks = cnt;
+    return PMIX_SUCCESS;
+}
+
+pmix_status_t pmix_server_job_ranks(pmix_namespace_t *nptr, pmix_rank_t **ranks,
+                                    size_t *nranks)
+{
+    pmix_rank_t *r;
+    size_t n, cnt;
+    pmix_status_t rc;
+
+    *ranks = NULL;
+    *nranks = 0;
+    if (0 == nptr->nprocs) {
+        return PMIX_SUCCESS;
+    }
+    rc = mapped_ranks(nptr, &r, &cnt);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    /* Maps that do not account for the whole job - a host that revised
+     * only the size, or a job with no maps here - say nothing about
+     * which ranks it has, so take them to be 0 through the size less one */
+    if (cnt != nptr->nprocs) {
+        free(r);
+        cnt = nptr->nprocs;
+        r = (pmix_rank_t *) malloc(cnt * sizeof(pmix_rank_t));
+        if (NULL == r) {
+            return PMIX_ERR_NOMEM;
+        }
+        for (n = 0; n < cnt; n++) {
+            r[n] = (pmix_rank_t) n;
+        }
+    }
+    *ranks = r;
+    *nranks = cnt;
+    return PMIX_SUCCESS;
+}
+
 /* ------------------------------------------------------------------ */
 /* the objects this update describes                                   */
 /* ------------------------------------------------------------------ */

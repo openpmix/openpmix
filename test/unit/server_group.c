@@ -129,6 +129,9 @@
 #define GRPUT_LATE2  "server-group-ut-late2"
 #define GRPUT_LATE3  "server-group-ut-late3"
 #define GRPUT_MATCH  "server-group-ut-match"
+/* a job whose ranks are 0, 2 and 3 - as one that has shrunk from four,
+ * losing rank 1, has them */
+#define GRPUT_HOLES  "server-group-ut-holes"
 
 static int npass = 0;
 static int nfail = 0;
@@ -766,6 +769,44 @@ static pmix_status_t register_nspace_sized(const char *ns, int nlocal, uint32_t 
 static pmix_status_t register_nspace_n(const char *ns, int nlocal)
 {
     return register_nspace_sized(ns, nlocal, (0 < nlocal) ? (uint32_t) nlocal : 1);
+}
+
+/* A job of three procs, all on this node, with ranks 0, 2 and 3 - and
+ * its clients */
+static pmix_status_t register_nspace_holes(void)
+{
+    pmix_nspace_t nspace;
+    pmix_info_t info[3];
+    pmix_proc_t p;
+    pmix_rank_t r[3] = {0, 2, 3};
+    char *noderegex = NULL, *ppnregex = NULL;
+    uint32_t size = 3;
+    pmix_status_t rc;
+    size_t n;
+
+    PMIx_generate_regex(pmix_globals.hostname, &noderegex);
+    PMIx_generate_ppn("0,2,3", &ppnregex);
+    PMIX_INFO_LOAD(&info[0], PMIX_NODE_MAP, noderegex, PMIX_REGEX);
+    PMIX_INFO_LOAD(&info[1], PMIX_PROC_MAP, ppnregex, PMIX_REGEX);
+    PMIX_INFO_LOAD(&info[2], PMIX_JOB_SIZE, &size, PMIX_UINT32);
+    free(noderegex);
+    free(ppnregex);
+    PMIX_LOAD_NSPACE(nspace, GRPUT_HOLES);
+    rc = PMIx_server_register_nspace(nspace, 3, info, 3, NULL, NULL);
+    for (n = 0; n < 3; n++) {
+        PMIX_INFO_DESTRUCT(&info[n]);
+    }
+    if (PMIX_OPERATION_SUCCEEDED == rc) {
+        rc = PMIX_SUCCESS;
+    }
+    for (n = 0; PMIX_SUCCESS == rc && n < 3; n++) {
+        PMIX_LOAD_PROCID(&p, GRPUT_HOLES, r[n]);
+        rc = PMIx_server_register_client(&p, geteuid(), getegid(), NULL, NULL, NULL);
+        if (PMIX_OPERATION_SUCCEEDED == rc) {
+            rc = PMIX_SUCCESS;
+        }
+    }
+    return rc;
 }
 
 /* Register a namespace that places no procs on this node. That is enough
@@ -1587,6 +1628,33 @@ int main(int argc, char **argv)
         rc = drive_op(PMIX_GROUP_CONSTRUCT, "grput.wild2", wild, 1, m1);
         report("...and that job's wildcard matches it",
                PMIX_SUCCESS == rc && group_fired && nothing_parked());
+
+        /* a job's wildcard stands for the ranks the job has, which need
+         * not be 0 through its size less one */
+        {
+            pmix_proc_t hlist[3], hwild[1];
+            pmix_peer_t *h0, *h2, *h3;
+
+            rc = register_nspace_holes();
+            progress_barrier();
+            report("a job with ranks 0, 2 and 3 is registered", PMIX_SUCCESS == rc);
+            h0 = other_peer(GRPUT_HOLES, 0);
+            h2 = other_peer(GRPUT_HOLES, 2);
+            h3 = other_peer(GRPUT_HOLES, 3);
+            PMIX_LOAD_PROCID(&hlist[0], GRPUT_HOLES, 0);
+            PMIX_LOAD_PROCID(&hlist[1], GRPUT_HOLES, 2);
+            PMIX_LOAD_PROCID(&hlist[2], GRPUT_HOLES, 3);
+            PMIX_LOAD_PROCID(&hwild[0], GRPUT_HOLES, PMIX_RANK_WILDCARD);
+            rc = drive_op(PMIX_GROUP_CONSTRUCT, "grput.holes", hwild, 1, h0);
+            report("a construct naming that job's wildcard starts a block",
+                   PMIX_SUCCESS == rc && !group_fired);
+            rc = drive_op(PMIX_GROUP_CONSTRUCT, "grput.holes", hlist, 3, h2);
+            report("...and a list of its ranks 0, 2 and 3 matches it",
+                   PMIX_SUCCESS == rc && !group_fired);
+            rc = drive_op(PMIX_GROUP_CONSTRUCT, "grput.holes", hwild, 1, h3);
+            report("...and rank 3's call completes it",
+                   PMIX_SUCCESS == rc && group_fired && nothing_parked());
+        }
 
         /* a destruct of a group this server does not hold runs over the
          * procs it names, so it is held to the same rule */
