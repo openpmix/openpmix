@@ -102,6 +102,7 @@ it does not change as the library moves on.
 .. toctree::
    :maxdepth: 1
 
+   proposal
    agenda
    backlog
    history
