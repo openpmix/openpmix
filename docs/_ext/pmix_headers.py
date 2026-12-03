@@ -32,6 +32,10 @@ _DEFINITIONS = (
     re.compile(r'\(\s*\*\s*(pmix_\w+_t)\s*\)'),
 )
 
+# the members of an enum
+_ENUM = re.compile(r'\benum\b[^{;]*\{([^}]*)\}')
+_ENUM_MEMBER = re.compile(r'(?:^|,)\s*((?:PMIX|PMIx|pmix)_\w+)\s*(?==|,|$)')
+
 # include guards and similar are not part of the API
 _IGNORE = re.compile(r'_H$|_H_$|^PMIx_DEPRECATED_H$')
 
@@ -48,6 +52,8 @@ def defined_in(path):
     names = set()
     for rx in _DEFINITIONS:
         names.update(rx.findall(text))
+    for body in _ENUM.findall(text):
+        names.update(_ENUM_MEMBER.findall(body.strip()))
     return {n for n in names if not _IGNORE.search(n)}
 
 
