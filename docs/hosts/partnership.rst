@@ -221,9 +221,19 @@ Do these, in this order, before you start any process that will call
    which a launcher calls once for the job.
 
 Do not use ``PMIx_Store_internal`` to change a job's data. To update a
-registered job, register it again with a negative number of local
-processes; see
+registered job, register it again with ``PMIX_NSPACE_UPDATE`` set to
+``true``. The number of local processes you pass is then this node's
+number of the job's processes after the update - a restart or a growth
+can map processes onto the node or off it - or negative to leave it as
+it is. A negative count without the attribute also marks an update, and
+is deprecated. See
 :ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`.
+
+Name each job's session with ``PMIX_SESSION_ID`` when you register it.
+Its session values (``PMIX_UNIV_SIZE``, for instance) then belong to that
+session, and an update revises them for every job in it. A job
+registered without one holds its session values alone, and an update
+that changes them is refused.
 
 
 While processes run
