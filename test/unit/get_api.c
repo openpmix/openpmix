@@ -73,6 +73,9 @@ extern char **environ;
 
 #define GET_UT_TOPVAL 11
 #define GET_UT_ARRVAL 22
+/* the session the job is registered in - any id but UINT32_MAX, which
+ * names none */
+#define GET_UT_SESSION 7
 
 static int npass = 0;
 static int nfail = 0;
@@ -101,7 +104,7 @@ static void regcbfunc(pmix_status_t status, void *cbdata)
 
 static pmix_status_t register_job(void)
 {
-    pmix_info_t info[5];
+    pmix_info_t info[6];
     pmix_info_t *ja;
     pmix_data_array_t da;
     pmix_nspace_t ns;
@@ -111,6 +114,7 @@ static pmix_status_t register_job(void)
     uint32_t topval = GET_UT_TOPVAL;
     uint32_t arrval = GET_UT_ARRVAL;
     uint32_t jsize = 2;
+    uint32_t sid = GET_UT_SESSION;
     int n;
 
     PMIx_generate_regex(pmix_globals.hostname, &noderegex);
@@ -130,9 +134,10 @@ static pmix_status_t register_job(void)
     PMIX_INFO_LOAD(&info[2], GET_UT_TOPLEVEL, &topval, PMIX_UINT32);
     PMIX_INFO_LOAD(&info[3], PMIX_JOB_INFO_ARRAY, &da, PMIX_DATA_ARRAY);
     PMIX_INFO_LOAD(&info[4], PMIX_JOB_SIZE, &jsize, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[5], PMIX_SESSION_ID, &sid, PMIX_UINT32);
 
     PMIX_LOAD_NSPACE(ns, GET_UT_NSPACE);
-    rc = PMIx_server_register_nspace(ns, 2, info, 5, NULL, NULL);
+    rc = PMIx_server_register_nspace(ns, 2, info, 6, NULL, NULL);
     if (PMIX_OPERATION_SUCCEEDED == rc) {
         rc = PMIX_SUCCESS;
     }
@@ -143,6 +148,7 @@ static pmix_status_t register_job(void)
     PMIX_INFO_DESTRUCT(&info[2]);
     PMIX_INFO_DESTRUCT(&info[3]);
     PMIX_INFO_DESTRUCT(&info[4]);
+    PMIX_INFO_DESTRUCT(&info[5]);
     free(noderegex);
     free(ppnregex);
     if (PMIX_SUCCESS != rc) {
@@ -204,6 +210,45 @@ static int check_client_scalar(const char *name, const char *key, uint32_t expec
         PMIX_VALUE_RELEASE(val);
     }
     return ok ? 0 : 1;
+}
+
+/* The session the client's job was registered in, asked for the three
+ * ways an application asks for its own: by the job's wildcard rank, with
+ * a NULL proc, and by its own rank. The id reaches a client inside the
+ * session's info array rather than as a value of its own, and all three
+ * forms used to answer from a cache that only a value of its own filled -
+ * so every one came back UINT32_MAX, the "no session" id, for a job the
+ * host had placed in a session. */
+static int check_client_session(void)
+{
+    pmix_proc_t me, wild;
+    pmix_proc_t *targets[3];
+    const char *names[3] = {"client: own session id by wildcard rank",
+                            "client: own session id with a NULL proc",
+                            "client: own session id by own rank"};
+    pmix_value_t *val;
+    pmix_status_t rc;
+    int n, bad = 0, ok;
+
+    PMIX_LOAD_PROCID(&me, GET_UT_NSPACE, 0);
+    PMIX_LOAD_PROCID(&wild, GET_UT_NSPACE, PMIX_RANK_WILDCARD);
+    targets[0] = &wild;
+    targets[1] = NULL;
+    targets[2] = &me;
+    for (n = 0; n < 3; n++) {
+        val = NULL;
+        rc = PMIx_Get(targets[n], PMIX_SESSION_ID, NULL, 0, &val);
+        ok = (PMIX_SUCCESS == rc && NULL != val && PMIX_UINT32 == val->type &&
+              GET_UT_SESSION == val->data.uint32);
+        fprintf(stdout, "  %s: %s (rc=%s value=%u)\n", ok ? "PASS" : "FAIL", names[n],
+                PMIx_Error_string(rc),
+                (NULL != val && PMIX_UINT32 == val->type) ? val->data.uint32 : 0);
+        if (NULL != val) {
+            PMIX_VALUE_RELEASE(val);
+        }
+        bad += ok ? 0 : 1;
+    }
+    return bad;
 }
 
 /* ------------------------------------------------------------------ */
@@ -307,6 +352,7 @@ static int run_client(void)
                                GET_UT_TOPLEVEL, GET_UT_TOPVAL);
     bad += check_client_scalar("client: job-array key with a NULL proc",
                                GET_UT_JOBARRAY, GET_UT_ARRVAL);
+    bad += check_client_session();
     bad += check_coalescing();
     rc = PMIx_Finalize(NULL, 0);
     if (PMIX_SUCCESS != rc) {

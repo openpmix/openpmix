@@ -596,6 +596,29 @@ nothing.
   info array (setting `cb->infocopy = true` so the *new* array is freed,
   never the caller's). A **NULL key is legal** ("all data for this proc"),
   so realm code must not assume `cb->key` is non-NULL.
+- **`pmix_globals.sessionid` is a cache, and usually an empty one.**
+  It is filled only when job data carries `PMIX_SESSION_ID` as a value
+  of its own; the server sends the id inside the job's
+  `PMIX_SESSION_INFO_ARRAY`, which binds the job's session in the
+  datastore and leaves the cache at `UINT32_MAX`. So `get_data()` uses
+  it only when it is set, and otherwise asks the datastore
+  (`lookup_sessionid()`), which both modules answer from the session
+  the job is bound to - or "not found" for a job registered without a
+  session. Every form of `PMIx_Get(..., PMIX_SESSION_ID, ...)` for the
+  caller's own job used to answer `UINT32_MAX` under PRRTE. Covered by
+  `check_client_session()` in `test/unit/get_api.c`.
+
+  The id worked out that way answers a request for `PMIX_SESSION_ID`
+  and nothing else. Any other session-realm request goes out with
+  `UINT32_MAX` unless the caller named a session, which every datastore
+  and the server read as "the session of the job this proc belongs to".
+  Naming the number instead looks harmless and is not: `gds/hash` files
+  a server's answer to such a request as the job's own session data
+  (`accept_kvs_resp()`), and a client whose job data lives in
+  `gds/shmem3` has no record in `hash` of which named session its job is
+  in - so after a session update it could not map, the client stored the
+  server's answer and then missed it when it asked by number.
+  `test/unit/update_attach_fail` fails every run that way on Linux.
 - **Local GDS fetches on the progress thread must set `PMIX_OPTIONAL`.**
   Otherwise the GDS may try to up-call the server, which deadlocks the
   progress thread. `pmix_client_resolve.c` relies on this.

@@ -447,6 +447,28 @@ xfer_sessioninfo(
         pmix_gds_shmem3_chain_head(&sesh->segments);
     pmix_gds_shmem3_seg_t *seg;
 
+    /* The session's id is not one of its values but its name, and it is
+     * held on the tracker, so it answers whether or not a segment has
+     * been published or could be mapped - and only for a named session:
+     * one a job holds alone has no id to give */
+    if (NULL != key && PMIx_Check_key(key, PMIX_SESSION_ID)) {
+        if (UINT32_MAX == sesh->id) {
+            return PMIX_ERR_NOT_FOUND;
+        }
+        pmix_kval_t *kv;
+        PMIX_KVAL_NEW(kv, PMIX_SESSION_ID);
+        if (NULL == kv) {
+            return PMIX_ERR_NOMEM;
+        }
+        rc = PMIx_Value_load(kv->value, &sesh->id, PMIX_UINT32);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_RELEASE(kv);
+            return rc;
+        }
+        pmix_list_append(kvs, &kv->super);
+        return PMIX_SUCCESS;
+    }
+
     /* A session segment was delivered and could not be mapped - decline
      * rather than answer with the values it was published to replace.
      * Same reasoning as job_fetch(); see the note on chain_incomplete. */

@@ -35,7 +35,37 @@
  *                  rather than raising it again
  * collectives   -> one counted before a rank was added does not wait
  *                  for it, but lists it so it is counted if it calls;
- *                  one counted after includes it
+ *                  one counted after includes it; the same holds for a
+ *                  rank deregistered and then registered again
+ * universe      -> a revised PMIX_UNIV_SIZE reaches a running client
+ *                  of a job in a named session whether the host sends
+ *                  it in an update (alone, or in a
+ *                  PMIX_SESSION_INFO_ARRAY) or through
+ *                  PMIx_server_register_session; restating it unchanged
+ *                  is accepted; an update naming another session, or
+ *                  changing a session value of a job whose registration
+ *                  named no session, is refused and changes nothing; and
+ *                  an update of a namespace this server never held is
+ *                  refused, where a full registration is not
+ * restart       -> with PMIX_NSPACE_UPDATE: a rank that ends and is
+ *                  started again in place is counted out and back in,
+ *                  the running client sees its revised per-process
+ *                  values (PMIX_REINCARNATION, PMIX_LOCALITY_STRING and
+ *                  the relative locality that follows from it), and the
+ *                  new process starts with them; a rank restarted on
+ *                  another node leaves this node's peers and count, and
+ *                  one restarted onto this node joins them. The update's
+ *                  count of local procs is applied: a rank it counts
+ *                  back in is waited for, and fills that count when it
+ *                  is registered rather than raising it again; a rank
+ *                  still here leaves the count only when deregistered
+ * grow          -> with PMIX_NSPACE_UPDATE: the job grows onto both
+ *                  nodes at once, the running client sees the new size
+ *                  and layout, a new rank here starts with them, and a
+ *                  fence started after waits for it
+ * count         -> an update's count drops the room for a rank that is
+ *                  no longer coming, never counts out a rank still here,
+ *                  and a negative count leaves the count as it is
  *
  * The data reads use PMIX_OPTIONAL so the client answers from its own
  * datastore. Without it the server would answer from its copy, and the
@@ -61,6 +91,14 @@ extern char **environ;
 
 #define NSDATA "grow.data"
 #define NSCOLL "grow.coll"
+/* the job the PMIX_NSPACE_UPDATE cases change, in a named session */
+#define NSUPD "grow.upd"
+#define UPDSID 7
+/* the job whose local count the updates change */
+#define NSCNT "grow.cnt"
+
+/* the namespace a client reads, and the host starts processes in */
+static const char *curns = NSDATA;
 
 static int npass = 0, nfail = 0;
 
@@ -92,7 +130,7 @@ static pmix_value_t *read_local(pmix_rank_t rank, const char *key, const char *n
     bool flag = true;
     pmix_status_t rc;
 
-    PMIX_LOAD_PROCID(&proc, NSDATA, rank);
+    PMIX_LOAD_PROCID(&proc, curns, rank);
     PMIX_INFO_LOAD(&q[nq], PMIX_OPTIONAL, &flag, PMIX_BOOL);
     nq++;
     if (NULL != node) {
@@ -207,6 +245,34 @@ static bool all_has(const char *key, uint32_t want)
     return found;
 }
 
+/* Where this client finds rank 1 relative to rank 0, from the
+ * PMIX_LOCALITY_STRING of each in its own datastore. SHARE_NODE alone
+ * when they share nothing more; 0 when either string is missing */
+static pmix_locality_t locality_of_1(void)
+{
+    pmix_value_t *l0 = read_local(0, PMIX_LOCALITY_STRING, NULL);
+    pmix_value_t *l1 = read_local(1, PMIX_LOCALITY_STRING, NULL);
+    pmix_locality_t loc = 0;
+
+    if (NULL != l0 && NULL != l1 && PMIX_STRING == l0->type && PMIX_STRING == l1->type &&
+        PMIX_SUCCESS != PMIx_Get_relative_locality(l0->data.string, l1->data.string, &loc)) {
+        loc = 0;
+    }
+    if (NULL != l0) {
+        PMIX_VALUE_RELEASE(l0);
+    }
+    if (NULL != l1) {
+        PMIX_VALUE_RELEASE(l1);
+    }
+    return loc;
+}
+
+/* rank 0 and rank 1 share a core until rank 1 is restarted elsewhere on
+ * the node. The strings are in the form the generator writes */
+#define LOC0 "SK0:CR0:HT0"
+#define LOC1 "SK0:CR0:HT1"
+#define LOC1B "SK1:CR4:HT8"
+
 /* what each phase of the host's changes should leave this client
  * reading; 1 << n for the n-th check that fails */
 static uint32_t phase_failures(uint32_t phase)
@@ -253,6 +319,53 @@ static uint32_t phase_failures(uint32_t phase)
         /* found by searching for it, and in the whole of the job */
         bad |= has_number(PMIX_RANK_UNDEF, R3KEY, NULL, R3VAL) ? 0 : 8;
         bad |= all_has(R3KEY, R3VAL) ? 0 : 16;
+        break;
+    case 9:
+        /* a job whose registration named no session: the update
+         * changing its universe was refused, and changed nothing */
+        bad |= has_number(wc, PMIX_UNIV_SIZE, NULL, 5) ? 1 : 0;
+        bad |= has_number(wc, PMIX_JOB_SIZE, NULL, 3) ? 0 : 2;
+        break;
+    /* the PMIX_NSPACE_UPDATE job */
+    case 20:
+        bad |= has_number(wc, PMIX_JOB_SIZE, NULL, 2) ? 0 : 1;
+        bad |= has_number(wc, PMIX_UNIV_SIZE, NULL, 8) ? 0 : 2;
+        bad |= has_number(1, PMIX_REINCARNATION, NULL, 0) ? 0 : 4;
+        bad |= has_string(1, PMIX_LOCALITY_STRING, NULL, LOC1) ? 0 : 8;
+        bad |= (PMIX_LOCALITY_SHARE_CORE & locality_of_1()) ? 0 : 16;
+        break;
+    case 21:
+    case 22:
+    case 23:
+        /* 12 alone in an update, 14 in its session array, 16 through
+         * register_session */
+        bad |= has_number(wc, PMIX_UNIV_SIZE, NULL, 12 + 2 * (phase - 21)) ? 0 : 1;
+        bad |= has_number(wc, PMIX_JOB_SIZE, NULL, 2) ? 0 : 2;
+        break;
+    case 24:
+        /* rank 1 restarted in place, on another core */
+        bad |= has_number(1, PMIX_REINCARNATION, NULL, 1) ? 0 : 1;
+        bad |= has_string(1, PMIX_LOCALITY_STRING, NULL, LOC1B) ? 0 : 2;
+        bad |= (PMIX_LOCALITY_SHARE_NODE == locality_of_1()) ? 0 : 4;
+        bad |= has_string(wc, PMIX_LOCAL_PEERS, NULL, "0,1") ? 0 : 8;
+        bad |= has_number(wc, PMIX_UNIV_SIZE, NULL, 16) ? 0 : 16;
+        break;
+    case 25:
+        /* rank 1 restarted on the other node */
+        bad |= has_string(wc, PMIX_LOCAL_PEERS, NULL, "0") ? 0 : 1;
+        bad |= has_number(wc, PMIX_LOCAL_SIZE, NULL, 1) ? 0 : 2;
+        bad |= has_string(1, PMIX_HOSTNAME, NULL, OTHERNODE) ? 0 : 4;
+        bad |= has_string(wc, PMIX_LOCAL_PEERS, OTHERNODE, "1") ? 0 : 8;
+        break;
+    case 26:
+        /* rank 1 back here, and the job grown onto both nodes */
+        bad |= has_number(wc, PMIX_JOB_SIZE, NULL, 4) ? 0 : 1;
+        bad |= has_string(wc, PMIX_LOCAL_PEERS, NULL, "0,1,2") ? 0 : 2;
+        bad |= has_number(wc, PMIX_LOCAL_SIZE, NULL, 3) ? 0 : 4;
+        bad |= has_string(1, PMIX_HOSTNAME, NULL, pmix_globals.hostname) ? 0 : 8;
+        bad |= has_string(3, PMIX_HOSTNAME, NULL, OTHERNODE) ? 0 : 16;
+        bad |= has_number(1, PMIX_REINCARNATION, NULL, 2) ? 0 : 32;
+        bad |= has_number(2, PMIX_LOCAL_RANK, NULL, 2) ? 0 : 64;
         break;
     default:
         bad = 1u << 31;
@@ -305,8 +418,8 @@ static int run_long_client(int readyfd, int gofd)
 }
 
 /* A client that starts, reads one value, and reports it as its exit
- * status: the job's size, or with "lrank" its own LOCAL_RANK */
-static int run_short_client(bool lrank)
+ * status: the job's size, or its own value of "key" */
+static int run_short_client(const char *key)
 {
     pmix_proc_t me;
     uint32_t v = 254;
@@ -315,8 +428,8 @@ static int run_short_client(bool lrank)
     if (PMIX_SUCCESS != PMIx_Init(&me, NULL, 0)) {
         return 255;
     }
-    val = read_local(lrank ? me.rank : PMIX_RANK_WILDCARD,
-                     lrank ? PMIX_LOCAL_RANK : PMIX_JOB_SIZE, NULL);
+    val = read_local((NULL != key) ? me.rank : PMIX_RANK_WILDCARD,
+                     (NULL != key) ? key : PMIX_JOB_SIZE, NULL);
     if (NULL != val) {
         if (PMIX_SUCCESS != PMIx_Value_get_number(val, &v, PMIX_UINT32)) {
             v = 253;
@@ -333,6 +446,12 @@ static int run_short_client(bool lrank)
 
 static pmix_server_module_t mymodule = {0};
 
+/* mark an update with PMIX_NSPACE_UPDATE rather than a negative count */
+static bool via_attr = false;
+/* the count an update marked with PMIX_NSPACE_UPDATE passes: negative
+ * leaves the namespace's local count as it is */
+static int upd_count = -1;
+
 static void progress_barrier(void)
 {
     pmix_value_t v;
@@ -343,18 +462,20 @@ static void progress_barrier(void)
 }
 
 /* Describe the job: nlocal < 0 revises only its size, unless a layout
- * is given; otherwise the whole description. The layout is the proc map
+ * is given; otherwise the whole description. A revision is marked by
+ * the negative count, or with via_attr by PMIX_NSPACE_UPDATE. The layout is the proc map
  * - "0,1;2,3" - for this node and, if it has a second node's ranks,
  * OTHERNODE; NULL puts every rank on this node. Any extra entries ride
  * along. */
 static pmix_status_t describe_with(const char *nspace, int nlocal, uint32_t size,
                                    const char *layout, pmix_info_t *extra, size_t nextra)
 {
-    pmix_info_t info[8];
+    pmix_info_t info[16];
     char *nreg = NULL, *preg = NULL, ppn[256], nodes[512];
     pmix_status_t rc;
     pmix_nspace_t ns;
-    size_t n = 0, i;
+    size_t n = 0, i, nown;
+    bool upd = (0 > nlocal) && via_attr;
 
     if (0 <= nlocal || NULL != layout) {
         if (NULL == layout) {
@@ -379,14 +500,19 @@ static pmix_status_t describe_with(const char *nspace, int nlocal, uint32_t size
     }
     PMIX_INFO_LOAD(&info[n], PMIX_JOB_SIZE, &size, PMIX_UINT32);
     n++;
-    for (i = 0; i < nextra && n < 8; i++) {
+    if (upd) {
+        PMIX_INFO_LOAD(&info[n], PMIX_NSPACE_UPDATE, NULL, PMIX_BOOL);
+        n++;
+    }
+    nown = n;
+    for (i = 0; i < nextra && n < 16; i++) {
         /* shallow: the caller owns them */
         memcpy(&info[n], &extra[i], sizeof(pmix_info_t));
         n++;
     }
     PMIX_LOAD_NSPACE(ns, nspace);
-    rc = PMIx_server_register_nspace(ns, nlocal, info, n, NULL, NULL);
-    for (i = 0; i < n - nextra; i++) {
+    rc = PMIx_server_register_nspace(ns, upd ? upd_count : nlocal, info, n, NULL, NULL);
+    for (i = 0; i < nown; i++) {
         PMIX_INFO_DESTRUCT(&info[i]);
     }
     free(nreg);
@@ -423,7 +549,7 @@ static pid_t start(pmix_rank_t rank, char *argv0, int readyfd, int gofd, const c
     char *av[5], rbuf[32], gbuf[32];
     pid_t pid;
 
-    PMIX_LOAD_PROCID(&p, NSDATA, rank);
+    PMIX_LOAD_PROCID(&p, curns, rank);
     if (PMIX_SUCCESS != PMIx_server_setup_fork(&p, &env)) {
         PMIx_Argv_free(env);
         return -1;
@@ -432,7 +558,7 @@ static pid_t start(pmix_rank_t rank, char *argv0, int readyfd, int gofd, const c
     if (0 <= readyfd) {
         snprintf(rbuf, sizeof(rbuf), "%d", readyfd);
         snprintf(gbuf, sizeof(gbuf), "%d", gofd);
-        av[1] = (char *) "long";
+        av[1] = (char *) ((NULL != mode) ? mode : "long");
         av[2] = rbuf;
         av[3] = gbuf;
         av[4] = NULL;
@@ -704,6 +830,17 @@ static void data_cases(char *argv0)
     report("rank 3, started after the change, reads the LOCAL_RANK its place gives it",
            2 == run_short(3, argv0, "lrank"));
 
+    {
+        pmix_info_t univ;
+        uint32_t five = 5;
+
+        PMIX_INFO_LOAD(&univ, PMIX_UNIV_SIZE, &five, PMIX_UINT32);
+        report("an update changing the universe of a job of no session is refused",
+               PMIX_ERR_BAD_PARAM == describe_with(NSDATA, -1, 3, NULL, &univ, 1));
+        PMIX_INFO_DESTRUCT(&univ);
+    }
+    report("rank 0, running, reads no change", 0 == ask(gop[1], readyp[0], 9));
+
     if (sizeof(zero) != write(gop[1], &zero, sizeof(zero))) {
         report("release rank 0", false);
     }
@@ -711,6 +848,15 @@ static void data_cases(char *argv0)
     report("rank 0 finishes cleanly", WIFEXITED(status) && 0 == WEXITSTATUS(status));
     close(gop[1]);
     close(readyp[0]);
+}
+
+static void drop_rank(const char *nspace, pmix_rank_t rank)
+{
+    pmix_proc_t p;
+
+    PMIX_LOAD_PROCID(&p, nspace, rank);
+    PMIx_server_deregister_client(&p, NULL, NULL);
+    progress_barrier();
 }
 
 static void collective_cases(void)
@@ -759,8 +905,258 @@ static void collective_cases(void)
     p = look(NSCOLL, t3);
     report("the third, counted with them, waits for them",
            5 == p.nlocal && !p.excluded[3] && !p.excluded[4]);
+    drop_trackers();
+
+    /* a rank deregistered, and registered again: a fence counted while it
+     * was out has no place for it, and one that was waiting for it when it
+     * left holds it as departed */
+    t2 = new_fence(NSCOLL);
+    drop_rank(NSCOLL, 4);
+    t1 = new_fence(NSCOLL);
+    p = look(NSCOLL, t1);
+    report("rank 4 ends: a fence made now counts 4", NULL != t1 && 4 == p.nlocal);
+    report("rank 4 is registered again", PMIX_SUCCESS == add_rank(NSCOLL, 4));
+    p = look(NSCOLL, t1);
+    report("the local count is 5 again", 5 == p.nlocalprocs && p.all_registered);
+    report("the fence counted without rank 4 counts it only if it calls",
+           4 == p.nlocal && p.excluded[4]);
+    p = look(NSCOLL, t2);
+    report("the fence it left counts it back from departed, not as excluded too",
+           5 == p.nlocal && !p.excluded[4]);
 
     drop_trackers();
+}
+
+/* a PMIX_PROC_INFO_ARRAY for "rank": its locality string and its
+ * reincarnation, either left out when NULL / UINT32_MAX */
+static void proc_entry(pmix_info_t *out, pmix_rank_t rank, const char *loc, uint32_t reinc)
+{
+    pmix_data_array_t *da;
+    pmix_info_t *iptr;
+    size_t n = 1;
+
+    da = PMIx_Data_array_create(1 + (NULL != loc) + (UINT32_MAX != reinc), PMIX_INFO);
+    iptr = (pmix_info_t *) da->array;
+    PMIX_INFO_LOAD(&iptr[0], PMIX_RANK, &rank, PMIX_PROC_RANK);
+    if (NULL != loc) {
+        PMIX_INFO_LOAD(&iptr[n], PMIX_LOCALITY_STRING, loc, PMIX_STRING);
+        n++;
+    }
+    if (UINT32_MAX != reinc) {
+        PMIX_INFO_LOAD(&iptr[n], PMIX_REINCARNATION, &reinc, PMIX_UINT32);
+    }
+    PMIX_INFO_CONSTRUCT(out);
+    PMIX_LOAD_KEY(out->key, PMIX_PROC_INFO_ARRAY);
+    out->value.type = PMIX_DATA_ARRAY;
+    out->value.data.darray = da;
+}
+
+/* The host's three uses of an update to a running job, marked with
+ * PMIX_NSPACE_UPDATE: its session changes size, a process is restarted,
+ * and the job grows */
+static void update_cases(char *argv0)
+{
+    int readyp[2], gop[2], status = 0;
+    pid_t longpid;
+    uint32_t zero = 0, sid = UPDSID, u32;
+    pmix_info_t extra[4];
+    pmix_data_array_t *da;
+    pmix_info_t *iptr;
+    pmix_server_trkr_t *trk, *t1, *t2;
+    probe_t p;
+    size_t i;
+
+    fprintf(stdout, "--- updates marked with PMIX_NSPACE_UPDATE ---\n");
+    curns = NSUPD;
+    if (0 != pipe(readyp) || 0 != pipe(gop)) {
+        report("pipes", false);
+        return;
+    }
+
+    /* in session 7, universe 8, ranks 0 and 1 sharing a core */
+    PMIX_INFO_LOAD(&extra[0], PMIX_SESSION_ID, &sid, PMIX_UINT32);
+    u32 = 8;
+    PMIX_INFO_LOAD(&extra[1], PMIX_UNIV_SIZE, &u32, PMIX_UINT32);
+    proc_entry(&extra[2], 0, LOC0, 0);
+    proc_entry(&extra[3], 1, LOC1, 0);
+    report("register a job of 2 in session 7, universe 8",
+           PMIX_SUCCESS == describe_with(NSUPD, 2, 2, NULL, extra, 4) &&
+           PMIX_SUCCESS == add_rank(NSUPD, 0) &&
+           PMIX_SUCCESS == add_rank(NSUPD, 1));
+    for (i = 0; i < 4; i++) {
+        PMIX_INFO_DESTRUCT(&extra[i]);
+    }
+    longpid = start(0, argv0, readyp[1], gop[0], "ulong");
+    close(readyp[1]);
+    close(gop[0]);
+    report("rank 0 starts and reads the job, its universe and its peer's locality",
+           0 == ask(gop[1], readyp[0], 20));
+
+    fprintf(stdout, "--- universe ---\n");
+    via_attr = true;
+    u32 = 12;
+    PMIX_INFO_LOAD(&extra[0], PMIX_UNIV_SIZE, &u32, PMIX_UINT32);
+    report("an update gives universe 12",
+           PMIX_SUCCESS == describe_with(NSUPD, -1, 2, NULL, extra, 1));
+    PMIX_INFO_DESTRUCT(&extra[0]);
+    report("rank 0, running, reads universe 12", 0 == ask(gop[1], readyp[0], 21));
+
+    da = PMIx_Data_array_create(2, PMIX_INFO);
+    iptr = (pmix_info_t *) da->array;
+    PMIX_INFO_LOAD(&iptr[0], PMIX_SESSION_ID, &sid, PMIX_UINT32);
+    u32 = 14;
+    PMIX_INFO_LOAD(&iptr[1], PMIX_UNIV_SIZE, &u32, PMIX_UINT32);
+    PMIX_INFO_CONSTRUCT(&extra[0]);
+    PMIX_LOAD_KEY(extra[0].key, PMIX_SESSION_INFO_ARRAY);
+    extra[0].value.type = PMIX_DATA_ARRAY;
+    extra[0].value.data.darray = da;
+    report("an update gives universe 14 in the job's session array",
+           PMIX_SUCCESS == describe_with(NSUPD, -1, 2, NULL, extra, 1));
+    PMIX_INFO_DESTRUCT(&extra[0]);
+    report("rank 0, running, reads universe 14", 0 == ask(gop[1], readyp[0], 22));
+
+    u32 = 16;
+    PMIX_INFO_LOAD(&extra[0], PMIX_UNIV_SIZE, &u32, PMIX_UINT32);
+    report("the host registers session 7 again with universe 16",
+           PMIX_SUCCESS == PMIx_server_register_session(UPDSID, extra, 1, NULL, NULL));
+    report("rank 0, running, reads universe 16", 0 == ask(gop[1], readyp[0], 23));
+    /* the whole session description again, unchanged */
+    PMIX_INFO_LOAD(&extra[1], PMIX_SESSION_ID, &sid, PMIX_UINT32);
+    report("restating the session unchanged in an update is accepted",
+           PMIX_SUCCESS == describe_with(NSUPD, -1, 2, NULL, extra, 2) &&
+           0 == ask(gop[1], readyp[0], 23));
+    PMIX_INFO_DESTRUCT(&extra[1]);
+    PMIX_INFO_DESTRUCT(&extra[0]);
+
+    u32 = 9;
+    PMIX_INFO_LOAD(&extra[0], PMIX_SESSION_ID, &u32, PMIX_UINT32);
+    u32 = 99;
+    PMIX_INFO_LOAD(&extra[1], PMIX_UNIV_SIZE, &u32, PMIX_UINT32);
+    report("an update naming session 9 is refused",
+           PMIX_ERR_BAD_PARAM == describe_with(NSUPD, -1, 2, NULL, extra, 2));
+    PMIX_INFO_DESTRUCT(&extra[0]);
+    PMIX_INFO_DESTRUCT(&extra[1]);
+    report("and changes nothing", 0 == ask(gop[1], readyp[0], 23));
+
+    report("an update of a namespace this server never held is refused",
+           PMIX_ERR_NOT_FOUND == describe_with("grow.never", -1, 2, NULL, NULL, 0));
+    via_attr = false;
+    report("a full registration of it is not",
+           PMIX_SUCCESS == describe("grow.never", 0, 2));
+    via_attr = true;
+
+    fprintf(stdout, "--- restart in place ---\n");
+    drop_rank(NSUPD, 1);
+    p = look(NSUPD, NULL);
+    report("rank 1 ends: the job's local count is 1", 1 == p.nlocalprocs);
+    t1 = new_fence(NSUPD);
+    proc_entry(&extra[0], 1, LOC1B, 1);
+    upd_count = 2;
+    report("an update gives rank 1's new place and reincarnation, counting 2 here",
+           PMIX_SUCCESS == describe_with(NSUPD, -1, 2, NULL, extra, 1));
+    upd_count = -1;
+    PMIX_INFO_DESTRUCT(&extra[0]);
+    p = look(NSUPD, NULL);
+    report("the job's local count is 2, and it waits for rank 1",
+           2 == p.nlocalprocs && !p.all_registered);
+    t2 = new_fence(NSUPD);
+    p = look(NSUPD, t2);
+    report("a fence made now waits for rank 1", NULL != t2 && 2 == p.nlocal);
+    report("rank 1 is registered again", PMIX_SUCCESS == add_rank(NSUPD, 1));
+    p = look(NSUPD, NULL);
+    report("rank 1 fills the count rather than raising it",
+           2 == p.nlocalprocs && p.all_registered);
+    p = look(NSUPD, t1);
+    report("a fence made while rank 1 was out counts it only if it calls",
+           1 == p.nlocal && p.excluded[1]);
+    p = look(NSUPD, t2);
+    report("the fence made after the update counts it", 2 == p.nlocal && !p.excluded[1]);
+    drop_trackers();
+    report("rank 0, running, reads rank 1's new values and locality",
+           0 == ask(gop[1], readyp[0], 24));
+    report("the restarted rank 1 starts with reincarnation 1",
+           1 == run_short(1, argv0, "ureinc"));
+
+    fprintf(stdout, "--- restart on another node ---\n");
+    upd_count = 1;
+    report("an update moves rank 1 to the other node, counting 1 here",
+           PMIX_SUCCESS == describe_with(NSUPD, -1, 2, "0;1", NULL, 0));
+    upd_count = -1;
+    p = look(NSUPD, NULL);
+    report("rank 1 is still here until it is deregistered: the count stays 2",
+           2 == p.nlocalprocs);
+    drop_rank(NSUPD, 1);
+    p = look(NSUPD, NULL);
+    report("rank 1 is deregistered: this node's count is 1", 1 == p.nlocalprocs);
+    report("rank 0, running, reads rank 1 on the other node",
+           0 == ask(gop[1], readyp[0], 25));
+
+    fprintf(stdout, "--- restart back here, and grow ---\n");
+    proc_entry(&extra[0], 1, LOC1, 2);
+    upd_count = 3;
+    report("an update brings rank 1 back and grows the job to 4 on both nodes",
+           PMIX_SUCCESS == describe_with(NSUPD, -1, 4, "0,1,2;3", extra, 1));
+    upd_count = -1;
+    PMIX_INFO_DESTRUCT(&extra[0]);
+    p = look(NSUPD, NULL);
+    report("this node's count is 3, and it waits for ranks 1 and 2",
+           3 == p.nlocalprocs && !p.all_registered);
+    report("ranks 1 and 2 are registered",
+           PMIX_SUCCESS == add_rank(NSUPD, 1) && PMIX_SUCCESS == add_rank(NSUPD, 2));
+    p = look(NSUPD, NULL);
+    report("the job's local count is 3", 3 == p.nlocalprocs && p.all_registered);
+    report("rank 0, running, reads the new size, peers and rank 1's values",
+           0 == ask(gop[1], readyp[0], 26));
+    report("rank 2 starts with size 4", 4 == run_short(2, argv0, "ushort"));
+    report("rank 2 starts with the LOCAL_RANK its place gives it",
+           2 == run_short(2, argv0, "ulrank"));
+    trk = new_fence(NSUPD);
+    p = look(NSUPD, trk);
+    report("a fence made now waits for all 3", NULL != trk && 3 == p.nlocal);
+    drop_trackers();
+    via_attr = false;
+
+    if (sizeof(zero) != write(gop[1], &zero, sizeof(zero))) {
+        report("release rank 0", false);
+    }
+    waitpid(longpid, &status, 0);
+    report("rank 0 finishes cleanly", WIFEXITED(status) && 0 == WEXITSTATUS(status));
+    close(gop[1]);
+    close(readyp[0]);
+    curns = NSDATA;
+
+    fprintf(stdout, "--- an update's local count ---\n");
+    report("register a job of 3 here; ranks 0 and 1 are registered",
+           PMIX_SUCCESS == describe(NSCNT, 3, 3) &&
+           PMIX_SUCCESS == add_rank(NSCNT, 0) &&
+           PMIX_SUCCESS == add_rank(NSCNT, 1));
+    p = look(NSCNT, NULL);
+    report("the job waits for rank 2", 3 == p.nlocalprocs && !p.all_registered);
+    via_attr = true;
+    upd_count = 2;
+    report("an update moves rank 2 to the other node, counting 2 here",
+           PMIX_SUCCESS == describe_with(NSCNT, -1, 3, "0,1;2", NULL, 0));
+    p = look(NSCNT, NULL);
+    report("the count is 2, and nothing is waited for",
+           2 == p.nlocalprocs && p.all_registered);
+    upd_count = 1;
+    report("an update moves rank 1 there too, counting 1 here",
+           PMIX_SUCCESS == describe_with(NSCNT, -1, 3, "0;1,2", NULL, 0));
+    p = look(NSCNT, NULL);
+    report("rank 1 is still registered: the count stays 2", 2 == p.nlocalprocs);
+    drop_rank(NSCNT, 1);
+    p = look(NSCNT, NULL);
+    report("rank 1 is deregistered: the count is 1", 1 == p.nlocalprocs);
+    upd_count = -1;
+    report("an update with a negative count",
+           PMIX_SUCCESS == describe_with(NSCNT, -1, 3, "0;1,2", NULL, 0));
+    p = look(NSCNT, NULL);
+    report("leaves the count as it is", 1 == p.nlocalprocs && p.all_registered);
+    via_attr = false;
+    report("an update by negative count alone",
+           PMIX_SUCCESS == describe_with(NSCNT, -1, 3, "0;1,2", NULL, 0));
+    p = look(NSCNT, NULL);
+    report("leaves it too", 1 == p.nlocalprocs);
 }
 
 int main(int argc, char **argv)
@@ -768,14 +1164,22 @@ int main(int argc, char **argv)
     pmix_status_t rc;
 
     setvbuf(stdout, NULL, _IOLBF, 0);
+    /* a mode starting with 'u' is a process of the PMIX_NSPACE_UPDATE job */
+    if (1 < argc && 'u' == argv[1][0]) {
+        curns = NSUPD;
+        argv[1]++;
+    }
     if (3 < argc && 0 == strcmp(argv[1], "long")) {
         return run_long_client(atoi(argv[2]), atoi(argv[3]));
     }
     if (1 < argc && 0 == strcmp(argv[1], "short")) {
-        return run_short_client(false);
+        return run_short_client(NULL);
     }
     if (1 < argc && 0 == strcmp(argv[1], "lrank")) {
-        return run_short_client(true);
+        return run_short_client(PMIX_LOCAL_RANK);
+    }
+    if (1 < argc && 0 == strcmp(argv[1], "reinc")) {
+        return run_short_client(PMIX_REINCARNATION);
     }
 
     fprintf(stdout, "=== a job changes size on this node ===\n");
@@ -787,6 +1191,7 @@ int main(int argc, char **argv)
 
     data_cases(argv[0]);
     collective_cases();
+    update_cases(argv[0]);
 
     PMIx_server_finalize();
     fprintf(stdout, "\n=== %d passed, %d failed ===\n", npass, nfail);

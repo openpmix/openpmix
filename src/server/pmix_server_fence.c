@@ -718,6 +718,11 @@ static pmix_proclist_t *proclist_find(pmix_list_t *list, const char *nspace, pmi
     return NULL;
 }
 
+bool pmix_server_proclist_has(pmix_list_t *list, const char *nspace, pmix_rank_t rank)
+{
+    return (NULL != proclist_find(list, nspace, rank));
+}
+
 bool pmix_server_proclist_add(pmix_list_t *list, const char *nspace, pmix_rank_t rank)
 {
     pmix_proclist_t *p;
@@ -1017,12 +1022,33 @@ void pmix_server_trk_join(pmix_server_trkr_t *trk, pmix_peer_t *peer)
 
 /* The host has added a rank to a namespace whose local processes were
  * already counted - the job grew onto this node, in the growth numbered
- * epoch. A collective that counted the namespace before that is not
- * changed to wait for the new rank: it may never make the call. It goes on
- * excluded instead, the list pmix_server_trk_join consults, so that if it
- * does call it is counted in then rather than taking the place of a
- * participant that has not. A collective counted since includes it through
- * nlocalprocs. */
+ * epoch - or a rank counted out has come back. A collective that counted
+ * the namespace before that is not changed to wait for the rank: it may
+ * never make the call. It goes on excluded instead, the list
+ * pmix_server_trk_join consults, so that if it does call it is counted in
+ * then rather than taking the place of a participant that has not. A
+ * collective counted since includes it through nlocalprocs.
+ *
+ * A collective that holds the rank as departed - it was lost while the
+ * collective was waiting for it - counts it back in from there, and one
+ * that already has the rank's contribution - it called before it was lost
+ * - counts a second call as a duplicate. Neither is put on excluded as
+ * well, or the rank's next call would be counted as another participant. */
+static bool trk_has_contribution(pmix_server_trkr_t *trk, const pmix_proc_t *proc)
+{
+    pmix_server_caddy_t *cd;
+
+    PMIX_LIST_FOREACH (cd, &trk->local_cbs, pmix_server_caddy_t) {
+        if (NULL != cd->peer && NULL != cd->peer->info &&
+            NULL != cd->peer->info->pname.nspace &&
+            proc->rank == cd->peer->info->pname.rank &&
+            0 == strncmp(proc->nspace, cd->peer->info->pname.nspace, PMIX_MAX_NSLEN)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void pmix_server_trk_rank_added(const pmix_proc_t *proc, uint32_t epoch)
 {
     pmix_server_trkr_t *trk;
@@ -1041,8 +1067,11 @@ void pmix_server_trk_rank_added(const pmix_proc_t *proc, uint32_t epoch)
                 break;
             }
         }
-        if (!counted) {
-            /* not counted yet, or counted with the rank in it */
+        if (!counted ||
+            pmix_server_proclist_has(&trk->departed, proc->nspace, proc->rank) ||
+            trk_has_contribution(trk, proc)) {
+            /* not counted yet, counted with the rank in it, or holding the
+             * rank already */
             continue;
         }
         for (n = 0; n < trk->npcs; n++) {

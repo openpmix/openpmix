@@ -111,7 +111,25 @@ pmix_status_t pmix_gds_hash_xfer_sessioninfo(pmix_peer_t *peer,
         return PMIX_SUCCESS;
     }
 
-    /* we were given a specific key */
+    /* we were given a specific key. The session's id is not one of its
+     * values but its name, so it is answered from the object - and only
+     * for a named session: one a job holds alone has no id to give */
+    if (PMIx_Check_key(key, PMIX_SESSION_ID)) {
+        if (UINT32_MAX == sid) {
+            return PMIX_ERR_NOT_FOUND;
+        }
+        PMIX_KVAL_NEW(kp2, PMIX_SESSION_ID);
+        if (NULL == kp2) {
+            return PMIX_ERR_NOMEM;
+        }
+        rc = PMIx_Value_load(kp2->value, &sid, PMIX_UINT32);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_RELEASE(kp2);
+            return rc;
+        }
+        pmix_list_append(kvs, &kp2->super);
+        return PMIX_SUCCESS;
+    }
     PMIX_LIST_FOREACH(kv, sessionlist, pmix_kval_t) {
         if (PMIX_CHECK_KEY(kv, key)) {
             kp2 = PMIX_NEW(pmix_kval_t);
@@ -161,8 +179,8 @@ pmix_status_t pmix_gds_hash_fetch_sessioninfo(pmix_peer_t *peer,
      * is in that session, so it is looked up on its own (a NULL tracker
      * searches the list) and the job keeps the session it has. With none
      * named - or UINT32_MAX, which names none - the job's own session
-     * answers, and a job that has none is in the default one, which this
-     * records */
+     * answers: the named one it is bound to, or the one it holds alone
+     * when its description named none */
     if (named && UINT32_MAX != sid) {
         sptr = pmix_gds_hash_check_session(NULL, sid, false);
     } else {

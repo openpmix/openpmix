@@ -1490,6 +1490,42 @@ static pmix_info_t *copy_directives(pmix_cb_t *cb, size_t nextra,
     return iptr;
 }
 
+/* Ask the datastore which session the job of "proc" is in. A client's
+ * job-level data - which is where another proc's session id lives - is
+ * stored against myserver's module (see job_data() in pmix_client.c), not
+ * our own, so that is the store a client asks: asking our own found
+ * nothing when the server uses a module other than "hash", and the get
+ * went on with a sessionid of UINT32_MAX. "sid" is left as it was when
+ * the datastore has no answer - a job whose description named no session
+ * has none to give */
+static void lookup_sessionid(pmix_proc_t *proc, pmix_info_t *optional, uint32_t *sid)
+{
+    pmix_cb_t cb2;
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+
+    PMIX_CONSTRUCT(&cb2, pmix_cb_t);
+    cb2.proc = proc;
+    cb2.key = PMIX_SESSION_ID;
+    cb2.info = optional;
+    cb2.ninfo = 1;
+    if (PMIX_PEER_IS_CLIENT(pmix_globals.mypeer)) {
+        PMIX_GDS_FETCH_KV(rc, pmix_client_globals.myserver, &cb2);
+    } else {
+        PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb2);
+    }
+    if (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) {
+        kv = (pmix_kval_t *) pmix_list_remove_first(&cb2.kvs);
+        if (NULL != kv) {
+            if (PMIX_SUCCESS != PMIx_Value_get_number(kv->value, sid, PMIX_UINT32)) {
+                *sid = UINT32_MAX;
+            }
+            PMIX_RELEASE(kv);
+        }
+    }
+    PMIX_DESTRUCT(&cb2);
+}
+
 static void get_data(int sd, short args, void *cbdata)
 {
     pmix_cb_t *cb, cb2;
@@ -1764,74 +1800,54 @@ static void get_data(int sd, short args, void *cbdata)
     }
 
     if (lg->sessioninfo) {
-        /* if they didn't provide a sessionid, then we have to look it up */
-        if (UINT32_MAX == lg->sessionid) {
-            /* if they didn't specify the target session, then see if they
-             * specified a proc */
-            if (PMIX_RANK_IS_VALID(cb->proc->rank)) {
-                /* if this is us, then we know our info */
-                if (PMIX_CHECK_PROCID(cb->proc, &pmix_globals.myid)) {
-                    lg->sessionid = pmix_globals.sessionid;
-                } else {
-                    PMIX_CONSTRUCT(&cb2, pmix_cb_t);
-                    cb2.proc = cb->proc;
-                    cb2.key = PMIX_SESSION_ID;
-                    cb2.info = &optional;
-                    cb2.ninfo = 1;
-                    /* a client's job-level data - which is where another
-                     * proc's session id lives - is stored against
-                     * myserver's module (see job_data() in
-                     * pmix_client.c), not our own. Both sibling lookups
-                     * above make the same choice; this one asked only our
-                     * own store, which happens to be the same tables when
-                     * the server also uses "hash" and is empty of job
-                     * data when it does not - so a shmem3 client silently
-                     * failed to resolve the session and went on to ask
-                     * with a sessionid of UINT32_MAX */
-                    if (PMIX_PEER_IS_CLIENT(pmix_globals.mypeer)) {
-                        PMIX_GDS_FETCH_KV(rc, pmix_client_globals.myserver, &cb2);
-                    } else {
-                        PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb2);
-                    }
-                    if (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) {
-                        kv = (pmix_kval_t*)pmix_list_remove_first(&cb2.kvs);
-                        PMIX_DESTRUCT(&cb2);
-                        if (PMIX_UNLIKELY(NULL == kv)) { // should never happen
-                            cb->status = PMIX_ERR_NOT_FOUND;
-                            goto done;
-                        }
-                        rc = PMIx_Value_get_number(kv->value, &lg->sessionid, PMIX_UINT32);
-                        PMIX_RELEASE(kv);
-                        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-                            cb->status = rc;
-                            goto done;
-                        }
-                    } else {
-                        /* the fetch failed, so the caddy still has to come
-                         * down - the hostname and nodeid fetches above lost
-                         * theirs the same way. Unlike its siblings this one
-                         * carries on with sessionid left at UINT32_MAX, which
-                         * simply resolves to "no such session" below */
-                        PMIX_DESTRUCT(&cb2);
-                    }
-                }
-            } else {
-                /* rank is invalid - assume they want info about our session.
-                 * This is consistent with prior releases */
-                cb->proc->rank = PMIX_RANK_UNDEF;
-                lg->sessionid = pmix_globals.sessionid;
-            }
-        }
-        /* if they were asking for sessionid, then we are done */
+        /* A session id the caller named qualifies the request and goes
+         * up with it. One we work out here from the proc does not: it
+         * names the session of the job the proc belongs to, and leaving
+         * the request at UINT32_MAX says exactly that to the server and
+         * to every datastore. It also matters - an answer the server
+         * sends back is filed as that job's own session data
+         * (accept_kvs_resp() in gds/hash), and a client whose job data
+         * lives in another module has no record there of which named
+         * session its job is in, so asking it by number would miss the
+         * answer just stored. So the id resolved here answers a request
+         * for PMIX_SESSION_ID and is used for nothing else. */
         if (PMIx_Check_key(cb->key, PMIX_SESSION_ID)) {
+            uint32_t sid = lg->sessionid;
+
+            if (UINT32_MAX == sid) {
+                if (!PMIX_RANK_IS_VALID(cb->proc->rank)) {
+                    /* rank is invalid - they want the session of the job
+                     * the namespace names, or our own when it names none */
+                    cb->proc->rank = PMIX_RANK_UNDEF;
+                }
+                /* our own session is known once the job data that named
+                 * it has been stored - but only when that data carried the
+                 * id as a value of its own. Data that carried it inside the
+                 * session's array leaves it unset, and the datastore
+                 * answers instead */
+                if (UINT32_MAX != pmix_globals.sessionid &&
+                    (PMIX_CHECK_PROCID(cb->proc, &pmix_globals.myid) ||
+                     (!PMIX_RANK_IS_VALID(cb->proc->rank) &&
+                      PMIX_CHECK_NSPACE(cb->proc->nspace, pmix_globals.myid.nspace)))) {
+                    sid = pmix_globals.sessionid;
+                } else {
+                    /* left at UINT32_MAX when no session is known */
+                    lookup_sessionid(cb->proc, &optional, &sid);
+                }
+            }
             PMIX_VALUE_CREATE(cb->value, 1);
             if (PMIX_UNLIKELY(NULL == cb->value)) {
                 cb->status = PMIX_ERR_NOMEM;
                 goto done;
             }
             cb->status = PMIX_SUCCESS;
-            PMIX_VALUE_LOAD(cb->value, &lg->sessionid, PMIX_UINT32);
+            PMIX_VALUE_LOAD(cb->value, &sid, PMIX_UINT32);
             goto done;
+        }
+        if (UINT32_MAX == lg->sessionid && !PMIX_RANK_IS_VALID(cb->proc->rank)) {
+            /* the session of the job the namespace names; the rank stays
+             * UNDEF for the fetch below, consistent with prior releases */
+            cb->proc->rank = PMIX_RANK_UNDEF;
         }
         /* setup the request */
         if (lg->sessiondirective) {
