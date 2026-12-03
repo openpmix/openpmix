@@ -41,8 +41,8 @@ Building
 * **Capability flags** in ``pmix_version.h`` say what this library
   does, for a host's ``configure`` to test: for example
   ``PMIX_CAP_REQUESTER_ID``, ``PMIX_CAP_ORIGIN_ID``,
-  ``PMIX_CAP_DMODEX_REQUEST2``, ``PMIX_CAP_ACCESS_CHECK``, and
-  ``PMIX_CAP_DEREG_DEPARTS``.
+  ``PMIX_CAP_DMODEX_REQUEST2``, ``PMIX_CAP_ACCESS_CHECK``,
+  ``PMIX_CAP_DEREG_DEPARTS``, and ``PMIX_CAP_NSPACE_UPDATE``.
 * **A host that uses PMIx's internal headers**, as PRRTE does, has no
   compatibility guarantee across release series (:doc:`/admin/prrte`).
 
@@ -120,6 +120,25 @@ Registering jobs and processes
 * **A rank the host deregisters leaves its job's collectives**, and is
   counted back in if the host restarts it under the same rank
   (``PMIX_CAP_DEREG_DEPARTS``).
+* **Mark an update with** ``PMIX_NSPACE_UPDATE``
+  (``PMIX_CAP_NSPACE_UPDATE``). A negative number of local processes
+  still marks one, and is deprecated. With the attribute, a count of
+  zero or more is the job's number of processes on this node after the
+  update, so a restart or growth that maps processes onto the node or
+  off it says so; a negative count leaves the number unchanged. A
+  connect's endpoint data moves no process, so its update passes a
+  negative count.
+* **The count an update gives is kept exactly.** Ranks it counts that
+  are not registered yet are waited for by collectives started after
+  it, and fill the count when they register or reconnect, rather than
+  raising it again. A count below what was expected drops ranks that
+  are no longer coming, and a collective already counted with them in
+  it stops waiting for them. A registered rank leaves the count only
+  when it is deregistered.
+* **Name every job's session** (``PMIX_SESSION_ID``) at registration.
+  An update's session values revise that session for every job in it;
+  an update naming another session, or changing the session values of a
+  job registered without one, is refused with ``PMIX_ERR_BAD_PARAM``.
 
 
 Accepting connections

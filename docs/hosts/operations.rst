@@ -98,8 +98,13 @@ information of every participating job, from what it holds.
 
   - register each entry as an update to its job with
     :ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`,
-    passing a negative number of local processes. A
-    ``PMIX_PROC_INFO_ARRAY`` updates the process it describes; a
+    with ``PMIX_NSPACE_UPDATE`` set to ``true`` and a negative number of
+    local processes. A connect moves no process, and with the attribute
+    a count of zero or more would set the job's number of processes on
+    the node; a negative one leaves it. Against a PMIx that does not
+    define ``PMIX_CAP_NSPACE_UPDATE``, the negative count alone marks
+    the update. A ``PMIX_PROC_INFO_ARRAY`` updates the process it
+    describes; a
     ``PMIX_JOB_INFO_ARRAY`` updates the job. This is what PRRTE does.
     The job must already be registered with that server - PRRTE
     registers every job with every server;

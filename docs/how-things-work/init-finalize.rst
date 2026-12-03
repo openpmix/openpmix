@@ -60,8 +60,11 @@ The Actors
 
 ``pmix_namespace_t`` (``nptr``)
     The job. Holds the ``ranks`` list, ``nlocalprocs`` (the number of
-    local clients the namespace has - the host's count, less every rank
-    lost without finalizing or deregistered, and not since started again),
+    local clients the namespace has - the host's count, as its updates
+    have revised it, less every rank lost without finalizing or
+    deregistered, and not since started again), ``room`` (the slots
+    updates added that no rank has filled yet; see
+    :doc:`/how-things-work/collectives/tracking_spec`),
     ``nfinalized`` (how many of those have finalized),
     the compatibility modules negotiated
     for the job, the namespace-level epilog, and the association to the
