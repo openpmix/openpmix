@@ -187,7 +187,7 @@ rank keeps the connection token already handed out for it. An update never adds
 a second entry for the rank, so the namespace's count of local processes is not
 disturbed. Per-process data such as binding and locality is updated with
 :ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`
-instead, as an update (negative ``nlocalprocs``).
+instead, as an update (``PMIX_NSPACE_UPDATE``).
 
 A host may add a process to a job that is already running by registering a
 new rank of its namespace here, then preparing and starting it as usual. If
