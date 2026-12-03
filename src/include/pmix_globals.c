@@ -171,7 +171,7 @@ static void nscon(pmix_namespace_t *p)
     p->jobdata_hash_valid = false;
     p->jobdata_hash = 0;
     p->grow_room = 0;
-    p->grow_epoch = 0;
+    PMIX_CONSTRUCT(&p->room, pmix_list_t);
     p->sessionid = UINT32_MAX;
     PMIX_CONSTRUCT(&p->ranks, pmix_list_t);
     memset(&p->compat, 0, sizeof(p->compat));
@@ -216,6 +216,7 @@ static void nsdes(pmix_namespace_t *p)
     }
     PMIX_LIST_DESTRUCT(&p->ranks);
     PMIX_LIST_DESTRUCT(&p->departed);
+    PMIX_LIST_DESTRUCT(&p->room);
     /* perform any epilog */
     pmix_execute_epilog(&p->epilog);
     /* cleanup the epilog */
@@ -251,6 +252,15 @@ static void nsdes(pmix_namespace_t *p)
 PMIX_EXPORT PMIX_CLASS_INSTANCE(pmix_namespace_t,
                                 pmix_list_item_t,
                                 nscon, nsdes);
+
+static void grmcon(pmix_grow_room_t *p)
+{
+    p->epoch = 0;
+    p->n = 0;
+}
+PMIX_EXPORT PMIX_CLASS_INSTANCE(pmix_grow_room_t,
+                                pmix_list_item_t,
+                                grmcon, NULL);
 
 static void ncdcon(pmix_nspace_caddy_t *p)
 {

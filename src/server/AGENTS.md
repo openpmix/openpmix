@@ -3888,12 +3888,45 @@ misbehave by design).
   participant. `test/unit/rank_lost`'s "second call from a returned rank"
   case is the one that catches the second.
 
-  **Room that an update drops is not taken back from collectives already
-  counted.** Room is a number, not a set of ranks, so nothing says which
-  collectives counted the slot that went away; a whole-job collective
-  counted with it waits for a rank that will not come (`PMIX_TIMEOUT`
-  bounds it). Settling that needs the room to name its ranks - from the
-  update's maps - rather than count them. `test/unit/nspace_grow`'s
+  **Room is kept by the growth that made it, so a drop can be charged.**
+  `nptr->room` holds one `pmix_grow_room_t` per growth - the
+  `grow_epoch` it was made at and how many of its procs have not
+  arrived - and `grow_room` is their total. A slot is filled oldest
+  growth first and dropped newest first; either order keeps the books,
+  because each slot carries its growth wherever it comes from. The procs
+  the registration itself counted are not room: they are what is left of
+  `nlocalprocs` after the live ranks and `grow_room`, every collective
+  that counted the namespace counted them, and `pmix_server_rank_added()`
+  fills them **before** any growth's room. Filling a growth's slot
+  instead gives the rank that growth's number, so a collective counted
+  before the growth lists it as excluded although it counted it - and
+  then waits for the growth's rank, which it never counted.
+  `count_back_in()` never takes the registration's slots: a returning
+  rank was taken out of `nlocalprocs` when it was lost, so they were
+  never its.
+
+  A count below what is outstanding drops slots (`room_drop()`), and each
+  is taken out of every collective that counted it:
+  `pmix_server_trk_room_dropped()` and `pmix_server_grp_room_dropped()`
+  lower the count of a collective that counted the namespace at or after
+  the slot's growth (any, for the registration's slots), and send it on
+  when that leaves it complete. Only a collective naming the whole
+  namespace is touched: one naming ranks is counted once they are all
+  registered, which outstanding room does not allow. Without this, a
+  whole-job collective counted with the dropped slot waited for a rank
+  that was not coming, bounded only by `PMIX_TIMEOUT`.
+
+  Two orderings follow. The update arm applies the count **after**
+  `update_job_data()` succeeds, because a drop can send a collective to
+  the host, which a later failure could not take back - so that arm has
+  nothing to restore. And `pmix_server_execute_collective()` drops a
+  tracker already `host_called` or `completion_fired`: the drop and the
+  registration sweeps both queue it, and a contribution arriving before
+  it runs finds it complete and hands it on first.
+
+  Covered by the "dropped room" cases in `test/unit/rank_lost` (fence)
+  and `test/unit/server_group` (group), and by the "room an update adds"
+  phase of `test/unit/nspace_grow` (fill order). `nspace_grow`'s
   restart, grow and count phases cover the rest, and its collectives
   phase the returning-rank cases.
 - **The update arm of `_register_nspace` has its own rules.** It stores each directive through the gds

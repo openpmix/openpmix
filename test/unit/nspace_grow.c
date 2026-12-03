@@ -96,6 +96,8 @@ extern char **environ;
 #define UPDSID 7
 /* the job whose local count the updates change */
 #define NSCNT "grow.cnt"
+/* the job whose registered ranks arrive after an update grows it */
+#define NSFILL "grow.fill"
 
 /* the namespace a client reads, and the host starts processes in */
 static const char *curns = NSDATA;
@@ -1157,6 +1159,34 @@ static void update_cases(char *argv0)
            PMIX_SUCCESS == describe_with(NSCNT, -1, 3, "0;1,2", NULL, 0));
     p = look(NSCNT, NULL);
     report("leaves it too", 1 == p.nlocalprocs);
+
+    /* A rank the registration counted, arriving after an update grew the
+     * job, fills the registration's place and not the growth's: the fence
+     * counted before the growth counted it, and has to keep it. Given the
+     * growth's place instead, that fence would wait for the rank the
+     * growth added, which it never counted. */
+    fprintf(stdout, "--- room an update adds ---\n");
+    report("register a job of 3 here; ranks 0 and 1 are registered",
+           PMIX_SUCCESS == describe(NSFILL, 3, 3) &&
+           PMIX_SUCCESS == add_rank(NSFILL, 0) &&
+           PMIX_SUCCESS == add_rank(NSFILL, 1));
+    t1 = new_fence(NSFILL);
+    p = look(NSFILL, t1);
+    report("a fence over the job counts 3", NULL != t1 && 3 == p.nlocal);
+    via_attr = true;
+    upd_count = 4;
+    report("an update grows the job here to 4",
+           PMIX_SUCCESS == describe_with(NSFILL, -1, 4, NULL, NULL, 0));
+    via_attr = false;
+    report("rank 2 is registered", PMIX_SUCCESS == add_rank(NSFILL, 2));
+    p = look(NSFILL, t1);
+    report("the fence counted before the growth keeps rank 2",
+           3 == p.nlocal && !p.excluded[2] && !p.all_registered);
+    report("rank 3 is registered", PMIX_SUCCESS == add_rank(NSFILL, 3));
+    p = look(NSFILL, t1);
+    report("the fence lists rank 3, the growth's, as excluded",
+           3 == p.nlocal && p.excluded[3] && 4 == p.nlocalprocs && p.all_registered);
+    drop_trackers();
 }
 
 int main(int argc, char **argv)
