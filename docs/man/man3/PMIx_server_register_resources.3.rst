@@ -192,7 +192,7 @@ constants are defined in ``pmix_common.h``.
    "these resources exist", not "this job's description has changed". A host
    that means the latter should say so with
    :ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`,
-   passing a negative ``nlocalprocs``; that call names the namespace it
+   with ``PMIX_NSPACE_UPDATE`` set to ``true``; that call names the namespace it
    revises, whereas this one applies to all of them.
 
 
