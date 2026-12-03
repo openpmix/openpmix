@@ -419,7 +419,11 @@ void pmix_parse_localquery(int sd, short args, void *cbdata)
             }
         }
 
-        /* see if we already have this info */
+        /* see if we already have this info. The keys of this query that
+         * cannot be answered here stay together in one query, with its
+         * qualifiers, so the host is asked the question as it was put
+         * rather than once per key */
+        qry = NULL;
         for (p = 0; NULL != queries[n].keys[p]; p++) {
             cb.key = queries[n].keys[p];
             // Locally resolvable keys
@@ -464,16 +468,19 @@ void pmix_parse_localquery(int sd, short args, void *cbdata)
 
                 } else {
                     // cache this as unresolved
-                    qry = PMIX_NEW(pmix_querylist_t);
-                    PMIX_ARGV_APPEND(rc, qry->query.keys, queries[n].keys[p]);
-                    if (0 < queries[n].nqual) {
-                        qry->query.nqual = queries[n].nqual;
-                        PMIX_INFO_CREATE(qry->query.qualifiers, qry->query.nqual);
-                        for (m=0; m < queries[n].nqual; m++) {
-                            PMIX_INFO_XFER(&qry->query.qualifiers[m], &queries[n].qualifiers[m]);
+                    if (NULL == qry) {
+                        qry = PMIX_NEW(pmix_querylist_t);
+                        if (0 < queries[n].nqual) {
+                            qry->query.nqual = queries[n].nqual;
+                            PMIX_INFO_CREATE(qry->query.qualifiers, qry->query.nqual);
+                            for (m=0; m < queries[n].nqual; m++) {
+                                PMIX_INFO_XFER(&qry->query.qualifiers[m],
+                                               &queries[n].qualifiers[m]);
+                            }
                         }
+                        pmix_list_append(&unresolved, &qry->super);
                     }
-                    pmix_list_append(&unresolved, &qry->super);
+                    PMIX_ARGV_APPEND(rc, qry->query.keys, queries[n].keys[p]);
                 }
             }
             cb.key = NULL;  // protect the key
