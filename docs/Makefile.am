@@ -52,7 +52,9 @@ CODE_SOURCE_FILES = \
 # list image files here
 IMAGE_SOURCE_FILES  = \
         $(srcdir)/images/*.png \
-        $(srcdir)/images/*.jpg
+        $(srcdir)/images/*.jpg \
+        $(srcdir)/images/concepts/*.png \
+        $(srcdir)/images/concepts/*.jpg
 
 
 RST_SOURCE_FILES   = \
