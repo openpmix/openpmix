@@ -164,16 +164,60 @@ bool pmix_gds_hash_check_node(pmix_nodeinfo_t *n1, pmix_nodeinfo_t *n2)
     return false;
 }
 
+/* Move what a job's private session holds into the named session it is
+ * now bound to: a description may give session values before it names
+ * the session they belong to. What the named session already holds is
+ * kept - it may be another job's, and a session's description is the
+ * first one given */
+static void adopt_private_session(pmix_session_t *named, pmix_session_t *priv)
+{
+    pmix_kval_t *kv, *kvnext, *have;
+    pmix_nodeinfo_t *nd, *ndnext;
+    bool found;
+
+    PMIX_LIST_FOREACH_SAFE (kv, kvnext, &priv->sessioninfo, pmix_kval_t) {
+        found = false;
+        PMIX_LIST_FOREACH (have, &named->sessioninfo, pmix_kval_t) {
+            if (PMIX_CHECK_KEY(have, kv->key)) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            pmix_list_remove_item(&priv->sessioninfo, &kv->super);
+            pmix_list_append(&named->sessioninfo, &kv->super);
+        }
+    }
+    PMIX_LIST_FOREACH_SAFE (nd, ndnext, &priv->nodeinfo, pmix_nodeinfo_t) {
+        if (NULL == nd->hostname ||
+            NULL == pmix_gds_hash_check_nodename(&named->nodeinfo, nd->hostname)) {
+            pmix_list_remove_item(&priv->nodeinfo, &nd->super);
+            pmix_list_append(&named->nodeinfo, &nd->super);
+        }
+    }
+}
+
+/* The session tracker for "sid", or for the job "trk".
+ *
+ * UINT32_MAX is not a session: it says that none was named. So it is never
+ * looked up or created by id (a NULL "trk" with UINT32_MAX finds nothing),
+ * and a job whose description names no session is given a session object
+ * of its own - not on mysessions, owned by the job alone - so its session
+ * values are its own and no other job's. gds/shmem3 does the same. If the
+ * job is later bound to a named session, what its own object held moves
+ * there. */
 pmix_session_t* pmix_gds_hash_check_session(pmix_job_t *trk,
                                             uint32_t sid,
                                             bool create)
 {
     pmix_session_t *sptr;
-    bool found;
 
     /* if the tracker is NULL, then they are asking for the
-     * session tracker for a specific sid (which can be UINT32_MAX) */
+     * session tracker for a specific sid */
     if (NULL == trk) {
+        if (UINT32_MAX == sid) {
+            return NULL;
+        }
         PMIX_LIST_FOREACH(sptr, &pmix_mca_gds_hash_component.mysessions, pmix_session_t) {
             if (sptr->session == sid) {
                 return sptr;
@@ -182,105 +226,46 @@ pmix_session_t* pmix_gds_hash_check_session(pmix_job_t *trk,
         /* if it wasn't found, then add it if permitted */
         if (create) {
             sptr = PMIX_NEW(pmix_session_t);
-            sptr->session = sid;
-            pmix_list_append(&pmix_mca_gds_hash_component.mysessions, &sptr->super);
-            return sptr;
-        } else {
-            /* we didn't find it */
-            return NULL;
-        }
-    }
-
-    if (NULL == trk->session) {
-        /* no session has been assigned to this job - see
-         * if the given ID has already been registered */
-        found = false;
-        PMIX_LIST_FOREACH(sptr, &pmix_mca_gds_hash_component.mysessions, pmix_session_t) {
-            if (sptr->session == sid) {
-                found = true;
-                break;
+            if (NULL == sptr) {
+                return NULL;
             }
-        }
-        if (found) {
-            /* point the job tracker at this session */
-            PMIX_RETAIN(sptr);
-            trk->session = sptr;
-            return sptr;
-        }
-        /* if it wasn't found, then create it if permitted */
-        if (create) {
-            sptr = PMIX_NEW(pmix_session_t);
             sptr->session = sid;
-            PMIX_RETAIN(sptr);
-            trk->session = sptr;
-            pmix_list_append(&pmix_mca_gds_hash_component.mysessions, &sptr->super);
-            return sptr;
-        } else {
-            return NULL;
-        }
-    }
-
-    /* if the current session object is pointing to the default
-     * global session and we were given a specific session ID,
-     * then update it */
-    if (UINT32_MAX == trk->session->session) {
-        if (UINT32_MAX == sid) {
-            /* if the given sid is also UINT32_MAX, then we just add to it */
-            return trk->session;
-        }
-        /* see if the given ID has already been registered */
-        found = false;
-        PMIX_LIST_FOREACH(sptr, &pmix_mca_gds_hash_component.mysessions, pmix_session_t) {
-            if (sptr->session == sid) {
-                found = true;
-                break;
-            }
-        }
-        if (found) {
-            /* update the refcount on the current session object */
-            PMIX_RELEASE(trk->session);
-            /* point the job tracker at the new place */
-            PMIX_RETAIN(sptr);
-            trk->session = sptr;
-            return sptr;
-        }
-        /* if it wasn't found, then create it */
-        if (create) {
-            sptr = PMIX_NEW(pmix_session_t);
-            sptr->session = sid;
-            PMIX_RETAIN(sptr);
-            /* Give back the default session this replaces, exactly as the
-             * "found" branch above does. Without it the job's reference on
-             * the unnamed default is dropped on the floor rather than
-             * returned - and since every job that has not named a session
-             * shares that one object, its count only ever climbs, so it is
-             * never freed. */
-            PMIX_RELEASE(trk->session);
-            trk->session = sptr;
             pmix_list_append(&pmix_mca_gds_hash_component.mysessions, &sptr->super);
             return sptr;
         }
-        /* the job is still on the default session and the caller asked
-         * about a specific one that does not exist. That is "not found",
-         * not the multiple-sessions conflict the test below reports -
-         * falling through to it logged PMIX_ERR_BAD_PARAM for an ordinary
-         * miss. */
         return NULL;
-    } else if (UINT32_MAX == sid) {
-        /* it's a wildcard request, so return the job-tracker session */
+    }
+
+    if (UINT32_MAX == sid) {
+        /* the job's own session, whatever it is */
+        if (NULL == trk->session && create) {
+            /* none named: one of its own, held by the job alone */
+            trk->session = PMIX_NEW(pmix_session_t);
+        }
         return trk->session;
     }
 
-    /* the job tracker already was assigned a session ID - check
-     * if the new one matches */
-    if (trk->session->session != sid) {
-        /* this is an error - you cannot assign a given job
-         * to multiple sessions */
-        PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
+    if (NULL != trk->session && UINT32_MAX != trk->session->session) {
+        /* the job is already bound to a named session - it cannot be
+         * bound to another */
+        if (trk->session->session != sid) {
+            PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
+            return NULL;
+        }
+        return trk->session;
+    }
+
+    /* bind the job to the named session, creating it if permitted */
+    sptr = pmix_gds_hash_check_session(NULL, sid, create);
+    if (NULL == sptr) {
         return NULL;
     }
-    /* the two must match, so return it */
-    sptr = trk->session;
+    PMIX_RETAIN(sptr);
+    if (NULL != trk->session) {
+        adopt_private_session(sptr, trk->session);
+        PMIX_RELEASE(trk->session);
+    }
+    trk->session = sptr;
     return sptr;
 }
 

@@ -2822,6 +2822,50 @@ pack_shmem3_connection_info(
             PMIX_ERROR_LOG(rc);
             break;
         }
+        /* The session id, on a session blob only. It says which session
+         * tracker this segment belongs to, which a client cannot work out
+         * from the segment because the answer decides whether to map it.
+         * A job that named no session sends nothing, and its receiver
+         * keeps the private tracker it was constructed with.
+         *
+         * It goes here, ahead of the exits below, because those exits are
+         * for keys that only some blobs carry: one for a job without an
+         * arena, one for any blob but a modex or local one - which a
+         * session blob always is. Placed after them, as it was, the id
+         * was never sent, so no client learned its session's id and two
+         * jobs in one session never shared a tracker. The receiver reads
+         * keys by name, so where it sits is not part of the format.
+         *
+         * A session blob is never packed for a job without a session
+         * tracker: pack_shmem3_seg_blob() returns before describing one,
+         * and the by-id lookup above refuses the segment - so the id is
+         * safe to read here. */
+        if (PMIX_GDS_SHMEM3_SESSION_ID == shmem3_id &&
+            UINT32_MAX != job->session->id) {
+            PMIX_DESTRUCT(&kv);
+            PMIX_CONSTRUCT(&kv, pmix_kval_t);
+            kv.key = strdup(SHMEM3_SEG_SSID_KEY);
+            kv.value = (pmix_value_t *)pmix_calloc(1, sizeof(pmix_value_t));
+            if (PMIX_UNLIKELY(NULL == kv.value)) {
+                rc = PMIX_ERR_NOMEM;
+                PMIX_ERROR_LOG(rc);
+                break;
+            }
+            kv.value->type = PMIX_STRING;
+            nw = pmix_asprintf(
+                &kv.value->data.string, "%zu", (size_t)job->session->id
+            );
+            if (PMIX_UNLIKELY(nw == -1)) {
+                rc = PMIX_ERR_NOMEM;
+                PMIX_ERROR_LOG(rc);
+                break;
+            }
+            PMIX_BFROPS_PACK(rc, peer, buffer, &kv, 1, PMIX_KVAL);
+            if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+                PMIX_ERROR_LOG(rc);
+                break;
+            }
+        }
         if (0 == job->arena_size) {
             // Nothing more to say - this job has no arena.
             break;
@@ -2891,44 +2935,6 @@ pack_shmem3_connection_info(
         if (PMIX_UNLIKELY(-1 == pmix_asprintf(&kv.value->data.string, "%zu",
                                               (size_t)(NULL == which ? 0
                                                        : which->generation)))) {
-            rc = PMIX_ERR_NOMEM;
-            PMIX_ERROR_LOG(rc);
-            break;
-        }
-        PMIX_BFROPS_PACK(rc, peer, buffer, &kv, 1, PMIX_KVAL);
-        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-            PMIX_ERROR_LOG(rc);
-            break;
-        }
-
-        /* The session id, on a session blob only. It says which session
-         * tracker this segment belongs to, which a client cannot work out
-         * from the segment because the answer decides whether to map it.
-         * A job that named no session sends nothing, and its receiver
-         * keeps the private tracker it was constructed with.
-         *
-         * A session blob is never packed for a job without a session
-         * tracker: pack_shmem3_seg_blob() returns before describing one,
-         * and the by-id lookup above refuses the segment - so the id is
-         * safe to read here. */
-        if (PMIX_GDS_SHMEM3_SESSION_ID != shmem3_id ||
-            UINT32_MAX == job->session->id) {
-            break;
-        }
-        PMIX_DESTRUCT(&kv);
-        PMIX_CONSTRUCT(&kv, pmix_kval_t);
-        kv.key = strdup(SHMEM3_SEG_SSID_KEY);
-        kv.value = (pmix_value_t *)pmix_calloc(1, sizeof(pmix_value_t));
-        if (PMIX_UNLIKELY(NULL == kv.value)) {
-            rc = PMIX_ERR_NOMEM;
-            PMIX_ERROR_LOG(rc);
-            break;
-        }
-        kv.value->type = PMIX_STRING;
-        int nws = pmix_asprintf(
-            &kv.value->data.string, "%zu", (size_t)job->session->id
-        );
-        if (PMIX_UNLIKELY(nws == -1)) {
             rc = PMIX_ERR_NOMEM;
             PMIX_ERROR_LOG(rc);
             break;

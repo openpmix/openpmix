@@ -179,6 +179,18 @@ below.
   this is the first thing to check: `src/client/pmix_client_get.c` no
   longer papers over it.
 
+- **A job whose description names no session has a session object of
+  its own.** `UINT32_MAX` is not a session id; it says none was given.
+  `pmix_gds_hash_check_session()` never looks one up or creates one by
+  that id, and gives such a job a `pmix_session_t` it alone holds - not
+  on `mysessions` - exactly as `gds/shmem3` always has. Every such job
+  used to share one `UINT32_MAX` object, so one job's `PMIX_UNIV_SIZE`
+  replaced another's, and `register_job_info` copied that shared object's
+  values into the reply of every job in a *named* session too. If the
+  job is later bound to a named session (its description gave a session
+  value before its `PMIX_SESSION_ID`), what its own object held moves to
+  the named one, keeping what that session already says. Covered by
+  `test_session_unnamed()` in `test/unit/gds_datastore.c`.
 - **A `PMIx_Get` reads one of `local` and `remote`, never both.** With the
   fetch's `visibility` set (see "What a `PMIx_Get` may see" in
   [`../AGENTS.md`](../AGENTS.md)), `fetch_visible_rank()` in `gds_fetch.c`
