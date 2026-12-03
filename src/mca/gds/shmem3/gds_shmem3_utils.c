@@ -194,7 +194,7 @@ pmix_gds_shmem3_find_session(
     }
 
     PMIX_LIST_FOREACH(si, &comp->sessions, pmix_gds_shmem3_session_t) {
-        if (si->id == sid) {
+        if (si->id == sid && (uid_t)-1 == si->uid) {
             return si;
         }
     }
@@ -210,10 +210,182 @@ pmix_gds_shmem3_find_session(
     }
     si->id = sid;
     /* The list takes the reference PMIX_NEW just gave us, and holds it
-     * until del_session() - so a session outlives the jobs in it, which
-     * is the whole point of a session. Jobs take their own. */
+     * until del_session() - so a session's description outlives the jobs
+     * in it, which is the whole point of a session. */
+    si->listed = true;
     pmix_list_append(&comp->sessions, &si->super);
     return si;
+}
+
+/* The copy of session sid that uid's jobs share, creating it - from the
+ * session's own record - if asked */
+static pmix_gds_shmem3_session_t *
+find_session_copy(
+    uint32_t sid,
+    uid_t uid,
+    bool create
+) {
+    pmix_gds_shmem3_component_t *const comp = &pmix_mca_gds_shmem3_component;
+    pmix_gds_shmem3_session_t *si, *own;
+
+    PMIX_LIST_FOREACH(si, &comp->sessions, pmix_gds_shmem3_session_t) {
+        if (si->id == sid && si->uid == uid) {
+            return si;
+        }
+    }
+    if (!create) {
+        return NULL;
+    }
+    own = pmix_gds_shmem3_find_session(sid, true);
+    if (NULL == own) {
+        return NULL;
+    }
+
+    si = PMIX_NEW(pmix_gds_shmem3_session_t);
+    if (PMIX_UNLIKELY(NULL == si)) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        return NULL;
+    }
+    si->id = sid;
+    si->uid = uid;
+    /* Everything the session has been told so far: the first of this
+     * user's jobs to build the copy's segment writes it there */
+    if (NULL != own->sinfo && 0 < own->nsinfo) {
+        PMIX_INFO_CREATE(si->sinfo, own->nsinfo);
+        if (PMIX_UNLIKELY(NULL == si->sinfo)) {
+            PMIX_RELEASE(si);
+            PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+            return NULL;
+        }
+        si->nsinfo = own->nsinfo;
+        for (size_t n = 0; n < own->nsinfo; n++) {
+            PMIX_INFO_XFER(&si->sinfo[n], &own->sinfo[n]);
+        }
+    }
+    /* Listed, so that a description arriving later reaches it, until the
+     * last of this user's jobs leaves it (pmix_gds_shmem3_session_leave)
+     * or the host ends the session */
+    si->listed = true;
+    pmix_list_append(&comp->sessions, &si->super);
+    return si;
+}
+
+pmix_status_t
+pmix_gds_shmem3_session_record(
+    uint32_t sid,
+    const pmix_info_t info[],
+    size_t ninfo
+) {
+    pmix_gds_shmem3_session_t *own;
+    pmix_info_t *merged;
+    size_t n, m, nmerged;
+    bool *replaced;
+
+    if (UINT32_MAX == sid || NULL == info || 0 == ninfo) {
+        return PMIX_SUCCESS;
+    }
+    own = pmix_gds_shmem3_find_session(sid, true);
+    if (PMIX_UNLIKELY(NULL == own)) {
+        return PMIX_ERR_NOMEM;
+    }
+
+    /* Which of the held keys the new description restates */
+    replaced = (bool *) calloc(own->nsinfo + 1, sizeof(bool));
+    if (PMIX_UNLIKELY(NULL == replaced)) {
+        return PMIX_ERR_NOMEM;
+    }
+    nmerged = 0;
+    for (n = 0; n < own->nsinfo; n++) {
+        for (m = 0; m < ninfo; m++) {
+            if (PMIX_CHECK_KEY(&own->sinfo[n], info[m].key)) {
+                replaced[n] = true;
+                break;
+            }
+        }
+        if (!replaced[n]) {
+            nmerged++;
+        }
+    }
+    for (m = 0; m < ninfo; m++) {
+        /* the id names the session; it is not part of its description */
+        if (!PMIX_CHECK_KEY(&info[m], PMIX_SESSION_ID)) {
+            nmerged++;
+        }
+    }
+
+    PMIX_INFO_CREATE(merged, nmerged);
+    if (PMIX_UNLIKELY(NULL == merged && 0 < nmerged)) {
+        free(replaced);
+        return PMIX_ERR_NOMEM;
+    }
+    nmerged = 0;
+    for (n = 0; n < own->nsinfo; n++) {
+        if (!replaced[n]) {
+            PMIX_INFO_XFER(&merged[nmerged++], &own->sinfo[n]);
+        }
+    }
+    for (m = 0; m < ninfo; m++) {
+        if (!PMIX_CHECK_KEY(&info[m], PMIX_SESSION_ID)) {
+            PMIX_INFO_XFER(&merged[nmerged++], (pmix_info_t *) &info[m]);
+        }
+    }
+    free(replaced);
+    if (NULL != own->sinfo) {
+        PMIX_INFO_FREE(own->sinfo, own->nsinfo);
+    }
+    own->sinfo = merged;
+    own->nsinfo = nmerged;
+    return PMIX_SUCCESS;
+}
+
+pmix_gds_shmem3_session_t *
+pmix_gds_shmem3_session_to_read(
+    uint32_t sid,
+    uid_t uid
+) {
+    pmix_gds_shmem3_session_t *si, *any = NULL;
+
+    if (UINT32_MAX == sid) {
+        return NULL;
+    }
+    si = find_session_copy(sid, uid, false);
+    if (NULL != si) {
+        return si;
+    }
+    PMIX_LIST_FOREACH(si, &pmix_mca_gds_shmem3_component.sessions,
+                      pmix_gds_shmem3_session_t) {
+        if (si->id == sid && (uid_t)-1 != si->uid &&
+            NULL != pmix_gds_shmem3_chain_head(&si->segments)) {
+            any = si;
+            break;
+        }
+    }
+    return any;
+}
+
+void
+pmix_gds_shmem3_session_leave(
+    pmix_gds_shmem3_session_t *sesh
+) {
+    if (NULL == sesh) {
+        return;
+    }
+    /* A user's copy of a named session goes with the last of that user's
+     * jobs in it: nothing else can be reading it, and its segment files
+     * belong to that user. The session itself - its own record - stays
+     * until the host ends it.
+     *
+     * Only the list's reference is given back here; each job gives back
+     * its own when it is destructed. This has to run on the progress
+     * thread, which owns the session list. */
+    if (UINT32_MAX != sesh->id && (uid_t)-1 != sesh->uid && 0 < sesh->njobs) {
+        sesh->njobs--;
+        if (0 == sesh->njobs && sesh->listed) {
+            sesh->listed = false;
+            pmix_list_remove_item(&pmix_mca_gds_shmem3_component.sessions, &sesh->super);
+            PMIX_RELEASE(sesh);
+        }
+    }
 }
 
 pmix_gds_shmem3_session_t *
@@ -248,7 +420,8 @@ pmix_gds_shmem3_get_session_tracker(
     }
 
     /* So the job either has nothing or is still holding the unnamed
-     * default, and this id decides which object it should point at.
+     * default, and this id decides which object it should point at: the
+     * copy of the session that this job's user's jobs share.
      *
      * The list is searched on the tracker's own id rather than on
      * smdata->id, which is what makes this reachable at all: smdata is
@@ -256,12 +429,13 @@ pmix_gds_shmem3_get_session_tracker(
      * sessions whose segment already exists - and the caller that has to
      * be answered first is the one deciding whether to build that
      * segment. */
-    pmix_gds_shmem3_session_t *si = pmix_gds_shmem3_find_session(sid, create);
+    pmix_gds_shmem3_session_t *si = find_session_copy(sid, job->uid, create);
     if (NULL == si) {
         return NULL;
     }
 
     PMIX_RETAIN(si);
+    si->njobs++;
     if (NULL != job->session) {
         // Give back the unnamed default this replaces.
         PMIX_RELEASE(job->session);

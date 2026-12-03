@@ -220,7 +220,7 @@ The core mechanism is a **bump allocator over shared memory**, the
   (`session->smdata`), and **`MODEX`** (`smmodex` — the modex hash table).
 - **Server (writer).** `shmem3_segment_create_and_attach` pre-sizes a
   segment (data size × empirical "fluff" × the `segment_size_multiplier`
-  MCA param), creates a backing file under the session/nspace tmpdir,
+  MCA param), creates a backing file in a directory the host names,
   finds a free virtual-address hole with `pmix_vmem_find_hole`, and mmaps
   the segment there with `PMIX_SHMEM_MUST_MAP_AT_RADDR`. It retries on a
   lost hole (another thread, `dlopen`, the allocator, or ASan can steal the
@@ -232,6 +232,29 @@ The core mechanism is a **bump allocator over shared memory**, the
   `abort()`s with a guidance message — size those generously. A modex
   segment is the exception: see "A modex that outgrows its segment"
   below.
+- **Where the backing files go.** A job's own segments go in the job's
+  directory (`PMIX_NSDIR`), falling back to the server's (`PMIX_TMPDIR`),
+  then `$TMPDIR` or `/tmp` (`fetch_base_tmpdir`). A **session's** segment
+  never goes in a job's directory. It is built by whichever job first
+  needs it, but every later job in the session is handed the same
+  segment, and a host removes a job's directory when the job ends. A
+  session segment in the first job's directory left every later job
+  unable to open its own session's segment, so it lost shmem3. A
+  session's segment goes in `PMIX_TMPDIR`, which lasts as long as the
+  server (`test/unit/session_segment_dir`).
+- **A session is copied per user.** A segment is given to one user and
+  readable by that user alone (`shmem3_segment_fix_perms`), but a session
+  holds the jobs of any number of users - on a DVM serving several, all of
+  them are in its default session. So `pmix_gds_shmem3_session_t` is keyed
+  by session *and* user: the session's own record (`uid == (uid_t)-1`)
+  holds the whole description and no segments, and each user's jobs share
+  a copy built from it, with segments of its own that no group may read.
+  A description - from `PMIx_server_register_session` or a job's
+  registration - is folded into the record and applied to every copy
+  (`pmix_gds_shmem3_session_describe`). A user's copy, and its files, goes
+  with the last of that user's jobs in the session
+  (`pmix_gds_shmem3_session_leave`); the record stays until the host
+  deregisters the session.
 - **Client (reader).** The server packs, per segment, a *seg blob*
   containing the backing-file path, size, and the **header address** it was
   mapped at. These are bundled into

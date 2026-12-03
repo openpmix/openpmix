@@ -519,6 +519,13 @@ pmix_gds_shmem3_store_session_array(
         return pmix_gds_shmem3_session_describe(sesh, job, info, ninfo);
     }
 
+    /* The session's own record learns it too, so a copy made for another
+     * user's job later starts from it - see pmix_gds_shmem3_session_t.uid */
+    rc = pmix_gds_shmem3_session_record(sid, info, ninfo);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        PMIX_ERROR_LOG(rc);
+        return rc;
+    }
     return pmix_gds_shmem3_store_session_info(job, sesh, val);
 }
 
