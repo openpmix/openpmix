@@ -208,7 +208,10 @@ operation. Placement, mapping, and resource selection:
   the two operations one thing that either happens or does not: the spawn is
   not attempted if the allocation is refused, and an allocation obtained for a
   spawn that then fails is released again. See `RETURN VALUE`_ for how the
-  caller tells the two failures apart.
+  caller tells the two failures apart. An allocation obtained this way is the
+  spawned job's: it lasts as long as the job and ends with it, whether or
+  not the process that asked for the spawn is still there. A launcher that
+  detaches from its job leaves the job its allocation.
 * ``PMIX_APP_ARGV`` (char\*) |mdash| the consolidated ``argv`` passed to the spawn
   command for the given application.
 * ``PMIX_INDEX_ARGV`` (bool) |mdash| mark each process's ``argv`` with the rank of
