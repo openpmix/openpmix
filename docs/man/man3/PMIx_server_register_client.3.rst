@@ -185,9 +185,11 @@ Registering a rank the host has already registered updates it: the new
 returns ``PMIX_UPDATED``. A host uses this to re-register a process it restarts. The
 rank keeps the connection token already handed out for it. An update never adds
 a second entry for the rank, so the namespace's count of local processes is not
-disturbed. Per-process data such as binding and locality is updated with
+disturbed. Per-process data such as binding, locality and ``PMIX_REINCARNATION`` is
+updated with
 :ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`
-instead, as an update (``PMIX_NSPACE_UPDATE``).
+instead, in a ``PMIX_PROC_INFO_ARRAY`` for the rank in an update
+(``PMIX_NSPACE_UPDATE``); see "Restarting a process" there.
 
 A host may add a process to a job that is already running by registering a
 new rank of its namespace here, then preparing and starting it as usual. If

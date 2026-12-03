@@ -3623,6 +3623,25 @@ void pmix_server_grp_proc_lost(const pmix_proc_t *proc)
  * settled before the growth that added this rank does not wait for it, and
  * counts it in if it calls (grp_member_joined). A block not yet settled
  * counts it when it is. */
+/* whether one of a block's calls is the rank's */
+static bool grp_has_contribution(grp_block_t *blk, const pmix_proc_t *proc)
+{
+    grp_trk_t *t;
+    pmix_server_caddy_t *scd;
+
+    PMIX_LIST_FOREACH (t, &blk->mbrs, grp_trk_t) {
+        PMIX_LIST_FOREACH (scd, &t->local_cbs, pmix_server_caddy_t) {
+            if (NULL != scd->peer && NULL != scd->peer->info &&
+                NULL != scd->peer->info->pname.nspace &&
+                proc->rank == scd->peer->info->pname.rank &&
+                0 == strncmp(proc->nspace, scd->peer->info->pname.nspace, PMIX_MAX_NSLEN)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void pmix_server_grp_rank_added(const pmix_proc_t *proc, uint32_t epoch)
 {
     grp_block_t *blk;
@@ -3630,7 +3649,11 @@ void pmix_server_grp_rank_added(const pmix_proc_t *proc, uint32_t epoch)
     size_t n;
 
     PMIX_LIST_FOREACH (blk, &pmix_server_globals.grp_collectives, grp_block_t) {
-        if (!blk->def_complete || blk->host_called || epoch <= blk->grow_epoch) {
+        if (!blk->def_complete || blk->host_called || epoch <= blk->grow_epoch ||
+            pmix_server_proclist_has(&blk->departed, proc->nspace, proc->rank) ||
+            grp_has_contribution(blk, proc)) {
+            /* a block holding the rank as departed, or holding its call,
+             * counts it from there - see pmix_server_trk_rank_added */
             continue;
         }
         trk = (grp_trk_t *) pmix_list_get_first(&blk->mbrs);

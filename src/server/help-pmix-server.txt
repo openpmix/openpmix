@@ -173,3 +173,32 @@ call an update, so the two disagree, and the call was refused
 (PMIX_ERR_BAD_PARAM). To update a registered namespace, set
 PMIX_NSPACE_UPDATE to true; to register one, give the number of local
 processes (zero or more).
+#
+[register-nspace-update-session]
+The host sent this PMIx server an update to a namespace naming a
+session the namespace does not belong to:
+
+  Namespace:       %s
+  Session named:   %u
+  Its session:     %s
+
+A job does not move from one session to another, so the update was
+refused (PMIX_ERR_BAD_PARAM) and nothing in it was applied. Omit
+PMIX_SESSION_ID from the update, or give the session the job was
+registered in; to revise another session, use
+PMIx_server_register_session.
+#
+[register-nspace-update-no-session]
+The host sent this PMIx server an update to a namespace that changes
+one of its session values:
+
+  Namespace:       %s
+  Session value:   %s
+
+The namespace was registered without the session it belongs to
+(PMIX_SESSION_ID), which a registration is required to give. Its
+session values are therefore its own, and there is no session an
+update can revise. The update was refused (PMIX_ERR_BAD_PARAM) and
+nothing in it was applied. Give PMIX_SESSION_ID when registering the
+namespace; its session values can then be revised in an update or
+through PMIx_server_register_session.

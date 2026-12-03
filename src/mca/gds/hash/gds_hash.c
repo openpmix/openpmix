@@ -93,6 +93,10 @@ static pmix_status_t session_add(uint32_t sessionID, pmix_info_t info[], size_t 
      * duplicate: a session's resources change under it - see the note in
      * pmix_gds_hash_process_session_array() - so the keys it restates
      * replace the ones we hold. */
+    /* UINT32_MAX names no session - see pmix_gds_hash_check_session() */
+    if (UINT32_MAX == sessionID) {
+        return PMIX_ERR_BAD_PARAM;
+    }
     if (NULL == pmix_gds_hash_check_session(NULL, sessionID, true)) {
         return PMIX_ERR_NOMEM;
     }
@@ -1112,7 +1116,6 @@ static pmix_status_t register_info(pmix_peer_t *peer,
     pmix_list_t results;
     char *hname;
     pmix_nodeinfo_t *nd;
-    pmix_session_t *sptr;
 
     pmix_output_verbose(2, pmix_gds_base_framework.framework_output,
                         "REGISTERING FOR PEER %s type %d.%d.%d",
@@ -1164,29 +1167,6 @@ static pmix_status_t register_info(pmix_peer_t *peer,
     if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
         PMIX_ERROR_LOG(rc);
         return rc;
-    }
-
-    /* if the job's tracker points to a non-default session ID,
-     * then we add the default session information to it */
-    if (NULL != trk->session && UINT32_MAX != trk->session->session) {
-        sptr = pmix_gds_hash_check_session(NULL, UINT32_MAX, false);
-        if (NULL != sptr) {
-            PMIX_CONSTRUCT(&results, pmix_list_t);
-            rc = pmix_gds_hash_xfer_sessioninfo(peer, sptr, NULL, &results);
-            if (PMIX_SUCCESS == rc) {
-                PMIX_LIST_FOREACH (kvptr, &results, pmix_kval_t) {
-                    PMIX_BFROPS_PACK(rc, peer, reply, kvptr, 1, PMIX_KVAL);
-                    if (PMIX_SUCCESS != rc) {
-                        break;
-                    }
-                }
-            }
-            PMIX_LIST_DESTRUCT(&results);
-            if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
-                PMIX_ERROR_LOG(rc);
-                return rc;
-            }
-        }
     }
 
     /* get any node-level info for this job */

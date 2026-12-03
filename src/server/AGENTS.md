@@ -3836,6 +3836,66 @@ misbehave by design).
   attribute is a directive, so the handler works from a shallow view of
   the array without it (`filtered`, freed and the host's array restored at
   `release:`), and it is never stored as job data.
+- **An update's session values go to the job's session, through
+  `PMIX_GDS_ADD_SESSION`.** `pmix_server_job_update_is_elsewhere()` keeps
+  session-realm keys out of the job-level fan-out, because no datastore's
+  "has this changed?" test can find them in the job's table. So
+  `update_job_data` gathers them separately (`collect_session_update`:
+  lone session keys and the values of a `PMIX_SESSION_INFO_ARRAY`), keeps
+  only those that differ from what a fetch through the namespace answers,
+  and applies them to `nptr->sessionid` as `PMIx_server_register_session`
+  would - which also tells the running clients of every job in that
+  session. `nptr->sessionid` is recorded by `record_session()` when a
+  job's data is first cached (full registration, or the first data of a
+  `PMIX_REGISTER_NODATA` namespace), because nothing here can ask the
+  datastores which session a job is bound to. Two refusals, both made
+  before anything is applied: a `PMIX_SESSION_ID` naming another session
+  (`register-nspace-update-session`), and a changed value for a job whose
+  registration named no session (`register-nspace-update-no-session`).
+  `PMIX_SESSION_ID` is required at registration (Standard v4.0 on), and
+  `UINT32_MAX` is not a session but the absence of one: both datastores
+  give such a job a session object of its own, which no id reaches, so
+  there is nothing `PMIX_GDS_ADD_SESSION` could apply the value to. Do
+  not "fill" this by applying to `UINT32_MAX`. `test/unit/nspace_grow`'s universe phase
+  covers both refusals and both ways of sending the value.
+- **An update's count is the namespace's local count, and a rank is
+  counted once whichever way it arrives.** A non-negative `nlocalprocs`
+  with `PMIX_NSPACE_UPDATE` is the job's number of processes on this node
+  after the update (a restart can map processes on or off the node); a
+  negative one leaves it. `set_local_count()` applies it as room
+  (`grow_room`) for the ranks not yet registered, and never below the
+  ranks still registered - each of those leaves through
+  `pmix_server_rank_lost()` when the host deregisters it, and lowering
+  the count for it here too would take it out twice. Room is filled, not
+  added to, by every path a rank can arrive on: `pmix_server_rank_added()`
+  for a new rank, and `count_back_in()` for one coming back (the
+  `departed` arm of `_register_client`, and `pmix_server_rank_returned()`
+  for a re-registration on the old entry or a reconnect). Before, both
+  of the latter did `++nlocalprocs`, so a restart the count already
+  named was counted twice and a whole-job fence waited for a rank that
+  did not exist.
+
+  `count_back_in()` also tells the collectives in flight, exactly as an
+  added rank does (`pmix_server_trk_rank_added`,
+  `pmix_server_grp_rank_added`). A collective counted while the rank was
+  deregistered has it neither in its count nor on its `excluded` list,
+  so the returning process's call used to fill the slot of a participant
+  that had not called, and the collective completed short. Both
+  `rank_added` functions skip a collective holding the rank on
+  `departed`, or holding its contribution (it called before it was lost,
+  which keeps it off `departed`): each counts the rank from there, and an
+  `excluded` entry as well would count a repeat call as another
+  participant. `test/unit/rank_lost`'s "second call from a returned rank"
+  case is the one that catches the second.
+
+  **Room that an update drops is not taken back from collectives already
+  counted.** Room is a number, not a set of ranks, so nothing says which
+  collectives counted the slot that went away; a whole-job collective
+  counted with it waits for a rank that will not come (`PMIX_TIMEOUT`
+  bounds it). Settling that needs the room to name its ranks - from the
+  update's maps - rather than count them. `test/unit/nspace_grow`'s
+  restart, grow and count phases cover the rest, and its collectives
+  phase the returning-rank cases.
 - **The update arm of `_register_nspace` has its own rules.** It stores each directive through the gds
   module by hand rather than going through `PMIX_GDS_ADD_NSPACE`. Three
   things there are easy to get wrong: a `PMIX_VALUE_XFER` whose status is

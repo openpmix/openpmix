@@ -509,6 +509,12 @@ typedef struct {
      * pmix_server_rank_added() */
     size_t grow_room;
     uint32_t grow_epoch;
+    /* A server's: the session the job's registration named
+     * (PMIX_SESSION_ID, given alone or in its PMIX_SESSION_INFO_ARRAY), or
+     * UINT32_MAX when it named none - which is not a session, and leaves
+     * the job's session values its own. An update's session values are
+     * applied to this session */
+    uint32_t sessionid;
 } pmix_namespace_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_namespace_t);
 
