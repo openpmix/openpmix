@@ -1127,6 +1127,14 @@ PMIX_EXPORT void pmix_server_trk_rank_added(const pmix_proc_t *proc, uint32_t ep
 
 PMIX_EXPORT void pmix_server_grp_rank_added(const pmix_proc_t *proc, uint32_t epoch);
 
+/* An update dropped n procs of nspace that had not arrived, from the room
+ * the growth numbered epoch made (0: the registration's own count). Each
+ * collective that counted them stops waiting for them - see
+ * set_local_count() in pmix_server_registration.c */
+PMIX_EXPORT void pmix_server_trk_room_dropped(const char *nspace, uint32_t epoch, size_t n);
+
+PMIX_EXPORT void pmix_server_grp_room_dropped(const char *nspace, uint32_t epoch, size_t n);
+
 PMIX_EXPORT void pmix_server_grp_member_left(const char *grpid, const pmix_proc_t *proc);
 
 /* Re-drive any in-flight group block whose definition was waiting on a

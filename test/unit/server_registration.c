@@ -404,8 +404,10 @@ static void test_nspace_update_attr(void)
     report("updattr: ...stores the value it carries",
            job_key(UANS, UAKEY, &got) && 11 == got);
     nptr = find_nspace(UANS);
+    /* the 2 the registration counted are its own; the room is the 5 the
+     * update adds */
     report("updattr: ...and sets the local count to the one it gives",
-           NULL != nptr && 7 == nptr->nlocalprocs && 7 == nptr->grow_room &&
+           NULL != nptr && 7 == nptr->nlocalprocs && 5 == nptr->grow_room &&
            !nptr->all_registered);
     report("updattr: ...and the attribute is not stored as job data",
            !job_key(UANS, PMIX_NSPACE_UPDATE, NULL));
@@ -425,7 +427,7 @@ static void test_nspace_update_attr(void)
     nptr = find_nspace(UANS);
     report("updattr: a smaller count lowers the local count",
            (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) && NULL != nptr &&
-           2 == nptr->nlocalprocs && 2 == nptr->grow_room);
+           2 == nptr->nlocalprocs && 0 == nptr->grow_room && !nptr->all_registered);
     PMIX_INFO_DESTRUCT(&upd[0]);
 
     /* the attribute with no value is true; a negative count leaves the

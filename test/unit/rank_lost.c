@@ -70,6 +70,7 @@
 #define NS     "ranklost.ns"
 #define NS_RET "ranklost.ret"
 #define NS_LATE "ranklost.late"
+#define NS_DROP "ranklost.drop"
 #define NPROCS 4
 
 /* the job the helpers below act on */
@@ -674,6 +675,83 @@ static void test_lost_before_count(void)
     cur_ns = NS;
 }
 
+/* an update of the current job naming count local procs */
+static pmix_status_t update_count(int count)
+{
+    pmix_nspace_t ns;
+    pmix_info_t upd;
+    pmix_status_t rc;
+    bool flag = true;
+
+    PMIX_LOAD_NSPACE(ns, cur_ns);
+    PMIX_INFO_LOAD(&upd, PMIX_NSPACE_UPDATE, &flag, PMIX_BOOL);
+    rc = PMIx_server_register_nspace(ns, count, &upd, 1, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&upd);
+    progress_barrier();
+    return (PMIX_OPERATION_SUCCEEDED == rc) ? PMIX_SUCCESS : rc;
+}
+
+/* Room an update drops is taken from the fences that counted it. A job of
+ * four here, ranks 0 and 1 registered, grows to six; one whole-job fence
+ * was counted before the growth and one after. Both have ranks 0 and 1's
+ * calls. Updates then lower the count, first to four (the growth's two,
+ * which only the later fence counted) and then to two (the registration's
+ * own unregistered pair, which both counted). Each fence must stop
+ * waiting for exactly what it counted, and with nothing left to wait for,
+ * complete. An unfixed library left both counts where they were, so
+ * neither fence completed until its participants gave up. */
+static void test_dropped_room(void)
+{
+    pmix_server_trkr_t *early, *later;
+    pmix_peer_t *p0, *p1;
+    trkstate_t te, tl;
+
+    cur_ns = NS_DROP;
+    if (PMIX_SUCCESS != register_job_n(2)) {
+        report("dropped room: the job registers", 0);
+        cur_ns = NS;
+        return;
+    }
+    early = new_coll(NULL, 0);
+    report("dropped room: the growth", PMIX_SUCCESS == update_count(6));
+    later = new_coll(NULL, 0);
+    p0 = connect_rank(0, -1, false);
+    p1 = connect_rank(1, -1, false);
+    if (NULL == early || NULL == later || NULL == p0 || NULL == p1) {
+        report("dropped room: setup", 0);
+        cur_ns = NS;
+        return;
+    }
+    join(early, p0);
+    join(early, p1);
+    join(later, p0);
+    join(later, p1);
+    te = trk_state(early);
+    tl = trk_state(later);
+    report("dropped room: the fence counted before the growth waits for 4, the one after for 6",
+           4 == te.nlocal && 6 == tl.nlocal);
+
+    completions = 0;
+    report("dropped room: an update counting 4", PMIX_SUCCESS == update_count(4));
+    te = trk_state(early);
+    tl = trk_state(later);
+    report("dropped room: ...takes the growth's 2 from the fence that counted them only",
+           4 == te.nlocal && 4 == tl.nlocal && 0 == completions);
+
+    report("dropped room: an update counting 2", PMIX_SUCCESS == update_count(2));
+    report("dropped room: ...takes the registration's 2 from both, and both complete",
+           2 == completions);
+    if (2 != completions) {
+        te = trk_state(early);
+        tl = trk_state(later);
+        fprintf(stdout, "        (nlocal %u and %u, %d completions)\n", te.nlocal, tl.nlocal,
+                completions);
+        on_progress(drop_fence, early);
+        on_progress(drop_fence, later);
+    }
+    cur_ns = NS;
+}
+
 static pmix_status_t register_job(void)
 {
     return register_job_n(NPROCS);
@@ -827,6 +905,7 @@ int main(int argc, char **argv)
 
     test_return();
     test_lost_before_count();
+    test_dropped_room();
 
 done:
     fprintf(stdout, "\n%d passed, %d failed\n", npass, nfail);
