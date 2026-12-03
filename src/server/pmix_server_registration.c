@@ -230,7 +230,7 @@ static void no_job_size(const char *nspace)
 }
 
 /* Revise what we hold for a namespace that is already registered - the
- * body of an update (negative nlocalprocs), and of a registration of a
+ * body of an update (PMIX_NSPACE_UPDATE), and of a registration of a
  * namespace this server already holds the job data of. Changed values are
  * stored and pushed to the clients already running; restated ones change
  * nothing. */
@@ -310,8 +310,7 @@ static pmix_status_t update_job_data(pmix_setup_caddy_t *cd, pmix_namespace_t *n
                      *
                      * Dropping it here instead is what made this API
                      * unable to update job data at all - the very
-                     * thing the negative nlocalprocs form exists
-                     * for. */
+                     * thing an update exists for. */
                     if (pmix_server_valid_darray(&cd->info[i], PMIX_INFO, 0)) {
                         iptr = (pmix_info_t *) cd->info[i].value.data.darray->array;
                         ninfo = cd->info[i].value.data.darray->size;
@@ -428,9 +427,9 @@ static void _register_nspace(int sd, short args, void *cbdata)
     uint32_t prev_epoch;
     bool nodata, reregistered;
     bool prev_all_reg;
-    pmix_info_t *hostinfo, *resolved = NULL;
-    size_t nhostinfo, nresolved = 0;
-    bool created = false;
+    pmix_info_t *hostinfo, *resolved = NULL, *filtered = NULL;
+    size_t nhostinfo, nresolved = 0, nfiltered, nupdate;
+    bool created = false, update, update_given;
 
     PMIX_ACQUIRE_OBJECT(cd);
 
@@ -455,17 +454,64 @@ static void _register_nspace(int sd, short args, void *cbdata)
     }
 
     nodata = false;
+    nupdate = 0;
+    update_given = false;
+    update = false;
     for (i = 0; i < cd->ninfo; i++) {
         if (PMIX_CHECK_KEY(&cd->info[i], PMIX_REGISTER_NODATA)) {
             nodata = true;
-            break;
+        } else if (PMIX_CHECK_KEY(&cd->info[i], PMIX_NSPACE_UPDATE)) {
+            if (PMIX_BOOL != cd->info[i].value.type &&
+                PMIX_UNDEF != cd->info[i].value.type) {
+                rc = PMIX_ERR_BAD_PARAM;
+                goto release;
+            }
+            update_given = true;
+            update = PMIX_INFO_TRUE(&cd->info[i]);
+            ++nupdate;
         }
+    }
+
+    /* PMIX_NSPACE_UPDATE says whether this call is an update. A negative
+     * nlocalprocs also makes it one - the deprecated form, still
+     * accepted. The attribute given false with a negative count is a
+     * conflict and is refused */
+    if (0 > cd->nlocalprocs) {
+        if (update_given && !update) {
+            pmix_show_help("help-pmix-server.txt", "register-nspace-update-conflict", true,
+                           cd->proc.nspace, cd->nlocalprocs);
+            rc = PMIX_ERR_BAD_PARAM;
+            goto release;
+        }
+        update = true;
+    }
+
+    /* The attribute is a directive to this call, not job data: work from
+     * a view of the array without it, so it is not stored for the job.
+     * The entries are shared with the array they came from */
+    if (0 < nupdate) {
+        if (nupdate < cd->ninfo) {
+            filtered = (pmix_info_t *) malloc((cd->ninfo - nupdate) * sizeof(pmix_info_t));
+            if (NULL == filtered) {
+                rc = PMIX_ERR_NOMEM;
+                goto release;
+            }
+        }
+        nfiltered = 0;
+        for (i = 0; i < cd->ninfo; i++) {
+            if (!PMIX_CHECK_KEY(&cd->info[i], PMIX_NSPACE_UPDATE)) {
+                memcpy(&filtered[nfiltered], &cd->info[i], sizeof(pmix_info_t));
+                ++nfiltered;
+            }
+        }
+        cd->info = filtered;
+        cd->ninfo = nfiltered;
     }
 
     /* A registration that carries the job's data must include the job's
      * size. Checked before anything is changed, so a refused registration
      * leaves whatever the server held for the name as it was */
-    if (0 <= cd->nlocalprocs && !nodata && !carries_job_size(cd->info, cd->ninfo)) {
+    if (!update && !nodata && !carries_job_size(cd->info, cd->ninfo)) {
         no_job_size(cd->proc.nspace);
         rc = PMIX_ERR_BAD_PARAM;
         goto release;
@@ -488,9 +534,9 @@ static void _register_nspace(int sd, short args, void *cbdata)
      * the host's job is built fresh, as though the name had been free. A
      * tool that took a job's name first therefore never becomes one of
      * the job's processes, and a stale namespace left by a tool that has
-     * gone is simply replaced. An update (nlocalprocs < 0) revises what
-     * the tool's namespace holds, as for any other */
-    if (NULL != nptr && nptr->self_started && 0 <= cd->nlocalprocs) {
+     * gone is simply replaced. An update revises what the tool's
+     * namespace holds, as for any other */
+    if (NULL != nptr && nptr->self_started && !update) {
         PMIX_LOAD_PROCID(&proc, cd->proc.nspace, PMIX_RANK_WILDCARD);
         pmix_output_verbose(2, pmix_server_globals.base_output,
                             "pmix:server _register_nspace %s - taking the name back from "
@@ -544,7 +590,7 @@ static void _register_nspace(int sd, short args, void *cbdata)
             goto release;
         }
     }
-    if (0 > cd->nlocalprocs) {
+    if (update) {
         /* An update revises what we already hold. If we hold nothing
          * for this namespace, there is nothing to revise, and the
          * nptr created above is a namespace this server was never told
@@ -790,11 +836,15 @@ restore:
     nptr->grow_epoch = prev_epoch;
 
 release:
+    if (NULL != filtered) {
+        /* shallow: the entries belong to the array it was made from */
+        free(filtered);
+    }
     if (NULL != resolved) {
         PMIx_Info_free(resolved, nresolved);
-        cd->info = hostinfo;
-        cd->ninfo = nhostinfo;
     }
+    cd->info = hostinfo;
+    cd->ninfo = nhostinfo;
     cd->opcbfunc(rc, cd->cbdata);
     PMIX_RELEASE(cd);
 }

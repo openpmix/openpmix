@@ -164,3 +164,12 @@ or inside its PMIX_JOB_INFO_ARRAY - and the registration was refused
 (PMIX_ERR_BAD_PARAM). A registration with PMIX_REGISTER_NODATA carries
 no job data and is not affected; the update that later delivers that
 namespace's job data must include the size.
+#
+[register-nspace-update-conflict]
+The host asked this PMIx server to register namespace %s with a
+negative number of local processes (%d) and with PMIX_NSPACE_UPDATE
+set to false. A negative count is the deprecated way of marking the
+call an update, so the two disagree, and the call was refused
+(PMIX_ERR_BAD_PARAM). To update a registered namespace, set
+PMIX_NSPACE_UPDATE to true; to register one, give the number of local
+processes (zero or more).

@@ -536,6 +536,10 @@ typedef uint32_t pmix_rank_t;
 /* attributes used by host server to pass data to/from the server convenience library - the
  * data will then be parsed and provided to the local clients. Not generally accessible by users */
 #define PMIX_REGISTER_NODATA                "pmix.reg.nodata"       // (bool) Registration is for nspace only, do not copy job data
+#define PMIX_NSPACE_UPDATE                  "pmix.nspace.upd"       // (bool) PMIx_server_register_nspace call is an update to a namespace
+                                                                    //        already registered, revising its data. The nlocalprocs argument
+                                                                    //        is ignored. Replaces passing a negative nlocalprocs, which is
+                                                                    //        still accepted as an update but deprecated
 #define PMIX_NODE_MAP                       "pmix.nmap"             // (char*) regex of nodes containing procs for this job
 #define PMIX_NODE_MAP_RAW                   "pmix.nmap.raw"         // (char*) comma-delimited list of nodes containing procs for this job
 #define PMIX_PROC_MAP                       "pmix.pmap"             // (char*) regex describing procs on each node within this job
