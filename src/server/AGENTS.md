@@ -3826,8 +3826,17 @@ misbehave by design).
   re-registers a process it restarts. The one exception is a rank held by
   a live connection of another uid or gid: the entry is shared with that
   connection, so it is left alone and `PMIX_ERR_EXISTS` returned.
-- **The `nlocalprocs < 0` arm of `_register_nspace` is the *update* path,
-  and it has its own rules.** It stores each directive through the gds
+- **An update is said by `PMIX_NSPACE_UPDATE`, and a negative
+  `nlocalprocs` still says it too.** The attribute set `true` makes the
+  call an update whatever the count; a negative count with no attribute is
+  the older form, deprecated but kept for hosts written against it, and the
+  attribute set `false` with a negative count is refused
+  (`register-nspace-update-conflict`). `_register_nspace` decides this once,
+  into `update`, and nothing below it looks at the sign of the count. The
+  attribute is a directive, so the handler works from a shallow view of
+  the array without it (`filtered`, freed and the host's array restored at
+  `release:`), and it is never stored as job data.
+- **The update arm of `_register_nspace` has its own rules.** It stores each directive through the gds
   module by hand rather than going through `PMIX_GDS_ADD_NSPACE`. Three
   things there are easy to get wrong: a `PMIX_VALUE_XFER` whose status is
   discarded hands the datastore a value that was never populated (and the
