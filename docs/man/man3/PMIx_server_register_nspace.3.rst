@@ -58,9 +58,13 @@ INPUT PARAMETERS
   collective operation is locally complete, even if the collective is called
   before all local processes have started.
 
-  A **negative** value has a distinct meaning: it declares the call to be an
-  *update* to a namespace the library already holds, rather than the
-  registration of a new one. See `Updating a registered namespace`_.
+  The count is ignored when the call is an *update* to a namespace the
+  library already holds (``PMIX_NSPACE_UPDATE`` set to ``true``). See
+  `Updating a registered namespace`_.
+
+  A **negative** value also makes the call an update. This is the form used
+  before ``PMIX_NSPACE_UPDATE`` was defined; it is deprecated, and is
+  described under `Backward compatibility`_.
 * ``info``: Pointer to an array of :ref:`pmix_info_t(5) <man5-pmix_info_t>`
   structures conveying the session-, job-, application-, node-, and
   process-realm information for the namespace (see `DIRECTIVES`_). A ``NULL``
@@ -100,11 +104,11 @@ prepared with ``PMIx_server_setup_fork``.
 
 The host **must** include ``PMIX_JOB_SIZE`` whenever it registers a
 namespace's job data, either at the top level of ``info`` or inside its
-``PMIX_JOB_INFO_ARRAY``. A registration (``nlocalprocs`` zero or more) without
+``PMIX_JOB_INFO_ARRAY``. A registration (not an update) without
 it is refused with ``PMIX_ERR_BAD_PARAM`` and changes nothing the library
 holds for ``nspace``. A registration carrying ``PMIX_REGISTER_NODATA``
-registers no job data and need not include it; the update (negative
-``nlocalprocs``) that later delivers that namespace's
+registers no job data and need not include it; the update
+(``PMIX_NSPACE_UPDATE``) that later delivers that namespace's
 ``PMIX_JOB_INFO_ARRAY`` must. An update of a namespace whose job data is
 already registered need not repeat the size.
 
@@ -139,9 +143,17 @@ lost. **This API is the supported way to revise the job-level data of a
 namespace that is already registered**, and it is the method host environments
 should use.
 
-Pass a **negative** ``nlocalprocs``. The ``info`` array is then read as a
-revision of what the library holds for ``nspace`` rather than as a fresh
-registration, and no local process count is implied or changed.
+Include ``PMIX_NSPACE_UPDATE`` set to ``true`` in the ``info`` array. The
+rest of the array is then read as a revision of what the library holds for
+``nspace`` rather than as a fresh registration. ``nlocalprocs`` is ignored,
+and no local process count is implied or changed.
+
+An update of a namespace the library does not hold fails with
+``PMIX_ERR_NOT_FOUND``, and the library is left as it was.
+
+``PMIX_NSPACE_UPDATE`` is a directive to this call, not part of the job's
+data: it is not stored for the job and cannot be read back with
+:ref:`PMIx_Get(3) <man3-PMIx_Get>`.
 
 The array may take either of two shapes, and they are treated identically:
 
@@ -218,7 +230,7 @@ the change from them.
 
 **Revising the job's size.** The job-level values that describe its size
 |mdash| ``PMIX_JOB_SIZE``, ``PMIX_MAX_PROCS``, ``PMIX_UNIV_SIZE`` |mdash| are
-revised with an update (negative ``nlocalprocs``), as described above. Every
+revised with an update (``PMIX_NSPACE_UPDATE``), as described above. Every
 server hosting processes of the job must be told, since each answers its own
 clients. The library does not derive the size from the processes it is told
 about; the size is what the host says it is.
@@ -244,11 +256,11 @@ processes did, and receives the job's current data. A rank beyond the number
 of local processes the namespace was registered with raises that number by
 one, so collectives started after it was added wait for it as well.
 
-Alternatively, the host may register the namespace again with a larger
-``nlocalprocs`` (zero or more) before registering the new ranks. A
-registration of a namespace this server already holds is applied as an
-update: the values it changes are stored and pushed to the running clients,
-as for a negative ``nlocalprocs``, and a larger ``nlocalprocs`` raises the
+Alternatively, the host may register the namespace again, without
+``PMIX_NSPACE_UPDATE``, with a larger ``nlocalprocs`` before registering the
+new ranks. A registration of a namespace this server already holds is applied
+as an update: the values it changes are stored and pushed to the running
+clients, as for ``PMIX_NSPACE_UPDATE``, and a larger ``nlocalprocs`` raises the
 local count to that value. The ranks then registered fill that count rather
 than raising it again. Until all of them are registered, a collective that
 names ranks of the job individually waits for them. A smaller ``nlocalprocs``
@@ -308,6 +320,9 @@ libraries for use with this API:
 * ``PMIX_REGISTER_NODATA`` (bool) |mdash| the registration is for the namespace
   only; do not copy any job data. Used to pre-register a namespace whose data
   will follow later.
+* ``PMIX_NSPACE_UPDATE`` (bool) |mdash| the call is an update to a namespace
+  the library already holds, revising its data; ``nlocalprocs`` is ignored.
+  See `Updating a registered namespace`_. Defaults to ``false``.
 * ``PMIX_SESSION_INFO_ARRAY`` (pmix_data_array_t\*) |mdash| an array of
   session-realm information for the session containing this job. A
   session can also be registered on its own, before its first job and
@@ -439,9 +454,14 @@ result directly:
 * ``PMIX_ERR_INIT`` |mdash| the PMIx server library has not been initialized.
 * ``PMIX_ERR_NOT_AVAILABLE`` |mdash| the operation cannot be serviced because
   the library's progress engine has been stopped.
-* ``PMIX_ERR_BAD_PARAM`` |mdash| ``nspace`` is ``NULL`` or empty, or the
-  registration carries the job's data without ``PMIX_JOB_SIZE``.
-* ``PMIX_ERR_NOT_FOUND`` |mdash| a ``PMIX_USERID`` or ``PMIX_GRPID`` was given
+* ``PMIX_ERR_BAD_PARAM`` |mdash| ``nspace`` is ``NULL`` or empty, the
+  registration carries the job's data without ``PMIX_JOB_SIZE``,
+  ``PMIX_NSPACE_UPDATE`` is given a value that is not a ``bool``, or
+  ``PMIX_NSPACE_UPDATE`` is ``false`` and ``nlocalprocs`` is negative (see
+  `Backward compatibility`_).
+* ``PMIX_ERR_NOT_FOUND`` |mdash| the call is an update and the library holds
+  nothing for ``nspace``.
+* ``PMIX_ERR_NOT_FOUND`` |mdash| also returned when a ``PMIX_USERID`` or ``PMIX_GRPID`` was given
   as a name that does not resolve to a user or group.
 * ``PMIX_ERR_WOULD_BLOCK`` |mdash| the blocking form was called from the
   library's own progress thread (for example, from inside a
@@ -451,9 +471,9 @@ result directly:
 
 Both forms return ``PMIX_ERR_INIT``, ``PMIX_ERR_NOT_AVAILABLE`` and, for a
 ``NULL`` or empty ``nspace``, ``PMIX_ERR_BAD_PARAM`` directly, since they are
-detected before the request is accepted. A missing ``PMIX_JOB_SIZE`` is
-detected once the request is processed, so the non-blocking form reports it
-to ``cbfunc``.
+detected before the request is accepted. The other errors are detected once
+the request is processed, so the non-blocking form reports them to
+``cbfunc``.
 
 Any other negative value indicates an appropriate error condition. PMIx error
 constants are defined in ``pmix_common.h``.
@@ -476,11 +496,11 @@ Large ``PMIX_NODE_MAP`` and ``PMIX_PROC_MAP`` values are commonly generated in
 compressed form using ``PMIx_generate_regex2`` prior to registration.
 
 A self-started tool - one the host did not start - may have taken a namespace
-name for itself. Registering that name in full (``nlocalprocs`` zero or more)
+name for itself. Registering that name in full (not as an update)
 takes it back: the tool's namespace, and everything the library held for it, is
 removed, any tool process still connected in it is closed, and the host's job
-is built fresh as though the name had been free. An update (negative
-``nlocalprocs``) revises what the tool's namespace holds and leaves the tool
+is built fresh as though the name had been free. An update
+(``PMIX_NSPACE_UPDATE``) revises what the tool's namespace holds and leaves the tool
 connected. A host that registers a namespace for a tool during its
 ``tool_connected2`` upcall gives the tool that name; see
 :ref:`pmix_server_module_t(5) <man5-pmix_server_module_t>`.
@@ -507,6 +527,34 @@ list replaces it, and one that does not keeps it. If no owner is given, the job
 belongs to the user its clients are registered with. A malformed
 ``PMIX_ACCESS_PERMISSIONS`` fails the registration with ``PMIX_ERR_BAD_PARAM``.
 See :doc:`/hosts/access-control` for how the library uses them.
+
+
+Backward compatibility
+^^^^^^^^^^^^^^^^^^^^^^
+
+Before ``PMIX_NSPACE_UPDATE`` was defined, a host marked a call as an update
+by passing a **negative** ``nlocalprocs``. To remain compatible with hosts
+written that way, the library continues to recognize a negative
+``nlocalprocs`` as an update, exactly as though ``PMIX_NSPACE_UPDATE`` had
+been given as ``true``. This form is **deprecated**: new code should use
+``PMIX_NSPACE_UPDATE``, and the meaning of a negative ``nlocalprocs`` may
+change in a future major release.
+
+The two forms combine as follows:
+
+* ``PMIX_NSPACE_UPDATE`` ``true``: an update, whatever the value of
+  ``nlocalprocs``.
+* ``PMIX_NSPACE_UPDATE`` not given: an update if ``nlocalprocs`` is negative,
+  a registration otherwise.
+* ``PMIX_NSPACE_UPDATE`` ``false``: a registration. A negative
+  ``nlocalprocs`` contradicts it, and the call is refused with
+  ``PMIX_ERR_BAD_PARAM``.
+
+A host that must work with PMIx releases both with and without the attribute
+can test for ``PMIX_CAP_NSPACE_UPDATE`` in ``pmix_version.h``, which is
+defined by releases that recognize it. An older release does not recognize
+``PMIX_NSPACE_UPDATE`` and would read the call as a registration, so such a
+host passes a negative ``nlocalprocs`` when the flag is absent.
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst
