@@ -22,6 +22,8 @@
 #include "src/mca/ptl/base/base.h"
 #include "src/mca/ptl/ptl_types.h"
 
+#include <unistd.h>
+
 // TODO(skg) Avoid copies where appropriate.
 
 static pmix_gds_shmem3_nodeinfo_t *
@@ -630,7 +632,9 @@ fetch_sessioninfo(
         (UINT32_MAX == sid || (NULL != job->session && sid == job->session->id))) {
         sesh = job->session;
     } else {
-        sesh = pmix_gds_shmem3_find_session(sid, false);
+        sesh = pmix_gds_shmem3_session_to_read(
+            sid, (NULL != job) ? job->uid : geteuid()
+        );
     }
     if (PMIX_UNLIKELY(NULL == sesh)) {
         return PMIX_ERR_NOT_FOUND;

@@ -146,10 +146,41 @@ pmix_gds_shmem3_publish_session_segment(
     pmix_gds_shmem3_session_t *sesh
 );
 
+/** The session's own record - its whole description, and no segments -
+ *  creating it if asked. See pmix_gds_shmem3_session_t.uid. */
 PMIX_EXPORT pmix_gds_shmem3_session_t *
 pmix_gds_shmem3_find_session(
     uint32_t sid,
     bool create
+);
+
+/** Fold a description of session sid into the session's own record, so a
+ *  copy made for a user arriving later starts from all of it: each key
+ *  replaces the one the record holds, and a key it does not hold is
+ *  added. */
+PMIX_EXPORT pmix_status_t
+pmix_gds_shmem3_session_record(
+    uint32_t sid,
+    const pmix_info_t info[],
+    size_t ninfo
+);
+
+/** The copy of session sid to answer a read from: uid's own, if there is
+ *  one, else any copy holding segments - a server made every copy, and
+ *  can read any of them. NULL if there is none. */
+PMIX_EXPORT pmix_gds_shmem3_session_t *
+pmix_gds_shmem3_session_to_read(
+    uint32_t sid,
+    uid_t uid
+);
+
+/** A job of this user's leaves its copy of a session: the copy goes when
+ *  the last of them has. Called when the job comes off the component's
+ *  list, on the progress thread - not from its destructor. Does not give
+ *  back the job's own reference. */
+PMIX_EXPORT void
+pmix_gds_shmem3_session_leave(
+    pmix_gds_shmem3_session_t *sesh
 );
 
 PMIX_EXPORT pmix_gds_shmem3_session_t *

@@ -333,8 +333,31 @@ typedef struct {
      * pmix_mca_gds_shmem3_component.sessions.
      */
     uint32_t id;
-    /** The session's description, held until there is a segment to put
-     *  it in.
+    /** Whose copy of the session this is.
+     *
+     * A session's segment is readable only by the user it is given to -
+     * see shmem3_segment_fix_perms() - and a session holds the jobs of
+     * any number of users: on a DVM serving several, every one of their
+     * jobs is in its default session. So each user gets a copy of their
+     * own, with its own segments, built from the session's description
+     * and kept up to date with it.
+     *
+     * (uid_t)-1 marks the session's own record, of which there is one
+     * per named session. It never has segments: it holds the whole
+     * description (sinfo), so that a copy made for a user arriving later
+     * starts from all of it. */
+    uid_t uid;
+    /** How many jobs hold this copy. A user's copy - and the segment
+     *  files it owns - goes when the last of that user's jobs in the
+     *  session does: nothing else of that user's can be reading it, and
+     *  a user's file must not outlive the user's jobs. */
+    size_t njobs;
+    /** Is this on pmix_mca_gds_shmem3_component.sessions, holding the
+     *  list's reference? */
+    bool listed;
+    /** The session's description: for the session's own record, the
+     *  whole of it, always; for a user's copy, held until there is a
+     *  segment to put it in.
      *
      *  A host may register a session before any job is running in it,
      *  and the segment cannot be built that early: it is placed in, and
