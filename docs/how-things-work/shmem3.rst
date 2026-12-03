@@ -1369,7 +1369,10 @@ chain. ``PMIX_GLOBAL`` reads all three. Anything else is
 ``PMIX_ERR_BAD_PARAM``.
 
 **f. The lookup (label ``doover``).** For ``PMIX_RANK_UNDEF`` the fetch
-sweeps ranks ``0..nprocs-1``; a keyed request returns at the first hit.
+sweeps ranks from 0 up to ``nprocs-1`` or the highest rank any of the job's
+chains holds, whichever is larger: a host that shrinks a running job does
+not renumber the ranks that remain, so a live rank can sit at or above the
+job's size. A keyed request returns at the first hit.
 On the job pass only, it then also asks ``PMIX_RANK_WILDCARD``, because
 job-level data is filed under no rank and ``PMIX_RANK_UNDEF`` means
 "anything in this nspace". That extra lookup is confined to the job

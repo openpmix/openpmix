@@ -259,7 +259,9 @@ calls
 :ref:`PMIx_server_deregister_client(3) <man3-PMIx_server_deregister_client>`.
 That takes the rank out of the namespace's local count and out of every
 collective still waiting for it. The host revises ``PMIX_JOB_SIZE`` with an
-update if the job is now smaller.
+update if the job is now smaller. The ranks that remain keep their numbers,
+so a running rank can be at or above the revised size; PMIx still delivers
+that rank's data to the job's clients.
 
 **Collectives already in progress.** A collective is counted when it starts. A
 rank added after that is not waited for: the new process may never make that

@@ -1108,7 +1108,7 @@ static pmix_status_t register_info(pmix_peer_t *peer,
     size_t ninfo, n;
     pmix_kval_t kv, *kvptr;
     pmix_buffer_t buf;
-    pmix_rank_t rank;
+    pmix_rank_t rank, bound;
     pmix_list_t results;
     char *hname;
     pmix_nodeinfo_t *nd;
@@ -1288,10 +1288,18 @@ static pmix_status_t register_info(pmix_peer_t *peer,
         return rc;
     }
 
-    /* get the proc-level data for each proc in the job */
+    /* get the proc-level data for each proc in the job. A host that
+     * shrinks a running job lowers its size without renumbering the
+     * ranks that remain, so walk every rank the table holds as well as
+     * every rank below the size */
+    bound = pmix_hash_rank_bound(ht);
+    if (bound < ns->nprocs) {
+        bound = ns->nprocs;
+    }
     pmix_output_verbose(2, pmix_gds_base_framework.framework_output,
-                        "FETCHING PROC INFO FOR NSPACE %s NPROCS %u", ns->nspace, ns->nprocs);
-    for (rank = 0; rank < ns->nprocs; rank++) {
+                        "FETCHING PROC INFO FOR NSPACE %s NPROCS %u BOUND %u",
+                        ns->nspace, ns->nprocs, bound);
+    for (rank = 0; rank < bound; rank++) {
         pmix_output_verbose(2, pmix_gds_base_framework.framework_output,
                             "FETCHING PROC INFO FOR RANK %s", PMIX_RANK_PRINT(rank));
         PMIX_CONSTRUCT(&values, pmix_list_t);
@@ -1344,7 +1352,7 @@ static pmix_status_t register_info(pmix_peer_t *peer,
      * rank's fetch reported, and returning that failed the entire
      * registration - the caller logs it and the client is handed no job
      * data at all. A rank with no per-rank data is ordinary, not an
-     * error: the loop runs to ns->nprocs, so any job whose size exceeds
+     * error: the loop runs to at least ns->nprocs, so any job whose size exceeds
      * the ranks the host actually described ends on one. */
     return PMIX_SUCCESS;
 }

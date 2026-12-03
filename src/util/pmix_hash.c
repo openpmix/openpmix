@@ -937,6 +937,23 @@ pmix_status_t pmix_hash_fetch_lowest_rank_if(pmix_hash_table_t *table,
     return pmix_hash_fetch(table, (pmix_rank_t) best, key, qualifiers, nquals, kvals, kidx);
 }
 
+pmix_rank_t pmix_hash_rank_bound(pmix_hash_table_t *table)
+{
+    pmix_rank_t bound = 0;
+    uint32_t id;
+    void *proc_data, *node;
+    int rc;
+
+    rc = pmix_hash_table_get_first_key_uint32(table, &id, &proc_data, &node);
+    while (PMIX_SUCCESS == rc) {
+        if (PMIX_RANK_IS_VALID(id) && bound <= id) {
+            bound = id + 1;
+        }
+        rc = pmix_hash_table_get_next_key_uint32(table, &id, &proc_data, node, &node);
+    }
+    return bound;
+}
+
 pmix_status_t pmix_hash_remove_data(pmix_hash_table_t *table,
                                     pmix_rank_t rank, const char *key,
                                     pmix_keyindex_t *kidx)
