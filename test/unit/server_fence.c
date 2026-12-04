@@ -94,11 +94,13 @@
  *      back what a registration did to each.
  *
  *   a commit carries only keys a process may put
- *      pmix_server_commit refuses a commit naming any "pmix" key other
- *      than PMIX_QUALIFIED_VALUE - the rule PMIx_Put applies, through the
- *      same pmix_key_may_be_put - and refuses it before storing anything,
- *      so ordinary keys earlier in the commit are not stored either. A
- *      commit of ordinary keys and a qualified value is stored as before.
+ *      pmix_server_commit drops any "pmix" key other than
+ *      PMIX_QUALIFIED_VALUE - the rule PMIx_Put applies, through the same
+ *      pmix_key_may_be_put - and stores the rest of the commit: the
+ *      reserved key reaches neither the store nor the modex log, and the
+ *      ordinary keys around it, in its own block and others, are stored
+ *      as if it had not been there. A commit of ordinary keys and a
+ *      qualified value is stored as before.
  */
 
 #include "src/include/pmix_config.h"
@@ -1115,9 +1117,10 @@ static bool kept_bucket_has(const char *key)
  * A commit carries only keys a process may put.
  *
  * PMIx_Put refuses the "pmix" prefix except for PMIX_QUALIFIED_VALUE
- * (pmix_key_may_be_put), and so does pmix_server_commit: it refuses a
- * commit naming any other such key whole, before anything in it is stored: not the ordinary keys ahead of
- * it in its own scope block, nor those in an earlier block.
+ * (pmix_key_may_be_put), and pmix_server_commit drops any other such key
+ * a commit carries - from the store and from the modex log - while
+ * storing the ordinary keys around it, in its own scope block and in
+ * the others.
  *
  * The buffers are packed the way _commitfn packs them - per scope, the
  * scope and then a buffer of kvals - and handed to pmix_server_commit,
@@ -1710,9 +1713,10 @@ int main(int argc, char **argv)
         fence_accept = false;
     }
 
-    /* --- a commit carrying a reserved key is refused whole --- */
+    /* --- a reserved key is dropped from a commit, and only it --- */
     {
-        static const char *r1keys[] = {"commit-ut.r1.local", "commit-ut.r1.remote", NULL};
+        static const char *r1keys[] = {"commit-ut.r1.local", "commit-ut.r1.remote",
+                                       PMIX_SESSION_INFO_ARRAY, NULL};
         static const char *r2keys[] = {"commit-ut.r2.global", "pmix.foo", NULL};
         static const char *okkeys[] = {"commit-ut.ok.local", "commit-ut.ok.remote",
                                        PMIX_QUALIFIED_VALUE, NULL};
@@ -1766,13 +1770,16 @@ int main(int argc, char **argv)
         report("a commit naming PMIX_SESSION_INFO_ARRAY was packed", packed);
         commit_run(&c, msg, r1keys);
         PMIX_RELEASE(msg);
-        report("a commit naming PMIX_SESSION_INFO_ARRAY is refused",
-               PMIX_ERR_BAD_PARAM == c.status);
-        report("...an ordinary key in an earlier block is not stored", !c.found[0]);
-        report("...nor one ahead of it in its own block", !c.found[1] && !c.logged[1]);
-        report("...nothing is added to the rank's modex log", nlog0 == c.nlog);
-        report("...and it does not count as a commit",
-               ncommit0 == c.ncommit && !c.recvd);
+        report("a commit naming PMIX_SESSION_INFO_ARRAY is accepted",
+               PMIX_SUCCESS == c.status);
+        report("...an ordinary key in an earlier block is stored", c.found[0]);
+        report("...as is the one ahead of it in its own block, and it is logged",
+               c.found[1] && c.logged[1]);
+        report("...the reserved key is not logged", !c.logged[2]);
+        report("...the log grows by the one remote key", nlog0 + 1 == c.nlog);
+        report("...and it counts as a commit", ncommit0 + 1 == c.ncommit && c.recvd);
+        nlog0 = c.nlog;
+        ncommit0 = c.ncommit;
 
         /* any other "pmix" key, in a single global block */
         msg = PMIX_NEW(pmix_buffer_t);
@@ -1788,12 +1795,15 @@ int main(int argc, char **argv)
         report("a commit naming pmix.foo was packed", packed);
         commit_run(&c, msg, r2keys);
         PMIX_RELEASE(msg);
-        report("a commit naming any other pmix-prefixed key is refused",
-               PMIX_ERR_BAD_PARAM == c.status);
-        report("...and stores none of its keys",
-               !c.found[0] && !c.logged[0] && !c.found[1] && !c.logged[1]);
-        report("...nor adds to the log or the commit count",
-               nlog0 == c.nlog && ncommit0 == c.ncommit && !c.recvd);
+        report("a commit naming any other pmix-prefixed key is accepted",
+               PMIX_SUCCESS == c.status);
+        report("...its ordinary key is stored and logged", c.found[0] && c.logged[0]);
+        report("...the reserved key is neither stored nor logged",
+               !c.found[1] && !c.logged[1]);
+        report("...the log grows by the ordinary key alone, and it counts as a commit",
+               nlog0 + 1 == c.nlog && ncommit0 + 1 == c.ncommit);
+        nlog0 = c.nlog;
+        ncommit0 = c.ncommit;
 
         /* ordinary keys and a qualified value are what a commit is for */
         msg = PMIX_NEW(pmix_buffer_t);
