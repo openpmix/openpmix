@@ -84,8 +84,7 @@ should. The sections after this one give the full tables.
      - Set ``ptl_base_legacy_clients = true`` where the host's daemons
        read it, or have the host pass ``PMIX_SERVER_LEGACY_PEERS``.
    * - PMIx is configured *without* ``--enable-legacy-clients`` (the
-       default), and ``ptl_base_legacy_clients`` or
-       ``PMIX_SERVER_LEGACY_PEERS`` is set true
+       default), and ``ptl_base_legacy_clients`` is set true
      - every server, and every launcher or scheduler (``prte``,
        ``prun``), that reads the setting **fails to initialize**,
        saying the support was not built.
@@ -93,6 +92,14 @@ should. The sections after this one give the full tables.
        To turn on whatever compatibility the build has, set
        ``ptl_base_legacy_peers`` instead: it asks for nothing the build
        lacks.
+   * - PMIx is configured *without* ``--enable-legacy-clients``, and the
+       host passes ``PMIX_SERVER_LEGACY_PEERS`` true
+     - the server starts and takes no older clients, as though nothing
+       were set. It says so at ``ptl_base_verbose`` level 1. The
+       attribute overrides the parameters, so this holds even where
+       ``ptl_base_legacy_clients`` is set.
+     - Rebuild with ``--enable-legacy-clients``. A host cannot tell how
+       the library was built, so the attribute is safe to pass anywhere.
    * - PMIx is configured *without* ``--enable-legacy-servers`` (the
        default), and ``ptl_base_legacy_servers`` is set true
      - every client and tool (``prte``, ``prun`` among them) that reads
@@ -214,9 +221,14 @@ A server taking clients and tools of earlier releases
      - Has no TCP listener. Clients of earlier releases run as
        singletons; tools of earlier releases cannot connect.
    * - default
-     - ``ptl_base_legacy_clients`` or ``PMIX_SERVER_LEGACY_PEERS`` true
+     - ``ptl_base_legacy_clients`` true, and the host passes no
+       ``PMIX_SERVER_LEGACY_PEERS``
      - **Fails to initialize.** So does a launcher or scheduler tool
        that reads the setting.
+   * - default
+     - the host passes ``PMIX_SERVER_LEGACY_PEERS`` true
+     - As in the first row, whatever the parameters say; the server
+       says so at ``ptl_base_verbose`` level 1.
    * - default
      - ``ptl_base_legacy_peers`` true
      - As in the first row. The parameter turns on only the directions
@@ -502,8 +514,9 @@ What each person must do
 * Turn legacy clients on with ``ptl_base_legacy_clients = true`` in the
   parameter file the host's daemons read - PRRTE does not pass
   ``PMIX_SERVER_LEGACY_PEERS``, so for PRRTE the parameter is the only
-  way. Do not set it, or ``ptl_base_legacy_peers``, in a build without
-  ``--enable-legacy-clients``.
+  way. Do not set it in a build without ``--enable-legacy-clients``:
+  ``ptl_base_legacy_peers``, which asks only for what the build has, is
+  safe anywhere.
 * Keep the temporary directory short, and on a path only root and the
   server's user can change.
 * Where a DVM or scheduler runs as a service account, name it in the
@@ -519,6 +532,8 @@ What each person must do
 * Give a session server its ID.
 * Leave ``PMIX_SERVER_LEGACY_PEERS`` unset unless the host means to
   override the site, and expose the choice to the site if it does.
+  Passing it true is safe in any build: one without
+  ``--enable-legacy-clients`` takes no older clients and still starts.
 
 What each of these attributes does is in
 :ref:`PMIx_server_init(3) <man3-PMIx_server_init>`. What the host is
