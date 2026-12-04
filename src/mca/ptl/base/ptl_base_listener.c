@@ -1403,7 +1403,7 @@ pmix_status_t pmix_ptl_base_setup_listener(pmix_info_t info[], size_t ninfo)
     int outpipe, rdfd;
     char *leftover, *uri, *rdir = NULL;
     size_t n;
-    const char *legacy_from = "ptl_base_legacy_clients";
+    bool legacy_attr = false;
     pmix_info_t *sessinfo = NULL;
     uint32_t idval;
     bool tool_support_given = false;
@@ -1413,8 +1413,9 @@ pmix_status_t pmix_ptl_base_setup_listener(pmix_info_t info[], size_t ninfo)
 
     /* ptl_base_legacy_peers asks for every direction this PMIx was built
      * with, so in a build without legacy clients it asks a server for
-     * nothing. ptl_base_legacy_clients, or the host's attribute, asks for
-     * them by name - and in such a build fails the init below */
+     * nothing. ptl_base_legacy_clients asks for them by name - and in
+     * such a build fails the init below. The host's attribute overrides
+     * both, and asks such a build for nothing: see below */
     pmix_ptl_base.legacy_clients = pmix_ptl_base.legacy_clients_param ||
                                    (PMIX_ENABLE_LEGACY_CLIENTS && pmix_ptl_base.legacy_peers_param);
     for (n = 0; n < ninfo; n++) {
@@ -1464,7 +1465,7 @@ pmix_status_t pmix_ptl_base_setup_listener(pmix_info_t info[], size_t ninfo)
 
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_SERVER_LEGACY_PEERS)) {
             pmix_ptl_base.legacy_clients = PMIX_INFO_TRUE(&info[n]);
-            legacy_from = PMIX_SERVER_LEGACY_PEERS;
+            legacy_attr = true;
 
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_TCP_REPORT_URI)) {
             if (!pmix_ptl_base_replace_string(&info[n], &pmix_ptl_base.report_uri, &rc)) {
@@ -1509,12 +1510,27 @@ pmix_status_t pmix_ptl_base_setup_listener(pmix_info_t info[], size_t ninfo)
 
 #if !PMIX_ENABLE_LEGACY_CLIENTS
     if (pmix_ptl_base.legacy_clients) {
-        pmix_show_help("help-ptl-base.txt", "legacy-clients-not-built", true,
-                       pmix_globals.hostname, legacy_from);
-        return PMIX_ERR_SILENT;
+        if (legacy_attr) {
+            /* A host cannot know how the PMIx it runs against was built,
+             * and is told to pass this wherever it means to take older
+             * clients - so in a build that cannot, the attribute asks
+             * for nothing, as ptl_base_legacy_peers does. Say so where
+             * someone looking will see it */
+            pmix_output_verbose(1, pmix_ptl_base_framework.framework_output,
+                                "%s: the host asked, by %s, to take clients and tools "
+                                "of PMIx releases before v7.0, but this PMIx was built "
+                                "without support for them - none will be taken",
+                                pmix_globals.hostname, PMIX_SERVER_LEGACY_PEERS);
+            pmix_ptl_base.legacy_clients = false;
+        } else {
+            /* the site's parameter, asked by name */
+            pmix_show_help("help-ptl-base.txt", "legacy-clients-not-built", true,
+                           pmix_globals.hostname);
+            return PMIX_ERR_SILENT;
+        }
     }
 #else
-    PMIX_HIDE_UNUSED_PARAMS(legacy_from);
+    PMIX_HIDE_UNUSED_PARAMS(legacy_attr);
 #endif
 
     /* A session-level server's file is named by the ID its host gives it,

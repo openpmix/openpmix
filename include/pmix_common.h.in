@@ -187,8 +187,11 @@ typedef uint32_t pmix_rank_t;
                                                                     //        PMIx_server_init name the socket's owner and group
 #define PMIX_SERVER_LEGACY_PEERS            "pmix.srvr.legacy"      // (bool) Take connections from clients and tools of PMIx
                                                                     //        releases before v7.0, which connect over TCP. Only a
-                                                                    //        PMIx built with legacy peer support (the default) can;
-                                                                    //        overrides the ptl_base_legacy_peers MCA parameter
+                                                                    //        PMIx configured --enable-legacy-clients can; in one
+                                                                    //        without it, true asks for nothing (said at
+                                                                    //        ptl_base_verbose level 1). Overrides the
+                                                                    //        ptl_base_legacy_clients and ptl_base_legacy_peers MCA
+                                                                    //        parameters
 #define PMIX_SERVER_SYSTEM_SUPPORT          "pmix.srvr.sys"         // (bool) The host RM wants to declare itself as being
                                                                     //        the local system server for PMIx connection
                                                                     //        requests - rendezvous files will be readable

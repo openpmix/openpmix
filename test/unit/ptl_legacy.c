@@ -13,7 +13,10 @@
  * (or ptl_base_legacy_peers, which sets it and ptl_base_legacy_servers),
  * or the PMIX_SERVER_LEGACY_PEERS attribute, which overrides both, says so
  * - and only in a build configured --enable-legacy-clients. In a build
- * without it, asking for them fails the init. ptl_base_legacy_servers
+ * without it, asking for them by ptl_base_legacy_clients fails the init;
+ * the attribute there asks for nothing, since a host cannot know how the
+ * library it runs against was built, and the server starts with no TCP
+ * listener. ptl_base_legacy_servers
  * alone is a client's or tool's question, and opens no listener. A tool
  * asking it in a build without legacy servers fails its init, as a server
  * asking for legacy clients in a build without them does; asked by
@@ -189,26 +192,11 @@ static int run_default(void)
     return check_server(-1, false);
 }
 
+/* the host's attribute true: legacy clients in a build that has them,
+ * and in one that does not, a server that starts without them */
 static int run_attr_on(void)
 {
-#if PMIX_ENABLE_LEGACY_CLIENTS
-    return check_server(1, true);
-#else
-    pmix_info_t info;
-    bool flag = true;
-    pmix_status_t prc;
-
-    PMIX_INFO_LOAD(&info, PMIX_SERVER_LEGACY_PEERS, &flag, PMIX_BOOL);
-    prc = PMIx_server_init(&mymodule, &info, 1);
-    PMIX_INFO_DESTRUCT(&info);
-    fprintf(stdout, "    PMIx_server_init asking for legacy clients: %s\n",
-            PMIx_Error_string(prc));
-    if (PMIX_SUCCESS == prc) {
-        PMIx_server_finalize();
-        return CHILD_FAIL;
-    }
-    return CHILD_PASS;
-#endif
+    return check_server(1, PMIX_ENABLE_LEGACY_CLIENTS);
 }
 
 /* a server whose parameter `param` is set: as the attribute does, when
@@ -284,6 +272,15 @@ static int run_attr_overrides(void)
     return check_server(0, false);
 }
 
+/* the attribute true overrides the parameter too: in a build without
+ * legacy clients, the parameter alone fails the init and the attribute
+ * with it does not */
+static int run_attr_on_overrides(void)
+{
+    setenv("PMIX_MCA_ptl_base_legacy_clients", "1", 1);
+    return check_server(1, PMIX_ENABLE_LEGACY_CLIENTS);
+}
+
 static void run_case(const char *name, int (*fn)(void))
 {
     pid_t pid;
@@ -329,7 +326,9 @@ int main(void)
     run_case("ptl_base_legacy_clients does the same", run_clients_param_on);
     run_case("ptl_base_legacy_peers does the same", run_peers_param_on);
 #else
-    run_case("asking with PMIX_SERVER_LEGACY_PEERS fails the init", run_attr_on);
+    run_case("PMIX_SERVER_LEGACY_PEERS asks for nothing this build lacks: the server "
+             "starts, with no TCP listener",
+             run_attr_on);
     run_case("asking with ptl_base_legacy_clients fails the init", run_clients_param_on);
     run_case("ptl_base_legacy_peers asks for nothing this build lacks: the server starts, "
              "with no TCP listener",
@@ -337,6 +336,8 @@ int main(void)
 #endif
     run_case("ptl_base_legacy_servers alone opens no TCP listener", run_servers_param_on);
     run_case("PMIX_SERVER_LEGACY_PEERS false overrides the parameters", run_attr_overrides);
+    run_case("PMIX_SERVER_LEGACY_PEERS true overrides ptl_base_legacy_clients",
+             run_attr_on_overrides);
     fprintf(stdout, "Legacy servers (this build %s them):\n",
             PMIX_ENABLE_LEGACY_SERVERS ? "supports" : "does not support");
 #if PMIX_ENABLE_LEGACY_SERVERS
