@@ -58,9 +58,9 @@ libtool_dist_version=2.6.2
 # include further extensions, then the extension
 # value would increment to "2" regardless of the
 # magnitude of the changes.
-std_major=4
-std_minor=1
-std_extension=2
+std_major=5
+std_minor=0
+std_extension=7
 
 # PMIx Standard ABI Compliance Level(s)
 # The major and minor numbers (MAJOR.MINOR) indicate the version
@@ -69,9 +69,13 @@ std_extension=2
 # if more than one PMIx Standard ABI level is supported.
 # The PMIx Standard defines a 'stable' and a 'provisional' ABI.
 # Therefore, there are two sets of major/minor values.
-# Since no PMIx Standard ABI exists at the moment, set to "0.0"
-std_abi_stable=0.0
-std_abi_provisional=0.0
+# These are the versions of the ABI headers the Standard publishes
+# (https://github.com/pmix/pmix-abi), NOT Standard version numbers:
+# Standard v5.0 defines Stable ABI 1.0 and Provisional ABI 1.0.
+# Where this release departs from those headers is listed in
+# docs/exceptions.rst.
+std_abi_stable=1.0
+std_abi_provisional=1.0
 
 # If repo_rev is empty, then the repository version number will be
 # obtained during "make dist" via the "git describe --tags --always"

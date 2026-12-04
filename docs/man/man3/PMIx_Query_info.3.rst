@@ -164,7 +164,9 @@ Commonly used **keys**:
   at which it created its rendezvous file.
 * ``PMIX_QUERY_STABLE_ABI_VERSION`` / ``PMIX_QUERY_PROVISIONAL_ABI_VERSION``
   |mdash| return the stable or provisional Standard ABI version supported by the
-  library. These are resolved locally and may be queried before initialization.
+  library: the version of the ABI headers the PMIx Standard publishes, not a
+  Standard version (Standard v5.0 defines ABI 1.0). These are resolved locally
+  and may be queried before initialization.
 
 Additional keys, grouped by purpose |mdash| introspection and support:
 
