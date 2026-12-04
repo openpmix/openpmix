@@ -3423,7 +3423,7 @@ misbehave by design).
   element type about to be unpacked. It is true only if `n` fits the
   `int32_t` that `PMIX_BFROPS_UNPACK` takes *and* the unread part of
   `buf` can hold `n` elements of `TYPE` at their smallest packed size
-  (the per-type minimums are in `min_packed_size()` in
+  (the per-type minimums are in `pmix_bfrop_min_packed_size()` in
   `src/mca/bfrops/base/bfrop_base_fns.c`). A failed check returns
   `PMIX_ERR_BAD_PARAM` before anything is allocated. The NULL check
   above is not a substitute: an allocation that succeeds is constructed
