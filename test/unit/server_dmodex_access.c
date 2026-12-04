@@ -134,6 +134,9 @@ static pmix_peer_t *make_peer(const char *nsname, pmix_rank_t rank, uid_t uid, g
     PMIX_RETAIN(nptr);
     p->nptr = nptr;
     memcpy(&p->proc_type, &pmix_globals.mypeer->proc_type, sizeof(pmix_proc_type_t));
+    /* a connected peer is assigned a datastore module at its handshake,
+     * and an answer to it is assembled through that module */
+    p->gds = pmix_globals.mypeer->gds;
     p->info = PMIX_NEW(pmix_rank_info_t);
     p->info->pname.nspace = strdup(nsname);
     p->info->pname.rank = rank;

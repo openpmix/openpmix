@@ -1555,13 +1555,34 @@ on the theory that `copy = false` handed back a borrowed pointer.
 
 **`cb.info` is inert on a fetch too**, and that is what makes
 `check_req` safe: it re-runs `_satisfy_request` against a stack
-`pmix_server_caddy_t` holding nothing but `pmix_globals.mypeer`, so the
+`pmix_server_caddy_t` holding nothing but the requester's peer, so the
 directives the requester sent are not carried into the second fetch.
 Neither `gds/hash` nor `gds/shmem3` reads the member. Sites set it
 because the signature has it, not because anything downstream looks. A
 component that starts honoring a fetch qualifier would have to fix the
 deferred path at the same time — `req->lcd->info` is where those
 directives still live.
+
+**That peer has to be the requester's, not `pmix_globals.mypeer`.**
+`_satisfy_request` packs its answer with the caddy's peer - the datastore
+assembler packs the proc and each value with it, and the byte object
+around them is packed with it too - and `pmix_server_get_cbfunc` copies
+that answer byte for byte into the reply. So the answer is read with the
+requester's module and buffer type, and has to be written with them.
+`check_req` used to hand it `mypeer`, and every get that had to wait -
+for a local target's commit, or a remote target's direct modex - was
+answered in this server's encoding, which a client of an earlier release
+(a 3.2 client: fixed-width integers where this one sends flexible ones)
+cannot read. The answer that goes out at once never had the problem,
+since `pmix_server_get` passes the requester's own caddy. It takes the
+peer from each parked request's `cbdata`, the requester's server caddy.
+The assembly runs through that peer's own datastore module
+(`peer->gds`), which a connected peer always has - so a unit test's
+stand-in requester needs one too, as `server_dmodex_access.c`'s do.
+Covered by the last case before the finalize one in
+`test/unit/server_get.c`, which decodes a deferred answer as a requester
+of the opposite buffer type (and of `v3`, in a build with the legacy
+modules).
 
 **`pmix_pending_resolve` always returns `PMIX_SUCCESS`.** Its callers
 check the status anyway, which is harmless, but do not build error
