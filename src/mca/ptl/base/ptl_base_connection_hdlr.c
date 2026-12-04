@@ -1092,16 +1092,24 @@ error:
 /* PMIX_PTL_LEGACY_PAD: a trailer too short to hold an info count is not an
  * info blob.
  *
- * The v4.1 series counted the connector-flag byte twice when it sized its
- * connect-ack - once in send_connect_ack, once in construct_message - so
- * every connect-ack from a v4.1 client or tool ends with one zero byte
+ * v4.1.0 through v4.2.2 counted the connector-flag byte twice when they
+ * sized a connect-ack - once in send_connect_ack, once in construct_message
+ * - so every connect-ack from such a client or tool ends with one zero byte
  * after the gds name. A peer that also sends info has that byte after the
  * blob, where nothing reads it; a peer that does not has it where the blob
  * would be, and unpacking a count out of it reads past the end. That is a
  * released wire format and must keep connecting, so both blob parsers
  * below read "past the end" on the count as "no blob". Any other failure,
  * and a count that does not fit the bytes received, is still refused.
+ *
+ * A trailer of fewer than eight bytes cannot hold a count and even one
+ * info - a count alone takes four or eight - and the pad is one byte. So
+ * the parsers take such a trailer as "no blob" before unpacking anything:
+ * the unpack would fail as expected, but log an error line for it on every
+ * such connection.
  */
+#define PMIX_PTL_LEGACY_PAD_ONLY(pnd) ((pnd)->bloblen < 8)
+
 void pmix_ptl_base_connection_handler(int sd, short args, void *cbdata)
 {
     pmix_pending_connection_t *pnd = (pmix_pending_connection_t *) cbdata;
@@ -1444,7 +1452,7 @@ static pmix_status_t read_client_info(pmix_pending_connection_t *pnd)
     int32_t i32;
     pmix_status_t rc;
 
-    if (NULL == pnd->blob) {
+    if (NULL == pnd->blob || PMIX_PTL_LEGACY_PAD_ONLY(pnd)) {
         return PMIX_SUCCESS;
     }
     PMIX_CONSTRUCT(&buf, pmix_buffer_t);
@@ -2172,7 +2180,7 @@ static pmix_status_t read_tool_info(pmix_pending_connection_t *pnd, void *ilist)
     bool havepid = false;
     pmix_status_t rc;
 
-    if (NULL == pnd->blob) {
+    if (NULL == pnd->blob || PMIX_PTL_LEGACY_PAD_ONLY(pnd)) {
         return PMIX_SUCCESS;
     }
     PMIX_CONSTRUCT(&buf, pmix_buffer_t);

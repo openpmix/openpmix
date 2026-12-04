@@ -9,8 +9,8 @@
  * A connect-ack laid out the way a released v4.1 peer lays it out must
  * still connect.
  *
- * The v4.1 series counted its connector-flag byte twice when sizing the
- * message, so its connect-ack ends with one zero byte after the gds name.
+ * v4.1.0 through v4.2.2 counted the connector-flag byte twice when sizing
+ * the message, so a connect-ack ends with one zero byte after the gds name.
  * A peer sending no info blob therefore has that byte where the blob would
  * be. The server used to ignore the failure to unpack an info count from
  * it; hardening the blob parse turned that failure into a refused
@@ -23,6 +23,13 @@
  * closes the socket without one. The client case covers
  * pmix_ptl_base_connection_handler's parse; the tool case covers
  * process_tool_request's, which carried the same strict check.
+ *
+ * Each case also requires the server to log no error for the message. The
+ * parsers once unpacked a count out of the pad and took the failure as
+ * "no blob" - correctly, but the unpack logged a PMIX ERROR line for it, so
+ * a server printed two for every v4.1 or v4.2 client it took. The child's
+ * stderr goes to a file in the scratch directory, which is searched for
+ * that line.
  */
 
 #include "src/include/pmix_config.h"
@@ -34,6 +41,7 @@
 #include "src/mca/ptl/base/ptl_base_handshake.h"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <ftw.h>
 #include <signal.h>
@@ -228,17 +236,47 @@ static int legacy_child(bool tool)
     return CHILD_PASS;
 }
 
-static void run_case(const char *name, bool tool)
+static char scratch[256];
+
+/* whether the child's stderr holds a line the library logs for an
+ * error - echoing all of it, which also carries the child's own reason
+ * for a failure */
+static bool logged_error(const char *path)
+{
+    char line[512];
+    bool found = false;
+    FILE *fp = fopen(path, "r");
+
+    if (NULL == fp) {
+        return true;
+    }
+    while (NULL != fgets(line, sizeof(line), fp)) {
+        fprintf(stdout, "    stderr: %s", line);
+        if (NULL != strstr(line, "PMIX ERROR")) {
+            found = true;
+        }
+    }
+    fclose(fp);
+    return found;
+}
+
+static void run_case(const char *name, const char *quiet, bool tool)
 {
     pid_t pid;
-    int status;
-    char detail[64];
+    int status, fd;
+    char detail[64], errpath[300];
 
+    snprintf(errpath, sizeof(errpath), "%s/%s.stderr", scratch, tool ? "tool" : "client");
     fflush(stdout);
     fflush(stderr);
     pid = fork();
     if (0 == pid) {
         alarm(30);
+        fd = open(errpath, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (0 <= fd) {
+            dup2(fd, STDERR_FILENO);
+            close(fd);
+        }
         _exit(legacy_child(tool));
     }
     if (0 > pid || pid != waitpid(pid, &status, 0)) {
@@ -250,13 +288,13 @@ static void run_case(const char *name, bool tool)
         report(name, 0, "test setup failed");
     } else {
         report(name, CHILD_PASS == WEXITSTATUS(status), "connection refused");
+        report(quiet, !logged_error(errpath), "the server logged an error");
     }
 }
 
 /* The servers here exit without finalizing, which leaves their socket
  * directories and rendezvous files behind: give them a directory of their
  * own, removed when the test ends */
-static char scratch[256];
 
 static int scratch_rm(const char *path, const struct stat *st, int flag, struct FTW *ftw)
 {
@@ -303,8 +341,10 @@ int main(int argc, char **argv)
     }
 
     fprintf(stdout, "\n=== v4.1-shaped connect-ack unit tests ===\n\n");
-    run_case("a v4.1 client's padded connect-ack connects", false);
-    run_case("a v4.1 tool's padded connect-ack connects", true);
+    run_case("a v4.1 client's padded connect-ack connects",
+             "...and the server logs no error for it", false);
+    run_case("a v4.1 tool's padded connect-ack connects",
+             "...and the server logs no error for it", true);
     fprintf(stdout, "\n%d passed, %d failed\n", npass, nfail);
     return (0 == nfail) ? 0 : 1;
 }
