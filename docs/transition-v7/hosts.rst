@@ -204,8 +204,9 @@ Data, output, and shared memory
 * **Shared-memory job data** is read-only to clients and owned by the
   job's owner. A process the file permissions do not admit fetches
   from the server instead.
-* **A commit carrying a reserved** ``pmix`` **key** (other than
-  ``PMIX_QUALIFIED_VALUE``) is refused whole.
+* **A reserved** ``pmix`` **key in a commit** (other than
+  ``PMIX_QUALIFIED_VALUE``) is dropped; the rest of the commit is
+  stored.
 * ``PMIx_server_deregister_resources`` honors its qualifiers.
 
 See :doc:`/hosts/access-control`.
