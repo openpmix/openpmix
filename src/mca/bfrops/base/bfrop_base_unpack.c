@@ -67,8 +67,8 @@ static pmix_status_t pmix_bfrops_base_unpack_buffer(pmix_pointer_array_t *regtyp
     return rc;
 }
 
-pmix_status_t pmix_bfrops_base_unpack(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
-                                      void *dst, int32_t *num_vals, pmix_data_type_t type)
+static pmix_status_t unpack_driver(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
+                                   void *dst, int32_t *num_vals, pmix_data_type_t type)
 {
     pmix_status_t rc, ret;
     int32_t local_num, n = 1;
@@ -158,6 +158,23 @@ pmix_status_t pmix_bfrops_base_unpack(pmix_pointer_array_t *regtypes, pmix_buffe
     }
 
     return ret;
+}
+
+/* Every unpack - through any component, from any caller - comes in
+ * here, so this is where an unpack's allocation budget is opened and
+ * closed. See pmix_bfrop_unpack_budget_open() */
+pmix_status_t pmix_bfrops_base_unpack(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
+                                      void *dst, int32_t *num_vals, pmix_data_type_t type)
+{
+    pmix_status_t rc;
+
+    if (NULL == buffer) {
+        return unpack_driver(regtypes, buffer, dst, num_vals, type);
+    }
+    pmix_bfrop_unpack_budget_open(buffer);
+    rc = unpack_driver(regtypes, buffer, dst, num_vals, type);
+    pmix_bfrop_unpack_budget_close();
+    return rc;
 }
 
 /* UNPACK GENERIC SYSTEM TYPES */
