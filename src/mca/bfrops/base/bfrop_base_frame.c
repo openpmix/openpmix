@@ -14,7 +14,7 @@
  * Copyright (c) 2014-2020 Intel, Inc.  All rights reserved.
  * Copyright (c) 2015-2020 Research Organization for Information Science
  *                         and Technology (RIST).  All rights reserved.
- * Copyright (c) 2021-2022 Nanook Consulting.  All rights reserved.
+ * Copyright (c) 2021-2026 Nanook Consulting.  All rights reserved.
  * Copyright (c) 2023      Triad National Security, LLC. All rights reserved.
  * $COPYRIGHT$
  *
@@ -56,6 +56,7 @@ pmix_bfrops_globals_t pmix_bfrops_globals = {
     .initial_size = 0,
     .threshold_size = 0,
     .max_array_depth = PMIX_BFROP_DEFAULT_MAX_ARRAY_DEPTH,
+    .max_unpack_expansion = PMIX_BFROP_DEFAULT_MAX_UNPACK_EXPANSION,
 #if PMIX_ENABLE_DEBUG
     .default_type = PMIX_BFROP_BUFFER_FULLY_DESC
 #else
@@ -90,6 +91,16 @@ static int pmix_bfrop_register(pmix_mca_base_register_flag_t flags)
                                "unpacked (0 = no limit)",
                                PMIX_MCA_BASE_VAR_TYPE_UNSIGNED_INT,
                                &pmix_bfrops_globals.max_array_depth);
+
+    pmix_bfrops_globals.max_unpack_expansion = PMIX_BFROP_DEFAULT_MAX_UNPACK_EXPANSION;
+    pmix_mca_base_var_register("pmix", "bfrops", "base", "max_unpack_expansion",
+                               "Maximum memory one unpack may allocate for arrays, as a "
+                               "multiple of the bytes it unpacks from. The default admits "
+                               "every well-formed message; a lower value saves memory at "
+                               "the cost of refusing messages dense in small info "
+                               "structures (0 = no limit)",
+                               PMIX_MCA_BASE_VAR_TYPE_UNSIGNED_INT,
+                               &pmix_bfrops_globals.max_unpack_expansion);
 
 #if PMIX_ENABLE_DEBUG
     pmix_bfrops_globals.default_type = PMIX_BFROP_BUFFER_FULLY_DESC;
