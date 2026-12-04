@@ -609,7 +609,7 @@ pmix.fab.grps          578   PMIX_FABRIC_GROUPS
 pmix.fab.vndr          579   PMIX_FABRIC_VENDOR
 pmix.fab.id            580   PMIX_FABRIC_IDENTIFIER
 pmix.fab.idx           581   PMIX_FABRIC_INDEX
-pmix.fab.coord         582   PMIX_FABRIC_COORDINATES
+pmix.fab.coord         582   PMIX_FABRIC_DEVICE_COORDINATES
 pmix.fabdev.vendid     583   PMIX_FABRIC_DEVICE_VENDORID
 pmix.fab.nverts        584   PMIX_FABRIC_NUM_DEVICES
 pmix.fab.dims          585   PMIX_FABRIC_DIMS
@@ -689,7 +689,7 @@ pmix.note.lnch         658   PMIX_NOTIFY_LAUNCH
 pmix.pthrdnm           659   PMIX_PROGRESS_THREAD_NAME
 pmix.qry.supqual       660   PMIX_QUERY_SUPPORTED_QUALIFIERS
 pmix.jctrl.ckpttime    661   PMIX_JOB_CTRL_CHECKPOINT_TIMEOUT
-pmix.fabdev.coord      662   PMIX_FABRIC_DEVICE_COORDINATES
+RETIRED:pmix.fabdev.coord 662
 pmix.spwn.root         663   PMIX_SPAWN_TREE_ROOT
 pmix.spwn.actv         664   PMIX_SPAWN_TREE_ACTIVE
 pmix.spwn.alloc        665   PMIX_SPAWN_ALLOC
@@ -728,3 +728,4 @@ pmix.ssn.ret           699   PMIX_SESSION_RETURNED
 pmix.alloc.tlim        700   PMIX_ALLOC_TIME_LIMIT
 pmix.ssn.reduce        701   PMIX_SESSION_REDUCE
 pmix.nspace.upd        702   PMIX_NSPACE_UPDATE
+pmix.fab.coords        703   PMIX_FABRIC_COORDINATES

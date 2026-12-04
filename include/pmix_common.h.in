@@ -1678,7 +1678,7 @@ typedef uint32_t pmix_rank_t;
 #define PMIX_FABRIC_IDENTIFIER              "pmix.fab.id"          // (char*) An identifier for the fabric (e.g., MgmtEthernet, Slingshot-11,
                                                                    //         OmniPath-1)
 #define PMIX_FABRIC_INDEX                   "pmix.fab.idx"         // (size_t) The index of the fabric as returned in pmix_fabric_t
-#define PMIX_FABRIC_COORDINATES             "pmix.fab.coord"       // (pmix_data_array_t*) Array of pmix_geometry_t fabric coordinates for
+#define PMIX_FABRIC_COORDINATES             "pmix.fab.coords"      // (pmix_data_array_t*) Array of pmix_geometry_t fabric coordinates for
                                                                    //          devices on the specified node. The array will contain the
                                                                    //          coordinates of all devices on the node, including values for
                                                                    //          all supported coordinate views. The information for devices
@@ -1758,7 +1758,7 @@ typedef uint32_t pmix_rank_t;
 #define PMIX_FABRIC_DEVICE_ADDRESS          "pmix.fabdev.addr"     // (char*) The primary link-level address associated with the device, such as a
                                                                    //         MAC address. If multiple addresses are available, only one will be
                                                                    //         reported.
-#define PMIX_FABRIC_DEVICE_COORDINATES      "pmix.fabdev.coord"    // (pmix_geometry_t) The pmix_geometry_t fabric coordinates for the device, including
+#define PMIX_FABRIC_DEVICE_COORDINATES      "pmix.fab.coord"       // (pmix_geometry_t) The pmix_geometry_t fabric coordinates for the device, including
                                                                    //          values for all supported coordinate views.
 #define PMIX_FABRIC_DEVICE_MTU              "pmix.fabdev.mtu"      // (size_t) The maximum transfer unit of link level frames or packets,
                                                                    //          in bytes.

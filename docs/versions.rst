@@ -234,9 +234,9 @@ could not tell the two apart. v7.0 gives each its own string:
    * - Attribute
      - v4 and v5.0 string, shared with
      - v7.0 string
-   * - ``PMIX_FABRIC_DEVICE_COORDINATES``
-     - ``pmix.fab.coord``, ``PMIX_FABRIC_COORDINATES``
-     - ``pmix.fabdev.coord``
+   * - ``PMIX_FABRIC_COORDINATES``
+     - ``pmix.fab.coord``, ``PMIX_FABRIC_DEVICE_COORDINATES``
+     - ``pmix.fab.coords``
    * - ``PMIX_JOB_CTRL_CHECKPOINT_TIMEOUT``
      - ``pmix.jctrl.ckptsig``, ``PMIX_JOB_CTRL_CHECKPOINT_SIGNAL``
      - ``pmix.jctrl.ckpttime``
@@ -244,9 +244,10 @@ could not tell the two apart. v7.0 gives each its own string:
      - ``pmix.qry.quals``, ``PMIX_QUERY_QUALIFIERS``
      - ``pmix.qry.supqual``
 
-A program built against v4 or v5.0 that uses one of these three still
-sends the old string, which v7.0 reads as the other attribute of the
-pair.
+For the fabric pair, v7.0 uses the strings the PMIx Standard gives the
+two attributes. A program built against v4 or v5.0 that uses one of
+these three still sends the old string, which v7.0 reads as the other
+attribute of the pair.
 Rebuild it against v7.0 to use the new string. A program that uses the
 other attribute of each pair is unaffected.
 

@@ -47,8 +47,8 @@ is affected. For resource usage, call ``PMIx_Process_monitor`` with
 three attributes had the same string as another attribute, so the two could
 not be told apart. Each now has its own string:
 
-* ``PMIX_FABRIC_DEVICE_COORDINATES`` (shared with
-  ``PMIX_FABRIC_COORDINATES``);
+* ``PMIX_FABRIC_COORDINATES`` (shared with
+  ``PMIX_FABRIC_DEVICE_COORDINATES``; v7 uses the Standard's string);
 * ``PMIX_JOB_CTRL_CHECKPOINT_TIMEOUT`` (shared with
   ``PMIX_JOB_CTRL_CHECKPOINT_SIGNAL``);
 * ``PMIX_QUERY_SUPPORTED_QUALIFIERS`` (shared with
