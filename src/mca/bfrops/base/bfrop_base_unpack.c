@@ -830,12 +830,27 @@ static pmix_status_t unpack_val(pmix_pointer_array_t *regtypes, pmix_buffer_t *b
              * chooses to send. */
             pmix_byte_object_t bo;
             char *str = NULL;
+            size_t need;
 
             PMIX_BYTE_OBJECT_CONSTRUCT(&bo);
             PMIX_BFROPS_UNPACK_TYPE(ret, buffer, &bo, &m, PMIX_BYTE_OBJECT, regtypes);
             if (PMIX_SUCCESS != ret) {
                 PMIX_BYTE_OBJECT_DESTRUCT(&bo);
                 return ret;
+            }
+            /* Each blob is bounded by pcompress_base_max_size, but a
+             * message may carry any number of them, so their total is
+             * charged against the same bound for the whole unpack - and
+             * charged before the expansion, from the length the blob
+             * claims, which the decompressor holds it to exactly. The
+             * claim is what pcompress_base_max_size bounds, so it is
+             * what is charged - the string's length, not counting the
+             * terminator. A compressor that cannot report the length is
+             * charged once the string exists. */
+            need = pmix_bfrop_decompressed_strlen(&bo);
+            if (0 < need && !pmix_bfrop_decompress_charge(need - 1)) {
+                PMIX_BYTE_OBJECT_DESTRUCT(&bo);
+                return PMIX_ERR_UNPACK_FAILURE;
             }
             if (!pmix_compress.decompress_string(&str, (uint8_t *) bo.bytes, bo.size)) {
                 /* the peer said these bytes are a compressed string. If we
@@ -847,6 +862,10 @@ static pmix_status_t unpack_val(pmix_pointer_array_t *regtypes, pmix_buffer_t *b
                 return PMIX_ERR_UNPACK_FAILURE;
             }
             PMIX_BYTE_OBJECT_DESTRUCT(&bo);
+            if (0 == need && !pmix_bfrop_decompress_charge(strlen(str))) {
+                free(str);
+                return PMIX_ERR_UNPACK_FAILURE;
+            }
             val->type = PMIX_STRING;
             val->data.string = str;
             return PMIX_SUCCESS;

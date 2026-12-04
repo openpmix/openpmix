@@ -454,6 +454,99 @@ static void test_max_size(void)
     free(zip);
     free(raw);
 }
+
+/* Unpack n infos, each holding the same compressed string, in one call */
+static pmix_status_t unpack_compressed_infos(const uint8_t *zip, size_t ziplen,
+                                             const char *expect, size_t n)
+{
+    pmix_data_buffer_t dbuf;
+    pmix_info_t src[3], dst[3];
+    int32_t cnt = (int32_t) n;
+    pmix_status_t rc;
+    size_t i;
+
+    memset(src, 0, sizeof(src));
+    memset(dst, 0, sizeof(dst));
+    for (i = 0; i < n; i++) {
+        PMIX_LOAD_KEY(src[i].key, "pmix.test.zipped");
+        src[i].value.type = PMIX_COMPRESSED_STRING;
+        src[i].value.data.bo.bytes = (char *) zip;
+        src[i].value.data.bo.size = ziplen;
+    }
+    PMIX_DATA_BUFFER_CONSTRUCT(&dbuf);
+    rc = PMIx_Data_pack(NULL, &dbuf, src, (int32_t) n, PMIX_INFO);
+    CHECK(PMIX_SUCCESS == rc, "packing %zu compressed-string infos failed: %s", n,
+          PMIx_Error_string(rc));
+    if (PMIX_SUCCESS == rc) {
+        rc = PMIx_Data_unpack(NULL, &dbuf, dst, &cnt, PMIX_INFO);
+        for (i = 0; PMIX_SUCCESS == rc && i < n; i++) {
+            CHECK(PMIX_STRING == dst[i].value.type && NULL != dst[i].value.data.string &&
+                  0 == strcmp(dst[i].value.data.string, expect),
+                  "compressed-string info %zu of %zu did not unpack to its string", i, n);
+        }
+        for (i = 0; i < n; i++) {
+            PMIX_INFO_DESTRUCT(&dst[i]);
+        }
+    }
+    PMIX_DATA_BUFFER_DESTRUCT(&dbuf);
+    return rc;
+}
+
+/* pcompress_base_max_size bounds what one unpack decompresses in all,
+ * not only each blob it carries: blobs that each fit are refused once
+ * their total does not. The bound is per unpack, so the same blobs
+ * unpacked one call at a time all succeed. */
+static void test_max_size_per_message(void)
+{
+    size_t len = 64 * 1024, saved_max = pmix_compress_base.max_size, ziplen = 0, i;
+    uint8_t *zip = NULL;
+    char *str;
+    pmix_status_t rc;
+
+    if (NULL == pmix_compress.compress_string) {
+        return;
+    }
+    str = (char *) malloc(len + 1);
+    if (NULL == str) {
+        CHECK(false, "out of memory");
+        return;
+    }
+    fill_modexish((uint8_t *) str, len);
+    for (i = 0; i < len; i++) {
+        if (0 == str[i]) {
+            str[i] = 'x';
+        }
+    }
+    str[len] = '\0';
+    if (!pmix_compress.compress_string(str, &zip, &ziplen)) {
+        fprintf(stdout, "NOTE: component declined a 64k string; "
+                        "skipping the per-message decompression check\n");
+        free(str);
+        return;
+    }
+
+    /* room for two and a half strings */
+    pmix_compress_base.max_size = 2 * len + len / 2;
+
+    rc = unpack_compressed_infos(zip, ziplen, str, 2);
+    CHECK(PMIX_SUCCESS == rc, "two compressed strings within pcompress_base_max_size in all "
+          "were refused: %s", PMIx_Error_string(rc));
+
+    rc = unpack_compressed_infos(zip, ziplen, str, 3);
+    CHECK(PMIX_ERR_UNPACK_FAILURE == rc, "three compressed strings that each fit "
+          "pcompress_base_max_size, but not in total, unpacked as %s - expected %s",
+          PMIx_Error_string(rc), PMIx_Error_string(PMIX_ERR_UNPACK_FAILURE));
+
+    for (i = 0; i < 3; i++) {
+        rc = unpack_compressed_infos(zip, ziplen, str, 1);
+        CHECK(PMIX_SUCCESS == rc, "a compressed string in its own unpack was refused after "
+              "%zu earlier unpacks: %s", i, PMIx_Error_string(rc));
+    }
+
+    pmix_compress_base.max_size = saved_max;
+    free(zip);
+    free(str);
+}
 #endif
 
 int main(int argc, char **argv)
@@ -541,6 +634,7 @@ int main(int argc, char **argv)
     test_outbuf_policy();
     test_claims();
     test_max_size();
+    test_max_size_per_message();
 
     /* --- below the limit: must decline --------------------------------- */
     if (0 < pmix_compress_base.compress_limit) {

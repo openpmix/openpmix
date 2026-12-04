@@ -184,7 +184,7 @@ Three MCA parameters are registered in `pcompress_base_frame.c`
 | Parameter | Type / default | Meaning |
 |-----------|----------------|---------|
 | `pcompress_base_limit` | size_t, **256** | value written into `compress_limit`; the byte threshold below which data is left uncompressed |
-| `pcompress_base_max_size` | size_t, **536870912** (512 MiB) | value written into `max_size`; a blob whose 4-byte length prefix names more bytes than this is refused by `pmix_compress_base_outbuf_start()` before anything is allocated, so `decompress`/`decompress_string` return `false` and the `PMIX_COMPRESSED_STRING` arm of value unpack returns `PMIX_ERR_UNPACK_FAILURE`. The refusal is logged at verbose level 2 on the framework output |
+| `pcompress_base_max_size` | size_t, **536870912** (512 MiB) | value written into `max_size`; a blob whose 4-byte length prefix names more bytes than this is refused by `pmix_compress_base_outbuf_start()` before anything is allocated, so `decompress`/`decompress_string` return `false` and the `PMIX_COMPRESSED_STRING` arm of value unpack returns `PMIX_ERR_UNPACK_FAILURE`. The refusal is logged at verbose level 2 on the framework output. bfrops also applies it to the **total** one unpack decompresses - see "The two places unpack does not hand back the type it was given" in [`../bfrops/base/AGENTS.md`](../bfrops/base/AGENTS.md) |
 | `pcompress_base_silence_warning` | bool, **false** | value written into `silent`; suppresses the base default's "unavailable" warning |
 
 The `pcompress_base_max_size` default is 16 times the 32 MiB default of
