@@ -350,7 +350,8 @@
  * --enable-legacy-peers): a server can take clients and tools of
  * releases before v7.0, which it then does only when
  * PMIX_SERVER_LEGACY_PEERS or ptl_base_legacy_clients asks. Absent, a
- * host passing PMIX_SERVER_LEGACY_PEERS true fails init. */
+ * host passing PMIX_SERVER_LEGACY_PEERS true gets a server that takes
+ * none (its init succeeds). */
 @pmix_cap_legacy_clients@
 
 /* Defined when PMIx was configured with --enable-legacy-servers (or

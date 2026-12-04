@@ -230,11 +230,13 @@ other hosts (PMIX_SERVER_REMOTE_CONNECTIONS). A PMIx server takes
 connections from its own host only: do not ask for remote connections.
 #
 [legacy-clients-not-built]
-The PMIx server on %s was asked, by %s, to take
-connections from clients and tools of PMIx releases before v7.0, but
-this PMIx was built without support for them.
+The PMIx server on %s was asked, by the ptl_base_legacy_clients
+parameter, to take connections from clients and tools of PMIx releases
+before v7.0, but this PMIx was built without support for them.
 
-Rebuild PMIx configured --enable-legacy-clients, or do not ask for them.
+Rebuild PMIx configured --enable-legacy-clients, or remove the setting.
+To turn on whatever compatibility a build has, set ptl_base_legacy_peers
+instead: it asks for nothing the build lacks.
 #
 [legacy-servers-not-built]
 A process on %s was to connect to a PMIx server of release

@@ -66,9 +66,10 @@ Starting the server
   defined in ``pmix_version.h``); the site's
   ``ptl_base_legacy_clients`` does the same when the host does not say. Without either, they are
   refused, and an older client runs as a singleton. Passing the
-  attribute false overrides the site, and passing it true in a build
-  without the support fails init, so a host that has no reason to
-  decide should not pass it.
+  attribute false overrides the site, so a host that has no reason to
+  decide should not pass it. Passing it true is safe in a build without
+  the support: the server starts and takes no older clients, saying so
+  at ``ptl_base_verbose`` level 1.
 * **Remote connections are gone.** ``PMIX_SERVER_REMOTE_CONNECTIONS``
   set to true fails init.
 * **The local socket is owner-only.** To take tools of other users,
