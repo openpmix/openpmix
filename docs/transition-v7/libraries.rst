@@ -120,8 +120,8 @@ Data access
   list. A process of a user the list does not admit gets
   ``PMIX_ERR_NO_PERMISSIONS``.
 * ``PMIx_Put`` **refuses reserved** ``pmix`` **keys**
-  (``PMIX_ERR_BAD_PARAM``), and a commit carrying one is refused
-  whole.
+  (``PMIX_ERR_BAD_PARAM``). A server drops one that arrives in a
+  commit, from a client of an earlier release, and stores the rest.
 * **Shared-memory job data** (``gds/shmem3``, which replaces
   ``shmem2``) is read-only. A process the file permissions do not admit
   fetches from the server instead. A client of an earlier release falls
