@@ -207,10 +207,12 @@ Role and support attributes
   variables those releases read; without it the server has no TCP
   listener, and a client or tool of an earlier release cannot connect. Only a PMIx
   configured ``--enable-legacy-clients`` can take them (the default is
-  not to): in one without it, asking fails the init - by this attribute, or
-  by ``ptl_base_legacy_clients``; ``ptl_base_legacy_peers`` asks such a
-  build for nothing. A host that does not pass it leaves the decision to
-  the site's parameter.
+  not to). In one without it this attribute asks for nothing - a host
+  cannot know how the library it runs against was built - and the server
+  starts without them, saying so at ``ptl_base_verbose`` level 1;
+  ``ptl_base_legacy_clients`` set true there fails the init, and
+  ``ptl_base_legacy_peers`` asks such a build for nothing. A host that
+  does not pass it leaves the decision to the site's parameter.
 * ``PMIX_SERVER_REMOTE_CONNECTIONS`` (bool) |mdash| **deprecated**. A server
   takes connections from its own host only: ``true`` fails the init, and
   ``false`` changes nothing. A client or tool does not dial a server at an

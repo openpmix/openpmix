@@ -142,8 +142,8 @@ These MCA parameters adjust the checks PMIx makes on connections:
        later), ``native`` then takes such a peer on the identity it
        gives, as every earlier release did. Only a PMIx configured
        ``--enable-legacy-clients`` takes them; any other refuses this
-       setting and fails its init, while ``ptl_base_legacy_peers`` asks
-       it for nothing. See :ref:`label-settings-matrix-legacy`.
+       setting and fails its init, while ``ptl_base_legacy_peers``, and
+       the host's ``PMIX_SERVER_LEGACY_PEERS``, ask it for nothing. See :ref:`label-settings-matrix-legacy`.
    * - ``ptl_base_if_include`` / ``ptl_base_if_exclude``
      - none
      - Network interfaces the server may or may not listen on. Keep
