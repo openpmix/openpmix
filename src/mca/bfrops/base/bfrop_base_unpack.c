@@ -448,6 +448,12 @@ pmix_status_t pmix_bfrops_base_unpack_string(pmix_pointer_array_t *regtypes, pmi
              * malloc, where it becomes a huge size_t */
             sdest[i] = NULL;
         } else {
+            /* the length came off the wire - the buffer has to hold that
+             * many bytes before we size an allocation from it */
+            if (pmix_bfrop_too_small(buffer, (size_t) len)) {
+                sdest[i] = NULL;
+                return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+            }
             sdest[i] = (char *) pmix_calloc(len, sizeof(char)); // NULL terminator is included
             if (NULL == sdest[i]) {
                 return PMIX_ERR_OUT_OF_RESOURCE;
