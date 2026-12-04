@@ -33,6 +33,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static pmix_server_module_t mymodule = {
     .client_connected = NULL
@@ -270,6 +274,83 @@ static void test_negative_string_length(void)
     PMIX_DATA_BUFFER_DESTRUCT(&buf);
 
     report("a negative string length does not reach the allocator", 1);
+}
+
+/* A string length is a number off the wire, and it must be held against
+ * the bytes actually present before it sizes an allocation. This one
+ * claims INT32_MAX bytes and supplies two, in an eight-byte message.
+ *
+ * The return code alone cannot tell the cases apart: an unpacker that
+ * allocates first still fails the byte copy afterwards, frees the block
+ * and reports the same truncation. So the case runs in a child whose
+ * address space is capped well below the claimed length. There, an
+ * unpacker that allocates first gets NULL back from the allocator and
+ * says PMIX_ERR_OUT_OF_RESOURCE; one that checks first never asks. The
+ * cap is applied where RLIMIT_AS is enforced (Linux); elsewhere the case
+ * still pins the answer, but cannot observe the allocation. */
+static void test_string_length_exceeds_payload(void)
+{
+    static const char *name = "a string length larger than the payload is refused before allocating";
+    pmix_data_buffer_t buf;
+    pmix_status_t rc;
+    char *s = NULL;
+    int32_t cnt;
+    pid_t pid;
+    int status = 0;
+    /* count of 1 string, a flex-encoded INT32 length of INT32_MAX, then
+     * two bytes of the string */
+    static const unsigned char wire[] = {0x02, 0xFE, 0xFF, 0xFF, 0xFF, 0x0F, 'a', 'b'};
+
+    fflush(stdout);
+    pid = fork();
+    if (0 > pid) {
+        report(name, 0);
+        return;
+    }
+    if (0 == pid) {
+#if defined(__linux__)
+        FILE *fp;
+        unsigned long vsz_pages = 0;
+        struct rlimit rl;
+
+        /* the current size plus 256 MB: room for anything the unpacker
+         * legitimately does, nowhere near the 2 GB being claimed */
+        fp = fopen("/proc/self/statm", "r");
+        if (NULL == fp) {
+            _exit(2);
+        }
+        if (1 != fscanf(fp, "%lu", &vsz_pages)) {
+            fclose(fp);
+            _exit(2);
+        }
+        fclose(fp);
+        if (0 != getrlimit(RLIMIT_AS, &rl)) {
+            _exit(2);
+        }
+        rl.rlim_cur = (rlim_t) vsz_pages * (rlim_t) sysconf(_SC_PAGESIZE) + ((rlim_t) 256 << 20);
+        if (0 != setrlimit(RLIMIT_AS, &rl)) {
+            _exit(2);
+        }
+#endif
+        load_wire(&buf, wire, sizeof(wire));
+        cnt = 1;
+        rc = PMIx_Data_unpack(NULL, &buf, &s, &cnt, PMIX_STRING);
+        if (PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER != rc || NULL != s) {
+            fprintf(stdout, "    unpack returned %s\n", PMIx_Error_string(rc));
+            fflush(stdout);
+            _exit(1);
+        }
+        _exit(0);
+    }
+
+    if (pid != waitpid(pid, &status, 0)) {
+        report(name, 0);
+        return;
+    }
+    if (WIFEXITED(status) && 2 == WEXITSTATUS(status)) {
+        fprintf(stdout, "    could not cap the child's address space\n");
+    }
+    report(name, WIFEXITED(status) && 0 == WEXITSTATUS(status));
 }
 
 /* ------------------------------------------------------------------ */
@@ -1458,6 +1539,7 @@ int main(int argc, char **argv)
     test_every_truncation_of_a_real_message();
     test_unterminated_string();
     test_negative_string_length();
+    test_string_length_exceeds_payload();
     test_flex_boundary_values();
     test_flex_stream_of_many_values();
     test_element_count_cannot_exceed_the_message();
