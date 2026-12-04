@@ -373,7 +373,7 @@ pmix.log.jev           342   PMIX_LOG_JOB_EVENTS
 pmix.logcomp           343   PMIX_LOG_COMPLETION
 pmix.dbg.exec          344   PMIX_DEBUG_STOP_ON_EXEC
 pmix.dbg.init          345   PMIX_DEBUG_STOP_IN_INIT
-pmix.dbg.notify        346   PMIX_DEBUG_STOP_IN_APP
+pmix.dbg.notify        346   PMIX_DEBUG_STOP_IN_APP,PMIX_DEBUG_WAIT_FOR_NOTIFY
 pmix.brkpnt            347   PMIX_BREAKPOINT
 pmix.dbg.tgt           348   PMIX_DEBUG_TARGET
 pmix.dbg.dpproc        349   PMIX_DEBUG_DAEMONS_PER_PROC
