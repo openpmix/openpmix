@@ -66,6 +66,19 @@
  *   empty namespace, with a tracker
  *      already parked on that rank -> PMIX_ERR_BAD_PARAM, and the parked
  *                                     tracker is left alone
+ *   deferred get from a peer that
+ *      encodes differently         -> answered, once the data lands, in
+ *                                     the requester's encoding
+ *
+ * That last one is about who a deferred answer is packed for. A get that
+ * has to wait - for a local target's commit, or a remote target's direct
+ * modex - is answered from check_req(), and the answer is copied byte for
+ * byte into the reply to the requester. It used to be packed with the
+ * server's own peer, so a requester whose encoding differs - a client of
+ * an earlier release, or one whose buffer type is not the server's -
+ * could not read it. The requester here is a stand-in whose buffer type
+ * is the opposite of the server's and, where this build has the legacy
+ * modules, whose module is v3; the answer is decoded with it.
  *
  * Every case but the last additionally asserts that the request left
  * local_reqs empty,
@@ -118,6 +131,7 @@ static void report(const char *name, int passed)
 static bool cb_fired = false;
 static pmix_status_t cb_status = PMIX_SUCCESS;
 static size_t cb_ndata = 0;
+static char *cb_data = NULL; /* a copy of the payload, when one was sent */
 
 /* Stand-in for the switchyard's get_cbfunc. The contract is the same:
  * whoever calls it owns answering the client and releasing the caddy, and
@@ -130,7 +144,14 @@ static void get_cbfunc(pmix_status_t status, const char *data, size_t ndata,
     cb_fired = true;
     cb_status = status;
     cb_ndata = ndata;
-    (void) data;
+    free(cb_data);
+    cb_data = NULL;
+    if (NULL != data && 0 < ndata) {
+        cb_data = (char *) malloc(ndata);
+        if (NULL != cb_data) {
+            memcpy(cb_data, data, ndata);
+        }
+    }
     if (NULL != relfn) {
         relfn(relcbd);
     }
@@ -138,10 +159,11 @@ static void get_cbfunc(pmix_status_t status, const char *data, size_t ndata,
 }
 
 /* Build the wire form of a GET request: nspace, rank, ninfo, info[],
- * and - when one is given - the key. */
-static pmix_buffer_t *build_get_request(const char *nspace, pmix_rank_t rank,
-                                        const char *key, pmix_info_t *info,
-                                        size_t ninfo)
+ * and - when one is given - the key - in the requester's encoding, which
+ * is what the server reads it with. */
+static pmix_buffer_t *build_get_request(pmix_peer_t *peer, const char *nspace,
+                                        pmix_rank_t rank, const char *key,
+                                        pmix_info_t *info, size_t ninfo)
 {
     pmix_buffer_t *buf;
     pmix_status_t rc;
@@ -151,23 +173,23 @@ static pmix_buffer_t *build_get_request(const char *nspace, pmix_rank_t rank,
     if (NULL == buf) {
         return NULL;
     }
-    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &cptr, 1, PMIX_STRING);
+    PMIX_BFROPS_PACK(rc, peer, buf, &cptr, 1, PMIX_STRING);
     if (PMIX_SUCCESS != rc) {
         PMIX_RELEASE(buf);
         return NULL;
     }
-    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &rank, 1, PMIX_PROC_RANK);
+    PMIX_BFROPS_PACK(rc, peer, buf, &rank, 1, PMIX_PROC_RANK);
     if (PMIX_SUCCESS != rc) {
         PMIX_RELEASE(buf);
         return NULL;
     }
-    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &ninfo, 1, PMIX_SIZE);
+    PMIX_BFROPS_PACK(rc, peer, buf, &ninfo, 1, PMIX_SIZE);
     if (PMIX_SUCCESS != rc) {
         PMIX_RELEASE(buf);
         return NULL;
     }
     if (0 < ninfo) {
-        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, info, ninfo, PMIX_INFO);
+        PMIX_BFROPS_PACK(rc, peer, buf, info, ninfo, PMIX_INFO);
         if (PMIX_SUCCESS != rc) {
             PMIX_RELEASE(buf);
             return NULL;
@@ -175,7 +197,7 @@ static pmix_buffer_t *build_get_request(const char *nspace, pmix_rank_t rank,
     }
     if (NULL != key) {
         cptr = (char *) key;
-        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &cptr, 1, PMIX_STRING);
+        PMIX_BFROPS_PACK(rc, peer, buf, &cptr, 1, PMIX_STRING);
         if (PMIX_SUCCESS != rc) {
             PMIX_RELEASE(buf);
             return NULL;
@@ -245,11 +267,11 @@ static pmix_status_t do_bad_ninfo_get(size_t ninfo)
     return rc;
 }
 
-/* Drive one server-side GET. Returns what pmix_server_get() returned; the
- * caddy is released here on the error return exactly as the switchyard
- * does, and by the callback otherwise. */
-static pmix_status_t do_get(const char *nspace, pmix_rank_t rank,
-                            const char *key, pmix_info_t *info, size_t ninfo)
+/* Drive one server-side GET on behalf of peer. Returns what
+ * pmix_server_get() returned; the caddy is released here on the error
+ * return exactly as the switchyard does, and by the callback otherwise. */
+static pmix_status_t do_get_as(pmix_peer_t *peer, const char *nspace, pmix_rank_t rank,
+                               const char *key, pmix_info_t *info, size_t ninfo)
 {
     pmix_server_caddy_t *cd;
     pmix_buffer_t *buf;
@@ -259,7 +281,7 @@ static pmix_status_t do_get(const char *nspace, pmix_rank_t rank,
     cb_status = PMIX_SUCCESS;
     cb_ndata = 0;
 
-    buf = build_get_request(nspace, rank, key, info, ninfo);
+    buf = build_get_request(peer, nspace, rank, key, info, ninfo);
     if (NULL == buf) {
         return PMIX_ERR_NOMEM;
     }
@@ -269,8 +291,8 @@ static pmix_status_t do_get(const char *nspace, pmix_rank_t rank,
         PMIX_RELEASE(buf);
         return PMIX_ERR_NOMEM;
     }
-    PMIX_RETAIN(pmix_globals.mypeer);
-    cd->peer = pmix_globals.mypeer;
+    PMIX_RETAIN(peer);
+    cd->peer = peer;
     cd->hdr.tag = 0;
 
     rc = pmix_server_get(buf, get_cbfunc, cd);
@@ -280,6 +302,162 @@ static pmix_status_t do_get(const char *nspace, pmix_rank_t rank,
     }
     PMIX_RELEASE(buf);
     return rc;
+}
+
+static pmix_status_t do_get(const char *nspace, pmix_rank_t rank,
+                            const char *key, pmix_info_t *info, size_t ninfo)
+{
+    return do_get_as(pmix_globals.mypeer, nspace, rank, key, info, ninfo);
+}
+
+/* A requester that does not encode the way this server does: the
+ * opposite buffer type, and - where this build has it - the v3 module, a
+ * fixed-width integer encoding the native one does not share. It has a
+ * namespace object of its own, since that is where a peer's encoding
+ * lives, and borrows the server's identity, which the access check
+ * admits. */
+static pmix_peer_t *foreign_peer(void)
+{
+    pmix_peer_t *peer;
+    pmix_namespace_t *ns;
+
+    ns = PMIX_NEW(pmix_namespace_t);
+    peer = PMIX_NEW(pmix_peer_t);
+    if (NULL == ns || NULL == peer) {
+        if (NULL != ns) {
+            PMIX_RELEASE(ns);
+        }
+        if (NULL != peer) {
+            PMIX_RELEASE(peer);
+        }
+        return NULL;
+    }
+    ns->nspace = strdup(pmix_globals.mypeer->nptr->nspace);
+    memcpy(&ns->compat, &pmix_globals.mypeer->nptr->compat, sizeof(ns->compat));
+    if (PMIX_BFROP_BUFFER_FULLY_DESC == ns->compat.type) {
+        ns->compat.type = PMIX_BFROP_BUFFER_NON_DESC;
+    } else {
+        ns->compat.type = PMIX_BFROP_BUFFER_FULLY_DESC;
+    }
+#if PMIX_ENABLE_LEGACY_SUPPORT
+    if (NULL != pmix_bfrops_base_assign_module("v3")) {
+        ns->compat.bfrops = pmix_bfrops_base_assign_module("v3");
+    }
+#endif
+    peer->nptr = ns;
+    PMIX_RETAIN(pmix_globals.mypeer->info);
+    peer->info = pmix_globals.mypeer->info;
+    peer->gds = pmix_globals.mypeer->gds;
+    memcpy(&peer->proc_type, &pmix_globals.mypeer->proc_type, sizeof(pmix_proc_type_t));
+    return peer;
+}
+
+/* Store one value for a local rank, as its commit would, and resolve the
+ * requests parked on it - on the progress thread, which owns both */
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    pmix_rank_t rank;
+    const char *key;
+    const char *val;
+    pmix_status_t status;
+} landrun_t;
+
+static void land_data(int sd, short args, void *cbdata)
+{
+    landrun_t *l = (landrun_t *) cbdata;
+    pmix_namespace_t *ns, *nptr = NULL;
+    pmix_proc_t proc;
+    pmix_kval_t *kv;
+
+    (void) sd;
+    (void) args;
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (0 == strcmp(ns->nspace, GETUT_NSPACE)) {
+            nptr = ns;
+            break;
+        }
+    }
+    l->status = PMIX_ERR_NOT_FOUND;
+    if (NULL != nptr) {
+        PMIX_LOAD_PROCID(&proc, GETUT_NSPACE, l->rank);
+        kv = PMIX_NEW(pmix_kval_t);
+        kv->key = strdup(l->key);
+        PMIX_VALUE_CREATE(kv->value, 1);
+        PMIX_VALUE_LOAD(kv->value, l->val, PMIX_STRING);
+        PMIX_GDS_STORE_KV(l->status, pmix_globals.mypeer, &proc, PMIX_LOCAL, kv);
+        PMIX_RELEASE(kv);
+        if (PMIX_SUCCESS == l->status) {
+            l->status = pmix_pending_resolve(nptr, l->rank, PMIX_SUCCESS, NULL);
+        }
+    }
+    PMIX_WAKEUP_THREAD(&l->lock);
+}
+
+static pmix_status_t land(pmix_rank_t rank, const char *key, const char *val)
+{
+    landrun_t l;
+
+    memset(&l, 0, sizeof(l));
+    l.rank = rank;
+    l.key = key;
+    l.val = val;
+    PMIX_CONSTRUCT_LOCK(&l.lock);
+    PMIX_THREADSHIFT(&l, land_data);
+    PMIX_WAIT_THREAD(&l.lock);
+    PMIX_DESTRUCT_LOCK(&l.lock);
+    return l.status;
+}
+
+/* Decode an answer the way the requester would: a byte object holding
+ * the target's proc and its values, all in peer's encoding. True if one
+ * of the values it carries is key = val */
+static bool answer_reads(pmix_peer_t *peer, const char *data, size_t ndata,
+                         const char *key, const char *val)
+{
+    pmix_buffer_t outer, inner;
+    pmix_byte_object_t bo;
+    pmix_proc_t proc;
+    pmix_kval_t kv;
+    pmix_status_t rc;
+    int32_t cnt;
+    bool ok = false;
+    char *copy;
+
+    copy = (char *) malloc(ndata);
+    if (NULL == copy) {
+        return false;
+    }
+    memcpy(copy, data, ndata);
+    PMIX_CONSTRUCT(&outer, pmix_buffer_t);
+    PMIX_BFROPS_ASSIGN_TYPE(peer, &outer);
+    PMIX_LOAD_BUFFER(peer, &outer, copy, ndata);
+    PMIX_BYTE_OBJECT_CONSTRUCT(&bo);
+    cnt = 1;
+    PMIX_BFROPS_UNPACK(rc, peer, &outer, &bo, &cnt, PMIX_BYTE_OBJECT);
+    if (PMIX_SUCCESS == rc && NULL != bo.bytes) {
+        PMIX_CONSTRUCT(&inner, pmix_buffer_t);
+        PMIX_BFROPS_ASSIGN_TYPE(peer, &inner);
+        PMIX_LOAD_BUFFER(peer, &inner, bo.bytes, bo.size);
+        cnt = 1;
+        PMIX_BFROPS_UNPACK(rc, peer, &inner, &proc, &cnt, PMIX_PROC);
+        /* the answer carries every value the server holds for the rank -
+         * the per-proc job data the host registered among them - so look
+         * for ours rather than expect it first */
+        while (PMIX_SUCCESS == rc && !ok && 0 == strcmp(proc.nspace, GETUT_NSPACE)) {
+            PMIX_CONSTRUCT(&kv, pmix_kval_t);
+            cnt = 1;
+            PMIX_BFROPS_UNPACK(rc, peer, &inner, &kv, &cnt, PMIX_KVAL);
+            ok = (PMIX_SUCCESS == rc && NULL != kv.key && 0 == strcmp(kv.key, key) &&
+                  NULL != kv.value && PMIX_STRING == kv.value->type &&
+                  NULL != kv.value->data.string && 0 == strcmp(kv.value->data.string, val));
+            PMIX_DESTRUCT(&kv);
+        }
+        PMIX_DESTRUCT(&inner);
+    }
+    PMIX_BYTE_OBJECT_DESTRUCT(&bo);
+    PMIX_DESTRUCT(&outer);
+    return ok;
 }
 
 /* Register an nspace with GETUT_NPROCS ranks of which only the first
@@ -679,6 +857,33 @@ int main(int argc, char **argv)
         }
         free(nodes);
         free(ppn);
+    }
+
+    /* --- a deferred answer is packed for its requester -------------- */
+    /* Rank 1 is registered and has not connected, so a get for it waits
+     * for its data. When the data lands, the parked request is answered
+     * from check_req(); the answer must be in the requester's encoding,
+     * not the server's. */
+    {
+        pmix_peer_t *fp = foreign_peer();
+
+        report("a requester with a different encoding was built",
+               NULL != fp && fp->nptr->compat.type != pmix_globals.mypeer->nptr->compat.type);
+        if (NULL != fp) {
+            rc = do_get_as(fp, GETUT_NSPACE, 1, "getut.encoded", NULL, 0);
+            report("a get for an uncommitted local rank is deferred",
+                   PMIX_SUCCESS == rc && !cb_fired && !nothing_parked());
+            rc = land(1, "getut.encoded", "in-your-format");
+            report("the data lands and the parked request is resolved",
+                   PMIX_SUCCESS == rc && cb_fired && PMIX_SUCCESS == cb_status);
+            report("...leaving nothing parked", nothing_parked());
+            report("the deferred answer reads in the requester's encoding",
+                   NULL != cb_data &&
+                   answer_reads(fp, cb_data, cb_ndata, "getut.encoded", "in-your-format"));
+            /* its namespace goes with it - the peer holds the only
+             * reference */
+            PMIX_RELEASE(fp);
+        }
     }
 
     /* --- a request still parked when the server finalizes ----------- */
