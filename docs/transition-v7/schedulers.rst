@@ -235,9 +235,10 @@ Building
 --------
 
 * **Build against the PMIx major release the scheduler runs with.** The
-  library is given only a pointer to the host's
-  ``pmix_server_module_t``, and cannot tell which release's definition
-  of it the host was built with.
+  library takes the host's ``pmix_server_module_t`` to be laid out as
+  its own headers define it, and a scheduler built against an earlier
+  release's headers does not tell the library how large its module is
+  (see :ref:`pmix_server_module_t(5) <man5-pmix_server_module_t-abi>`).
 * **Test the capability flags** in ``pmix_version.h`` from
   ``configure`` - ``PMIX_CAP_ORIGIN_ID`` and ``PMIX_CAP_REQUESTER_ID``
   in particular - if the scheduler must also build against earlier
