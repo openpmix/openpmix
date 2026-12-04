@@ -372,6 +372,38 @@ char *pmix_gds_base_get_available_modules(void)
     return strdup(pmix_gds_globals.all_mods);
 }
 
+char *pmix_gds_base_legacy_modules(const char *modules)
+{
+    /* every datastore a release before v7.0 has */
+    static const char *const known[] = {"hash", "ds12", "ds21", NULL};
+    char **list, **keep = NULL, *reply;
+    int n, k;
+
+    if (NULL == modules) {
+        return NULL;
+    }
+    list = PMIx_Argv_split(modules, ',');
+    for (n = 0; NULL != list && NULL != list[n]; n++) {
+        for (k = 0; NULL != known[k]; k++) {
+            if (0 == strcmp(list[n], known[k])) {
+                if (PMIX_SUCCESS != PMIx_Argv_append_nosize(&keep, list[n])) {
+                    PMIx_Argv_free(list);
+                    PMIx_Argv_free(keep);
+                    return NULL;
+                }
+                break;
+            }
+        }
+    }
+    PMIx_Argv_free(list);
+    if (NULL == keep) {
+        return strdup(modules);
+    }
+    reply = PMIx_Argv_join(keep, ',');
+    PMIx_Argv_free(keep);
+    return reply;
+}
+
 /* Select a gds module per the given directives */
 pmix_gds_base_module_t *pmix_gds_base_assign_module(pmix_info_t *info, size_t ninfo)
 {
