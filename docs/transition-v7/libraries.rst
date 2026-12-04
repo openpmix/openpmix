@@ -8,11 +8,22 @@ MPI implementations, for example - that call ``PMIx_Init``.
 Binary and source compatibility
 -------------------------------
 
-**A program built against PMIx v5.0 runs against v7 without being
-rebuilt**, and builds against v7 unchanged. See
+**A program built against any PMIx v4 or v5 release runs against v7
+without being rebuilt**, and builds against v7 unchanged. Point the program's
+library path at the v7 installation, or install v7 in place of the
+earlier library. The program then uses the v7 library and is a v7
+client to the server: PMIx does not need ``--enable-legacy-peers``
+for it. See :ref:`label-transition-v7-no-rebuild` and
 :ref:`label-version-numbers`.
 
-There are two exceptions.
+That includes programs built against v4.0 through v4.1.2. Those
+releases' macros - ``PMIX_INFO_LOAD``, ``PMIX_VALUE_LOAD``,
+``PMIX_ARGV_SPLIT``, and others - call library functions
+(``pmix_value_load``, ``pmix_argv_split``, ...) that v4.1.3 stopped
+exporting, so such a program could not start with v4.1.3, v4.2, or
+v5.0. v7 exports them again.
+
+There are three exceptions.
 
 **The provisional resource-usage structures do nothing.** In v5.0,
 ``pmix_proc_stats_t``, ``pmix_node_stats_t``, ``pmix_disk_stats_t``,
@@ -21,16 +32,19 @@ macros were provisional, in the PMIx Standard's sense: open to change
 until the Standard's committee decided. The committee chose arrays of
 attributes instead, and v7 implements that final definition. The v5.0
 definitions remain, in ``pmix_deprecated.h``, so a program that uses
-them still builds and runs - but each ``PMIx_*_stats_create`` returns
-``NULL`` and the other functions do nothing.
-No v5.0 API returned them, so only a program that built them itself is
-affected. For resource usage, call ``PMIx_Process_monitor`` with
+them still runs, and still builds unless it reaches them through the
+``pstats``, ``ndstats``, ``dkstats``, or ``netstats`` member of a
+``pmix_value_t`` - the union no longer has those. Each
+``PMIx_*_stats_create`` returns ``NULL`` and the other functions do
+nothing.
+No earlier API returned them, so only a program that built them itself
+is affected. For resource usage, call ``PMIx_Process_monitor`` with
 ``PMIX_MONITOR_PROC_RESOURCE_USAGE`` (or the ``NODE``, ``DISK``, or
 ``NET`` form); the results are arrays of attributes, such as
 ``PMIX_PROC_RSS``.
 
-**Three attribute strings changed, to fix a bug.** In v5.0, three
-attributes had the same string as another attribute, so the two could
+**Three attribute strings changed, to fix a bug.** In v4 and v5.0,
+three attributes had the same string as another attribute, so the two could
 not be told apart. Each now has its own string:
 
 * ``PMIX_FABRIC_DEVICE_COORDINATES`` (shared with
@@ -40,9 +54,15 @@ not be told apart. Each now has its own string:
 * ``PMIX_QUERY_SUPPORTED_QUALIFIERS`` (shared with
   ``PMIX_QUERY_QUALIFIERS``).
 
-A program built against v5.0 that uses one of the three still sends the
-old string, which v7 reads as the other attribute of the pair. Rebuild
-it to use the new one.
+A program built against v4 or v5.0 that uses one of the three still
+sends the old string, which v7 reads as the other attribute of the
+pair. Rebuild it to use the new one.
+
+**v4.0.0's debugger-release event.** In v4.0.0 alone,
+``PMIX_DEBUGGER_RELEASE`` had a value it shared with
+``PMIX_FABRIC_UPDATE_ENDPOINTS``. A program built against v4.0.0 that
+waits for a debugger to release it does not see the event v7 raises.
+Rebuild it.
 
 * **Newly deprecated**, still present: ``PMIX_CRYPTO_KEY``,
   ``PMIX_COMPRESSED_STRING``, ``PMIX_REGEX``,
@@ -99,8 +119,11 @@ Running under a server of a different release
   configured** ``--enable-legacy-servers``. That is what lets a newer
   container run on an older system. Without it - the default - the
   library refuses an earlier server and ``PMIx_Init`` fails.
-* **A library older than the server** - an application in a container
-  built with PMIx v5, say - needs a server that takes legacy clients.
+* **A PMIx library older than the server** - the PMIx inside a
+  container image built with PMIx v5, say - needs a server that takes
+  legacy clients. This is about the library the process loads, not the
+  one it was built against: a program built against v5 that loads the
+  v7 library needs nothing.
   Otherwise every process starts as a singleton: ``PMIx_Init`` reports
   one error, and the process runs alone. Sites choose whether to take
   them; see :doc:`admins`.

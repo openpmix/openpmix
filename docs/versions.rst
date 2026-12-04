@@ -121,16 +121,58 @@ Application Binary Interface (ABI) Compatibility
 
 PMIx keeps its public interface forever. Public APIs, macros,
 structures, and attributes are not removed, and a structure's layout
-is not changed. Every release from v4.2 through v7.0 has the same
-shared-library name, ``libpmix.so.2``.
+is not changed. Every release since v3.1 has the same shared-library
+name, ``libpmix.so.2``.
 
 **A program built against an earlier PMIx release therefore runs
 against a later one without being recompiled** - on Linux, for
 example, by pointing ``LD_LIBRARY_PATH`` at the newer library, or by
-installing the newer library in place of the older. This has been
-tested: the example programs of PMIx v5.0.11, built against v5.0.11,
-run against the v7.0 library and behave exactly as the same programs
-rebuilt against v7.0.
+installing the newer library in place of the older. The program then
+uses the newer library throughout, including to connect to its server.
+A program built against any v4 or v5 release and run with the v7.0
+library is a v7.0 client, so the v7.0 server needs no support for
+earlier releases (``--enable-legacy-peers``) to take it. That support
+is for processes that load an earlier library: a container image's own
+PMIx, a program linked statically, or one whose ``RPATH`` names the
+earlier installation.
+
+This has been checked for every v4.x and v5.0.x release:
+
+* every function the public headers of each release declare is
+  exported by the v7.0 library;
+* so are the seventeen library functions that the macros of v4.0.0
+  through v4.1.2 call. In those releases ``PMIX_INFO_LOAD``,
+  ``PMIX_VALUE_LOAD``, ``PMIX_VALUE_XFER``, ``PMIX_ARGV_SPLIT``,
+  ``PMIX_INFO_LIST_START``, ``PMIX_SETENV`` and others expanded to calls
+  of ``pmix_value_load``, ``pmix_argv_split``, ``pmix_info_list_start``,
+  ``pmix_setenv`` and the like, and those calls are compiled into the
+  program. v4.1.3 replaced them with the public ``PMIx_*`` functions and
+  stopped exporting the old ones, so such a program stopped with a
+  ``symbol lookup error`` under v4.1.3, v4.2, and v5.0. v7.0 exports
+  them again, each doing what its ``PMIx_*`` equivalent does;
+* every constant in those headers - status codes, data types, and
+  attribute strings - has the same value in v7.0, except the three
+  attribute strings listed below and one event code in v4.0.0 (below).
+  (Attributes defined in a single release and dropped since are not
+  defined: the six ``PMIX_STORAGE_*`` attributes of v4.1.0, which the
+  PMIx Standard removed as never used; ``PMIX_QUERY_ABI_VERSION``, in
+  v4.1.3, which the v4.1 library never answered; and
+  ``PMIX_SIZE_ESTIMATE``, in v4.2.3, which passes only between a server
+  and its host. A program already built is unaffected; one that names
+  any of them does not build against v7.0.);
+* every public structure has the same size and layout in v7.0;
+* the example programs of v4.0.0, v4.0.1, v4.1.0 through v4.1.3, v4.2.9,
+  and v5.0.11, each built against its own release and run with the
+  v7.0 library under PRRTE v5, behave as the same programs rebuilt
+  against v7.0.
+
+**v4.0.0's debugger-release event.** In v4.0.0 alone,
+``PMIX_DEBUGGER_RELEASE`` had the value -57, which it shared with
+``PMIX_FABRIC_UPDATE_ENDPOINTS``; v4.0.1 gave it its own value, -3. A
+program built against v4.0.0 that waits for a debugger to release it
+waits for -57, and does not see the event v7.0 raises. The library
+cannot translate one into the other, because in a v4.0.0 program -57
+may equally mean the fabric event. Rebuild such a program.
 
 Two kinds of program are exceptions:
 
@@ -145,11 +187,11 @@ Two kinds of program are exceptions:
   with particular PMIx series (see :doc:`/admin/prrte`).
 
 Two things changed between v5.0 and v7.0 that a program built against
-v5.0 can notice.
+v4 or v5 can notice.
 
 **Provisional resource-usage structures, replaced by the final
-definitions.** v5.0 defined four structures for resource-usage
-statistics, with functions to manage them. They were *provisional*,
+definitions.** v4.1 through v5.0 defined four structures for
+resource-usage statistics, and v5.0 added functions to manage them. They were *provisional*,
 as the PMIx Standard defines the term: proposed, but not yet decided
 by the Standard's committee, and open to change. The committee has
 since decided to represent these quantities as arrays of attributes,
@@ -167,18 +209,22 @@ kept, in ``pmix_deprecated.h``:
   ``PMIX_DISK_STATS_*``, and ``PMIX_NET_STATS_*`` macros.
 
 So a program that uses them builds against v7.0, and one built against
-v5.0 runs against it. Nothing behind them works: each
+v4.1 through v5.0 runs against it. The one exception to building is source that
+reaches them through a ``pmix_value_t``: its data union no longer has
+the ``pstats``, ``ndstats``, ``dkstats``, and ``netstats`` members.
+(A program already built is unaffected; the union's size and layout
+are unchanged.) Nothing behind them works: each
 ``PMIx_*_stats_create`` returns ``NULL``, the ``_construct``,
 ``_destruct``, and ``_free`` functions do nothing, and no PMIx API
-produces or accepts the structures. No v5.0 API returned them either; a
-program could only build them itself. To get resource usage in v7.0,
+produces or accepts the structures. No earlier API returned them
+either; a program could only build them itself. To get resource usage in v7.0,
 call ``PMIx_Process_monitor`` with ``PMIX_MONITOR_PROC_RESOURCE_USAGE``
 (or the ``NODE``, ``DISK``, or ``NET`` form). The results are arrays of
 attributes such as ``PMIX_PROC_RSS`` and ``PMIX_NODE_LOAD_AVG``, one for
 each field of the old structures.
 
-**Three attribute strings, changed to fix a bug.** In v5.0, three
-attributes had the same string as another attribute, so the library
+**Three attribute strings, changed to fix a bug.** In v4 and v5.0,
+three attributes had the same string as another attribute, so the library
 could not tell the two apart. v7.0 gives each its own string:
 
 .. list-table::
@@ -186,7 +232,7 @@ could not tell the two apart. v7.0 gives each its own string:
    :widths: 40 30 30
 
    * - Attribute
-     - v5.0 string, shared with
+     - v4 and v5.0 string, shared with
      - v7.0 string
    * - ``PMIX_FABRIC_DEVICE_COORDINATES``
      - ``pmix.fab.coord``, ``PMIX_FABRIC_COORDINATES``
@@ -198,8 +244,9 @@ could not tell the two apart. v7.0 gives each its own string:
      - ``pmix.qry.quals``, ``PMIX_QUERY_QUALIFIERS``
      - ``pmix.qry.supqual``
 
-A program built against v5.0 that uses one of these three still sends
-the v5.0 string, which v7.0 reads as the other attribute of the pair.
+A program built against v4 or v5.0 that uses one of these three still
+sends the old string, which v7.0 reads as the other attribute of the
+pair.
 Rebuild it against v7.0 to use the new string. A program that uses the
 other attribute of each pair is unaffected.
 
