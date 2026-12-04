@@ -745,6 +745,24 @@ by this: the owning thread is recorded only for the duration of a
 `PMIx_Progress()` pass, so an ordinary call from the host's main loop gets
 through, and there is no engine to stop.
 
+**The host's module is taken by the size the host says it is.**
+`PMIx_server_init` in `pmix_server.h` is a function-like macro over
+`PMIx_server_init2`, passing `sizeof(pmix_server_module_t)` as the host
+compiled it, and `pmix_server_set_host_module()` (`pmix_server_ops.c`)
+zeroes `pmix_host_server` and copies that many bytes, in whole members,
+never more than our own size. The `PMIx_server_init` *symbol* survives
+for hosts built against earlier headers and is defined as
+`(PMIx_server_init)(...)` so the macro does not expand there; it passes
+`PMIX_SERVER_MODULE_PRE_V7_SIZE` - every member through `resource_block`.
+It used to be `pmix_host_server = *module`, our own size, which read the
+memory past a smaller host's structure as the newer members and called
+whatever was there. `PMIx_tool_set_server_module` has the same pair. So:
+**never copy the module any other way, and give any member appended from
+now on no special handling** - the size covers it. A host built against
+v4.x or v5.0 still has one or two members read past its end through the
+old symbol; nothing tells us its size. `test/unit/server_module_size.c`
+places each module against an unreadable page.
+
 **Two file-scope statics in `pmix_server.c` are worth knowing about.**
 
 - `pmix_server_globals.module_set` is what decides whether a module handed

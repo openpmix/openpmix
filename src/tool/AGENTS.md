@@ -404,6 +404,13 @@ progress thread has stopped.
   way: `pmix_iof_read_event_t`'s destructor closes the descriptor it
   holds, and for stdin that is the application's own — which is why the
   destructor now closes only descriptors above 2.
+- **`PMIx_tool_set_server_module` is a macro.** It calls
+  `PMIx_tool_set_server_module2` with the size of the tool's module, and
+  the original symbol - defined as `(PMIx_tool_set_server_module)(...)`
+  so the macro does not expand there - takes only the members through
+  `resource_block`, the most a tool built before v7.0 has. Both copy
+  through `pmix_server_set_host_module()`; see "Coming up and going
+  down" in [`src/server/AGENTS.md`](../server/AGENTS.md).
 - **`pmix_server_globals.module_set` is a global that no finalize
   resets.** `PMIx_tool_init` clears it where it memsets
   `pmix_host_server`, so the two always agree; without that a cycling
@@ -585,6 +592,7 @@ named are the ones that fail against the unfixed library.
 | `tool_evcache` | affected-process restriction on events delivered to a tool, end to end with two handlers. Its header records that it does **not** reach the caching branch, and why |
 | `tool_relay` | a downstream tool's spawn arriving at a launcher tool with no server of its own: the launcher fork/execs it |
 | `tool_nspace` | a connecting tool leaves exactly one namespace object on the server's list |
+| `server_module_size` | how much of the module `PMIx_tool_set_server_module` reads, by the macro, by the sized entry point, and by the original symbol - each module placed against an unreadable page (it covers `PMIx_server_init` too) |
 | `tool_servers` | an event from a server whose wire format is not the primary's reaches the tool's handlers; a tool attached to a server that is not its primary reports itself not connected until it makes that server its primary |
 | `test/simple/tool_server_switch` (via `run_toolswitch.pl`) | the multi-server switch loop against two servers |
 

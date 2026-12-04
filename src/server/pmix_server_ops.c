@@ -114,6 +114,23 @@ pmix_server_module_t pmix_host_server = {
     .abort2 = NULL
 };
 
+void pmix_server_set_host_module(const pmix_server_module_t *module, size_t modsize)
+{
+    /* every member is a function pointer of the same size, so taking
+     * whole members means rounding down to a multiple of one - a size
+     * that ends partway into a member does not give us part of it */
+    size_t slot = sizeof(pmix_host_server.client_connected);
+
+    memset(&pmix_host_server, 0, sizeof(pmix_host_server));
+    if (sizeof(pmix_host_server) < modsize) {
+        /* a host built against a later release: it has members we do
+         * not know, and will never call */
+        modsize = sizeof(pmix_host_server);
+    }
+    modsize -= modsize % slot;
+    memcpy(&pmix_host_server, module, modsize);
+}
+
 static void abcbfn(pmix_status_t status, void *cbdata)
 {
     pmix_setup_caddy_t *cd = (pmix_setup_caddy_t*)cbdata;

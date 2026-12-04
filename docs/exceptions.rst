@@ -54,6 +54,17 @@ Tool APIs
 
      pmix_status_t PMIx_tool_set_server_module(pmix_server_module_t *mod);
 
+  ``PMIx_tool_set_server_module`` is a macro that calls
+  ``PMIx_tool_set_server_module2``, passing the size of the module the
+  tool was compiled with. ``PMIx_server_init`` and ``PMIx_server_init2``
+  are the same pair.
+
+  .. code-block:: c
+
+     pmix_status_t PMIx_tool_set_server_module2(pmix_server_module_t *mod,
+                                                size_t modsize,
+                                                pmix_info_t info[], size_t ninfo);
+
 
 Utility APIs
 ------------

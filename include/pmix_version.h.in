@@ -346,6 +346,14 @@
  * an update is made by passing a negative nlocalprocs */
 #define PMIX_CAP_NSPACE_UPDATE 60
 
+/* PMIx_server_init2 and PMIx_tool_set_server_module2, and the macros
+ * that route PMIx_server_init and PMIx_tool_set_server_module to them:
+ * the library is told the size of the host's pmix_server_module_t and
+ * reads no further than that, so a host built against an earlier
+ * release's definition is never read past the end of its structure.
+ * Without it, the library reads its own definition's size */
+#define PMIX_CAP_SERVER_MODULE_SIZE 61
+
 /* Defined when PMIx was configured with --enable-legacy-clients (or
  * --enable-legacy-peers): a server can take clients and tools of
  * releases before v7.0, which it then does only when

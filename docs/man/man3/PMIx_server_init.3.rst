@@ -18,6 +18,9 @@ SYNOPSIS
    pmix_status_t PMIx_server_init(pmix_server_module_t *module,
                                   pmix_info_t info[], size_t ninfo);
 
+   pmix_status_t PMIx_server_init2(pmix_server_module_t *module, size_t modsize,
+                                   pmix_info_t info[], size_t ninfo);
+
 
 Python Syntax
 ^^^^^^^^^^^^^
@@ -48,6 +51,9 @@ INPUT PARAMETERS
   structure) is permitted and indicates that the host will not support
   multi-node operations such as :ref:`PMIx_Fence(3) <man3-PMIx_Fence>`, but
   still intends to give local clients access to job information.
+* ``modsize``: The size of the structure ``module`` points to. A host does
+  not pass this itself: ``PMIx_server_init`` passes
+  ``sizeof(pmix_server_module_t)`` (see `DESCRIPTION`_).
 * ``info``: Pointer to an array of :ref:`pmix_info_t(5) <man5-pmix_info_t>`
   structures conveying directives that qualify server initialization (see
   `DIRECTIVES`_). A ``NULL`` value is supported when no directives are desired.
@@ -72,15 +78,28 @@ required to return quickly and to execute their work asynchronously, completing
 each operation by invoking the callback function supplied to them.
 
 .. important:: A host must run against a PMIx library of the same major
-   version as the PMIx headers it was compiled against. The library takes
-   the host's ``pmix_server_module_t`` to be the size and layout defined by
-   its own headers, and expects the host's functions to behave as that
-   version specifies. It cannot check either. New members are added to the
-   structure only in a new major release. A host that runs against a
-   library of a different major version is not supported, and its behavior
-   is undefined. The ABI STABILITY section of
+   version as the PMIx headers it was compiled against. The library is
+   told the size of the host's ``pmix_server_module_t`` and reads no
+   further than that, but it takes the members it reads to be laid out as
+   its own headers define them, and expects the host's functions to
+   behave as that version specifies. It cannot check either. New members
+   are added to the structure only in a new major release. A host that
+   runs against a library of a different major version is not supported,
+   and its behavior is undefined. The ABI STABILITY section of
    :ref:`pmix_server_module_t(5) <man5-pmix_server_module_t-abi>` explains
    why, and how the structure's layout is kept stable across releases.
+
+``PMIx_server_init`` is a macro in ``pmix_server.h``. It calls
+``PMIx_server_init2`` with ``sizeof(pmix_server_module_t)`` |mdash| the size
+of the structure the host was compiled with |mdash| and the library reads no
+more of ``module`` than that: a member past it is taken to be ``NULL``, as a
+member the host left ``NULL`` is. A host built against an earlier release's
+headers calls the ``PMIx_server_init`` symbol instead, which takes the
+members through ``resource_block``, the most such a host can have. A host
+calls ``PMIx_server_init`` as it always has; it has no reason to call
+``PMIx_server_init2`` by name. ``PMIX_CAP_SERVER_MODULE_SIZE`` in
+``pmix_version.h`` marks a library that provides it. See the ABI STABILITY
+section of :ref:`pmix_server_module_t(5) <man5-pmix_server_module_t-abi>`.
 
 Ownership rules for the module functions are important: all data passed *to* a
 host server function is owned by the PMIx server library and must not be freed
