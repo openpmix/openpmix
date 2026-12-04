@@ -140,7 +140,11 @@ are bound: the struct pretty-printers and the serialization calls.
 **How to check completeness.** Diff the `PMIx_*` names declared in
 `include/pmix.h`, `pmix_server.h` and `pmix_tool.h` against the ones
 `pmix.pyx`/`pmix.pxi` call, and drop the helper families above; what is
-left is unbound. Do the same for the slots of `pmix_server_module_t`
+left is unbound. `PMIx_server_init2` and `PMIx_tool_set_server_module2`
+will show up there and are bound: `PMIx_server_init` and
+`PMIx_tool_set_server_module` are macros over them in C, and the calls
+Cython generates go through the macros, passing the size of the class's
+`pmix_server_module_t`. Do not call the `2` forms by name. Do the same for the slots of `pmix_server_module_t`
 against `setmodulefn`'s `permitted` list, and for the `PMIX_*` data types
 in `pmix_common.h.in` against the arms of `pmix_load_value_arm`. The
 session calls, added after the last such pass, were missing until one was

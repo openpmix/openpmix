@@ -809,8 +809,8 @@ static pmix_status_t store_internal(pmix_kval_t *kv)
 
 static int server_init_cntr = 0;
 
-PMIX_EXPORT pmix_status_t PMIx_server_init(pmix_server_module_t *module,
-                                           pmix_info_t info[], size_t ninfo)
+static pmix_status_t server_init(pmix_server_module_t *module, size_t modsize,
+                                 pmix_info_t info[], size_t ninfo)
 {
     pmix_ptl_posted_recv_t *req;
     pmix_status_t rc;
@@ -851,14 +851,13 @@ PMIX_EXPORT pmix_status_t PMIx_server_init(pmix_server_module_t *module,
         pmix_atomic_fetch_add(&server_init_cntr, 1);
         /* setup the function pointers if they weren't previously defined */
         if (NULL != module && !pmix_server_globals.module_set) {
-            /* A by-value copy of our own definition of the structure.
-             * Nothing tells us which release's definition the host was
-             * built with, so a host built against a smaller structure
-             * has the memory after it read as the newer members. That
-             * is why a host must run against the major version it was
-             * built with. See the comment above pmix_server_module_t in
-             * pmix_server.h and ABI STABILITY in pmix_server_module_t(5). */
-            pmix_host_server = *module;
+            /* Only as much as the host has - modsize, the size of the
+             * structure it was compiled with. Reading our own size
+             * instead read whatever followed a smaller structure as the
+             * newer members. See the comment above pmix_server_module_t
+             * in pmix_server.h and ABI STABILITY in
+             * pmix_server_module_t(5). */
+            pmix_server_set_host_module(module, modsize);
             pmix_server_globals.module_set = true;
         }
         return PMIX_SUCCESS;
@@ -888,9 +887,9 @@ PMIX_EXPORT pmix_status_t PMIx_server_init(pmix_server_module_t *module,
     }
 
     PMIX_SET_PROC_TYPE(&ptype, PMIX_PROC_SERVER);
-    /* setup the function pointers - a by-value copy, see above */
+    /* setup the function pointers - as much as the host has, see above */
     if (NULL != module && !pmix_server_globals.module_set) {
-        pmix_host_server = *module;
+        pmix_server_set_host_module(module, modsize);
         pmix_server_globals.module_set = true;
     }
 
@@ -1634,6 +1633,25 @@ errout_early:
      * only once there is nothing left of ours for it to trip over */
     pmix_atomic_clear(&pmix_globals.init_called);
     return rc;
+}
+
+PMIX_EXPORT pmix_status_t PMIx_server_init2(pmix_server_module_t *module, size_t modsize,
+                                            pmix_info_t info[], size_t ninfo)
+{
+    return server_init(module, modsize, info, ninfo);
+}
+
+/* Only a host compiled against the headers of a release before v7.0
+ * reaches this symbol - from v7.0 on, pmix_server.h routes every call to
+ * PMIx_server_init to PMIx_server_init2 with the size of the host's
+ * structure. Such a host has at most the members through resource_block,
+ * so that is all we take: reading our own size read the memory past its
+ * structure as tool_connected2, log2 and abort2, and called whatever was
+ * there. The parentheses keep the macro from expanding here. */
+PMIX_EXPORT pmix_status_t (PMIx_server_init)(pmix_server_module_t *module,
+                                             pmix_info_t info[], size_t ninfo)
+{
+    return server_init(module, PMIX_SERVER_MODULE_PRE_V7_SIZE, info, ninfo);
 }
 
 PMIX_EXPORT pmix_status_t PMIx_server_finalize(void)

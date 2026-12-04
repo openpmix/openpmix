@@ -589,11 +589,14 @@ typedef pmix_status_t (*pmix_server_resource_block_fn_t)(const pmix_proc_t *requ
  * puts each function at the offset its headers gave it, and some hosts
  * fill the structure with positional initializers. Members are only
  * ever appended - never inserted, removed, or reordered - and each
- * block is tagged with the release that first shipped it. The library
- * copies the structure by value and cannot tell which release's
- * definition the host was compiled with, so a host must still run
- * against the major version it was built against. See the ABI STABILITY
- * section of pmix_server_module_t(5).
+ * block is tagged with the release that first shipped it. From v7.0,
+ * PMIx_server_init and PMIx_tool_set_server_module pass the library the
+ * size of the structure the host was compiled with (see the macros
+ * below), and the library reads no further than that: a member a host
+ * does not have is NULL. A host compiled against an earlier release
+ * calls the original symbols, which take the members through
+ * resource_block. See the ABI STABILITY section of
+ * pmix_server_module_t(5).
  *
  * v6.1.0 shipped with tool_connected2 and log2 inserted ahead of
  * session_control and resource_block, moving both away from the slots
@@ -657,6 +660,23 @@ typedef struct pmix_server_module_4_0_0_t {
  * requests from tools */
 PMIX_EXPORT pmix_status_t PMIx_server_init(pmix_server_module_t *module,
                                            pmix_info_t info[], size_t ninfo);
+
+/* The same, given the size of the caller's module. The library takes
+ * only that much of it, and treats every member past it as NULL, so a
+ * host built against an earlier release's definition of
+ * pmix_server_module_t is never read past the end of its structure.
+ *
+ * A host does not call this by name. The macro below routes every call
+ * to PMIx_server_init through it, giving the size of the structure the
+ * host was compiled with. The PMIx_server_init symbol itself is called
+ * only by a host compiled against the headers of a release before v7.0,
+ * and takes the members through resource_block - the most such a host
+ * can have. */
+PMIX_EXPORT pmix_status_t PMIx_server_init2(pmix_server_module_t *module, size_t modsize,
+                                            pmix_info_t info[], size_t ninfo);
+
+#define PMIx_server_init(m, i, n) \
+    PMIx_server_init2((m), sizeof(pmix_server_module_t), (i), (n))
 
 /* Finalize the server support library. If internal comm is
  * in-use, the server will shut it down at this time. All

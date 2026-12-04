@@ -97,6 +97,19 @@ PMIX_EXPORT pmix_status_t PMIx_tool_init(pmix_proc_t *proc,
  */
 PMIX_EXPORT pmix_status_t PMIx_tool_set_server_module(pmix_server_module_t *module);
 
+/* The same, given the size of the caller's module - see
+ * PMIx_server_init2 in pmix_server.h. The macro below routes every call
+ * to PMIx_tool_set_server_module through it; the original symbol is
+ * called only by a tool compiled against the headers of a release
+ * before v7.0, and takes the members through resource_block. No
+ * directives are defined yet. */
+PMIX_EXPORT pmix_status_t PMIx_tool_set_server_module2(pmix_server_module_t *module,
+                                                       size_t modsize,
+                                                       pmix_info_t info[], size_t ninfo);
+
+#define PMIx_tool_set_server_module(m) \
+    PMIx_tool_set_server_module2((m), sizeof(pmix_server_module_t), NULL, 0)
+
 /* Finalize the PMIx tool library, closing the connection to the local server.
  * An error code will be returned if, for some reason, the connection
  * cannot be closed.

@@ -30,10 +30,20 @@ The shape of the change
 Building
 --------
 
-* **Build the host against the PMIx major release it runs with.** The
-  library is given only a pointer to the host's
-  ``pmix_server_module_t``, and cannot tell which release's definition
-  of it the host was built with.
+* **Build the host against the PMIx major release it runs with.** A
+  host built against an earlier release's headers calls the original
+  ``PMIx_server_init`` or ``PMIx_tool_set_server_module`` symbol, which
+  cannot tell which release's ``pmix_server_module_t`` the host has; it
+  takes the members through ``resource_block`` and none after.
+* **The library knows the size of the host's module.** In the v7.0
+  headers ``PMIx_server_init`` and ``PMIx_tool_set_server_module`` are
+  macros that pass ``sizeof(pmix_server_module_t)`` to
+  ``PMIx_server_init2`` and ``PMIx_tool_set_server_module2``, and the
+  library reads no further than that. Nothing changes in the host's
+  source; rebuilding is what makes it pass the size. A host that takes
+  the function's address, or finds it with ``dlsym``, gets the original
+  symbol, and with it only the members through ``resource_block``. See
+  :ref:`pmix_server_module_t(5) <man5-pmix_server_module_t-abi>`.
 * **New module entries since v5.0:** ``tool_connected2``, ``log2``,
   ``abort2``, and ``resource_block``. The older ``tool_connected``,
   ``log``, and ``abort`` are called only when the new ones are
@@ -42,7 +52,8 @@ Building
   does, for a host's ``configure`` to test: for example
   ``PMIX_CAP_REQUESTER_ID``, ``PMIX_CAP_ORIGIN_ID``,
   ``PMIX_CAP_DMODEX_REQUEST2``, ``PMIX_CAP_ACCESS_CHECK``,
-  ``PMIX_CAP_DEREG_DEPARTS``, and ``PMIX_CAP_NSPACE_UPDATE``.
+  ``PMIX_CAP_DEREG_DEPARTS``, ``PMIX_CAP_NSPACE_UPDATE``, and
+  ``PMIX_CAP_SERVER_MODULE_SIZE``.
 * **A host that uses PMIx's internal headers**, as PRRTE does, has no
   compatibility guarantee across release series (:doc:`/admin/prrte`).
 
