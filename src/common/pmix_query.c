@@ -596,6 +596,60 @@ badparam:
     return;
 }
 
+/* Before initialization the blocking query answers the two Standard ABI
+ * keys, which this library knows by itself - the Standard allows them
+ * to be asked before init so a program can choose how to initialize.
+ * Only a call made of nothing but those keys is answered; anything else
+ * still needs an initialized library. No progress thread exists yet, so
+ * the answer is built here on the caller's thread. */
+static pmix_status_t query_abi_pre_init(pmix_query_t queries[], size_t nqueries,
+                                        pmix_info_t **results, size_t *nresults)
+{
+    pmix_info_t *info;
+    const char *val;
+    size_t n, p, nkeys = 0, k = 0;
+    pmix_status_t rc;
+
+    if (NULL == queries || 0 == nqueries) {
+        return PMIX_ERR_INIT;
+    }
+    for (n = 0; n < nqueries; n++) {
+        if (NULL == queries[n].keys || NULL == queries[n].keys[0]) {
+            return PMIX_ERR_INIT;
+        }
+        for (p = 0; NULL != queries[n].keys[p]; p++) {
+            if (0 != strcmp(queries[n].keys[p], PMIX_QUERY_STABLE_ABI_VERSION) &&
+                0 != strcmp(queries[n].keys[p], PMIX_QUERY_PROVISIONAL_ABI_VERSION)) {
+                return PMIX_ERR_INIT;
+            }
+            ++nkeys;
+        }
+    }
+
+    PMIX_INFO_CREATE(info, nkeys);
+    if (NULL == info) {
+        return PMIX_ERR_NOMEM;
+    }
+    for (n = 0; n < nqueries; n++) {
+        for (p = 0; NULL != queries[n].keys[p]; p++) {
+            if (0 == strcmp(queries[n].keys[p], PMIX_QUERY_STABLE_ABI_VERSION)) {
+                val = PMIX_STD_ABI_STABLE_VERSION;
+            } else {
+                val = PMIX_STD_ABI_PROVISIONAL_VERSION;
+            }
+            rc = PMIx_Info_load(&info[k], queries[n].keys[p], val, PMIX_STRING);
+            if (PMIX_SUCCESS != rc) {
+                PMIX_INFO_FREE(info, nkeys);
+                return rc;
+            }
+            ++k;
+        }
+    }
+    *results = info;
+    *nresults = nkeys;
+    return PMIX_SUCCESS;
+}
+
 PMIX_EXPORT pmix_status_t PMIx_Query_info(pmix_query_t queries[], size_t nqueries,
                                           pmix_info_t **results, size_t *nresults)
 {
@@ -611,7 +665,7 @@ PMIX_EXPORT pmix_status_t PMIx_Query_info(pmix_query_t queries[], size_t nquerie
     *nresults = 0;
 
     if (!pmix_atomic_check_bool(&pmix_globals.initialized)) {
-        return PMIX_ERR_INIT;
+        return query_abi_pre_init(queries, nqueries, results, nresults);
     }
 
     if (pmix_atomic_check_bool(&pmix_globals.progress_thread_stopped)) {
