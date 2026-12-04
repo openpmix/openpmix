@@ -121,8 +121,9 @@ process:
   ``PMIX_SERVER_URI5``, and so on) and ``PMIX_SERVER_LOCAL_URI``;
 * ``PMIX_CONNECT_TOKEN``, whose value is also overwritten where the
   environment held it;
-* ``PMIX_LAUNCHER_RNDZ_URI``, ``PMIX_SECURITY_MODE``,
-  ``PMIX_BFROP_BUFFER_TYPE``, ``PMIX_GDS_MODULE`` and ``PMIX_VERSION``.
+* ``PMIX_LAUNCHER_RNDZ_URI``, ``PMIX_SECURITY_MODE70``,
+  ``PMIX_SECURITY_MODE``, ``PMIX_BFROP_BUFFER_TYPE``,
+  ``PMIX_GDS_MODULE70``, ``PMIX_GDS_MODULE`` and ``PMIX_VERSION``.
 
 A process the application starts after that - forked, or forked and
 exec'd - and a program it execs inherit none of them. Such a process that
@@ -207,8 +208,9 @@ Runtime attributes
 
 * ``PMIX_GDS_MODULE`` (char\*) |mdash| select the generalized data store (GDS)
   component(s) the client is to use for storing and retrieving job-level and
-  peer data. If not provided, the value of the ``PMIX_GDS_MODULE`` environment
-  variable is honored, defaulting to the ``hash`` component.
+  peer data. If not provided, the value of the ``PMIX_GDS_MODULE70``
+  environment variable is honored - or, from a server of a release before
+  v7.0, ``PMIX_GDS_MODULE`` - defaulting to the ``hash`` component.
 * ``PMIX_EVENT_BASE`` (void\*) |mdash| pointer to an ``event_base`` to use in
   place of the internal progress thread. The event base **must** be compatible
   with the libevent library the PMIx implementation was

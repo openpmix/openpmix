@@ -63,6 +63,7 @@ how a client learns what the server can offer.
 
 ```c
 char *pmix_gds_base_get_available_modules(void);
+char *pmix_gds_base_legacy_modules(const char *modules);
 pmix_gds_base_module_t *pmix_gds_base_assign_module(pmix_info_t *info, size_t ninfo);
 pmix_gds_base_module_t *pmix_gds_base_get_fallback_module(pmix_gds_base_module_t *failing);
 pmix_status_t pmix_gds_base_setup_fork(const pmix_proc_t *proc, char ***env);
@@ -79,6 +80,14 @@ Each is `PMIX_EXPORT`ed; the components' own symbols are not, which is
 why the unit tests reach this directory directly and the components only
 through the macros.
 
+- **`legacy_modules`** is what a server puts in `PMIX_GDS_MODULE`, the
+  variable every release reads: the entries of the list that a release
+  before v7.0 has (`hash`, `ds12`, `ds21`), in order, or the whole list
+  if it holds none. v3.2 makes that variable its `gds` include list, and
+  v3.2.0 - v3.2.3 fail init over a component they lack - so `shmem3`
+  must stay out of it. The full list goes in
+  `PMIX_GDS_MODULE70` (`PMIX_GDS_MODULE_ENV` in `base.h`), which a client
+  of this release reads first. `test/unit/fork_modes` holds the split.
 - **`assign_module`** walks `actives`, calls each module's
   `assign_module(info, ninfo, &pri)` and keeps the highest bid; a module
   returning `pri < 0` falls back to its component priority. **It must

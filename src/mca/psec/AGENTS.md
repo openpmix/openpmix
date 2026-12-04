@@ -70,7 +70,8 @@ builds a priority-ordered list of *all* usable modules
 But how that list is used differs by role:
 
 - A **client / tool** selects exactly one module for itself at init
-  (`pmix_psec_base_assign_module(pmix_idenv_get("PMIX_SECURITY_MODE"))` in
+  (`pmix_psec_base_assign_module()` given `PMIX_SECURITY_MODE70`, else
+  `PMIX_SECURITY_MODE`, read through `pmix_idenv_get`, in
   [`src/client/pmix_client.c`](../../../src/client/pmix_client.c) and
   [`src/tool/pmix_tool.c`](../../../src/tool/pmix_tool.c)) and uses it
   for its one connection *up* to its server. It also assigns that same
@@ -211,7 +212,16 @@ Three exported helpers, all declared in [`base/base.h`](base/base.h):
 - **`pmix_psec_base_get_available_modules()`** — returns a comma-joined
   string of the active component names (highest priority first): what
   this process has, and what a server advertises (the `psec:`
-  rendezvous line, `PMIX_SECURITY_MODE` for a child).
+  rendezvous line, `PMIX_SECURITY_MODE70` for a child).
+- **`pmix_psec_base_legacy_modules(const char *modes)`** — what a server
+  puts in `PMIX_SECURITY_MODE`, the variable every release reads:
+  `native` if `modes` has it, else `modes` itself. Earlier releases make
+  that variable their `psec` include list: v3.2.0 - v3.2.3 fail init over
+  a component they were built without, and v4.2.2 - v5.0 print an error in
+  every process - so it must not name `munge` when the server also takes
+  `native`. `PMIX_PSEC_MODE_ENV` and
+  `PMIX_PSEC_LEGACY_MODE_ENV` in `base.h` name the two variables;
+  `test/unit/fork_modes` holds the split.
 - **`pmix_psec_base_assign_module(const char *options)`** — the heart of
   negotiation. Given `options` (a comma-separated list of acceptable
   names, or `NULL`), it walks `actives` in priority order and returns the
@@ -348,7 +358,8 @@ through the implicit framework component-selection variable, `psec`
 (i.e. `PMIX_MCA_psec`, e.g. `PMIX_MCA_psec=native`), which restricts
 which components are opened/considered. As a convenience,
 [`pmix_init.c`](../../../src/runtime/pmix_init.c) copies the
-`PMIX_SECURITY_MODE` environment variable into `PMIX_MCA_psec` at
+`PMIX_SECURITY_MODE70` environment variable (else `PMIX_SECURITY_MODE`,
+from a server of an earlier release) into `PMIX_MCA_psec` at
 startup - when `PMIX_MCA_psec` is not set already - and takes the copy
 out again once the framework has read it. Clients and tools pass their
 selected mechanism to `assign_module` from that same variable, read

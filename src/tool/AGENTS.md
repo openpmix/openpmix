@@ -81,7 +81,7 @@ bottom before editing. Its phases, in order:
 3. **`pmix_rte_init`** with the computed proc type and
    `pmix_tool_notify_recv` as the notification receive.
 4. **Compat-module selection.** bfrops (native/highest), psec (from
-   `PMIX_SECURITY_MODE`), buffer type (from `PMIX_BFROP_BUFFER_TYPE`),
+   `PMIX_SECURITY_MODE70`, else `PMIX_SECURITY_MODE`), buffer type (from `PMIX_BFROP_BUFFER_TYPE`),
    and gds — **tools are hard-restricted to the `"hash"` gds component**
    for talking to a server. The same modules are copied onto
    `myserver->nptr->compat`.

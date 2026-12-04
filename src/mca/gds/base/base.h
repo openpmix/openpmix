@@ -105,6 +105,23 @@ PMIX_EXPORT extern pmix_gds_globals_t pmix_gds_globals;
  * of available components in priority order */
 PMIX_EXPORT char *pmix_gds_base_get_available_modules(void);
 
+/* A server tells each process it starts which datastores it offers, in two
+ * variables. PMIX_GDS_MODULE_ENV, read by this release and every later one,
+ * carries the whole list. PMIX_GDS_LEGACY_MODULE_ENV is the one every
+ * release reads, and some earlier releases make its list into the
+ * PMIX_MCA_gds include list and fail their init over a component they do
+ * not have. So that variable carries only what an earlier release can
+ * have: see pmix_gds_base_legacy_modules. */
+#define PMIX_GDS_MODULE_ENV        "PMIX_GDS_MODULE70"
+#define PMIX_GDS_LEGACY_MODULE_ENV "PMIX_GDS_MODULE"
+
+/* The value for PMIX_GDS_LEGACY_MODULE_ENV, given the comma-delimited list
+ * of datastores the server offers: the entries a release before v7.0 can
+ * have (hash, ds12, ds21), in the order given - or the whole list if it
+ * holds none of them. The caller frees the result; NULL if modules is
+ * NULL or memory runs out. */
+PMIX_EXPORT char *pmix_gds_base_legacy_modules(const char *modules);
+
 /* Select a gds module based on the provided directives */
 PMIX_EXPORT pmix_gds_base_module_t *pmix_gds_base_assign_module(pmix_info_t *info, size_t ninfo);
 

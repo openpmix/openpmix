@@ -59,6 +59,7 @@
 #include "src/mca/base/pmix_mca_base_vari.h"
 #include "src/mca/bfrops/base/base.h"
 #include "src/mca/gds/base/base.h"
+#include "src/mca/psec/base/base.h"
 #include "src/mca/pgpu/base/base.h"
 #include "src/mca/pmdl/base/base.h"
 #include "src/mca/pnet/base/base.h"
@@ -133,6 +134,10 @@ static pmix_event_t parentdied;
 static int keepalive_fd = -1;
 static char *security_mode = NULL;
 static char *gds_mode = NULL;
+/* what goes in the variables every release reads - see
+ * pmix_psec_base_legacy_modules and pmix_gds_base_legacy_modules */
+static char *legacy_security_mode = NULL;
+static char *legacy_gds_mode = NULL;
 static pid_t mypid;
 static pmix_proc_t myparent;
 
@@ -450,6 +455,11 @@ pmix_status_t pmix_server_initialize(void)
     if (NULL == security_mode || NULL == gds_mode) {
         return PMIX_ERR_NOMEM;
     }
+    legacy_security_mode = pmix_psec_base_legacy_modules(security_mode);
+    legacy_gds_mode = pmix_gds_base_legacy_modules(gds_mode);
+    if (NULL == legacy_security_mode || NULL == legacy_gds_mode) {
+        return PMIX_ERR_NOMEM;
+    }
 
     return PMIX_SUCCESS;
 }
@@ -663,11 +673,17 @@ static void server_teardown(void)
         free(security_mode);
         security_mode = NULL;
     }
-
-
+    if (NULL != legacy_security_mode) {
+        free(legacy_security_mode);
+        legacy_security_mode = NULL;
+    }
     if (NULL != gds_mode) {
         free(gds_mode);
         gds_mode = NULL;
+    }
+    if (NULL != legacy_gds_mode) {
+        free(legacy_gds_mode);
+        legacy_gds_mode = NULL;
     }
 
     /* Let the next init install a module of its own. The flag is what
@@ -1091,7 +1107,10 @@ static pmix_status_t server_init(pmix_server_module_t *module, size_t modsize,
 
     /* if we were passed directives, use them to guide our selection
      * of security modules */
-    evar = getenv("PMIX_SECURITY_MODE");
+    evar = getenv(PMIX_PSEC_MODE_ENV);
+    if (NULL == evar) {
+        evar = getenv(PMIX_PSEC_LEGACY_MODE_ENV);
+    }
     pmix_globals.mypeer->nptr->compat.psec = pmix_psec_base_assign_module(evar);
     if (NULL == pmix_globals.mypeer->nptr->compat.psec) {
         /* rc still holds SUCCESS - report a real error */
@@ -1776,8 +1795,15 @@ static pmix_status_t setup_fork_body(const pmix_proc_t *proc, char ***env)
         }
     }
 
-    /* pass our active security modules */
-    rc = PMIx_Setenv("PMIX_SECURITY_MODE", security_mode, true, env);
+    /* pass our active security modules: all of them to a client of this
+     * release or later, and to one of an earlier release only what it can
+     * take */
+    rc = PMIx_Setenv(PMIX_PSEC_MODE_ENV, security_mode, true, env);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        return rc;
+    }
+    rc = PMIx_Setenv(PMIX_PSEC_LEGACY_MODE_ENV, legacy_security_mode, true, env);
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
         return rc;
@@ -1792,8 +1818,13 @@ static pmix_status_t setup_fork_body(const pmix_proc_t *proc, char ***env)
         PMIX_ERROR_LOG(rc);
         return rc;
     }
-    /* pass our available gds modules */
-    rc = PMIx_Setenv("PMIX_GDS_MODULE", gds_mode, true, env);
+    /* pass our available gds modules, the same way */
+    rc = PMIx_Setenv(PMIX_GDS_MODULE_ENV, gds_mode, true, env);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        return rc;
+    }
+    rc = PMIx_Setenv(PMIX_GDS_LEGACY_MODULE_ENV, legacy_gds_mode, true, env);
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
         return rc;

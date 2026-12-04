@@ -97,12 +97,13 @@ and :doc:`/how-things-work/session_dirs`.
      without, or whose plugin is removed, is unavailable to every
      process of that installation.
    * **A server started by a client** - a nested server - inherits
-     ``PMIX_SECURITY_MODE`` from the environment its own server gave the
+     ``PMIX_SECURITY_MODE70`` (or, from a server of a release before v7.0,
+     ``PMIX_SECURITY_MODE``) from the environment its own server gave the
      client, and takes it as its ``psec`` setting unless ``PMIX_MCA_psec``
      is set. It offers its own peers no more than its parent server
      offered. A server started by a process that has itself called
-     ``PMIx_Init`` or ``PMIx_tool_init`` inherits no ``PMIX_SECURITY_MODE``
-     - that init took it out of the environment - and is not narrowed.
+     ``PMIx_Init`` or ``PMIx_tool_init`` inherits neither variable - that
+     init took them out of the environment - and is not narrowed.
 
    Each PMIx installation reads only the parameter files under its own
    prefix, so the settings belong in the installation the host's server

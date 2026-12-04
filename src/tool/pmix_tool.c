@@ -61,6 +61,7 @@
 #include "src/include/pmix_globals.h"
 #include "src/mca/bfrops/base/base.h"
 #include "src/mca/gds/base/base.h"
+#include "src/mca/psec/base/base.h"
 #include "src/mca/pmdl/base/base.h"
 #include "src/mca/pgpu/base/base.h"
 #include "src/mca/pnet/base/base.h"
@@ -839,7 +840,11 @@ PMIX_EXPORT int PMIx_tool_init(pmix_proc_t *proc, pmix_info_t info[], size_t nin
     /* select our psec compat module - the selection may be based
      * on the corresponding envars that should have been passed
      * to us at launch */
-    evar = pmix_idenv_get("PMIX_SECURITY_MODE");
+    evar = pmix_idenv_get(PMIX_PSEC_MODE_ENV);
+    if (NULL == evar) {
+        /* a server of an earlier release sets only this one */
+        evar = pmix_idenv_get(PMIX_PSEC_LEGACY_MODE_ENV);
+    }
     pmix_globals.mypeer->nptr->compat.psec = pmix_psec_base_assign_module(evar);
     if (NULL == pmix_globals.mypeer->nptr->compat.psec) {
         return PMIX_ERR_INIT;
