@@ -321,6 +321,7 @@ test/unit/runtime_init
 test/unit/resolve_api
 test/unit/spawn_api
 test/unit/server_get
+test/unit/server_module_size
 test/unit/server_group
 test/unit/server_invite
 test/unit/group_event_source

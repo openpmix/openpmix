@@ -1693,7 +1693,7 @@ PMIX_EXPORT pmix_status_t pmix_tool_init_info(void)
     return PMIX_SUCCESS;
 }
 
-pmix_status_t PMIx_tool_set_server_module(pmix_server_module_t *module)
+static pmix_status_t set_server_module(pmix_server_module_t *module, size_t modsize)
 {
     /* we have no peer to mark as a server until the tool library has
      * been initialized, so refuse rather than dereference a NULL */
@@ -1707,19 +1707,35 @@ pmix_status_t PMIx_tool_set_server_module(pmix_server_module_t *module)
 
     if (pmix_server_globals.module_set) {
         pmix_show_help("help-pmix-runtime.txt", "module-set", true,
-                       __func__);
+                       "PMIx_tool_set_server_module");
         return PMIX_ERR_INIT;
     }
-    /* A by-value copy of our own definition of the structure - we cannot
-     * tell which release's definition the host was built with. See the
-     * comment above pmix_server_module_t in pmix_server.h and ABI
-     * STABILITY in pmix_server_module_t(5). */
-    pmix_host_server = *module;
+    /* Only as much as the tool has - modsize, the size of the structure
+     * it was compiled with. See the comment above pmix_server_module_t in
+     * pmix_server.h and ABI STABILITY in pmix_server_module_t(5). */
+    pmix_server_set_host_module(module, modsize);
     pmix_server_globals.module_set = true;
 
     /* mark that we are now a server */
     PMIX_SET_PEER_TYPE(pmix_globals.mypeer, PMIX_PROC_SERVER);
     return PMIX_SUCCESS;
+}
+
+pmix_status_t PMIx_tool_set_server_module2(pmix_server_module_t *module, size_t modsize,
+                                           pmix_info_t info[], size_t ninfo)
+{
+    PMIX_HIDE_UNUSED_PARAMS(info, ninfo);
+
+    return set_server_module(module, modsize);
+}
+
+/* Only a tool compiled against the headers of a release before v7.0
+ * reaches this symbol - see PMIx_server_init in pmix_server.c, whose
+ * reasoning this follows. The parentheses keep the macro in pmix_tool.h
+ * from expanding here. */
+pmix_status_t (PMIx_tool_set_server_module)(pmix_server_module_t *module)
+{
+    return set_server_module(module, PMIX_SERVER_MODULE_PRE_V7_SIZE);
 }
 
 typedef struct {

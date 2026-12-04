@@ -247,13 +247,14 @@ ABI STABILITY
 -------------
 
 .. important:: A host must run against a PMIx library of the same major
-   version as the PMIx headers it was compiled against. The library takes
-   the host's ``pmix_server_module_t`` to be the size and layout defined by
-   its own headers, and expects the host's functions to behave as that
-   version specifies. It cannot check either. New members are added to the
-   structure only in a new major release. A host that runs against a
-   library of a different major version is not supported, and its behavior
-   is undefined.
+   version as the PMIx headers it was compiled against. The library is
+   told the size of the host's ``pmix_server_module_t`` and reads no
+   further than that, but it takes the members it reads to be laid out as
+   its own headers define them, and expects the host's functions to
+   behave as that version specifies. It cannot check either. New members
+   are added to the structure only in a new major release. A host that
+   runs against a library of a different major version is not supported,
+   and its behavior is undefined.
 
 The `pmix_server_module_t` structure is consumed by host environments that may
 initialize it using **positional** (non-designated) initializers. Consequently
@@ -270,15 +271,46 @@ the order of fields is a binary-compatibility contract and is **frozen**:
 Ordering and size are two separate hazards. Keeping the order frozen
 means each member a host knows about sits at the same offset in every
 release, so a host's function is never called through the wrong slot.
-Appending still makes the structure larger, though. The library copies
-the host's structure by value, using its own definition, and cannot
-tell how large the host's copy is. A host built against an earlier
-release, with a smaller structure, would have whatever memory follows
-it read as the newer members. That is why the same-major-version
-requirement above still applies. The frozen order is what lets a
-release add members without breaking hosts that are rebuilt against
-it, and what keeps a positional initializer meaning the same thing
-from one release to the next.
+Appending still makes the structure larger, though, so a host built
+against an earlier release has a smaller structure than the library's.
+Through v6.x the library copied the host's structure using its own
+definition, and read whatever memory followed a smaller one as the
+newer members.
+
+From v7.0 the library is told the size. In the v7.0 headers,
+``PMIx_server_init`` and ``PMIx_tool_set_server_module`` are macros that
+call ``PMIx_server_init2`` and ``PMIx_tool_set_server_module2`` with
+``sizeof(pmix_server_module_t)`` |mdash| the size of the structure the
+host was compiled with. The library takes that many bytes of it, in
+whole members, and treats every member past them as ``NULL``. Members
+the host has and the library does not know are never read. So a host
+built against these headers can run against a library of a later
+release without being read past the end of its structure, and a later
+release can append members without bringing the hazard back.
+``PMIX_CAP_SERVER_MODULE_SIZE`` in ``pmix_version.h`` says a library
+does this.
+
+The original ``PMIx_server_init`` and ``PMIx_tool_set_server_module``
+symbols remain, for hosts built against an earlier release's headers.
+Nothing tells the library how large such a host's structure is, so it
+takes the members through ``resource_block`` |mdash| the most a host
+built before v7.0 can have |mdash| and treats ``tool_connected2``,
+``log2``, and ``abort2`` as ``NULL``. Two consequences:
+
+* A host built against the v4.x or v5.0 headers has a smaller structure
+  still, ending at ``client_connected2`` or ``session_control``, and
+  still has the one or two pointers' worth of memory after it read as
+  ``session_control`` and ``resource_block``. That is one reason the
+  same-major-version requirement above still applies.
+* A host built against v7.0 pre-release headers that predate the
+  macros calls the original symbol with a whole v7.0 structure. Its
+  ``tool_connected2``, ``log2``, and ``abort2`` are not called |mdash|
+  the library falls back to ``tool_connected``, ``log``, and ``abort``
+  |mdash| until it is rebuilt against the release's headers.
+
+The frozen order is what lets a release add members without breaking
+hosts that are rebuilt against it, and what keeps a positional
+initializer meaning the same thing from one release to the next.
 
 .. note:: PMIx v6.1.0 broke this rule. It inserted ``tool_connected2``
    and ``log2`` ahead of ``session_control`` and ``resource_block``,
