@@ -13,8 +13,24 @@ precise, so that a site, a host environment, or an application
 developer can rely on it without reading the code.
 
 Most programs see no difference. Some will, and this section says
-which, why, and what to do about it. Start with this page, then read
-the page for your role:
+which, why, and what to do about it.
+
+.. important::
+
+   **Applications do not need to be recompiled for v7.** A program
+   built against any PMIx v4 or v5 release runs with the v7 library
+   unchanged:
+   point its library path (on Linux, ``LD_LIBRARY_PATH``) at the v7
+   installation, or install v7 in place of the earlier library. The
+   program then uses the v7 library and connects to the v7 server as
+   any v7 program does, so **PMIx does not need to be built with**
+   ``--enable-legacy-peers`` **for it.** That option is only for
+   processes that still load an earlier release's library - a
+   container image with its own PMIx inside, for example. See
+   :ref:`label-transition-v7-no-rebuild` for how to check, and for the
+   few exceptions.
+
+Start with this page, then read the page for your role:
 
 .. list-table::
    :header-rows: 1
@@ -72,8 +88,12 @@ every request it passes up, and leaves the decision to the host.
 What has not changed
 --------------------
 
-* **The API.** A program built against PMIx v5.0 runs against the v7
-  library without being rebuilt. There are two exceptions
+* **The API.** A program built against any PMIx v4 or v5 release runs
+  against the v7 library without being rebuilt
+  (:ref:`label-transition-v7-no-rebuild`). That includes programs built
+  against v4.0 through v4.1.2, which could not start with v4.1.3, v4.2,
+  or v5.0: v7 again exports the library functions those releases'
+  macros call. There are three exceptions
   (:ref:`label-version-numbers`):
 
   * the resource-usage structures (``pmix_proc_stats_t`` and its
@@ -83,12 +103,16 @@ What has not changed
     quantities, and v7 implements that final definition. No v5.0 API
     returned the structures.
   * three attributes that shared a string with another attribute now
-    have their own - a bug fix.
+    have their own - a bug fix;
+  * a program built against v4.0.0 that waits for a debugger to release
+    it does not see v7's release event: in v4.0.0 alone that event had
+    a value it shared with another event.
 
 * **Cross-version operation is preserved.** Clients, tools, and
   servers of different releases still work together:
 
-  * a v7 client or tool connects to servers from PMIx v3.2 on;
+  * a v7 client or tool connects to servers from PMIx v3.2 on, when
+    its PMIx was configured ``--enable-legacy-servers``;
   * a v7 server takes clients and tools from PMIx v2.1 on, when it is
     built and set up to take them. That is a choice each site makes
     (see below).
@@ -121,7 +145,11 @@ temporary directory. The kernel reports the peer's identity for every
 such connection.
 
 **Earlier-release clients and tools need a server set up to take
-them.** Releases before v7 connect over TCP. A v7 server takes them
+them.** This concerns processes that load an earlier release's
+library - a container image's own PMIx, say. A program merely *built*
+against an earlier release and run with the v7 library is a v7 client,
+and needs none of this. Releases before v7 connect over TCP. A v7
+server takes them
 only when PMIx was configured with ``--enable-legacy-clients`` *and* the
 site or host turns the support on (``ptl_base_legacy_clients``, or the
 host's ``PMIX_SERVER_LEGACY_PEERS``). Even then it listens on loopback

@@ -13,8 +13,12 @@ Installing v7
 -------------
 
 **Keep one PMIx installation, the latest.** Applications do not need
-to be rebuilt: a program built against PMIx v5.0 runs against the v7
-library. See :doc:`/admin/releases`.
+to be rebuilt: a program built against any PMIx v4 or v5 release runs
+against the v7 library. Users point its library path at the v7 installation,
+or you install v7 in place of the earlier library. Such a program is a
+v7 client - **it does not need PMIx built with**
+``--enable-legacy-peers``. See :doc:`/admin/releases` and
+:ref:`label-transition-v7-no-rebuild`.
 
 **Go from v5.0 straight to v7.0.** Skip v6.x, which was announced "do
 not use".
@@ -53,6 +57,12 @@ upgrade. See :ref:`label-install-optional-support-libraries`.
 
 Containers and applications of earlier releases
 -----------------------------------------------
+
+This section concerns processes that *load* an earlier release's
+PMIx library: a container image with its own PMIx, a program linked
+statically, or one fixed to its old installation by an ``RPATH``. An
+application built against an earlier release that loads the installed
+v7 library needs none of it.
 
 **What changed.** v7 clients and tools connect over a local socket.
 Releases before v7 connect over TCP, and a v7 server takes them only

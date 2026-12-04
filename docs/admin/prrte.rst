@@ -74,8 +74,9 @@ PRRTE built for one arrangement cannot work with the other.
 This break concerns PRRTE and other host environments only.
 Applications are not affected:
 
-* An application built against PMIx v5 runs, without being rebuilt,
-  against an installed PMIx v7 library.
+* An application built against PMIx v4 or v5 runs, without being
+  rebuilt, against an installed PMIx v7 library, and needs no legacy
+  support from the server: it is a v7 client.
 * An application in a container that carries its own PMIx v5 client
   library runs under a PMIx v7 server - for example, one launched by
   PRRTE v5 - **only if that server takes clients of earlier
