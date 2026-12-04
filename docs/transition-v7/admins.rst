@@ -279,7 +279,8 @@ New and changed parameters
      - Largest message accepted, in megabytes. 0 means no limit.
    * - ``pcompress_base_max_size``
      - 512 MiB
-     - Largest decompressed size accepted.
+     - Largest decompressed size accepted, for one compressed item and
+       for everything one message decompresses to.
    * - ``plog_base_max_suppressed``
      - 1024
      - Distinct log messages remembered for duplicate suppression.

@@ -342,6 +342,25 @@ Three things follow:
   a separate decision — `data_array_construct()` sizes the block as
   `pmix_byte_object_t`.
 
+**The expansion is charged against one bound per unpack.**
+`pcompress_base_max_size` bounds a single compressed blob, but a message
+can carry any number of them and each can expand a thousandfold, so a
+message of a few megabytes could decompress to many times that bound.
+So the unpack budget (see "One unpack gets one allocation budget"
+above) carries a second allowance: `pcompress_base_max_size` bytes of
+decompressed output for the whole unpack. Each string is charged the
+length its blob claims - the quantity the per-blob bound applies to,
+so a lone blob at exactly the limit still expands - before anything is
+allocated; the decompressor then holds the blob to that length
+exactly. A refusal is `PMIX_ERR_UNPACK_FAILURE` with the
+`bfrops:decompress_budget` `show_help`. The allowance is per unpack,
+not cumulative: the same blobs unpacked one call at a time all expand.
+It is not tied to `bfrops_base_max_unpack_expansion`, and setting that
+to 0 does not lift it. `test_max_size_per_message` in
+[`test/unit/compress_block.c`](../../../../test/unit/compress_block.c)
+covers both directions, and fails against a library without the
+charge.
+
 A failure to expand is `PMIX_ERR_UNPACK_FAILURE`, not a fallback to
 handing back the compressed bytes under a `PMIX_STRING` tag. Same
 reasoning as the compressed-bucket path in

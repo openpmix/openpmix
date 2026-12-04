@@ -1189,6 +1189,18 @@ PMIX_EXPORT size_t pmix_bfrop_elem_size(pmix_data_type_t type);
 PMIX_EXPORT void pmix_bfrop_unpack_budget_open(pmix_buffer_t *buffer);
 PMIX_EXPORT void pmix_bfrop_unpack_budget_close(void);
 
+/* The same unpack may decompress at most pcompress_base_max_size bytes
+ * in all - the bound that applies to one compressed blob, applied to
+ * the total of every blob the message carries. Charge a string before
+ * expanding it: pmix_bfrop_decompressed_strlen() is the size it will
+ * occupy, terminator included (0 if the compressor cannot say), and
+ * pmix_bfrop_decompress_charge() takes the length the blob claims -
+ * that size less the terminator, the quantity pcompress_base_max_size
+ * bounds - and returns false, with a show_help, if it does not fit.
+ * Outside an unpack nothing is charged. */
+PMIX_EXPORT size_t pmix_bfrop_decompressed_strlen(const pmix_byte_object_t *bo);
+PMIX_EXPORT bool pmix_bfrop_decompress_charge(size_t bytes);
+
 PMIX_EXPORT pmix_status_t pmix_bfrop_store_data_type(pmix_pointer_array_t *regtypes,
                                                      pmix_buffer_t *buffer, pmix_data_type_t type);
 

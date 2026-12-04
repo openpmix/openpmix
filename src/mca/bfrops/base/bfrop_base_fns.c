@@ -33,6 +33,7 @@
 
 #include "src/include/pmix_globals.h"
 #include "src/mca/pcompress/pcompress.h"
+#include "src/mca/pcompress/base/base.h"
 #include "src/mca/preg/preg.h"
 #include "src/util/pmix_argv.h"
 #include "src/util/pmix_error.h"
@@ -1088,6 +1089,10 @@ size_t pmix_bfrop_elem_size(pmix_data_type_t type)
 static PMIX_BFROP_THREAD_LOCAL unsigned int budget_depth = 0;
 static PMIX_BFROP_THREAD_LOCAL bool budget_limited = false;
 static PMIX_BFROP_THREAD_LOCAL size_t budget_left = 0;
+/* What the same unpack may still decompress. pcompress_base_max_size
+ * bounds one compressed blob, but a message can carry many, and each
+ * may expand a thousandfold - so the bound is applied to their total. */
+static PMIX_BFROP_THREAD_LOCAL size_t inflate_left = 0;
 #endif
 
 void pmix_bfrop_unpack_budget_open(pmix_buffer_t *buffer)
@@ -1100,6 +1105,7 @@ void pmix_bfrop_unpack_budget_open(pmix_buffer_t *buffer)
         /* a re-entry is charged against the unpack that started it */
         return;
     }
+    inflate_left = pmix_compress_base.max_size;
     budget_limited = (0 < k);
     if (!budget_limited) {
         return;
@@ -1125,6 +1131,7 @@ void pmix_bfrop_unpack_budget_close(void)
     if (0 < budget_depth && 0 == --budget_depth) {
         budget_limited = false;
         budget_left = 0;
+        inflate_left = 0;
     }
 #endif
 }
@@ -1635,6 +1642,31 @@ static size_t decompressed_strlen(const pmix_byte_object_t *bo)
         return 0;
     }
     return pmix_compress.get_decompressed_strlen(bo);
+}
+
+size_t pmix_bfrop_decompressed_strlen(const pmix_byte_object_t *bo)
+{
+    return decompressed_strlen(bo);
+}
+
+bool pmix_bfrop_decompress_charge(size_t bytes)
+{
+#if PMIX_BFROP_HAVE_THREAD_LOCAL
+    if (0 == budget_depth) {
+        return true;
+    }
+    if (bytes > inflate_left) {
+        pmix_show_help("help-pmix-runtime.txt", "bfrops:decompress_budget", true,
+                       (unsigned long) bytes, (unsigned long) inflate_left,
+                       (unsigned long) pmix_compress_base.max_size);
+        return false;
+    }
+    inflate_left -= bytes;
+    return true;
+#else
+    PMIX_HIDE_UNUSED_PARAMS(bytes);
+    return true;
+#endif
 }
 
 static pmix_status_t get_darray_size(pmix_data_array_t *array,

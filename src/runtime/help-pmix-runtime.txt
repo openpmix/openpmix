@@ -91,6 +91,18 @@ same bytes more than once and the message is not usable. If you have
 lowered the limit with the bfrops_base_max_unpack_expansion parameter,
 raise it again (0 removes it entirely).
 #
+[bfrops:decompress_budget]
+A message carries more compressed data than this PMIx library will
+decompress while unpacking it:
+
+  Decompressed size required:   %lu bytes
+  Decompressed size remaining:  %lu bytes
+  Limit per message:            %lu bytes
+
+The pcompress_base_max_size parameter bounds the total that one message
+may decompress to, across every compressed value it carries. If the
+message is expected to be this large, raise that parameter.
+#
 [tool:no-server]
 A call was made to PMIx_tool_connect_to_server, but no information
 was given as to which server the tool should be connected. Accepted
