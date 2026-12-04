@@ -1597,7 +1597,8 @@ static void check_req(pmix_namespace_t *nptr,
                       pmix_dmdx_local_t *ptr)
 {
     pmix_dmdx_request_t *req, *rnext;
-    pmix_server_caddy_t scd;
+    pmix_server_caddy_t scd, *rcd;
+    pmix_peer_t *rpeer;
     bool diffnspace;
     pmix_status_t rc;
     char *key;
@@ -1629,11 +1630,6 @@ static void check_req(pmix_namespace_t *nptr,
     } else {
         /* if we've got the blob - try to satisfy requests */
         /* run through all the requests for this rank */
-        /* this info is going back to one of our peers, so provide a server
-         * caddy with our peer in it so the data gets packed correctly */
-        PMIX_CONSTRUCT(&scd, pmix_server_caddy_t);
-        PMIX_RETAIN(pmix_globals.mypeer);
-        scd.peer = pmix_globals.mypeer;
         PMIX_LIST_FOREACH_SAFE(req, rnext, &ptr->loc_reqs, pmix_dmdx_request_t) {
             /* the namespace may have been registered since this request
              * was accepted, so each requester is checked now. Every
@@ -1658,9 +1654,22 @@ static void check_req(pmix_namespace_t *nptr,
             } else {
                 key = NULL;
             }
+            /* The answer is copied byte for byte into the reply to the
+             * requester (pmix_server_get_cbfunc), so it has to be packed
+             * in the requester's encoding - a client of an earlier
+             * release does not read ours. The caddy carries only that
+             * peer: the requester's directives stay out of this second
+             * fetch. Every request here came from pmix_server_get, whose
+             * cbdata is the requester's server caddy */
+            rcd = (pmix_server_caddy_t *) req->cbdata;
+            rpeer = (NULL != rcd && NULL != rcd->peer) ? rcd->peer : pmix_globals.mypeer;
+            PMIX_CONSTRUCT(&scd, pmix_server_caddy_t);
+            PMIX_RETAIN(rpeer);
+            scd.peer = rpeer;
             /* the requester's scope, not the one this data arrived at */
             rc = _satisfy_request(nptr, rank, key, &scd, diffnspace, req->scope,
                                   req->cbfunc, req->cbdata);
+            PMIX_DESTRUCT(&scd);
             if (PMIX_SUCCESS != rc && NULL != req->cbfunc) {
                 /* if we can't satisfy this particular request (missing key?).
                  * Screen the callback the way the error arm above and
@@ -1671,7 +1680,6 @@ static void check_req(pmix_namespace_t *nptr,
             pmix_list_remove_item(&ptr->loc_reqs, &req->super);
             PMIX_RELEASE(req);
         }
-        PMIX_DESTRUCT(&scd);
     }
 }
 
