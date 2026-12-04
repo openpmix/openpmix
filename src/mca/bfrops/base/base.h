@@ -76,6 +76,7 @@ struct pmix_bfrops_globals_t {
     size_t initial_size;
     size_t threshold_size;
     unsigned int max_array_depth;
+    unsigned int max_unpack_expansion;
     pmix_bfrop_buffer_type_t default_type;
 };
 typedef struct pmix_bfrops_globals_t pmix_bfrops_globals_t;
@@ -106,6 +107,26 @@ PMIX_EXPORT extern pmix_bfrops_globals_t pmix_bfrops_globals;
 #define PMIX_BFROP_DEFAULT_MAX_ARRAY_DEPTH 100
 
 /*
+ * The default limit on how much memory one unpack may allocate for
+ * arrays, as a multiple of the unread bytes it starts from. Every
+ * array whose size comes off the wire is charged its in-memory size
+ * (pmix_bfrop_elem_size()) against that budget before it is allocated.
+ *
+ * In a well-formed message every byte belongs to exactly one element,
+ * so the arrays it holds can never cost more than the largest ratio of
+ * an element's in-memory size to its smallest packed size. That ratio
+ * belongs to pmix_info_t - 552 bytes held, 4 packed, for 138 - so a
+ * limit of 140 refuses no well-formed message. A message that names
+ * the same bytes at several levels of nesting is what the budget stops.
+ *
+ * On v5.0 the limit is off by default (zero means "no limit"): the
+ * size tables are checked against this branch's types by reading, not
+ * by the unit test that holds them together on master. Set
+ * bfrops_base_max_unpack_expansion to 140 to enable it.
+ */
+#define PMIX_BFROP_DEFAULT_MAX_UNPACK_EXPANSION 0
+
+/*
  * PMIX_MODEX left the public header with v3, but the v21 and v3
  * components still register it for the peers that speak those wire
  * formats. It has only ever been an array element type: no release
@@ -134,13 +155,19 @@ PMIX_EXPORT extern pmix_bfrops_globals_t pmix_bfrops_globals;
  */
 #if PMIX_C_HAVE__THREAD_LOCAL
 #    define PMIX_BFROP_THREAD_LOCAL _Thread_local
+#    define PMIX_BFROP_HAVE_THREAD_LOCAL 1
 #elif PMIX_C_HAVE___THREAD
 #    define PMIX_BFROP_THREAD_LOCAL __thread
+#    define PMIX_BFROP_HAVE_THREAD_LOCAL 1
 #else
 /* no thread-local storage: the counter is shared, so concurrent
  * operations may over- or under-count each other. The limit still
- * bounds the recursion of any single operation, which is the point */
+ * bounds the recursion of any single operation, which is the point.
+ * The unpack budget is not enforced at all: one unpack opening its
+ * budget would reset another's, and a shared budget would let two
+ * concurrent unpacks refuse each other's valid messages */
 #    define PMIX_BFROP_THREAD_LOCAL
+#    define PMIX_BFROP_HAVE_THREAD_LOCAL 0
 #endif
 
 /*
@@ -1038,13 +1065,29 @@ PMIX_EXPORT char *pmix_bfrop_buffer_extend(pmix_buffer_t *bptr, size_t bytes_to_
 PMIX_EXPORT bool pmix_bfrop_too_small(pmix_buffer_t *buffer, size_t bytes_reqd);
 
 /* Check an element count taken from a buffer before an array is sized
- * by it. True if the count fits the int32_t an unpack takes and the
+ * by it. True if the count fits the int32_t an unpack takes, the
  * unread part of the buffer is large enough to hold that many elements
- * of the given type at their smallest packed size. A count of zero
- * always fits. PMIX_POINTER and PMIX_DATA_ARRAY have no per-element
- * minimum, so for them only the int32_t limit is checked. */
+ * of the given type at their smallest packed size, and - inside an
+ * unpack - the array's in-memory size fits what is left of that
+ * unpack's budget, which it is then charged. A count of zero always
+ * fits. PMIX_POINTER and PMIX_DATA_ARRAY have no per-element minimum,
+ * so for them the byte check is only the int32_t limit. */
 PMIX_EXPORT bool pmix_bfrop_count_fits(pmix_buffer_t *buffer, size_t count,
                                        pmix_data_type_t type);
+
+/* The fewest bytes one element of a type occupies on the wire, and the
+ * bytes one element of an array of them occupies in memory - the
+ * stride pmix_bfrops_base_tma_data_array_construct() allocates, or
+ * zero for a type it cannot allocate */
+PMIX_EXPORT size_t pmix_bfrop_min_packed_size(pmix_data_type_t type);
+PMIX_EXPORT size_t pmix_bfrop_elem_size(pmix_data_type_t type);
+
+/* Bracket one unpack with its allocation budget. Only the outermost
+ * open on a thread sets the budget - K times the bytes then unread in
+ * the buffer - so an unpack that re-enters the driver is charged
+ * against the one that started it */
+PMIX_EXPORT void pmix_bfrop_unpack_budget_open(pmix_buffer_t *buffer);
+PMIX_EXPORT void pmix_bfrop_unpack_budget_close(void);
 
 PMIX_EXPORT pmix_status_t pmix_bfrop_store_data_type(pmix_pointer_array_t *regtypes,
                                                      pmix_buffer_t *buffer, pmix_data_type_t type);

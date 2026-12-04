@@ -36,6 +36,7 @@
 #include "src/mca/preg/preg.h"
 #include "src/util/pmix_argv.h"
 #include "src/util/pmix_error.h"
+#include "src/util/pmix_show_help.h"
 #include "src/hwloc/pmix_hwloc.h"
 
 #include "src/mca/bfrops/base/base.h"
@@ -714,13 +715,21 @@ bool pmix_bfrop_too_small(pmix_buffer_t *buffer, size_t bytes_reqd)
  * sentinel for a whole array (unpack_darray() hands such an array back
  * empty), and an array of data arrays packs nothing after its first
  * untyped element.
+ *
+ * These also bound the unpack budget: a type's in-memory size divided
+ * by its entry here must not exceed 140, or a well-formed array of it
+ * could be refused when the budget is enabled. A type whose element is
+ * large in memory needs an accurate entry rather than the default.
  */
-static size_t min_packed_size(pmix_data_type_t type)
+size_t pmix_bfrop_min_packed_size(pmix_data_type_t type)
 {
     switch (type) {
     case PMIX_PROC:
         /* nspace + rank */
         return 3;
+    case PMIX_PROC_NSPACE:
+        /* packed as a string from a fixed-length array */
+        return 2;
     case PMIX_INFO:
         /* key + directives + value type */
         return 4;
@@ -730,6 +739,12 @@ static size_t min_packed_size(pmix_data_type_t type)
     case PMIX_PDATA:
         /* proc + key + value type */
         return 6;
+    case PMIX_PROC_INFO:
+        /* proc + hostname + executable + pid + state */
+        return 7;
+    case PMIX_REGATTR:
+        /* name + key + type + description count */
+        return 5;
     case PMIX_QUERY:
         /* key count + qualifier count */
         return 2;
@@ -739,6 +754,24 @@ static size_t min_packed_size(pmix_data_type_t type)
     case PMIX_DEVICE_DIST:
         /* uuid + osname + type + mindist + maxdist */
         return 5;
+    case PMIX_BUFFER:
+        /* buffer type + bytes used */
+        return 2;
+    case PMIX_PROC_STATS:
+        /* node + proc + pid + cmd + state + time (two fields) + priority
+         * + num_threads + pss + vsize + rss + processor + sample_time
+         * (two fields) */
+        return 17;
+    case PMIX_DISK_STATS:
+        /* disk + eleven counters */
+        return 12;
+    case PMIX_NET_STATS:
+        /* net_interface + six counters */
+        return 7;
+    case PMIX_NODE_STATS:
+        /* node + eleven loads and sizes + sample_time (two fields) +
+         * ndiskstats + nnetstats */
+        return 16;
     case PMIX_UNDEF:
     case PMIX_POINTER:
     case PMIX_DATA_ARRAY:
@@ -746,6 +779,204 @@ static size_t min_packed_size(pmix_data_type_t type)
     default:
         return 1;
     }
+}
+
+/*
+ * The bytes one element of an array of the given type occupies in
+ * memory: the stride pmix_bfrops_base_tma_data_array_construct()
+ * allocates for it, arm for arm, plus the structures the base unpackers
+ * allocate directly from a count (kvals and buffers). Zero for a type
+ * none of them allocates. If you add an arm there, add it here.
+ */
+size_t pmix_bfrop_elem_size(pmix_data_type_t type)
+{
+    switch (type) {
+    case PMIX_INFO:
+        return sizeof(pmix_info_t);
+    case PMIX_PROC:
+        return sizeof(pmix_proc_t);
+    case PMIX_PROC_INFO:
+        return sizeof(pmix_proc_info_t);
+    case PMIX_ENVAR:
+        return sizeof(pmix_envar_t);
+    case PMIX_VALUE:
+        return sizeof(pmix_value_t);
+    case PMIX_PDATA:
+        return sizeof(pmix_pdata_t);
+    case PMIX_QUERY:
+        return sizeof(pmix_query_t);
+    case PMIX_APP:
+        return sizeof(pmix_app_t);
+    case PMIX_BYTE_OBJECT:
+    case PMIX_COMPRESSED_STRING:
+        return sizeof(pmix_byte_object_t);
+    case PMIX_ALLOC_DIRECTIVE:
+    case PMIX_PROC_STATE:
+    case PMIX_PERSIST:
+    case PMIX_SCOPE:
+    case PMIX_DATA_RANGE:
+    case PMIX_BYTE:
+    case PMIX_INT8:
+    case PMIX_UINT8:
+        return sizeof(int8_t);
+    case PMIX_POINTER:
+        return sizeof(void *);
+    case PMIX_STRING:
+        return sizeof(char *);
+    case PMIX_SIZE:
+        return sizeof(size_t);
+    case PMIX_PID:
+        return sizeof(pid_t);
+    case PMIX_INT:
+    case PMIX_UINT:
+    case PMIX_STATUS:
+        return sizeof(int);
+    case PMIX_IOF_CHANNEL:
+    case PMIX_DATA_TYPE:
+    case PMIX_INT16:
+    case PMIX_UINT16:
+        return sizeof(int16_t);
+    case PMIX_PROC_RANK:
+    case PMIX_INFO_DIRECTIVES:
+    case PMIX_INT32:
+    case PMIX_UINT32:
+        return sizeof(int32_t);
+    case PMIX_INT64:
+    case PMIX_UINT64:
+        return sizeof(int64_t);
+    case PMIX_FLOAT:
+        return sizeof(float);
+    case PMIX_DOUBLE:
+        return sizeof(double);
+    case PMIX_TIMEVAL:
+        return sizeof(struct timeval);
+    case PMIX_TIME:
+        return sizeof(time_t);
+    case PMIX_REGATTR:
+        return sizeof(pmix_regattr_t);
+    case PMIX_BOOL:
+        return sizeof(bool);
+    case PMIX_COORD:
+        return sizeof(pmix_coord_t);
+    case PMIX_LINK_STATE:
+        return sizeof(pmix_link_state_t);
+    case PMIX_ENDPOINT:
+        return sizeof(pmix_endpoint_t);
+    case PMIX_PROC_NSPACE:
+        return sizeof(pmix_nspace_t);
+    case PMIX_PROC_STATS:
+        return sizeof(pmix_proc_stats_t);
+    case PMIX_DISK_STATS:
+        return sizeof(pmix_disk_stats_t);
+    case PMIX_NET_STATS:
+        return sizeof(pmix_net_stats_t);
+    case PMIX_NODE_STATS:
+        return sizeof(pmix_node_stats_t);
+    case PMIX_DEVICE_DIST:
+        return sizeof(pmix_device_distance_t);
+    case PMIX_GEOMETRY:
+        return sizeof(pmix_geometry_t);
+    case PMIX_PROC_CPUSET:
+        return sizeof(pmix_cpuset_t);
+    case PMIX_KVAL:
+        return sizeof(pmix_kval_t);
+    case PMIX_BUFFER:
+        return sizeof(pmix_buffer_t);
+    default:
+        return 0;
+    }
+}
+
+/*
+ * The unpack budget. An array's count is checked against the bytes
+ * that remain, but its first element can hold an array of its own
+ * that is checked against the same bytes - and so on down - while
+ * every enclosing array stays allocated. Nothing in the byte checks
+ * stops a message from naming the same bytes at every level of
+ * nesting. So each top-level unpack gets one budget, a multiple of the
+ * bytes it starts from, and every array sized from the wire is charged
+ * its in-memory size before it is allocated.
+ *
+ * It lives per thread, like the depth counters in the pack and unpack
+ * files, because pmix_buffer_t's layout cannot change and an unpack
+ * runs to completion on the thread that started it. Without
+ * thread-local storage it is not enforced: see base.h.
+ */
+#if PMIX_BFROP_HAVE_THREAD_LOCAL
+static PMIX_BFROP_THREAD_LOCAL unsigned int budget_depth = 0;
+static PMIX_BFROP_THREAD_LOCAL bool budget_limited = false;
+static PMIX_BFROP_THREAD_LOCAL size_t budget_left = 0;
+#endif
+
+void pmix_bfrop_unpack_budget_open(pmix_buffer_t *buffer)
+{
+#if PMIX_BFROP_HAVE_THREAD_LOCAL
+    size_t unread;
+    size_t k = pmix_bfrops_globals.max_unpack_expansion;
+
+    if (0 < budget_depth++) {
+        /* a re-entry is charged against the unpack that started it */
+        return;
+    }
+    budget_limited = (0 < k);
+    if (!budget_limited) {
+        return;
+    }
+    if (buffer->pack_ptr < buffer->unpack_ptr) {
+        unread = 0;
+    } else {
+        unread = buffer->pack_ptr - buffer->unpack_ptr;
+    }
+    if (unread > SIZE_MAX / k) {
+        budget_left = SIZE_MAX;
+    } else {
+        budget_left = unread * k;
+    }
+#else
+    PMIX_HIDE_UNUSED_PARAMS(buffer);
+#endif
+}
+
+void pmix_bfrop_unpack_budget_close(void)
+{
+#if PMIX_BFROP_HAVE_THREAD_LOCAL
+    if (0 < budget_depth && 0 == --budget_depth) {
+        budget_limited = false;
+        budget_left = 0;
+    }
+#endif
+}
+
+/* Charge an array of count elements of type against the open budget.
+ * Outside an unpack there is no budget: a caller sizing an array from
+ * a count it unpacked itself holds only one such allocation at a time,
+ * and the byte check bounds it */
+static bool budget_charge(size_t count, pmix_data_type_t type)
+{
+#if PMIX_BFROP_HAVE_THREAD_LOCAL
+    size_t esize, cost;
+
+    if (0 == budget_depth || !budget_limited) {
+        return true;
+    }
+    esize = pmix_bfrop_elem_size(type);
+    if (0 != esize && count > SIZE_MAX / esize) {
+        return false;
+    }
+    cost = count * esize;
+    if (cost > budget_left) {
+        pmix_show_help("help-pmix-runtime.txt", "bfrops:unpack_budget", true,
+                       (unsigned long) count, PMIx_Data_type_string(type),
+                       (unsigned long) cost, (unsigned long) budget_left,
+                       pmix_bfrops_globals.max_unpack_expansion);
+        return false;
+    }
+    budget_left -= cost;
+    return true;
+#else
+    PMIX_HIDE_UNUSED_PARAMS(count, type);
+    return true;
+#endif
 }
 
 bool pmix_bfrop_count_fits(pmix_buffer_t *buffer, size_t count, pmix_data_type_t type)
@@ -756,15 +987,20 @@ bool pmix_bfrop_count_fits(pmix_buffer_t *buffer, size_t count, pmix_data_type_t
     if ((size_t) INT32_MAX < count) {
         return false;
     }
-    minsize = min_packed_size(type);
-    if (0 == count || 0 == minsize) {
+    if (0 == count) {
         return true;
     }
-    if (buffer->pack_ptr < buffer->unpack_ptr) {
-        return false;
+    minsize = pmix_bfrop_min_packed_size(type);
+    if (0 < minsize) {
+        if (buffer->pack_ptr < buffer->unpack_ptr) {
+            return false;
+        }
+        bytes_remaining_packed = buffer->pack_ptr - buffer->unpack_ptr;
+        if (count > bytes_remaining_packed / minsize) {
+            return false;
+        }
     }
-    bytes_remaining_packed = buffer->pack_ptr - buffer->unpack_ptr;
-    return (count <= bytes_remaining_packed / minsize);
+    return budget_charge(count, type);
 }
 
 pmix_status_t pmix_bfrop_store_data_type(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,

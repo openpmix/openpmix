@@ -83,6 +83,22 @@ bfrops_base_max_array_depth parameter (0 removes it entirely). Both
 ends of the connection must permit the depth: the sender refuses to
 build the message, and the receiver refuses to interpret it.
 #
+[bfrops:unpack_budget]
+A message names more data than this PMIx library will allocate memory
+for while unpacking it:
+
+  Elements:          %lu of %s
+  Memory required:   %lu bytes
+  Memory remaining:  %lu bytes
+  Expansion limit:   %u
+
+Unpacking one message may allocate at most the expansion limit times
+the number of bytes it was unpacked from. A limit of 140 admits every
+well-formed message, so a message refused at that limit names the
+same bytes more than once and the message is not usable. If you have
+set the limit lower with the bfrops_base_max_unpack_expansion
+parameter, raise it again (0 removes it entirely).
+#
 [tool:no-server]
 A call was made to PMIx_tool_connect_to_server, but no information
 was given as to which server the tool should be connected. Accepted
