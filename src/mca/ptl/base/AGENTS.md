@@ -359,13 +359,16 @@ including the info blob (see "Validate first" in
   (`read_tool_info`) parse this blob and both must apply the guard;
   the client path silently lacked it for a time. Check the unpack return
   on each step here as well — a corrupt blob is the normal way these fail.
-- **Except one failure, which a released version sends on every
-  connection.** v4.1 counted its connector-flag byte twice when sizing
-  the connect-ack, so the message ends with one zero byte after the gds
-  name. A v4.1 peer that sends no info has that byte where the blob would
-  be, and unpacking a count from it reads past the end. Both parsers
-  treat `PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER` on the *count* as "no
-  blob" (`PMIX_PTL_LEGACY_PAD` in `ptl_base_connection_hdlr.c`); every
+- **Except one failure, which released versions send on every
+  connection.** v4.1.0 through v4.2.2 counted the connector-flag byte
+  twice when sizing the connect-ack, so the message ends with one zero
+  byte after the gds name. Such a peer that sends no info has that byte
+  where the blob would be, and unpacking a count from it reads past the
+  end. Both parsers take a trailer under eight bytes as "no blob" without
+  unpacking it (`PMIX_PTL_LEGACY_PAD_ONLY`) - the unpack's own error log
+  otherwise printed a `PMIX ERROR` line for every such connection - and
+  still treat `PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER` on the *count* as
+  "no blob" (`PMIX_PTL_LEGACY_PAD` in `ptl_base_connection_hdlr.c`); every
   other failure is still refused. Making the count check strict once
   failed every v4.1 client's `PMIx_Init`. Only the `xversion (v4.1)` CI
   leg noticed; `test/unit/ptl_legacy_ack.c` now sends that exact message.
