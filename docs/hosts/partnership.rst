@@ -14,12 +14,16 @@ Building and running
 
 * **Build the host against the PMIx library it will run against.**
   This is the one exception to PMIx's forward compatibility.
-  ``PMIx_server_init`` receives only a *pointer* to your
+  ``PMIx_server_init`` receives a pointer to your
   ``pmix_server_module_t``. The module keeps every function pointer it
-  has ever had, but it grows as up-calls are added, and the library
-  cannot tell from a pointer how large your module is or which version
-  it came from. It assumes your module matches its own headers, and
-  that your up-calls behave as its version specifies. So when PMIx is
+  has ever had, but it grows as up-calls are added. Built against the
+  v7.0 or later headers, your host also passes the size of its module,
+  and the library reads no further. Built against earlier headers, it
+  does not, and the library reads as far as ``resource_block`` - past
+  the end of a v4.x or v5.0 module. Either way the library takes your
+  module to be laid out as its own headers define it, and your up-calls
+  to behave as its version specifies (see
+  :ref:`pmix_server_module_t(5) <man5-pmix_server_module_t-abi>`). So when PMIx is
   upgraded, rebuild the host. New members are added to the module only
   in a new major release, so a host that runs against a library of a
   different major version is not supported.
