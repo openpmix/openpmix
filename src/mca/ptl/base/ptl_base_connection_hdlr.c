@@ -298,16 +298,24 @@ static pmix_status_t check_peer_owner(pmix_pending_connection_t *pnd)
 /* PMIX_PTL_LEGACY_PAD: a trailer too short to hold an info count is not an
  * info blob.
  *
- * The v4.1 series counted the connector-flag byte twice when it sized its
- * connect-ack - once in send_connect_ack, once in construct_message - so
- * every connect-ack from a v4.1 client or tool ends with one zero byte
+ * v4.1.0 through v4.2.2 counted the connector-flag byte twice when they
+ * sized a connect-ack - once in send_connect_ack, once in construct_message
+ * - so every connect-ack from such a client or tool ends with one zero byte
  * after the gds name. A peer that also sends info has that byte after the
  * blob, where nothing reads it; a peer that does not has it where the blob
  * would be, and unpacking a count out of it reads past the end. That is a
  * released wire format and must keep connecting, so both blob parsers
  * below read "past the end" on the count as "no blob". Any other failure,
  * and a count that does not fit the bytes received, is still refused.
+ *
+ * A trailer of fewer than eight bytes cannot hold a count and even one
+ * info - a count alone takes four or eight - and the pad is one byte. So
+ * the parsers take such a trailer as "no blob" before unpacking anything:
+ * the unpack would fail as expected, but log an error line for it on every
+ * such connection.
  */
+#define PMIX_PTL_LEGACY_PAD_ONLY(len) ((len) < 8)
+
 void pmix_ptl_base_connection_handler(int sd, short args, void *cbdata)
 {
     pmix_pending_connection_t *pnd = (pmix_pending_connection_t *) cbdata;
@@ -707,7 +715,7 @@ void pmix_ptl_base_connection_handler(int sd, short args, void *cbdata)
 
     ilist = PMIx_Info_list_start();
     // if a blob was provided, then unpack it
-    if (NULL != blob) {
+    if (NULL != blob && !PMIX_PTL_LEGACY_PAD_ONLY(len)) {
         PMIX_CONSTRUCT(&buf, pmix_buffer_t);
         PMIX_LOAD_BUFFER_NON_DESTRUCT(peer, &buf, blob, len); // allocates no memory
         i32 = 1;
@@ -1610,7 +1618,7 @@ static pmix_status_t process_tool_request(pmix_pending_connection_t *pnd,
     n = 0;
     /* if info structs need to be passed along, then unpack them */
     ilist = PMIx_Info_list_start();
-    if (0 < cnt) {
+    if (0 < cnt && !PMIX_PTL_LEGACY_PAD_ONLY(cnt)) {
         int32_t foo;
         PMIX_CONSTRUCT(&buf, pmix_buffer_t);
         PMIX_LOAD_BUFFER_NON_DESTRUCT(peer, &buf, mg, cnt); // allocates no memory
