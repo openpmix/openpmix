@@ -79,6 +79,13 @@ with an older PMIx release behaves this way under a default v7
 server. Either set the server up to take earlier releases, or update
 the PMIx library in the container.
 
+Once a server takes them, earlier releases need nothing more. A server
+tells each process it starts which security mechanisms and datastores
+it has, and an earlier release fails its init, or prints an error, over
+one it does not have. So the server gives earlier releases only
+``native`` and the ``hash`` datastore, and gives the full lists to
+releases from v7.0 on (see :doc:`/how-things-work/connections`).
+
 Configure ``--enable-legacy-servers`` wherever applications may carry
 a PMIx v7 client library to a system whose resource manager runs an
 earlier release - in a container image, for example. Without it, the

@@ -70,6 +70,7 @@
 #include "src/include/pmix_globals.h"
 #include "src/include/pmix_stdint.h"
 #include "src/mca/gds/base/base.h"
+#include "src/mca/psec/base/base.h"
 #include "src/mca/ptl/base/base.h"
 #include "src/threads/pmix_threads.h"
 #include "src/util/pmix_argv.h"
@@ -349,7 +350,7 @@ void pmix_pfexec_base_spawn_proc(int sd, short args, void *cbdata)
     pmix_rank_t rank = 0;
     char tmp[2048];
     bool nohup = false;
-    char *security_mode;
+    char *security_mode, *legacy_mode;
     pmix_iof_channel_t channels;
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
@@ -575,8 +576,20 @@ void pmix_pfexec_base_spawn_proc(int sd, short args, void *cbdata)
 
             /* pass our active security modules */
             security_mode = pmix_psec_base_get_available_modules();
-            PMIx_Setenv("PMIX_SECURITY_MODE", security_mode, true, &env);
+            legacy_mode = pmix_psec_base_legacy_modules(security_mode);
+            if (NULL == security_mode || NULL == legacy_mode) {
+                free(security_mode);
+                free(legacy_mode);
+                rc = PMIX_ERR_NOMEM;
+                child_delist(child);
+                goto complete;
+            }
+            /* all of them to a process of this release or later, and to
+             * one of an earlier release only what it can take */
+            PMIx_Setenv(PMIX_PSEC_MODE_ENV, security_mode, true, &env);
+            PMIx_Setenv(PMIX_PSEC_LEGACY_MODE_ENV, legacy_mode, true, &env);
             free(security_mode);
+            free(legacy_mode);
             /* pass the type of buffer we are using */
             if (PMIX_BFROP_BUFFER_FULLY_DESC == pmix_globals.mypeer->nptr->compat.type) {
                 PMIx_Setenv("PMIX_BFROP_BUFFER_TYPE", "PMIX_BFROP_BUFFER_FULLY_DESC", true, &env);

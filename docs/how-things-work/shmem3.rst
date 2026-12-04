@@ -108,8 +108,11 @@ so it wins by default.
 
 ``assign_module`` bids 20 normally, **100** when the caller named
 ``PMIX_GDS_MODULE="shmem3"``, and **0** when the caller named some other
-module. The server hands the selected module's *name* to each client it
-forks in ``PMIX_GDS_MODULE``, so client and server agree by name.
+module. The server lists the modules it offers, by *name*, to each
+client it forks in ``PMIX_GDS_MODULE70``, so client and server agree by
+name. ``PMIX_GDS_MODULE``, which releases before v7.0 read, leaves
+``shmem3`` out: none of them has it, and some fail their init over a
+module they do not have.
 
 The module deliberately leaves ``store``, ``assemb_kvs_req`` and
 ``accept_kvs_resp`` ``NULL``. The framework macros detect the ``NULL``

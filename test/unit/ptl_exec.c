@@ -127,8 +127,9 @@ static int init_and_wait(void)
 static bool no_identity(void)
 {
     static const char *const names[] = {"PMIX_NAMESPACE", "PMIX_RANK", "PMIX_SERVER_LOCAL_URI",
-                                        "PMIX_CONNECT_TOKEN", "PMIX_SECURITY_MODE",
-                                        "PMIX_BFROP_BUFFER_TYPE", "PMIX_GDS_MODULE",
+                                        "PMIX_CONNECT_TOKEN", "PMIX_SECURITY_MODE70",
+                                        "PMIX_SECURITY_MODE", "PMIX_BFROP_BUFFER_TYPE",
+                                        "PMIX_GDS_MODULE70", "PMIX_GDS_MODULE",
                                         "PMIX_VERSION", "PMIX_MCA_psec", NULL};
     bool none = true;
     int n;

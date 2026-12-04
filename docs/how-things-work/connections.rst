@@ -376,21 +376,43 @@ local socket.
    * - ``PMIX_VERSION``
      - the server's version
      - know which features the server has
-   * - ``PMIX_SECURITY_MODE``
+   * - ``PMIX_SECURITY_MODE70``
      - the security mechanisms the server accepts
-     - choose its own mechanism from that list
+     - choose its own mechanism from that list. Read by v7.0 and later
+   * - ``PMIX_SECURITY_MODE``
+     - ``native`` if the server accepts it, else every mechanism it
+       accepts
+     - the same, for a client of a release before v7.0, or of a later
+       one whose server sets only this variable
    * - ``PMIX_BFROP_BUFFER_TYPE``
      - the buffer type
      - format its messages as the server expects
-   * - ``PMIX_GDS_MODULE``
+   * - ``PMIX_GDS_MODULE70``
      - the datastores the server offers
-     - choose how to receive job data
+     - choose how to receive job data. Read by v7.0 and later
+   * - ``PMIX_GDS_MODULE``
+     - the datastores the server offers that a release before v7.0 also
+       has (``hash``)
+     - the same, for a client of a release before v7.0, or of a later
+       one whose server sets only this variable
    * - ``PMIX_SERVER_TMPDIR``, ``PMIX_SYSTEM_TMPDIR``
      - the server's temporary directories
      - place its own temporary files
    * - ``PMIX_HOSTNAME``
      - the server's name for this node
      - use the same node name as the server
+
+Each list has two variables because earlier releases take
+``PMIX_SECURITY_MODE`` as their ``psec`` component list, and v3.2 takes
+``PMIX_GDS_MODULE`` as its ``gds`` list. A client of v3.2.0 to v3.2.3
+that finds a component there that it does not have fails its init; one of
+v4.2.2 or later, up to v5.0, prints an error in every process and runs. A
+v7 server's lists can hold such components:
+``shmem3``, which no earlier release has, and ``munge``, which a release
+has only if it was built with it. So the variables every release reads
+carry only what any of them can take, and a client of v7.0 or later reads
+the full lists from the ``70`` variables. An earlier client built with
+``munge`` therefore uses ``native``, which the server accepts too.
 
 A client takes these out of its environment as ``PMIx_Init`` begins -
 all but ``PMIX_SERVER_TMPDIR``, ``PMIX_SYSTEM_TMPDIR`` and

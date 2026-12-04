@@ -583,8 +583,14 @@ int pmix_rte_init(uint32_t type, pmix_info_t info[], size_t ninfo, pmix_ptl_cbfu
         goto return_error;
     }
 
-    /* open the psec and select the active plugins */
-    if (NULL != (idv = pmix_idenv_get("PMIX_SECURITY_MODE")) && NULL == getenv("PMIX_MCA_psec")) {
+    /* open the psec and select the active plugins - the mechanisms our
+     * server accepts, in the variable a server of this release or later
+     * sets, else the one an earlier release sets */
+    idv = pmix_idenv_get(PMIX_PSEC_MODE_ENV);
+    if (NULL == idv) {
+        idv = pmix_idenv_get(PMIX_PSEC_LEGACY_MODE_ENV);
+    }
+    if (NULL != idv && NULL == getenv("PMIX_MCA_psec")) {
         /* convert to an MCA param, but don't overwrite something already
          * there - and take it out again once it is read, so a process we
          * start inherits it no more than the mode it came from */
