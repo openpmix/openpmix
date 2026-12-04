@@ -177,10 +177,14 @@ may equally mean the fabric event. Rebuild such a program.
 Two kinds of program are exceptions:
 
 * **Host environments** - programs that call ``PMIx_server_init`` - must
-  be built against the PMIx release they run with. The library
-  receives only a pointer to the host's ``pmix_server_module_t``, and
-  cannot tell which release's definition of that structure the host
-  was built with. See :doc:`/hosts/partnership`.
+  be built against the PMIx major release they run with. A host built
+  against an earlier release's headers calls the original
+  ``PMIx_server_init`` symbol, which is not told how large the host's
+  ``pmix_server_module_t`` is: the library reads it as far as
+  ``resource_block``, past the end of a v4.x or v5.0 host's structure.
+  A host built against the v7.0 headers passes its structure's size.
+  See :doc:`/hosts/partnership` and :ref:`pmix_server_module_t(5)
+  <man5-pmix_server_module_t-abi>`.
 * **Programs that use PMIx's internal headers** - those installed under
   ``include/pmix/src`` - get no compatibility guarantee at all. PRRTE is
   the main such program, which is why each PRRTE series works only

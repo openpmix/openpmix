@@ -33,10 +33,13 @@ PMIx server - must be built against the PMIx release it runs with.
 vendor's build for the new release.**
 
 The reason: a host gives the PMIx server library a table of functions
-(its ``pmix_server_module_t``) by passing a pointer to it. The table
-grows as PMIx adds operations, and the library cannot tell from a
-pointer which version of the table it was given. It assumes the table
-matches its own. See :doc:`/hosts/partnership`.
+(its ``pmix_server_module_t``). The table grows as PMIx adds
+operations. A host built against the v7.0 headers tells the library
+how large its table is. One built against an earlier release's headers
+does not, and the library reads its table as far as the largest one an
+earlier release defined - past the end of a v4.x or v5.0 host's
+table. Either way, the library takes the table to be laid out as its
+own headers define it. See :doc:`/hosts/partnership`.
 
 PRRTE is a host environment, and is tied more closely still: see
 :doc:`prrte`.
