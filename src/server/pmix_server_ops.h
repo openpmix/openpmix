@@ -15,6 +15,7 @@
 #ifndef PMIX_SERVER_OPS_H
 #define PMIX_SERVER_OPS_H
 
+#include <stddef.h>
 #include <unistd.h>
 #ifdef HAVE_SYS_TYPES_H
 #    include <sys/types.h>
@@ -948,6 +949,17 @@ PMIX_EXPORT void pmix_server_resnodes_cbfunc(pmix_status_t status, pmix_info_t i
                                              void *release_cbdata);
 
 PMIX_EXPORT extern pmix_server_module_t pmix_host_server;
+
+/* The size of the module a host compiled against a release before v7.0
+ * can have: every member through resource_block. The original
+ * PMIx_server_init and PMIx_tool_set_server_module symbols take this
+ * much, since only such a host calls them */
+#define PMIX_SERVER_MODULE_PRE_V7_SIZE offsetof(pmix_server_module_t, tool_connected2)
+
+/* Take the host's module into pmix_host_server: the first modsize bytes
+ * of it, in whole members, and NULL for every member past them */
+PMIX_EXPORT void pmix_server_set_host_module(const pmix_server_module_t *module,
+                                             size_t modsize);
 PMIX_EXPORT extern pmix_server_globals_t pmix_server_globals;
 
 static inline pmix_peer_t* pmix_get_peer_object(const pmix_proc_t *proc)
