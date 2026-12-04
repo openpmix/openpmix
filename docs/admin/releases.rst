@@ -13,8 +13,11 @@ PMIx is forward compatible. Every public API, macro, structure, and
 attribute is kept forever. A program built against an earlier PMIx
 release therefore builds and runs against a later one without change.
 Applications, libraries, and tools do not need to be rebuilt when you
-upgrade PMIx. (Two past exceptions, affecting programs built against
-PMIx v5.0, are listed in :ref:`label-version-numbers`.)
+upgrade PMIx: point them at the new library, or install it in place
+of the old. A program built against any PMIx v4 or v5 release then
+runs as a v7 client, and **does not need PMIx built with**
+``--enable-legacy-peers``. (A few exceptions are listed in
+:ref:`label-version-numbers`.)
 
 Fixes, including security fixes, are made only to the current release
 series (see :doc:`/security`). Staying on the latest release is how a
@@ -52,7 +55,9 @@ Clients and servers of different PMIx releases work together:
   naming its release.
 
 This matters most for containers, which carry their own copy of the
-PMIx client library.
+PMIx client library. It does not concern an application built against
+an earlier release that loads the installed library: that application
+is a client of the installed release.
 
 **A server takes clients and tools of releases before v7.0 only when
 both of these hold:**
