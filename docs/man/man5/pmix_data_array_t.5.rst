@@ -79,6 +79,18 @@ an array reached through a `pmix_value_t`, because each level of either
 costs the receiver a frame of recursion while costing the sender only a
 few bytes on the wire.
 
+The memory an unpack allocates for arrays is bounded too. Unpacking one
+message may allocate at most the ``bfrops_base_max_unpack_expansion`` MCA
+parameter times the number of bytes it was unpacked from |mdash| 140 by
+default, or unlimited if the parameter is set to zero. The default admits
+every well-formed message: the element that costs the most memory per byte
+on the wire is a `pmix_info_t` with an empty key and no value, which
+unpacks to about 138 times its packed size. A lower value saves memory at
+the cost of refusing messages dense in small `pmix_info_t` structures. An
+array whose element type is ``PMIX_DATA_ARRAY`` counts against the bound
+like any other, including the empty elements that follow its first
+untyped element, which are not packed.
+
 The `pmix_data_array_t` structure is the mechanism by which a collection of
 values is conveyed through a single :ref:`pmix_value_t(5) <man5-pmix_value_t>`
 or :ref:`pmix_info_t(5) <man5-pmix_info_t>`: the containing structure references

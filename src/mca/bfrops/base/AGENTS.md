@@ -191,7 +191,7 @@ A byte count (a blob, a string, an endpoint) is checked with
 `int32_t` an unpack takes, and the unread part of the buffer must hold
 `n` elements of `type` at their smallest packed size.
 
-Those minimums are in `min_packed_size()` in `bfrop_base_fns.c`. They
+Those minimums are in `pmix_bfrop_min_packed_size()` in `bfrop_base_fns.c`. They
 come from the most compact wire format (v4 and later, where every
 integer can pack into one byte), so they are lower bounds for every
 peer, older formats included. The rules behind them: every field of a
@@ -202,7 +202,7 @@ directives, value type), a `pmix_proc_t` at least 3. A type the table
 does not name gets 1. **If you change how a type packs, check its entry
 - a minimum that is too high rejects valid messages.**
 
-Three types have no per-element minimum, and the helper checks only the
+Three types have no per-element minimum, and the byte check is only the
 `int32_t` bound for them: `PMIX_UNDEF`, `PMIX_POINTER` and
 `PMIX_DATA_ARRAY`.
 
@@ -214,19 +214,82 @@ Three types have no per-element minimum, and the helper checks only the
   pointer-typed attributes (`PMIX_EVENT_RETURN_OBJECT`,
   `PMIX_EVENT_BASE`, `PMIX_TOPOLOGY`, ...) are hand-offs inside one
   process, packed only when an info array that holds one is forwarded.
-- **An array of `PMIX_DATA_ARRAY` is bounded only by `int32_t`.** The
-  packer writes each element as at least a type tag and a size up to the
-  first element with no type, which is a one-byte terminator, and
-  **packs nothing after it** - the unpacker zeroes the rest. So a
-  legitimate array of any count can pack to a single byte, and neither
-  the bytes that follow nor any fixed limit bounds the count without
-  refusing valid data. That is a deliberate decision, not an oversight.
-  The packer's habit of dropping everything after an untyped element
-  cannot change either: an older unpacker stops at that tag, and would
-  read any elements packed after it as the next item.
+- **An array of `PMIX_DATA_ARRAY` is bounded by the unpack budget, not
+  by its bytes.** The packer writes each element as at least a type tag
+  and a size up to the first element with no type, which is a one-byte
+  terminator, and **packs nothing after it** - the unpacker zeroes the
+  rest. So a legitimate array of any count can pack to a single byte,
+  and no byte check can bound the count. The packer's habit of dropping
+  everything after an untyped element cannot change either: an older
+  unpacker stops at that tag, and would read any elements packed after
+  it as the next item. What bounds it is the budget below: its
+  descriptors are 24 bytes each wherever they came from, and they are
+  charged like any other array. That refuses a sparse array only when
+  it is larger in memory than its whole message's budget - a
+  four-byte message can still carry a couple of dozen empty arrays, a
+  kilobyte several thousand. Before the budget its count was bounded
+  only by `int32_t`, whatever the size of the message.
 
-If you add another sparse encoding, give it a 0 in the table and decide
-at its allocation site how its count is bounded.
+If you add another sparse encoding, give it a 0 in the table, and make
+sure its allocation site goes through `pmix_bfrop_count_fits()` so the
+budget sees it.
+
+**One unpack gets one allocation budget.** Every check above is against
+the bytes that remain - but an array's first element can hold an array
+of its own, checked against the *same* remaining bytes, while the
+enclosing array stays allocated. So a message could name its padding
+once per level of nesting, and the memory it asked for grew with the
+depth instead of with the message - each level up to 138 times the
+bytes remaining, with every enclosing level still held.
+
+So `pmix_bfrops_base_unpack()` - the one driver every unpack, through
+every component, goes through - opens a budget of
+`bfrops_base_max_unpack_expansion` times the bytes then unread, and
+`pmix_bfrop_count_fits()` charges each array its in-memory size
+(`pmix_bfrop_elem_size()` times the count) against it before the
+allocation. A charge that does not fit fails the check like any other,
+with a `show_help` naming the parameter. Only the outermost entry on a
+thread opens a budget; an unpack that re-enters the driver is charged
+against the one that started it. Outside an unpack - a handler in
+`src/server` checking a count it unpacked itself - there is no budget,
+and the byte check alone applies: such a handler holds one such
+allocation at a time, and the byte check bounds it.
+
+The default, 140, is the smallest that refuses nothing well-formed. In
+a well-formed message each byte belongs to exactly one element, so its
+arrays can cost at most the largest ratio of an element's in-memory
+size to its minimum packed size - and that is `pmix_info_t`, 552 bytes
+held for 4 packed, 138. Three things have to stay true for that to
+hold, and `test_size_tables_every_type` in
+[`test/unit/bfrops_darray.c`](../../../../test/unit/bfrops_darray.c)
+checks all three over every array element type:
+
+- `pmix_bfrop_elem_size()` names a size for exactly the types
+  `data_array_construct()` can allocate. **Adding an arm to one means
+  adding it to the other.**
+- No type's ratio exceeds the default. A type that is large in memory
+  needs an accurate minimum rather than the default 1 - which is why
+  `PMIX_PROC_INFO`, `PMIX_REGATTR`, `PMIX_PROC_NSPACE` and
+  `PMIX_BUFFER` have entries (the last was 144 bytes for 1 in a debug
+  build).
+- Every minimum really is a lower bound: an empty element packs to at
+  least that many bytes.
+
+`test_densest_valid_messages_unpack` in
+[`test/unit/bfrops_malformed.c`](../../../../test/unit/bfrops_malformed.c)
+is the end-to-end form of the same promise - it fails at 130.
+
+The budget lives per thread beside the depth counters, for the same
+reason they do (the buffer's layout cannot change). Where the compiler
+has no thread-local storage it is **not enforced** rather than shared:
+a shared budget would let two concurrent unpacks reset or exhaust each
+other's and refuse valid messages.
+
+Allocations sized by a *byte* count - a string, a byte object, an
+endpoint - are not charged. Each is checked against the bytes that
+remain and sits at the bottom of the nesting (nothing is allocated
+inside a string), so at most one is outstanding at a time and it is no
+larger than the message.
 
 Every handler in `src/server`, `src/client`, `src/tool` and
 `src/common` that sizes an array from a wire count calls the same
@@ -616,6 +679,7 @@ Registered in `bfrop_base_frame.c`, all under `pmix_bfrops_base_`:
 | `initial_size` | starting allocation of a new buffer |
 | `threshold_size` | size at which `buffer_extend` stops doubling and grows additively |
 | `max_array_depth` | how deeply data may nest before pack and unpack refuse; 0 disables the cap. A level is a data array (charged in `pmix_bfrops_base_[un]pack_darray()`), or a value whose type nests without one - `PMIX_QUERY` and the legacy `PMIX_INFO_ARRAY` (charged in `pmix_bfrops_base_[un]pack_val()`, listed in `value_type_nests()`). A new value type whose unpacker reaches the info or value unpackers must be added to that list in both files. Each nesting level is a couple of bytes of message and one stack frame to unpack, so this cap is what bounds unpack's stack depth — see the depth tests in [`test/unit/nested_darray.c`](../../../../test/unit/nested_darray.c) |
+| `max_unpack_expansion` | the most one unpack may allocate for arrays, as a multiple of the bytes it starts from; 0 disables the budget. The default (140) admits every well-formed message - see "One unpack gets one allocation budget" above |
 | `default_type` | described vs. non-described for new buffers; described is the default in `PMIX_ENABLE_DEBUG` builds |
 
 ## Threading

@@ -31,6 +31,8 @@
 #include "src/include/pmix_config.h"
 #include "include/pmix.h"
 #include "include/pmix_server.h"
+#include "src/include/pmix_globals.h"
+#include "src/mca/bfrops/base/base.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -83,6 +85,75 @@ static pmix_data_type_t all_types[] = {
  * pmix_bfrops_base_tma_data_array_construct(). */
 
 #define NELEMENTS 3
+
+/* ------------------------------------------------------------------ */
+/* the two size tables behind the unpack budget                        */
+/* ------------------------------------------------------------------ */
+
+/* The unpack budget charges every array its in-memory size, and is a
+ * multiple of the bytes it unpacks from. Three things have to hold for
+ * that to refuse nothing well-formed, and each is a table someone has
+ * to remember to update:
+ *
+ *  - pmix_bfrop_elem_size() names a size exactly for the types
+ *    data_array_construct() can allocate, so nothing that is allocated
+ *    goes uncharged;
+ *  - no type's in-memory size is more than the default expansion times
+ *    its smallest packed size, or a dense array of it would be refused;
+ *  - that smallest packed size really is a lower bound: an empty element
+ *    must pack to at least that many bytes. A minimum set too high
+ *    refuses valid messages twice over - once in the count check, and
+ *    once more by letting the ratio above look smaller than it is. */
+static void test_size_tables_every_type(void)
+{
+    pmix_bfrops_module_t *mod = pmix_globals.mypeer->nptr->compat.bfrops;
+    pmix_data_array_t da;
+    pmix_buffer_t buf;
+    pmix_status_t rc;
+    size_t i, esize, minsize, packed;
+    int ok_alloc = 1, ok_ratio = 1, ok_min = 1;
+
+    for (i = 0; i < sizeof(all_types) / sizeof(all_types[0]); i++) {
+        pmix_data_type_t t = all_types[i];
+
+        esize = pmix_bfrop_elem_size(t);
+        minsize = pmix_bfrop_min_packed_size(t);
+        PMIX_DATA_ARRAY_CONSTRUCT(&da, 1, t);
+
+        if ((NULL != da.array) != (0 < esize)) {
+            fprintf(stdout, "    %s: construct %s an array, size table says %lu\n",
+                    PMIx_Data_type_string(t), (NULL != da.array) ? "allocates" : "refuses",
+                    (unsigned long) esize);
+            ok_alloc = 0;
+        }
+        if (0 < minsize && esize > minsize * PMIX_BFROP_DEFAULT_MAX_UNPACK_EXPANSION) {
+            fprintf(stdout, "    %s: %lu bytes held for %lu packed exceeds x%d\n",
+                    PMIx_Data_type_string(t), (unsigned long) esize,
+                    (unsigned long) minsize, PMIX_BFROP_DEFAULT_MAX_UNPACK_EXPANSION);
+            ok_ratio = 0;
+        }
+        if (NULL != da.array && 0 < minsize) {
+            PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+            buf.type = PMIX_BFROP_BUFFER_NON_DESC;
+            rc = mod->pack(&buf, da.array, 1, t);
+            if (PMIX_SUCCESS == rc) {
+                /* less the one-byte count the pack writes first */
+                packed = buf.bytes_used - 1;
+                if (packed < minsize) {
+                    fprintf(stdout, "    %s: an empty element packs to %lu bytes, table says %lu\n",
+                            PMIx_Data_type_string(t), (unsigned long) packed,
+                            (unsigned long) minsize);
+                    ok_min = 0;
+                }
+            }
+            PMIX_DESTRUCT(&buf);
+        }
+        PMIX_DATA_ARRAY_DESTRUCT(&da);
+    }
+    report("the element size table matches what construct allocates", ok_alloc);
+    report("no element type expands past the default unpack budget", ok_ratio);
+    report("every minimum packed size is a lower bound", ok_min);
+}
 
 /* ------------------------------------------------------------------ */
 /* every registered type must be usable as a data-array element        */
@@ -842,6 +913,7 @@ int main(int argc, char **argv)
     fprintf(stdout, "\n=== bfrops data-array unit tests ===\n\n");
 
     test_construct_every_type();
+    test_size_tables_every_type();
     test_pack_unpack_every_type();
     test_copy_every_type();
     test_uncopyable_cpuset_array_declines_cleanly();

@@ -366,6 +366,26 @@ one-byte buffer, which every unpacker refuses, so the test passes
 against any library at all and proves nothing. Both cases were written
 that way first.
 
+**The unpack budget's cases assert a refusal *code*, and that is what
+makes them discriminate.** Without the budget, the nested-claims message
+still fails - at the bottom, after every level has been allocated, with
+`PMIX_ERROR` because the padding is not a valid info - so "it failed"
+would pass against the unfixed library. Only
+`PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER`, which comes from the budget
+refusing the second level, does not. Their partners are the two
+"densest well-formed" cases, which pack the array with the most memory
+per wire byte there is (empty-keyed `pmix_info_t`, 138:1) flat and
+nested, and must unpack: they are the guard against a default set too
+low. Both halves can be checked without rebuilding, through the
+parameter - `PMIX_MCA_bfrops_base_max_unpack_expansion=0` fails exactly
+the two refusal cases, and `=130` fails exactly the two densest ones.
+Keep it that way if you change either.
+
+`bfrops_darray`'s `test_size_tables_every_type` is the other half: it
+holds the per-type size tables the budget is computed from against
+`data_array_construct()`, against the default, and against what an empty
+element actually packs to, for every type in `all_types[]`.
+
 [`bfrops_get_number.c`](bfrops_get_number.c) is the third, and it is a
 **property test rather than a case list** for the same reason: the
 function under test is two thousand lines of one near-copy of an arm per

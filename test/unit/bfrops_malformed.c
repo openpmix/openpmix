@@ -28,6 +28,7 @@
 #include "include/pmix_server.h"
 #include "src/include/pmix_globals.h"
 #include "src/mca/bfrops/base/base.h"
+#include "src/util/pmix_show_help.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -581,6 +582,202 @@ static void test_element_count_cannot_exceed_the_message(void)
      * allocated eight terabytes is the rest */
     report("an element count larger than the message is refused",
            PMIX_SUCCESS != rc);
+}
+
+/* ------------------------------------------------------------------ */
+/* one unpack, one allocation budget                                   */
+/* ------------------------------------------------------------------ */
+
+#define NEST_PAD   (64 * 1024)
+#define NEST_DEPTH 16
+
+/* Info arrays nested inside one another, each claiming as many elements
+ * as the padding at the bottom could hold. Every level passes the byte
+ * check - the padding is really there - but every level is checking
+ * the SAME padding, while each enclosing array stays allocated. So the
+ * memory asked for grows with the depth, not with the message: here,
+ * sixteen levels of 9 MB from a 64 KB message. The budget charges each level's allocation against one allowance for
+ * the whole unpack, so the second level is refused.
+ *
+ * Without the budget this unpack also fails, but only at the bottom,
+ * after every level has been allocated, and with a different code: the
+ * padding is not a valid info. The code is what tells the two apart. */
+static void test_nested_claims_share_one_budget(void)
+{
+    pmix_data_buffer_t buf;
+    pmix_data_array_t out;
+    pmix_status_t rc;
+    int32_t cnt, one = 1;
+    uint16_t info_t = PMIX_INFO, darray_t = PMIX_DATA_ARRAY;
+    size_t claim = NEST_PAD / 4;
+    pmix_info_directives_t dirs = 0;
+    char *key = "a";
+    wire_acc_t acc = {NULL, 0};
+    int i, ok = append_bare(&acc, &one, PMIX_INT32);
+
+    for (i = 0; ok && i < NEST_DEPTH; i++) {
+        ok = append_bare(&acc, &info_t, PMIX_UINT16) && append_bare(&acc, &claim, PMIX_SIZE);
+        if (ok && i < NEST_DEPTH - 1) {
+            /* the first element of this level: a key, its directives,
+             * and a value that is the next level's array */
+            ok = append_bare(&acc, &key, PMIX_STRING) &&
+                 append_bare(&acc, &dirs, PMIX_INFO_DIRECTIVES) &&
+                 append_bare(&acc, &darray_t, PMIX_UINT16);
+        }
+    }
+    ok = ok && append_raw(&acc, NEST_PAD);
+    if (!ok) {
+        free(acc.bytes);
+        report("nested arrays cannot claim the same bytes twice", 0);
+        return;
+    }
+    load_wire(&buf, (const unsigned char *) acc.bytes, acc.len);
+    free(acc.bytes);
+
+    memset(&out, 0, sizeof(out));
+    cnt = 1;
+    rc = PMIx_Data_unpack(NULL, &buf, &out, &cnt, PMIX_DATA_ARRAY);
+    PMIX_DATA_BUFFER_DESTRUCT(&buf);
+    if (PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER != rc) {
+        fprintf(stdout, "    unpack returned %s\n", PMIx_Error_string(rc));
+    }
+    report("nested arrays cannot claim the same bytes twice",
+           PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER == rc);
+}
+
+/* An array of data arrays has no per-element minimum on the wire - the
+ * packer writes nothing after the first untyped element, and the
+ * unpacker zeroes the rest - so no byte check can bound its count. Its
+ * descriptors are 24 bytes each all the same, so before the budget a
+ * four-byte message naming a million of them was given 24 MB. The budget
+ * charges them like any other array: a sparse array is still legal, it
+ * just cannot be larger in memory than the budget its message earns. */
+static void sparse_darray(size_t n, pmix_status_t *rc, size_t *size)
+{
+    pmix_data_buffer_t buf;
+    pmix_data_array_t out;
+    int32_t cnt, one = 1;
+    uint16_t darray_t = PMIX_DATA_ARRAY, undef_t = PMIX_UNDEF;
+    wire_acc_t acc = {NULL, 0};
+
+    *size = 0;
+    /* [one array][of data arrays][n of them][the first is untyped] */
+    if (!append_bare(&acc, &one, PMIX_INT32) || !append_bare(&acc, &darray_t, PMIX_UINT16) ||
+        !append_bare(&acc, &n, PMIX_SIZE) || !append_bare(&acc, &undef_t, PMIX_UINT16)) {
+        free(acc.bytes);
+        *rc = PMIX_ERROR;
+        return;
+    }
+    load_wire(&buf, (const unsigned char *) acc.bytes, acc.len);
+    free(acc.bytes);
+
+    memset(&out, 0, sizeof(out));
+    cnt = 1;
+    *rc = PMIx_Data_unpack(NULL, &buf, &out, &cnt, PMIX_DATA_ARRAY);
+    PMIX_DATA_BUFFER_DESTRUCT(&buf);
+    if (PMIX_SUCCESS == *rc) {
+        *size = out.size;
+        PMIX_DATA_ARRAY_DESTRUCT(&out);
+    }
+}
+
+static void test_sparse_darray_is_charged(void)
+{
+    pmix_status_t rc;
+    size_t size;
+
+    sparse_darray((size_t) 1 << 20, &rc, &size);
+    if (PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER != rc) {
+        fprintf(stdout, "    unpack returned %s, %lu elements\n", PMIx_Error_string(rc),
+                (unsigned long) size);
+    }
+    report("a sparse array of data arrays is charged for what it allocates",
+           PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER == rc);
+
+    sparse_darray(8, &rc, &size);
+    report("a small sparse array of data arrays still unpacks",
+           PMIX_SUCCESS == rc && 8 == size);
+}
+
+/* The other half of the budget's contract, and the half a budget set
+ * too low would break: no well-formed message is refused. The densest
+ * one there is - the most memory per byte - is an array of info with
+ * empty keys and no values, 4 bytes on the wire and 552 in memory, so
+ * pack one of those and unpack it. Then nest the same thing, because
+ * nesting is what the budget is about: an enclosing array and its
+ * contents are separate bytes, and must not be charged as if they were
+ * the same ones. */
+static void test_densest_valid_messages_unpack(void)
+{
+    pmix_data_buffer_t buf;
+    pmix_data_array_t flat, outer, out;
+    pmix_data_array_t *inner;
+    pmix_info_t *ip;
+    pmix_status_t rc;
+    int32_t cnt;
+    size_t i, j;
+    int ok;
+
+    PMIX_DATA_ARRAY_CONSTRUCT(&flat, 4096, PMIX_INFO);
+    PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+    rc = PMIx_Data_pack(NULL, &buf, &flat, 1, PMIX_DATA_ARRAY);
+    memset(&out, 0, sizeof(out));
+    cnt = 1;
+    if (PMIX_SUCCESS == rc) {
+        rc = PMIx_Data_unpack(NULL, &buf, &out, &cnt, PMIX_DATA_ARRAY);
+    }
+    ok = (PMIX_SUCCESS == rc && 4096 == out.size);
+    if (!ok) {
+        fprintf(stdout, "    flat: %s\n", PMIx_Error_string(rc));
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_DATA_ARRAY_DESTRUCT(&out);
+    }
+    PMIX_DATA_BUFFER_DESTRUCT(&buf);
+    PMIX_DATA_ARRAY_DESTRUCT(&flat);
+    report("the densest well-formed array still unpacks", ok);
+
+    PMIX_DATA_ARRAY_CONSTRUCT(&outer, 64, PMIX_INFO);
+    ip = (pmix_info_t *) outer.array;
+    for (i = 0; i < 64; i++) {
+        PMIX_DATA_ARRAY_CREATE(inner, 64, PMIX_INFO);
+        ip[i].value.type = PMIX_DATA_ARRAY;
+        ip[i].value.data.darray = inner;
+    }
+    PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+    rc = PMIx_Data_pack(NULL, &buf, &outer, 1, PMIX_DATA_ARRAY);
+    memset(&out, 0, sizeof(out));
+    cnt = 1;
+    if (PMIX_SUCCESS == rc) {
+        rc = PMIx_Data_unpack(NULL, &buf, &out, &cnt, PMIX_DATA_ARRAY);
+    }
+    ok = (PMIX_SUCCESS == rc && 64 == out.size);
+    for (j = 0; ok && j < 64; j++) {
+        pmix_info_t *op = (pmix_info_t *) out.array;
+        ok = (PMIX_DATA_ARRAY == op[j].value.type && NULL != op[j].value.data.darray &&
+              64 == op[j].value.data.darray->size);
+    }
+    if (!ok) {
+        fprintf(stdout, "    nested: %s\n", PMIx_Error_string(rc));
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_DATA_ARRAY_DESTRUCT(&out);
+    }
+    PMIX_DATA_BUFFER_DESTRUCT(&buf);
+    PMIX_DATA_ARRAY_DESTRUCT(&outer);
+    report("the densest well-formed nested array still unpacks", ok);
+}
+
+/* The refusal explains itself through show_help, and a topic missing
+ * from the help file would replace that with "could not find that help
+ * reference" on exactly the path an operator most needs to read */
+static void test_budget_help_topic(void)
+{
+    char *s = pmix_show_help_string("help-pmix-runtime.txt", "bfrops:unpack_budget", false,
+                                    1UL, "PMIX_INFO", 552UL, 100UL, 140U);
+
+    report("the unpack budget's help topic exists", NULL != s);
+    free(s);
 }
 
 /* A pmix_value_t keeps its payload in a union, and the type tag that
@@ -1264,6 +1461,10 @@ int main(int argc, char **argv)
     test_flex_boundary_values();
     test_flex_stream_of_many_values();
     test_element_count_cannot_exceed_the_message();
+    test_nested_claims_share_one_budget();
+    test_sparse_darray_is_charged();
+    test_densest_valid_messages_unpack();
+    test_budget_help_topic();
     test_a_value_cannot_carry_an_oversized_type();
     test_random_bytes_through_every_unpacker();
     test_element_count_sign();
