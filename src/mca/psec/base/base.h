@@ -78,6 +78,24 @@ typedef struct pmix_psec_globals_t pmix_psec_globals_t;
 PMIX_EXPORT extern pmix_psec_globals_t pmix_psec_globals;
 
 PMIX_EXPORT char *pmix_psec_base_get_available_modules(void);
+
+/* A server tells each process it starts which security mechanisms it
+ * accepts, in two variables. PMIX_PSEC_MODE_ENV, read by this release and
+ * every later one, carries the whole list. PMIX_PSEC_LEGACY_MODE_ENV is the
+ * one every release reads, and an earlier release makes its list into the
+ * PMIX_MCA_psec include list - and some of them fail their init over a
+ * listed component they were built without, others print an error for it.
+ * So that variable carries only what any client can take: see
+ * pmix_psec_base_legacy_modules. */
+#define PMIX_PSEC_MODE_ENV        "PMIX_SECURITY_MODE70"
+#define PMIX_PSEC_LEGACY_MODE_ENV "PMIX_SECURITY_MODE"
+
+/* The value for PMIX_PSEC_LEGACY_MODE_ENV, given the comma-delimited list of
+ * mechanisms the server accepts: "native" if the list has it - every
+ * release builds native - and otherwise the whole list, since then a
+ * client without one of them cannot connect anyway. The caller frees the
+ * result; NULL if modes is NULL or memory runs out. */
+PMIX_EXPORT char *pmix_psec_base_legacy_modules(const char *modes);
 PMIX_EXPORT pmix_psec_module_t *pmix_psec_base_assign_module(const char *options);
 
 /**

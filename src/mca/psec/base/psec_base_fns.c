@@ -60,6 +60,26 @@ char *pmix_psec_base_get_available_modules(void)
     return reply;
 }
 
+char *pmix_psec_base_legacy_modules(const char *modes)
+{
+    char **list;
+    bool native = false;
+    int n;
+
+    if (NULL == modes) {
+        return NULL;
+    }
+    list = PMIx_Argv_split(modes, ',');
+    for (n = 0; NULL != list && NULL != list[n]; n++) {
+        if (0 == strcmp(list[n], "native")) {
+            native = true;
+            break;
+        }
+    }
+    PMIx_Argv_free(list);
+    return strdup(native ? "native" : modes);
+}
+
 pmix_psec_module_t *pmix_psec_base_assign_module(const char *options)
 {
     pmix_psec_base_active_module_t *active;

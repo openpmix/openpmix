@@ -70,6 +70,7 @@ static const char pmix_version_string[] = "OpenPMIx " PMIX_VERSION
 #include "src/include/pmix_globals.h"
 #include "src/mca/bfrops/base/base.h"
 #include "src/mca/gds/base/base.h"
+#include "src/mca/psec/base/base.h"
 #include "src/mca/pcompress/base/base.h"
 #include "src/mca/preg/preg.h"
 #include "src/mca/ptl/base/base.h"
@@ -1538,7 +1539,11 @@ pmix_status_t PMIx_Init(pmix_proc_t *proc,
     /* select our psec compat module - the selection will be based
      * on the corresponding envars that should have been passed
      * to us at launch */
-    evar = pmix_idenv_get("PMIX_SECURITY_MODE");
+    evar = pmix_idenv_get(PMIX_PSEC_MODE_ENV);
+    if (NULL == evar) {
+        /* a server of an earlier release sets only this one */
+        evar = pmix_idenv_get(PMIX_PSEC_LEGACY_MODE_ENV);
+    }
     pmix_globals.mypeer->nptr->compat.psec = pmix_psec_base_assign_module(evar);
     if (PMIX_UNLIKELY(NULL == pmix_globals.mypeer->nptr->compat.psec)) {
         PMIX_ERROR_LOG(PMIX_ERR_INIT);
@@ -1567,7 +1572,11 @@ pmix_status_t PMIx_Init(pmix_proc_t *proc,
      * our server- the selection will be based
      * on the corresponding envars that should have been passed
      * to us at launch */
-    evar = pmix_idenv_get("PMIX_GDS_MODULE");
+    evar = pmix_idenv_get(PMIX_GDS_MODULE_ENV);
+    if (NULL == evar) {
+        /* a server of an earlier release sets only this one */
+        evar = pmix_idenv_get(PMIX_GDS_LEGACY_MODULE_ENV);
+    }
     if (NULL != evar) {
         PMIX_INFO_LOAD(&ginfo, PMIX_GDS_MODULE, evar, PMIX_STRING);
         pmix_client_globals.myserver->nptr->compat.gds = pmix_gds_base_assign_module(&ginfo, 1);

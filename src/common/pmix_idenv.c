@@ -10,6 +10,8 @@
 #include "src/include/pmix_config.h"
 
 #include "src/common/pmix_idenv.h"
+#include "src/mca/gds/base/base.h"
+#include "src/mca/psec/base/base.h"
 #include "src/mca/ptl/base/base.h"
 #include "src/util/pmix_environ.h"
 #include "src/util/pmix_printf.h"
@@ -27,9 +29,11 @@ static const char *const idvars[] = {
     PMIX_PTL_LOCAL_URI_ENV,
     PMIX_PTL_TOKEN_ENV,
     "PMIX_LAUNCHER_RNDZ_URI",
-    "PMIX_SECURITY_MODE",
+    PMIX_PSEC_MODE_ENV,
+    PMIX_PSEC_LEGACY_MODE_ENV,
     "PMIX_BFROP_BUFFER_TYPE",
-    "PMIX_GDS_MODULE",
+    PMIX_GDS_MODULE_ENV,
+    PMIX_GDS_LEGACY_MODULE_ENV,
     "PMIX_VERSION",
     NULL
 };

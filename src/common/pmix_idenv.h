@@ -13,8 +13,9 @@
  * it starts, to say who the process is and how it reaches its server:
  * PMIX_NAMESPACE, PMIX_RANK, PMIX_SERVER_NSPACE, PMIX_SERVER_RANK, every
  * PMIX_SERVER_URI<version>, PMIX_SERVER_LOCAL_URI, PMIX_CONNECT_TOKEN,
- * PMIX_LAUNCHER_RNDZ_URI, PMIX_SECURITY_MODE, PMIX_BFROP_BUFFER_TYPE,
- * PMIX_GDS_MODULE and PMIX_VERSION.
+ * PMIX_LAUNCHER_RNDZ_URI, PMIX_SECURITY_MODE70, PMIX_SECURITY_MODE,
+ * PMIX_BFROP_BUFFER_TYPE, PMIX_GDS_MODULE70, PMIX_GDS_MODULE and
+ * PMIX_VERSION.
  *
  * A client or tool takes them out of its environment as it initializes,
  * so a process it starts - forked, or forked and exec'd - and a program it
