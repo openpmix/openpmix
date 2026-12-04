@@ -155,13 +155,15 @@ static int pmix_compress_base_register(pmix_mca_base_register_flag_t flags)
     /* Checked by pmix_compress_base_outbuf_start(), which every component's
      * decompressor calls before allocating its output: a blob whose length
      * prefix names more than this many bytes is refused without being
-     * decompressed. */
+     * decompressed. bfrops applies the same bound to the total that one
+     * unpack decompresses, across every compressed value it carries. */
     pmix_compress_base.max_size = PMIX_COMPRESS_BASE_MAX_SIZE_DEFAULT;
     (void) pmix_mca_base_var_register("pmix", "pcompress", "base", "max_size",
                                       "Largest decompressed size, in bytes, that is accepted. "
                                       "Compressed data whose recorded uncompressed length is "
                                       "larger than this is not decompressed, and the operation "
-                                      "fails. The default is 536870912 (512 MiB, 16 times the "
+                                      "fails. It also bounds the total that one message "
+                                      "decompresses to while it is unpacked. The default is 536870912 (512 MiB, 16 times the "
                                       "32 MiB default of ptl_base_max_msg_size); it is a fixed "
                                       "value and does not change with ptl_base_max_msg_size",
                                       PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
