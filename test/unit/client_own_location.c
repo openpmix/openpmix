@@ -24,6 +24,13 @@
  * runs twice, once with each module offered to the client; a build or
  * host without shmem3 says SKIP for that pass rather than passing it.
  *
+ * The same client then names its node by one of its two identities and
+ * asks for the other: its id by its name, its name by its id. A gds
+ * module keeps both as fields of the node's record, not on the node's
+ * info list, which is all a keyed node-realm lookup searched - and the
+ * client answered either key only from the qualifier, never looking it
+ * up - so both came back PMIX_ERR_NOT_FOUND.
+ *
  * Every get carries PMIX_OPTIONAL, so the answer must come from the
  * client's own datastore: the server here has no host module to ask.
  */
@@ -81,6 +88,46 @@ static int check(const char *name, const pmix_proc_t *proc, const char *key,
     return ok ? 0 : 1;
 }
 
+/* ask for the node's "key", naming the node by "qkey" = "qval" */
+static int check_node(const char *name, const char *key, const char *qkey,
+                      const void *qval, pmix_data_type_t qtype,
+                      const void *expect, pmix_data_type_t etype)
+{
+    pmix_proc_t wild;
+    pmix_value_t *val = NULL;
+    pmix_info_t info[3];
+    pmix_status_t rc;
+    char *got = NULL;
+    bool ok = false;
+    size_t n;
+
+    PMIX_LOAD_PROCID(&wild, COL_NSPACE, PMIX_RANK_WILDCARD);
+    PMIX_INFO_LOAD(&info[0], PMIX_NODE_INFO, NULL, PMIX_BOOL);
+    PMIX_INFO_LOAD(&info[1], qkey, qval, qtype);
+    PMIX_INFO_LOAD(&info[2], PMIX_OPTIONAL, NULL, PMIX_BOOL);
+    rc = PMIx_Get(&wild, key, info, 3, &val);
+    for (n = 0; n < 3; n++) {
+        PMIX_INFO_DESTRUCT(&info[n]);
+    }
+    if (PMIX_SUCCESS == rc && NULL != val && etype == val->type) {
+        if (PMIX_STRING == etype) {
+            ok = (NULL != val->data.string && 0 == strcmp(val->data.string, (const char *) expect));
+        } else {
+            ok = (*(const uint32_t *) expect == val->data.uint32);
+        }
+    }
+    if (NULL != val) {
+        got = PMIx_Value_string(val);
+    }
+    fprintf(stdout, "  %s: %s (rc=%s value=%s)\n", ok ? "PASS" : "FAIL", name,
+            PMIx_Error_string(rc), (NULL == got) ? "none" : got);
+    free(got);
+    if (NULL != val) {
+        PMIX_VALUE_RELEASE(val);
+    }
+    return ok ? 0 : 1;
+}
+
 static int run_client(const char *want)
 {
     pmix_proc_t me, wild;
@@ -111,6 +158,13 @@ static int run_client(const char *want)
     bad += check("own app's leader with a NULL proc", NULL, PMIX_APPLDR, 1);
     bad += check("own app's leader by own rank", &me, PMIX_APPLDR, 1);
     bad += check("own app's size by own rank", &me, PMIX_APP_SIZE, 1);
+    {
+        uint32_t nid = COL_NODEID;
+        bad += check_node("node id by the node's name", PMIX_NODEID, PMIX_HOSTNAME,
+                          pmix_globals.hostname, PMIX_STRING, &nid, PMIX_UINT32);
+        bad += check_node("node name by the node's id", PMIX_HOSTNAME, PMIX_NODEID,
+                          &nid, PMIX_UINT32, pmix_globals.hostname, PMIX_STRING);
+    }
 
     rc = PMIx_Finalize(NULL, 0);
     if (PMIX_SUCCESS != rc) {

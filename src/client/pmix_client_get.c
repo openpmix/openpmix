@@ -1646,8 +1646,12 @@ static void get_data(int sd, short args, void *cbdata)
                 lg->nodeid = pmix_globals.nodeid;
             }
         }
-        /* if they were asking for hostname, then we are done */
-        if (PMIx_Check_key(cb->key, PMIX_HOSTNAME)) {
+        /* if they were asking for hostname or nodeid and we already
+         * have it, then we are done. If we have only the other one -
+         * they named the node by it - then look the one they want up
+         * below, from the node's own record */
+        if (PMIx_Check_key(cb->key, PMIX_HOSTNAME) &&
+            (NULL != lg->hostname || UINT32_MAX == lg->nodeid)) {
             if (NULL != lg->hostname) {
                 PMIX_VALUE_CREATE(cb->value, 1);
                 if (PMIX_UNLIKELY(NULL == cb->value)) {
@@ -1661,8 +1665,8 @@ static void get_data(int sd, short args, void *cbdata)
             }
             goto done;
         }
-        /* if they were asking for nodeid, then we are done */
-        if (PMIx_Check_key(cb->key, PMIX_NODEID)) {
+        if (PMIx_Check_key(cb->key, PMIX_NODEID) &&
+            (UINT32_MAX != lg->nodeid || NULL == lg->hostname)) {
             if (UINT32_MAX != lg->nodeid) {
                 PMIX_VALUE_CREATE(cb->value, 1);
                 if (PMIX_UNLIKELY(NULL == cb->value)) {
