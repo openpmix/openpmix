@@ -204,11 +204,13 @@ a key the target never posted, with ``PMIX_ERR_NOT_FOUND`` after the server's
 2-second wait. If the caller gave ``PMIX_TIMEOUT``, the server waits that long
 instead, and the result is ``PMIX_ERR_TIMEOUT``.
 
-Two processes share a node when the host environment gave them the same
-``PMIX_NODEID``. When the target's node is not known, these rules are not
-applied. The rules apply to data a process posted with ``PMIx_Put``. They do
-not apply to the reserved keys the host environment provides, which are the
-same for every caller, nor to a caller reading its own data.
+Two processes share a node when the target's ``PMIX_HOSTNAME`` |mdash| given
+by the host environment or derived from the node and process maps |mdash| is
+the caller's hostname or one of its aliases. Node IDs are not compared. When
+the target's hostname is not known, these rules are not applied. The rules
+apply to data a process posted with ``PMIx_Put``. They do not apply to the
+reserved keys the host environment provides, which are the same for every
+caller, nor to a caller reading its own data.
 
 
 KEYS THAT NAME NO PROCESS
