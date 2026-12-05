@@ -395,8 +395,9 @@ pmix_status_t pmix_bfrops_base_unpack_string(pmix_pointer_array_t *regtypes, pmi
             sdest[i] = NULL;
         } else {
             /* the length came off the wire - the buffer has to hold that
-             * many bytes before we size an allocation from it */
-            if (pmix_bfrop_too_small(buffer, (size_t) len)) {
+             * many bytes, and the unpack's budget has to cover them,
+             * before we size an allocation from it */
+            if (!pmix_bfrop_bytes_fit(buffer, (size_t) len, 1, PMIX_STRING)) {
                 sdest[i] = NULL;
                 return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
             }
@@ -1084,7 +1085,7 @@ pmix_status_t pmix_bfrops_base_unpack_buf(pmix_pointer_array_t *regtypes, pmix_b
         m = nbytes;
         /* setup the buffer's data region */
         if (0 < nbytes) {
-            if (pmix_bfrop_too_small(buffer, nbytes)) {
+            if (!pmix_bfrop_bytes_fit(buffer, nbytes, 1, PMIX_BUFFER)) {
                 return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
             }
             ptr[i].base_ptr = (char *) pmix_calloc(nbytes, sizeof(char));
@@ -1346,7 +1347,7 @@ pmix_status_t pmix_bfrops_base_unpack_bo(pmix_pointer_array_t *regtypes, pmix_bu
             return ret;
         }
         if (0 < ptr[i].size) {
-            if (pmix_bfrop_too_small(buffer, ptr[i].size)) {
+            if (!pmix_bfrop_bytes_fit(buffer, ptr[i].size, 1, PMIX_BYTE_OBJECT)) {
                 ptr[i].size = 0;
                 return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
             }
@@ -1634,7 +1635,7 @@ pmix_status_t pmix_bfrops_base_unpack_query(pmix_pointer_array_t *regtypes, pmix
             return ret;
         }
         if (0 < nkeys) {
-            if (pmix_bfrop_too_small(buffer, nkeys)) {
+            if (!pmix_bfrop_bytes_fit(buffer, nkeys, sizeof(char *), PMIX_STRING)) {
                 return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
             }
             /* unpack the keys */
@@ -1792,7 +1793,7 @@ pmix_status_t pmix_bfrops_base_unpack_coord(pmix_pointer_array_t *regtypes, pmix
             return ret;
         }
         if (0 < ptr[i].dims) {
-            if (pmix_bfrop_too_small(buffer, ptr[i].dims)) {
+            if (!pmix_bfrop_bytes_fit(buffer, ptr[i].dims, sizeof(uint32_t), PMIX_UINT32)) {
                 ptr[i].dims = 0;
                 return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
             }
@@ -1864,7 +1865,7 @@ pmix_status_t pmix_bfrops_base_unpack_regattr(pmix_pointer_array_t *regtypes, pm
             return ret;
         }
         if (0 < nd) {
-            if (pmix_bfrop_too_small(buffer, nd)) {
+            if (!pmix_bfrop_bytes_fit(buffer, nd, sizeof(char *), PMIX_STRING)) {
                 return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
             }
             /* unpack the description */
@@ -1937,7 +1938,7 @@ pmix_status_t pmix_bfrops_base_unpack_regex2(pmix_pointer_array_t *regtypes, pmi
             return ret;
         }
         if (0 < ptr[i].len) {
-            if (pmix_bfrop_too_small(buffer, ptr[i].len)) {
+            if (!pmix_bfrop_bytes_fit(buffer, ptr[i].len, 1, PMIX_REGEX2)) {
                 ptr[i].len = 0;
                 return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
             }
@@ -2052,7 +2053,8 @@ pmix_status_t pmix_bfrops_base_unpack_geometry(pmix_pointer_array_t *regtypes,
             return ret;
         }
         if (0 < ptr[i].ncoords) {
-            if (pmix_bfrop_too_small(buffer, ptr[i].ncoords)) {
+            if (!pmix_bfrop_bytes_fit(buffer, ptr[i].ncoords, sizeof(pmix_coord_t),
+                                      PMIX_COORD)) {
                 ptr[i].ncoords = 0;
                 return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
             }
@@ -2239,7 +2241,7 @@ pmix_status_t pmix_bfrops_base_unpack_endpoint(pmix_pointer_array_t *regtypes,
             return ret;
         }
         if (0 < ptr[i].endpt.size) {
-            if (pmix_bfrop_too_small(buffer, ptr[i].endpt.size)) {
+            if (!pmix_bfrop_bytes_fit(buffer, ptr[i].endpt.size, 1, PMIX_ENDPOINT)) {
                 ptr[i].endpt.size = 0;
                 return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
             }
@@ -2430,7 +2432,7 @@ pmix_status_t pmix_bfrops_base_unpack_dbuf(pmix_pointer_array_t *regtypes, pmix_
             return ret;
         }
         if (0 < ptr[i].bytes_used) {
-            if (pmix_bfrop_too_small(buffer, ptr[i].bytes_used)) {
+            if (!pmix_bfrop_bytes_fit(buffer, ptr[i].bytes_used, 1, PMIX_DATA_BUFFER)) {
                 ptr[i].bytes_used = 0;
                 return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
             }
