@@ -44,6 +44,7 @@ int main(int argc, char **argv)
 {
     pmix_proc_t myproc;
     int rc, n;
+    int exit_code = 1;
     pmix_value_t *val = NULL;
     pmix_proc_t proc;
     uint32_t nprocs;
@@ -64,7 +65,7 @@ int main(int argc, char **argv)
     if (PMIX_SUCCESS != (rc = PMIx_Init(&myproc, NULL, 0))) {
         fprintf(stderr, "Client ns %s rank %d: PMIx_Init failed: %d\n", myproc.nspace, myproc.rank,
                 rc);
-        exit(0);
+        exit(1);
     }
 
     /* get our job size */
@@ -190,15 +191,19 @@ int main(int argc, char **argv)
         }
     }
 
+    /* every failure above jumps past this */
+    exit_code = 0;
+
 done:
     /* finalize us */
     if (PMIX_SUCCESS != (rc = PMIx_Finalize(NULL, 0))) {
         fprintf(stderr, "Client ns %s rank %d:PMIx_Finalize failed: %d\n", myproc.nspace,
                 myproc.rank, rc);
+        exit_code = 1;
     } else {
         fprintf(stderr, "Client ns %s rank %d:PMIx_Finalize successfully completed\n",
                 myproc.nspace, myproc.rank);
     }
     fflush(stderr);
-    return (0);
+    return exit_code;
 }
