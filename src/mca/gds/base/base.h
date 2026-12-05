@@ -295,6 +295,15 @@ PMIX_EXPORT void pmix_gds_base_release_session_info(pmix_value_t *val);
 
 PMIX_EXPORT pmix_status_t pmix_gds_base_fetch_kv_tsafe(struct pmix_peer_t *peer, pmix_cb_t *cb);
 
+/* Answer a node-realm request for the node's own PMIX_HOSTNAME or
+ * PMIX_NODEID. A module keeps those two as fields of its node record
+ * rather than on the node's info list, so a lookup that scans only the
+ * list never finds them. Appends the value to "kvs" and returns
+ * PMIX_SUCCESS when "key" is one of the two and the node has it;
+ * returns PMIX_ERR_NOT_FOUND otherwise, leaving "kvs" alone. */
+PMIX_EXPORT pmix_status_t pmix_gds_base_node_identity(const char *key, const char *hostname,
+                                                      uint32_t nodeid, pmix_list_t *kvs);
+
 /* no hash computed yet: see pmix_gds_base_job_data_changed() */
 void pmix_gds_base_job_data_reset(void);
 
