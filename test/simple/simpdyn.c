@@ -120,7 +120,12 @@ int main(int argc, char **argv)
         pmix_output(0, "Client %s:%d job %s size %d", myproc.nspace, myproc.rank, nsp2, (int) ntmp);
     }
 
-    /* just cycle the connect/disconnect functions */
+    /* just cycle the connect/disconnect functions across our own job.
+     * Rank 0 left "proc" naming the job it spawned, which it is not a
+     * member of - a connect it is not part of is refused, and the other
+     * ranks would then wait for it forever - and whose procs simptest
+     * never starts */
+    PMIX_LOAD_PROCID(&proc, myproc.nspace, PMIX_RANK_WILDCARD);
     if (PMIX_SUCCESS != (rc = PMIx_Connect(&proc, 1, NULL, 0))) {
         pmix_output(0, "Client ns %s rank %d: PMIx_Connect failed: %d", myproc.nspace, myproc.rank,
                     rc);
