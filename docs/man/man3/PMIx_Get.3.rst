@@ -196,6 +196,14 @@ returns ``PMIX_ERR_NOT_FOUND``. So does a key the caller is not allowed to see,
 such as a same-node target's ``PMIX_REMOTE``-only key. The library returns these
 at once rather than waiting for data that will never become visible.
 
+A server from a PMIx release before v4.0 cannot make that distinction. Asked
+for a key of a same-node target that it does not hold, it waits for the target
+to post it, and fails the request when the wait expires. Against such a server
+the library therefore answers a same-node target's ``PMIX_REMOTE``-only key, and
+a key the target never posted, with ``PMIX_ERR_NOT_FOUND`` after the server's
+2-second wait. If the caller gave ``PMIX_TIMEOUT``, the server waits that long
+instead, and the result is ``PMIX_ERR_TIMEOUT``.
+
 Two processes share a node when the host environment gave them the same
 ``PMIX_NODEID``. When the target's node is not known, these rules are not
 applied. The rules apply to data a process posted with ``PMIx_Put``. They do
