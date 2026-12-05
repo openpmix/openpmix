@@ -1267,6 +1267,14 @@ static void spcbfunc(pmix_status_t status, void *cbdata)
     }
 }
 
+static void spawn_register(int sd, short args, void *cbdata)
+{
+    myxfer_t *x = (myxfer_t *) cbdata;
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    set_namespace(2, "DYNSPACE", spcbfunc, x);
+}
+
 static pmix_status_t spawn_fn(const pmix_proc_t *proc, const pmix_info_t job_info[], size_t ninfo,
                               const pmix_app_t apps[], size_t napps, pmix_spawn_cbfunc_t cbfunc,
                               void *cbdata)
@@ -1293,13 +1301,15 @@ static pmix_status_t spawn_fn(const pmix_proc_t *proc, const pmix_info_t job_inf
      * execute our callback function. For now, we will fake
      * the spawn and just pretend */
 
-    /* must register the nspace for the new procs before
-     * we return to the caller */
+    /* must register the nspace for the new procs before we answer.
+     * Not here, though: this upcall runs on the library's progress
+     * thread, and set_namespace() calls server APIs that shift their
+     * work onto that thread and then wait for it - so it would wait
+     * for itself. Register from our own thread instead. */
     x = PMIX_NEW(myxfer_t);
     x->spcbfunc = cbfunc;
     x->cbdata = cbdata;
-
-    set_namespace(2, "DYNSPACE", spcbfunc, x);
+    SIMPTEST_THREADSHIFT(x, spawn_register);
 
     return PMIX_SUCCESS;
 }
