@@ -895,7 +895,10 @@ size_t pmix_bfrop_elem_size(pmix_data_type_t type)
  * stops a message from naming the same bytes at every level of
  * nesting. So each top-level unpack gets one budget, a multiple of the
  * bytes it starts from, and every array sized from the wire is charged
- * its in-memory size before it is allocated.
+ * its in-memory size before it is allocated. Strings and blobs are
+ * charged their length too: they cannot amplify, but a budget that left
+ * them out would not be a bound on what the unpack holds, and the
+ * optional ceiling (bfrops_base_max_unpack_size) is meant to be one.
  *
  * It lives per thread, like the depth counters in the pack and unpack
  * files, because pmix_buffer_t's layout cannot change and an unpack
@@ -913,24 +916,30 @@ void pmix_bfrop_unpack_budget_open(pmix_buffer_t *buffer)
 #if PMIX_BFROP_HAVE_THREAD_LOCAL
     size_t unread;
     size_t k = pmix_bfrops_globals.max_unpack_expansion;
+    size_t cap = pmix_bfrops_globals.max_unpack_size;
 
     if (0 < budget_depth++) {
         /* a re-entry is charged against the unpack that started it */
         return;
     }
-    budget_limited = (0 < k);
+    budget_limited = (0 < k || 0 < cap);
     if (!budget_limited) {
         return;
     }
-    if (buffer->pack_ptr < buffer->unpack_ptr) {
-        unread = 0;
-    } else {
-        unread = buffer->pack_ptr - buffer->unpack_ptr;
+    budget_left = SIZE_MAX;
+    if (0 < k) {
+        if (buffer->pack_ptr < buffer->unpack_ptr) {
+            unread = 0;
+        } else {
+            unread = buffer->pack_ptr - buffer->unpack_ptr;
+        }
+        if (unread <= SIZE_MAX / k) {
+            budget_left = unread * k;
+        }
     }
-    if (unread > SIZE_MAX / k) {
-        budget_left = SIZE_MAX;
-    } else {
-        budget_left = unread * k;
+    /* the ratio bounds amplification; the ceiling bounds the total */
+    if (0 < cap && cap < budget_left) {
+        budget_left = cap;
     }
 #else
     PMIX_HIDE_UNUSED_PARAMS(buffer);
@@ -947,19 +956,18 @@ void pmix_bfrop_unpack_budget_close(void)
 #endif
 }
 
-/* Charge an array of count elements of type against the open budget.
- * Outside an unpack there is no budget: a caller sizing an array from
- * a count it unpacked itself holds only one such allocation at a time,
- * and the byte check bounds it */
-static bool budget_charge(size_t count, pmix_data_type_t type)
+/* Charge count items of esize bytes each, allocated as type, against
+ * the open budget. Outside an unpack there is no budget: a caller
+ * sizing an array from a count it unpacked itself holds only one such
+ * allocation at a time, and the byte check bounds it */
+static bool budget_charge(size_t count, size_t esize, pmix_data_type_t type)
 {
 #if PMIX_BFROP_HAVE_THREAD_LOCAL
-    size_t esize, cost;
+    size_t cost;
 
     if (0 == budget_depth || !budget_limited) {
         return true;
     }
-    esize = pmix_bfrop_elem_size(type);
     if (0 != esize && count > SIZE_MAX / esize) {
         return false;
     }
@@ -968,13 +976,14 @@ static bool budget_charge(size_t count, pmix_data_type_t type)
         pmix_show_help("help-pmix-runtime.txt", "bfrops:unpack_budget", true,
                        (unsigned long) count, PMIx_Data_type_string(type),
                        (unsigned long) cost, (unsigned long) budget_left,
-                       pmix_bfrops_globals.max_unpack_expansion);
+                       pmix_bfrops_globals.max_unpack_expansion,
+                       (unsigned long) pmix_bfrops_globals.max_unpack_size);
         return false;
     }
     budget_left -= cost;
     return true;
 #else
-    PMIX_HIDE_UNUSED_PARAMS(count, type);
+    PMIX_HIDE_UNUSED_PARAMS(count, esize, type);
     return true;
 #endif
 }
@@ -1000,7 +1009,16 @@ bool pmix_bfrop_count_fits(pmix_buffer_t *buffer, size_t count, pmix_data_type_t
             return false;
         }
     }
-    return budget_charge(count, type);
+    return budget_charge(count, pmix_bfrop_elem_size(type), type);
+}
+
+bool pmix_bfrop_bytes_fit(pmix_buffer_t *buffer, size_t count, size_t esize,
+                          pmix_data_type_t type)
+{
+    if (pmix_bfrop_too_small(buffer, count)) {
+        return false;
+    }
+    return budget_charge(count, esize, type);
 }
 
 pmix_status_t pmix_bfrop_store_data_type(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,

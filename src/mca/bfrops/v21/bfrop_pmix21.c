@@ -463,9 +463,10 @@ static pmix_status_t pmix21_bfrop_unpack_modex(pmix_pointer_array_t *regtypes,
             return ret;
         }
         if (0 < ptr[i].size) {
-            /* the blob is in the buffer, and its length is handed on as an
-             * int32_t */
-            if (INT32_MAX < ptr[i].size || pmix_bfrop_too_small(buffer, ptr[i].size)) {
+            /* the blob is in the buffer, the unpack's budget covers it,
+             * and its length is handed on as an int32_t */
+            if (INT32_MAX < ptr[i].size ||
+                !pmix_bfrop_bytes_fit(buffer, ptr[i].size, 1, PMIX_BYTE)) {
                 ptr[i].size = 0;
                 return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
             }
