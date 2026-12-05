@@ -286,10 +286,34 @@ a shared budget would let two concurrent unpacks reset or exhaust each
 other's and refuse valid messages.
 
 Allocations sized by a *byte* count - a string, a byte object, an
-endpoint - are not charged. Each is checked against the bytes that
-remain and sits at the bottom of the nesting (nothing is allocated
-inside a string), so at most one is outstanding at a time and it is no
-larger than the message.
+endpoint, a data buffer, and the pointer arrays of a query's keys or a
+registered attribute's description - go through
+`pmix_bfrop_bytes_fit(buffer, n, esize, type)`: the buffer must hold
+`n` bytes, and the budget is charged `n * esize`. A string or blob
+cannot amplify - its bytes are consumed as it is read, so they can be
+named only once - but a message made of a million of them is still
+held in memory all at once, and a budget that left them out would not
+be a bound on what one unpack holds. Charging a string its length keeps
+the ratio honest: each byte of it costs at most one byte in memory, so
+an info with an empty key is charged 553 for 4 and still fits the
+default. **The length must be checked before the allocation, not
+after** - `pmix_bfrops_base_unpack_string()` once passed the wire's
+length straight to `calloc` and noticed the shortfall only when the
+byte copy ran out, so a ten-byte message sized a 2 GB allocation before
+it was refused.
+
+**The ratio bounds amplification, not the total.** At the default, a
+message at `ptl_base_max_msg_size` (32 MiB) can still unpack to over
+4 GB. `bfrops_base_max_unpack_size` caps the budget at a fixed number
+of bytes whatever the message; the budget is then the smaller of the
+two, and either may be set without the other. It is 0 (no cap) by
+default, because a cap is a statement about how large a well-formed
+message may be: a 12 MiB message of small info structures unpacks to
+over a gigabyte, and the host's own buffers passed to
+`PMIx_Data_unpack()` are not bounded by `ptl_base_max_msg_size` at
+all. `test_size_cap_bounds_the_total` in
+[`test/unit/bfrops_malformed.c`](../../../../test/unit/bfrops_malformed.c)
+holds arrays, strings and blobs to it, with the ratio on and off.
 
 Every handler in `src/server`, `src/client`, `src/tool` and
 `src/common` that sizes an array from a wire count calls the same
@@ -698,7 +722,8 @@ Registered in `bfrop_base_frame.c`, all under `pmix_bfrops_base_`:
 | `initial_size` | starting allocation of a new buffer |
 | `threshold_size` | size at which `buffer_extend` stops doubling and grows additively |
 | `max_array_depth` | how deeply data may nest before pack and unpack refuse; 0 disables the cap. A level is a data array (charged in `pmix_bfrops_base_[un]pack_darray()`), or a value whose type nests without one - `PMIX_QUERY` and the legacy `PMIX_INFO_ARRAY` (charged in `pmix_bfrops_base_[un]pack_val()`, listed in `value_type_nests()`). A new value type whose unpacker reaches the info or value unpackers must be added to that list in both files. Each nesting level is a couple of bytes of message and one stack frame to unpack, so this cap is what bounds unpack's stack depth — see the depth tests in [`test/unit/nested_darray.c`](../../../../test/unit/nested_darray.c) |
-| `max_unpack_expansion` | the most one unpack may allocate for arrays, as a multiple of the bytes it starts from; 0 disables the budget. The default (140) admits every well-formed message - see "One unpack gets one allocation budget" above |
+| `max_unpack_expansion` | the most one unpack may allocate, as a multiple of the bytes it starts from; 0 disables the ratio. The default (140) admits every well-formed message - see "One unpack gets one allocation budget" above |
+| `max_unpack_size` | a ceiling, in bytes, on what one unpack may allocate whatever the size of the message; 0 (the default) sets none. Either limit applies without the other |
 | `default_type` | described vs. non-described for new buffers; described is the default in `PMIX_ENABLE_DEBUG` builds |
 
 ## Threading

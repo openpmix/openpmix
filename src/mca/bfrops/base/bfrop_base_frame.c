@@ -57,6 +57,7 @@ pmix_bfrops_globals_t pmix_bfrops_globals = {
     .threshold_size = 0,
     .max_array_depth = PMIX_BFROP_DEFAULT_MAX_ARRAY_DEPTH,
     .max_unpack_expansion = PMIX_BFROP_DEFAULT_MAX_UNPACK_EXPANSION,
+    .max_unpack_size = PMIX_BFROP_DEFAULT_MAX_UNPACK_SIZE,
 #if PMIX_ENABLE_DEBUG
     .default_type = PMIX_BFROP_BUFFER_FULLY_DESC
 #else
@@ -94,13 +95,23 @@ static int pmix_bfrop_register(pmix_mca_base_register_flag_t flags)
 
     pmix_bfrops_globals.max_unpack_expansion = PMIX_BFROP_DEFAULT_MAX_UNPACK_EXPANSION;
     pmix_mca_base_var_register("pmix", "bfrops", "base", "max_unpack_expansion",
-                               "Maximum memory one unpack may allocate for arrays, as a "
+                               "Maximum memory one unpack may allocate, as a "
                                "multiple of the bytes it unpacks from. The default admits "
                                "every well-formed message; a lower value saves memory at "
                                "the cost of refusing messages dense in small info "
                                "structures (0 = no limit)",
                                PMIX_MCA_BASE_VAR_TYPE_UNSIGNED_INT,
                                &pmix_bfrops_globals.max_unpack_expansion);
+
+    pmix_bfrops_globals.max_unpack_size = PMIX_BFROP_DEFAULT_MAX_UNPACK_SIZE;
+    pmix_mca_base_var_register("pmix", "bfrops", "base", "max_unpack_size",
+                               "Maximum memory, in bytes, one unpack may allocate, whatever "
+                               "the size of the message. bfrops_base_max_unpack_expansion "
+                               "bounds the memory relative to the message; this bounds the "
+                               "total, and refuses a well-formed message that needs more "
+                               "(0 = no limit)",
+                               PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
+                               &pmix_bfrops_globals.max_unpack_size);
 
 #if PMIX_ENABLE_DEBUG
     pmix_bfrops_globals.default_type = PMIX_BFROP_BUFFER_FULLY_DESC;

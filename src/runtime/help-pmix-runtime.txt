@@ -83,13 +83,16 @@ for while unpacking it:
   Memory required:   %lu bytes
   Memory remaining:  %lu bytes
   Expansion limit:   %u
+  Size limit:        %lu bytes (0 = none)
 
 Unpacking one message may allocate at most the expansion limit times
-the number of bytes it was unpacked from. The default admits every
-well-formed message, so a message refused at the default names the
-same bytes more than once and the message is not usable. If you have
-lowered the limit with the bfrops_base_max_unpack_expansion parameter,
-raise it again (0 removes it entirely).
+the number of bytes it was unpacked from and, if a size limit is set,
+no more than that many bytes in all. The default expansion limit
+admits every well-formed message, so a message refused at the defaults
+names the same bytes more than once and the message is not usable. If
+you have lowered the expansion limit with the
+bfrops_base_max_unpack_expansion parameter, or set a size limit with
+bfrops_base_max_unpack_size, raise it again (0 removes either limit).
 #
 [bfrops:decompress_budget]
 A message carries more compressed data than this PMIx library will

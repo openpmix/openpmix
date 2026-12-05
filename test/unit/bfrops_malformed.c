@@ -849,13 +849,161 @@ static void test_densest_valid_messages_unpack(void)
     report("the densest well-formed nested array still unpacks", ok);
 }
 
+/* Unpack a well-formed message under a given size ceiling. */
+static pmix_status_t unpack_under_cap(pmix_data_buffer_t *src, size_t cap, void *dest,
+                                      int32_t n, pmix_data_type_t type)
+{
+    pmix_data_buffer_t buf;
+    pmix_byte_object_t bo;
+    size_t saved = pmix_bfrops_globals.max_unpack_size;
+    pmix_status_t rc;
+    int32_t cnt = n;
+
+    /* unpack a copy, so the same message can be tried under two caps */
+    PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+    rc = PMIx_Data_copy_payload(&buf, src);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    pmix_bfrops_globals.max_unpack_size = cap;
+    rc = PMIx_Data_unpack(NULL, &buf, dest, &cnt, type);
+    pmix_bfrops_globals.max_unpack_size = saved;
+    PMIx_Data_unload(&buf, &bo);
+    PMIX_BYTE_OBJECT_DESTRUCT(&bo);
+    PMIX_DATA_BUFFER_DESTRUCT(&buf);
+    return rc;
+}
+
+/* The expansion limit bounds the ratio of memory to message, so the
+ * total still grows with the message: 140 times a 32 MiB message is
+ * over 4 GB. bfrops_base_max_unpack_size bounds the total. For it to
+ * mean "everything one unpack allocates", strings and blobs have to be
+ * charged as well as arrays - they cannot amplify, but a message made
+ * of them would otherwise unpack to its own size under any ceiling. So
+ * each of the three is unpacked under a ceiling below what it needs,
+ * and then above it, with the expansion limit both on and off. */
+static void test_size_cap_bounds_the_total(void)
+{
+    static const char *name = "bfrops_base_max_unpack_size bounds arrays, strings and blobs";
+    unsigned int saved_k = pmix_bfrops_globals.max_unpack_expansion;
+    pmix_data_buffer_t buf;
+    pmix_data_array_t arr, out;
+    pmix_byte_object_t bo, bout;
+    char *strs[8], *sout[8];
+    pmix_status_t rc;
+    int k, i, ok = 1;
+
+    for (i = 0; i < 8; i++) {
+        strs[i] = malloc(1001);
+        memset(strs[i], 'a' + i, 1000);
+        strs[i][1000] = '\0';
+    }
+    PMIX_BYTE_OBJECT_CONSTRUCT(&bo);
+    bo.bytes = calloc(8192, 1);
+    bo.size = 8192;
+    PMIX_DATA_ARRAY_CONSTRUCT(&arr, 64, PMIX_INFO);
+
+    for (k = 0; k < 2; k++) {
+        /* the second pass runs with the ratio off: the ceiling stands
+         * on its own */
+        pmix_bfrops_globals.max_unpack_expansion = (0 == k) ? saved_k : 0;
+
+        /* 64 info, 552 bytes each in memory */
+        PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+        rc = PMIx_Data_pack(NULL, &buf, &arr, 1, PMIX_DATA_ARRAY);
+        if (PMIX_SUCCESS == rc) {
+            memset(&out, 0, sizeof(out));
+            rc = unpack_under_cap(&buf, 16 * 1024, &out, 1, PMIX_DATA_ARRAY);
+            if (PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER != rc) {
+                fprintf(stdout, "    info array under 16 KB: %s\n", PMIx_Error_string(rc));
+                ok = 0;
+            }
+            memset(&out, 0, sizeof(out));
+            rc = unpack_under_cap(&buf, 1024 * 1024, &out, 1, PMIX_DATA_ARRAY);
+            if (PMIX_SUCCESS != rc || 64 != out.size) {
+                fprintf(stdout, "    info array under 1 MB: %s\n", PMIx_Error_string(rc));
+                ok = 0;
+            }
+            if (PMIX_SUCCESS == rc) {
+                PMIX_DATA_ARRAY_DESTRUCT(&out);
+            }
+        } else {
+            ok = 0;
+        }
+        PMIX_DATA_BUFFER_DESTRUCT(&buf);
+
+        /* eight strings of a thousand bytes */
+        PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+        rc = PMIx_Data_pack(NULL, &buf, strs, 8, PMIX_STRING);
+        if (PMIX_SUCCESS == rc) {
+            memset(sout, 0, sizeof(sout));
+            rc = unpack_under_cap(&buf, 4096, sout, 8, PMIX_STRING);
+            for (i = 0; i < 8; i++) {
+                free(sout[i]);
+            }
+            if (PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER != rc) {
+                fprintf(stdout, "    strings under 4 KB: %s\n", PMIx_Error_string(rc));
+                ok = 0;
+            }
+            memset(sout, 0, sizeof(sout));
+            rc = unpack_under_cap(&buf, 64 * 1024, sout, 8, PMIX_STRING);
+            for (i = 0; i < 8; i++) {
+                if (PMIX_SUCCESS == rc && (NULL == sout[i] || 0 != strcmp(sout[i], strs[i]))) {
+                    rc = PMIX_ERROR;
+                }
+            }
+            for (i = 0; i < 8; i++) {
+                free(sout[i]);
+            }
+            if (PMIX_SUCCESS != rc) {
+                fprintf(stdout, "    strings under 64 KB: %s\n", PMIx_Error_string(rc));
+                ok = 0;
+            }
+        } else {
+            ok = 0;
+        }
+        PMIX_DATA_BUFFER_DESTRUCT(&buf);
+
+        /* one 8 KB blob */
+        PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+        rc = PMIx_Data_pack(NULL, &buf, &bo, 1, PMIX_BYTE_OBJECT);
+        if (PMIX_SUCCESS == rc) {
+            PMIX_BYTE_OBJECT_CONSTRUCT(&bout);
+            rc = unpack_under_cap(&buf, 4096, &bout, 1, PMIX_BYTE_OBJECT);
+            PMIX_BYTE_OBJECT_DESTRUCT(&bout);
+            if (PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER != rc) {
+                fprintf(stdout, "    blob under 4 KB: %s\n", PMIx_Error_string(rc));
+                ok = 0;
+            }
+            PMIX_BYTE_OBJECT_CONSTRUCT(&bout);
+            rc = unpack_under_cap(&buf, 64 * 1024, &bout, 1, PMIX_BYTE_OBJECT);
+            if (PMIX_SUCCESS != rc || 8192 != bout.size) {
+                fprintf(stdout, "    blob under 64 KB: %s\n", PMIx_Error_string(rc));
+                ok = 0;
+            }
+            PMIX_BYTE_OBJECT_DESTRUCT(&bout);
+        } else {
+            ok = 0;
+        }
+        PMIX_DATA_BUFFER_DESTRUCT(&buf);
+    }
+
+    pmix_bfrops_globals.max_unpack_expansion = saved_k;
+    PMIX_DATA_ARRAY_DESTRUCT(&arr);
+    PMIX_BYTE_OBJECT_DESTRUCT(&bo);
+    for (i = 0; i < 8; i++) {
+        free(strs[i]);
+    }
+    report(name, ok);
+}
+
 /* The refusal explains itself through show_help, and a topic missing
  * from the help file would replace that with "could not find that help
  * reference" on exactly the path an operator most needs to read */
 static void test_budget_help_topic(void)
 {
     char *s = pmix_show_help_string("help-pmix-runtime.txt", "bfrops:unpack_budget", false,
-                                    1UL, "PMIX_INFO", 552UL, 100UL, 140U);
+                                    1UL, "PMIX_INFO", 552UL, 100UL, 140U, 0UL);
 
     report("the unpack budget's help topic exists", NULL != s);
     free(s);
@@ -1546,6 +1694,7 @@ int main(int argc, char **argv)
     test_nested_claims_share_one_budget();
     test_sparse_darray_is_charged();
     test_densest_valid_messages_unpack();
+    test_size_cap_bounds_the_total();
     test_budget_help_topic();
     test_a_value_cannot_carry_an_oversized_type();
     test_random_bytes_through_every_unpacker();

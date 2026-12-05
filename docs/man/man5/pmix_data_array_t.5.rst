@@ -79,13 +79,22 @@ an array reached through a `pmix_value_t`, because each level of either
 costs the receiver a frame of recursion while costing the sender only a
 few bytes on the wire.
 
-The memory an unpack allocates for arrays is bounded too. Unpacking one
-message may allocate at most the ``bfrops_base_max_unpack_expansion`` MCA
-parameter times the number of bytes it was unpacked from |mdash| 140 by
-default, or unlimited if the parameter is set to zero. The default admits
+The memory an unpack allocates is bounded too. Unpacking one message may
+allocate at most the ``bfrops_base_max_unpack_expansion`` MCA parameter
+times the number of bytes it was unpacked from |mdash| 140 by default, or
+unlimited if the parameter is set to zero. Arrays are charged their size in
+memory, and strings and byte objects their length. The default admits
 every well-formed message: the element that costs the most memory per byte
 on the wire is a `pmix_info_t` with an empty key and no value, which
-unpacks to about 138 times its packed size. A lower value saves memory at
+unpacks to about 138 times its packed size.
+
+Because that bound is a ratio, the total still grows with the message.
+The ``bfrops_base_max_unpack_size`` MCA parameter caps the total: when it
+is set, no one unpack may allocate more than that many bytes, whatever the
+size of the message. It is zero (no cap) by default, since any cap also
+refuses a well-formed message that needs more |mdash| a message of a few
+megabytes dense in small `pmix_info_t` structures legitimately unpacks to
+over a gigabyte. A lower value saves memory at
 the cost of refusing messages dense in small `pmix_info_t` structures. An
 array whose element type is ``PMIX_DATA_ARRAY`` counts against the bound
 like any other, including the empty elements that follow its first
