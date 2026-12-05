@@ -3336,6 +3336,37 @@ No coverage: reaching it needs a server that dies with a request
 outstanding, which `make check` has no way to arrange from inside the one
 process that is both halves.
 
+## A pre-v4.0 server's timeout is its "not found"
+
+The reverse case: a status the server sends that does not mean what it
+says. A v3.2 server answers a get for a same-node proc's key only from
+what that proc committed, and when the key is not there it parks the
+request and fails it with `PMIX_ERR_TIMEOUT` when its wait runs out
+(2 seconds unless the caller gave a `PMIX_TIMEOUT`). It has no other
+answer, because it cannot tell a key the proc never put from one the proc
+put at `PMIX_REMOTE` scope - which a same-node reader may never see. v4.0
+and later report the second at once (`PMIX_ERR_EXISTS_OUTSIDE_SCOPE`, sent
+to the client as `PMIX_ERR_NOT_FOUND`). v3.2 clients never saw the timeout
+either: their `_getnb_cbfunc()` ignored the server's status and answered
+from a fresh lookup of their own store, which said "not found".
+
+This client passes the server's status through, so against a v3.2 server
+every get of a same-node peer's remote-scope key returned
+`PMIX_ERR_TIMEOUT` - the `run-xversion` `--job-fence` steps' 20-odd errors
+per run. `earlier_server_local_wait()` now turns that timeout into
+`PMIX_ERR_NOT_FOUND` when, and only when, the server is earlier than v4.0,
+the get named a key and a valid rank, carried no `PMIX_TIMEOUT` of its own
+(then a timeout is what the caller asked for), and the target's
+`PMIX_HOSTNAME` puts it on this node - the same locality test the
+datastore uses (`pmix_gds_base_host_locality()`). A target on another
+node goes to the host, and whatever the host answers, a timeout included,
+passes through. The 2-second wait itself cannot be avoided: only the
+server can end it.
+
+Coverage: the `run-xversion` v3.2 job's two `--job-fence` steps, which
+fail without it now that `test/test_fence.c` exits non-zero on any get
+failure other than the "not found" it expects.
+
 ## Building the augmented info array a realm request sends
 
 The `PMIX_NODE_INFO` / `PMIX_APP_INFO` / `PMIX_SESSION_INFO` branches of
