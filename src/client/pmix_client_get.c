@@ -1053,6 +1053,87 @@ static pmix_buffer_t *_pack_get(pmix_cb_t *cb,
     return msg;
 }
 
+/* Was this PMIX_ERR_TIMEOUT the "not found" of a server from before
+ * v4.0?
+ *
+ * Such a server answers a get for a key of a proc on its own node only
+ * from what that proc has committed. When the key is not there, it parks
+ * the request and fails it with PMIX_ERR_TIMEOUT when its wait expires -
+ * the caller's PMIX_TIMEOUT if the get carried one, and a default of
+ * 2 seconds if not. It has no other answer: it cannot tell a key the proc
+ * never put from one the proc put for the other side of the node boundary
+ * (PMIX_REMOTE), which this process is never allowed to see. From v4.0 on
+ * a server reports the second at once as PMIX_ERR_EXISTS_OUTSIDE_SCOPE and
+ * answers the get PMIX_ERR_NOT_FOUND - which is what a client of that
+ * server gets for a peer's remote-scope key after a fence. Clients of
+ * those older releases never saw the timeout either: they looked the key
+ * up again in their own store when any reply arrived, ignoring the
+ * server's status, and so reported "not found".
+ *
+ * A request reaches the server's wait only for a target on its node; a
+ * target on another node goes to the host, and whatever the host says,
+ * a timeout included, is passed through untouched here. Nor is anything
+ * changed when the caller gave its own PMIX_TIMEOUT: a timeout is then
+ * an answer it asked for. What is left is the server's default wait, for
+ * a key the target either never put or put out of this process's sight -
+ * "not found" in both cases, and the only correct answer for the second.
+ * Riders on this request carry no directives and name the same target
+ * and key (see rides_on()), so the answer holds for them too. */
+static bool earlier_server_local_wait(pmix_cb_t *cb)
+{
+    pmix_get_logic_t *lg = cb->lg;
+    pmix_cb_t cb2;
+    pmix_proc_t target;
+    pmix_info_t optional;
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+    pmix_gds_base_locality_t loc = PMIX_GDS_LOC_UNKNOWN;
+    size_t n;
+
+    if (!PMIX_PEER_IS_EARLIER(pmix_client_globals.myserver, 4, 0, 0) ||
+        NULL == cb->key || !PMIX_RANK_IS_VALID(lg->p.rank)) {
+        return false;
+    }
+    for (n = 0; n < cb->ninfo; n++) {
+        if (PMIX_CHECK_KEY(&cb->info[n], PMIX_TIMEOUT)) {
+            return false;
+        }
+    }
+
+    /* the server waits only for a proc on its own node - and ours, since
+     * a client's server shares its node. Decide that the way the datastore
+     * applies the visibility rule: by the target's hostname */
+    PMIX_LOAD_PROCID(&target, lg->p.nspace, lg->p.rank);
+    PMIX_INFO_LOAD(&optional, PMIX_OPTIONAL, NULL, PMIX_BOOL);
+    PMIX_CONSTRUCT(&cb2, pmix_cb_t);
+    cb2.proc = &target;
+    cb2.key = PMIX_HOSTNAME;
+    cb2.info = &optional;
+    cb2.ninfo = 1;
+    if (PMIX_PEER_IS_CLIENT(pmix_globals.mypeer)) {
+        PMIX_GDS_FETCH_KV(rc, pmix_client_globals.myserver, &cb2);
+    } else {
+        PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb2);
+    }
+    if (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) {
+        kv = (pmix_kval_t *) pmix_list_get_first(&cb2.kvs);
+        if (NULL != kv && NULL != kv->value &&
+            PMIX_STRING == kv->value->type) {
+            loc = pmix_gds_base_host_locality(kv->value->data.string);
+        }
+    }
+    PMIX_DESTRUCT(&cb2);
+
+    if (PMIX_GDS_LOC_LOCAL != loc) {
+        return false;
+    }
+    pmix_output_verbose(2, pmix_client_globals.get_output,
+                        "pmix: get_nb timeout from a pre-v4.0 server for %s key %s "
+                        "on this node - reporting not found",
+                        PMIX_NAME_PRINT(&target), cb->key);
+    return true;
+}
+
 /* this callback is coming from the ptl recv, and thus
  * is occurring inside of our progress thread - hence, no
  * need to thread shift */
@@ -1170,6 +1251,9 @@ static void _getnb_cbfunc(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
         pmix_output_verbose(2, pmix_client_globals.get_output,
                             "pmix: get_nb server returned %s",
                             PMIx_Error_string(ret));
+        if (PMIX_ERR_TIMEOUT == ret && earlier_server_local_wait(cb)) {
+            ret = PMIX_ERR_NOT_FOUND;
+        }
         goto done;
     }
     /* store this into our GDS component associated
