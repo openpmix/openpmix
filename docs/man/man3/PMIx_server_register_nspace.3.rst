@@ -238,9 +238,10 @@ namespace that is already running, and only what differs from what the server
 holds is stored or sent.
 
 **Session data.** A lone key of the session realm |mdash| ``PMIX_UNIV_SIZE``,
-for instance |mdash| or the values in a ``PMIX_SESSION_INFO_ARRAY`` revise the
-session the job was registered in: the one its ``PMIX_SESSION_ID`` named, at
-the top level or in its session array. The revision is applied as
+for instance, given at the top level or among the job's values in a
+``PMIX_JOB_INFO_ARRAY`` |mdash| or the values in a ``PMIX_SESSION_INFO_ARRAY``
+revise the session the job was registered in: the one its ``PMIX_SESSION_ID``
+named, at the top level or in its session array. The revision is applied as
 :ref:`PMIx_server_register_session(3) <man3-PMIx_server_register_session>`
 applies one, so it reaches the running clients of every job in that session,
 not only of this one, and either call may be used. As with job-level values,
@@ -407,7 +408,12 @@ libraries for use with this API:
   beyond its last: see
   :ref:`PMIx_server_register_session(3) <man3-PMIx_server_register_session>`.
 * ``PMIX_JOB_INFO_ARRAY`` (pmix_data_array_t\*) |mdash| an array of job-realm
-  information for this namespace.
+  information for this namespace. A key of the session, node or application
+  realm placed in it (``PMIX_UNIV_SIZE``, for instance) is taken exactly as
+  when it is given alone at the top level: a session key belongs to the job's
+  session, a node key to this server's own node, and an application key to
+  application 0. ``PMIX_SESSION_ID`` does not belong here; a job names its
+  session at the top level or in its ``PMIX_SESSION_INFO_ARRAY``.
 * ``PMIX_APP_INFO_ARRAY`` (pmix_data_array_t\*) |mdash| an array of
   application-realm information; required (one array per application) when the
   job contains more than one application.

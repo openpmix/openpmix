@@ -6,7 +6,7 @@
  * Copyright (c) 2018-2020 Mellanox Technologies, Inc.
  *                         All rights reserved.
  *
- * Copyright (c) 2021-2025 Nanook Consulting  All rights reserved.
+ * Copyright (c) 2021-2026 Nanook Consulting  All rights reserved.
  * Copyright (c) 2022      Triad National Security, LLC. All rights reserved.
  * $COPYRIGHT$
  *
@@ -464,6 +464,28 @@ pmix_status_t pmix_gds_hash_process_job_array(pmix_info_t *info, pmix_job_t *trk
                    PMIX_CHECK_KEY(&iptr[j], PMIX_PERSONALITY)) {
             // pass this info to the pmdl framework
             pmix_pmdl.setup_nspace(trk->nptr, &iptr[j]);
+        } else if (!PMIX_CHECK_KEY(&iptr[j], PMIX_SESSION_ID) &&
+                   PMIX_ERR_TAKE_NEXT_OPTION !=
+                       (rc = pmix_gds_hash_store_lone_realm_key(trk, UINT32_MAX, iptr[j].key,
+                                                                &iptr[j].value))) {
+            /* A key of the session, node or app realm placed among the
+             * job's values - PMIX_UNIV_SIZE, say. A get for it is
+             * answered from its realm (pmix_gds_base_request_realm()),
+             * and gds/shmem3 builds its session and node segments from
+             * what this module holds in those realms, so it is filed
+             * there - by the rule cache_job_info() applies to the same
+             * key given at the top level. Filed in the job's table, it
+             * was held and never found: PMIx_Get of PMIX_UNIV_SIZE from a
+             * job registered this way answered PMIX_ERR_NOT_FOUND.
+             *
+             * PMIX_SESSION_ID is not filed this way: a job names its
+             * session at the top level or in its session array, and an
+             * id here binds nothing, so it stays a job-level value as
+             * before. TAKE_NEXT_OPTION means the key names no realm. */
+            if (PMIX_SUCCESS != rc) {
+                PMIX_ERROR_LOG(rc);
+                return rc;
+            }
         } else if (PMIX_CHECK_KEY(&iptr[j], PMIX_QUALIFIED_VALUE)) {
             rc = pmix_gds_hash_store_qualified(&trk->internal, PMIX_RANK_WILDCARD,
                                                &iptr[j].value);

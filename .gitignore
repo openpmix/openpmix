@@ -421,6 +421,7 @@ test/unit/connect_inputs
 test/unit/tool_evcache
 test/unit/event_forward
 test/unit/session_update
+test/unit/session_job_array
 test/unit/session_segment_dir
 test/unit/update_attach_fail
 test/unit/job_data_update

@@ -488,12 +488,15 @@ static bool session_value_changed(const char *nspace, const pmix_info_t *entry)
 }
 
 /* Gather the session values an update carries - session-realm keys given
- * alone or in a PMIX_SESSION_INFO_ARRAY - that differ from what the job's
- * session holds, as a shallow array for PMIX_GDS_ADD_SESSION. A session
- * identifier, if given, must be the job's own session: a job does not move
- * from one session to another. Other contents of a session array, such as
- * its node arrays, are not revised here, as before. Nothing is changed by
- * this; it is checked before the update applies anything. */
+ * alone, in a PMIX_SESSION_INFO_ARRAY, or among the job's values in a
+ * PMIX_JOB_INFO_ARRAY - that differ from what the job's session holds, as
+ * a shallow array for PMIX_GDS_ADD_SESSION. A session identifier, if given
+ * at the top level or in a session array, must be the job's own session: a
+ * job does not move from one session to another. One in a job array names
+ * nothing, as at registration, and is passed over. Other contents of a
+ * session array, such as its node arrays, are not revised here, as before.
+ * Nothing is changed by this; it is checked before the update applies
+ * anything. */
 static pmix_status_t collect_session_update(pmix_namespace_t *nptr, const pmix_info_t *info,
                                             size_t ninfo, pmix_info_t **out, size_t *nout)
 {
@@ -501,6 +504,7 @@ static pmix_status_t collect_session_update(pmix_namespace_t *nptr, const pmix_i
     pmix_info_t *array = NULL;
     size_t n, m, nentries, ncand = 0, nkeep = 0;
     uint32_t sid;
+    bool injob;
 
     *out = NULL;
     *nout = 0;
@@ -508,12 +512,24 @@ static pmix_status_t collect_session_update(pmix_namespace_t *nptr, const pmix_i
     /* two passes over the same entries: count, then fill */
     for (int pass = 0; pass < 2; pass++) {
         for (n = 0; n < ninfo; n++) {
+            injob = false;
             if (PMIX_CHECK_KEY(&info[n], PMIX_SESSION_INFO_ARRAY)) {
                 if (!pmix_server_valid_darray(&info[n], PMIX_INFO, 0)) {
                     return PMIX_ERR_BAD_PARAM;
                 }
                 entries = (const pmix_info_t *) info[n].value.data.darray->array;
                 nentries = info[n].value.data.darray->size;
+            } else if (PMIX_CHECK_KEY(&info[n], PMIX_JOB_INFO_ARRAY)) {
+                /* a session value placed among the job's belongs to the
+                 * session, as gds/hash files it at registration. A
+                 * malformed job array is passed over here, as the
+                 * update's job-level walk passes over it */
+                if (!pmix_server_valid_darray(&info[n], PMIX_INFO, 0)) {
+                    continue;
+                }
+                entries = (const pmix_info_t *) info[n].value.data.darray->array;
+                nentries = info[n].value.data.darray->size;
+                injob = true;
             } else {
                 entries = &info[n];
                 nentries = 1;
@@ -521,7 +537,7 @@ static pmix_status_t collect_session_update(pmix_namespace_t *nptr, const pmix_i
             for (m = 0; m < nentries; m++) {
                 iptr = &entries[m];
                 if (PMIX_CHECK_KEY(iptr, PMIX_SESSION_ID)) {
-                    if (0 == pass) {
+                    if (0 == pass && !injob) {
                         if (PMIX_SUCCESS != PMIx_Value_get_number(&iptr->value, &sid, PMIX_UINT32)) {
                             return PMIX_ERR_BAD_PARAM;
                         }

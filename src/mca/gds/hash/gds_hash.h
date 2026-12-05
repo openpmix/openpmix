@@ -115,6 +115,17 @@ extern pmix_status_t pmix_gds_hash_process_job_array(pmix_info_t *info, pmix_job
 
 extern pmix_status_t pmix_gds_hash_process_session_array(pmix_value_t *val, pmix_job_t *trk);
 
+/* File a lone key that names a realm - session, node or app - where that
+ * realm keeps its values, so the fetch that asks for it there finds it.
+ * sid is the session the description named, UINT32_MAX for "the job's
+ * own". Returns PMIX_ERR_TAKE_NEXT_OPTION for a key with no realm of its
+ * own, which the caller stores as job-level data. Used by every path that
+ * takes such a key: registration (at the top level or inside a
+ * PMIX_JOB_INFO_ARRAY), the reply to a keyed get, and an update. */
+extern pmix_status_t pmix_gds_hash_store_lone_realm_key(pmix_job_t *trk, uint32_t sid,
+                                                       const char *key,
+                                                       pmix_value_t *value);
+
 extern pmix_job_t *pmix_gds_hash_get_tracker(const pmix_nspace_t nspace, bool create);
 
 extern pmix_session_t* pmix_gds_hash_check_session(pmix_job_t *trk,
