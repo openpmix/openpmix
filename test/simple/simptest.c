@@ -1349,12 +1349,22 @@ static pmix_status_t notify_event(pmix_status_t code, const pmix_proc_t *source,
     return PMIX_OPERATION_SUCCEEDED;
 }
 
+/* the library is done with the answer to a query */
+static void qrelease(void *cbdata)
+{
+    myxfer_t *qd = (myxfer_t *) cbdata;
+
+    PMIX_RELEASE(qd);
+}
+
 static void qfn(int sd, short args, void *cbdata)
 {
     myxfer_t *qd = (myxfer_t *) cbdata;
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
-    qd->infocbfunc(PMIX_SUCCESS, qd->info, qd->ninfo, qd->cbdata, NULL, NULL);
-    PMIX_RELEASE(qd);
+    /* the library may hold on to the answer after this returns - it
+     * shifts it to its own thread - so it is released only when the
+     * library says it is done with it */
+    qd->infocbfunc(PMIX_SUCCESS, qd->info, qd->ninfo, qd->cbdata, qrelease, qd);
 }
 
 static pmix_status_t query_fn(pmix_proc_t *proct, pmix_query_t *queries, size_t nqueries,
