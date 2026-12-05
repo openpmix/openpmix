@@ -269,6 +269,11 @@ fetch_nodeinfo(
         // fetch_all_node_info() owns nikey from here on, pass or fail.
         return fetch_all_node_info(nikey, nodeinfo, kvs);
     }
+    // The node's own name and id are not on its info list.
+    rc = pmix_gds_base_node_identity(key, nodeinfo->hostname, nodeinfo->nodeid, kvs);
+    if (PMIX_ERR_NOT_FOUND != rc) {
+        return rc;
+    }
     // If we are here, then they want a specific key/value pair. So, scan the
     // info list of this node to find the key they want.
     rc = PMIX_ERR_DATA_VALUE_NOT_FOUND;

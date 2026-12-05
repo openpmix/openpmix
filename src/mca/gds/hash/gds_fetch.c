@@ -391,6 +391,12 @@ pmix_status_t pmix_gds_hash_fetch_nodeinfo(pmix_peer_t *peer,
         return PMIX_SUCCESS;
     }
 
+    /* the node's own name and id are not on its info list */
+    rc = pmix_gds_base_node_identity(key, nd->hostname, nd->nodeid, kvs);
+    if (PMIX_ERR_NOT_FOUND != rc) {
+        return rc;
+    }
+
     /* scan the info list of this node to find the key they want */
     rc = PMIX_ERR_DATA_VALUE_NOT_FOUND;
     PMIX_LIST_FOREACH (kp2, &nd->info, pmix_kval_t) {

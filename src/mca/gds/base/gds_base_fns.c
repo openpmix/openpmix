@@ -863,3 +863,47 @@ pmix_status_t pmix_gds_base_parse_procmap(const pmix_value_t *val, char ***resul
 {
     return parse_map(val, pmix_preg.parse_procs, result);
 }
+
+pmix_status_t pmix_gds_base_node_identity(const char *key, const char *hostname,
+                                          uint32_t nodeid, pmix_list_t *kvs)
+{
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+
+    if (NULL == key) {
+        return PMIX_ERR_NOT_FOUND;
+    }
+    if (PMIx_Check_key(key, PMIX_HOSTNAME)) {
+        if (NULL == hostname) {
+            return PMIX_ERR_NOT_FOUND;
+        }
+    } else if (PMIx_Check_key(key, PMIX_NODEID)) {
+        if (UINT32_MAX == nodeid) {
+            return PMIX_ERR_NOT_FOUND;
+        }
+    } else {
+        return PMIX_ERR_NOT_FOUND;
+    }
+
+    kv = PMIX_NEW(pmix_kval_t);
+    if (NULL == kv) {
+        return PMIX_ERR_NOMEM;
+    }
+    kv->key = strdup(key);
+    PMIX_VALUE_CREATE(kv->value, 1);
+    if (NULL == kv->key || NULL == kv->value) {
+        PMIX_RELEASE(kv);
+        return PMIX_ERR_NOMEM;
+    }
+    if (PMIx_Check_key(key, PMIX_HOSTNAME)) {
+        rc = PMIx_Value_load(kv->value, hostname, PMIX_STRING);
+    } else {
+        rc = PMIx_Value_load(kv->value, &nodeid, PMIX_UINT32);
+    }
+    if (PMIX_SUCCESS != rc) {
+        PMIX_RELEASE(kv);
+        return rc;
+    }
+    pmix_list_append(kvs, &kv->super);
+    return PMIX_SUCCESS;
+}
