@@ -44,6 +44,8 @@ int main(int argc, char **argv)
     uint32_t nprocs;
     char *nodelist = NULL, **nodes = NULL, *hostname = NULL, *tmp;
     pmix_info_t info[2];
+    int exit_code = 1;
+    bool coords_ok = true;
 
     EXAMPLES_HIDE_UNUSED_PARAMS(argc, argv);
 
@@ -55,7 +57,7 @@ int main(int argc, char **argv)
     if (PMIX_SUCCESS != (rc = PMIx_Init(&myproc, NULL, 0))) {
         fprintf(stderr, "Client ns %s rank %d: PMIx_Init failed: %s\n",
                 myproc.nspace, myproc.rank, PMIx_Error_string(rc));
-        exit(0);
+        exit(1);
     }
     fprintf(stderr, "Client ns %s rank %d: Running\n", myproc.nspace, myproc.rank);
 
@@ -111,6 +113,7 @@ int main(int argc, char **argv)
         if (PMIX_SUCCESS != (rc = PMIx_Get(&proc, PMIX_FABRIC_COORDINATES, NULL, 0, &val))) {
             fprintf(stderr, "Client ns %s rank %d: PMIx_Get coordinates for rank %u failed: %s\n",
                     myproc.nspace, myproc.rank, proc.rank, PMIx_Error_string(rc));
+            coords_ok = false;
         } else {
             tmp = PMIx_Value_string(val);
             fprintf(stderr, "Client ns %s rank %d: Rank %u has coordinates\n    %s\n",
@@ -137,6 +140,9 @@ int main(int argc, char **argv)
         free(tmp);
         PMIX_VALUE_RELEASE(val);
     }
+    /* every failure above jumps past this, but for the first
+     * coordinates check, which goes on to try the directive form */
+    exit_code = coords_ok ? 0 : 1;
 
 done:
     if (NULL != nodes) {
@@ -150,10 +156,11 @@ done:
     if (PMIX_SUCCESS != (rc = PMIx_Finalize(NULL, 0))) {
         fprintf(stderr, "Client ns %s rank %d:PMIx_Finalize failed: %s\n", myproc.nspace,
                 myproc.rank, PMIx_Error_string(rc));
+        exit_code = 1;
     } else {
         fprintf(stderr, "Client ns %s rank %d:PMIx_Finalize successfully completed\n",
                 myproc.nspace, myproc.rank);
     }
     fflush(stderr);
-    return (0);
+    return exit_code;
 }
