@@ -230,6 +230,7 @@ test/simple/quietclient
 test/simple/simptest
 test/simple/simpsched
 test/simple/simpclient
+test/simple/abiclient
 test/simple/simplegacy
 test/simple/simppub
 test/simple/simpdmodex

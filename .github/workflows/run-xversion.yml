@@ -242,3 +242,76 @@ jobs:
       timeout-minutes: 5
 
 
+
+  # An application built against an earlier release and run, unrebuilt,
+  # on the PR's library - the binary compatibility the matrix above does
+  # not reach, since there each program runs on the library it was built
+  # with. test/simple/abiclient.c includes only <pmix.h> and covers the
+  # basic calls (init, job size, put, commit, fence, get, finalize); it
+  # is compiled against the earlier release's installed headers and
+  # library, then the loader is pointed at the PR's libpmix and it runs
+  # under the PR's simptest.
+  abi:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # v4.1.2 is a tag, not the v4.1 branch: the v4.0.0 - v4.1.2
+        # headers compile several macros (PMIX_VALUE_LOAD,
+        # PMIX_INFO_LIST_*) into calls to pmix_* library functions,
+        # which the library still exports for binaries built that way.
+        # Later v4.1 releases dropped that mapping, so only the tag
+        # exercises those exports.
+        # (A git clone of v4.1.2 needs flex and, for its yywrap check,
+        # libfl-dev; its configure gives up on flex without them.)
+        versions: ['v5.0', 'v4.2', 'v4.1.2', 'v3.2']
+    steps:
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends software-properties-common libhwloc-dev libevent-dev flex libfl-dev
+
+    - name: Git clone PR
+      uses: actions/checkout@v6
+      with:
+            submodules: recursive
+            path: pr
+    - name: Build PR
+      run: |
+        cd pr
+        ./autogen.pl
+        ./configure --prefix=$RUNNER_TEMP/prinstall --disable-debug --disable-dlopen --disable-per-user-config-files
+        make -j
+        make install
+        cd test/simple
+        make simptest abiclient
+
+    - name: Git clone earlier release
+      uses: actions/checkout@v6
+      with:
+            submodules: recursive
+            repository: openpmix/openpmix
+            path: old
+            ref: ${{ matrix.versions }}
+    - name: Build earlier release
+      run: |
+        cd old
+        ./autogen.pl
+        ./configure --prefix=$RUNNER_TEMP/oldinstall --disable-debug --disable-per-user-config-files CFLAGS="-O2 -Wno-error -fcommon"
+        make -j
+        make install
+
+    - name: Compile against the earlier release
+      run: |
+        gcc -o abiclient pr/test/simple/abiclient.c -I$RUNNER_TEMP/oldinstall/include \
+            -L$RUNNER_TEMP/oldinstall/lib -lpmix
+        echo "pmix_* functions the binary takes from the library:"
+        nm -D --undefined-only abiclient | awk '{print $2}' | grep '^pmix_' || echo "  (none)"
+
+    - name: Run on the PR's library
+      run: |
+        # no rpath was linked in, so this is the only libpmix it can load
+        export LD_LIBRARY_PATH=$RUNNER_TEMP/prinstall/lib
+        ldd abiclient | grep libpmix
+        ldd abiclient | grep -q "$RUNNER_TEMP/prinstall/lib/libpmix" || { echo "abiclient did not resolve the PR's libpmix"; exit 1; }
+        pr/test/simple/simptest -n 4 -e $PWD/abiclient
+      timeout-minutes: 5
