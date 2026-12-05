@@ -187,14 +187,13 @@ int main(int argc, char **argv)
     free(nodelist);
 
 done:
-    /* call fence to sync */
+    /* call fence to sync - once: a failure here goes on to finalize */
     PMIX_PROC_CONSTRUCT(&proc);
     pmix_strncpy(proc.nspace, myproc.nspace, PMIX_MAX_NSLEN);
     proc.rank = PMIX_RANK_WILDCARD;
     if (PMIX_SUCCESS != (rc = PMIx_Fence(&proc, 1, NULL, 0))) {
         pmix_output(0, "Client ns %s rank %d: PMIx_Fence failed: %d", myproc.nspace, myproc.rank,
                     rc);
-        goto done;
     }
 
     /* finalize us */
