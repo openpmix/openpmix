@@ -1378,6 +1378,17 @@ static pmix_status_t query_fn(pmix_proc_t *proct, pmix_query_t *queries, size_t 
     if (NULL == cbfunc) {
         return PMIX_ERROR;
     }
+    /* The answers below are placeholders, of the wrong type for most
+     * keys. Resolving peers and nodes is the library's own fallback when
+     * the host has no answer, and the library checks what a host sends
+     * for those - so leave them to it */
+    for (n = 0; n < nqueries; n++) {
+        if (NULL != queries[n].keys && NULL != queries[n].keys[0] &&
+            (0 == strcmp(queries[n].keys[0], PMIX_QUERY_RESOLVE_PEERS) ||
+             0 == strcmp(queries[n].keys[0], PMIX_QUERY_RESOLVE_NODE))) {
+            return PMIX_ERR_NOT_SUPPORTED;
+        }
+    }
     /* keep this simple */
     PMIX_INFO_CREATE(info, nqueries);
     for (n = 0; n < nqueries; n++) {
