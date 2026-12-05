@@ -77,6 +77,7 @@ struct pmix_bfrops_globals_t {
     size_t threshold_size;
     unsigned int max_array_depth;
     unsigned int max_unpack_expansion;
+    size_t max_unpack_size;
     pmix_bfrop_buffer_type_t default_type;
 };
 typedef struct pmix_bfrops_globals_t pmix_bfrops_globals_t;
@@ -107,22 +108,39 @@ PMIX_EXPORT extern pmix_bfrops_globals_t pmix_bfrops_globals;
 #define PMIX_BFROP_DEFAULT_MAX_ARRAY_DEPTH 100
 
 /*
- * The default limit on how much memory one unpack may allocate for
- * arrays, as a multiple of the unread bytes it starts from. Every
- * array whose size comes off the wire is charged its in-memory size
- * (pmix_bfrop_elem_size()) against that budget before it is allocated.
+ * The default limit on how much memory one unpack may allocate, as a
+ * multiple of the unread bytes it starts from. Every array whose size
+ * comes off the wire is charged its in-memory size
+ * (pmix_bfrop_elem_size()) against that budget before it is allocated,
+ * and every string, blob or other allocation sized by a byte count is
+ * charged its length.
  *
  * In a well-formed message every byte belongs to exactly one element,
  * so the arrays it holds can never cost more than the largest ratio of
  * an element's in-memory size to its smallest packed size. That ratio
  * belongs to pmix_info_t - 552 bytes held, 4 packed, for 138 - and the
- * default sits just above it, so no well-formed message is refused.
+ * default sits just above it, so no well-formed message is refused. A
+ * string costs at most one byte per byte it occupies on the wire, so
+ * charging the key of an info does not take it past 140 either: 553
+ * for 4.
  * A message that names the same bytes at several levels of nesting,
  * or a sparse array of data arrays, is what the budget stops.
  * test/unit/bfrops_darray.c holds every array element type to it.
  * Zero means "no limit"
  */
 #define PMIX_BFROP_DEFAULT_MAX_UNPACK_EXPANSION 140
+
+/*
+ * The default ceiling, in bytes, on what one unpack may allocate,
+ * whatever the size of the message. The expansion limit above bounds
+ * the ratio, so the total still grows with the message - 140 times a
+ * 32 MiB message is over 4 GB. This caps the total. It is off by
+ * default because a cap is a choice about how large a well-formed
+ * message may be: a 12 MiB message dense in small info structures
+ * legitimately unpacks to over a gigabyte.
+ * Zero means "no limit"
+ */
+#define PMIX_BFROP_DEFAULT_MAX_UNPACK_SIZE 0
 
 /*
  * PMIX_MODEX left the public header with v3, but the v21 and v3
@@ -1175,6 +1193,16 @@ PMIX_EXPORT bool pmix_bfrop_too_small(pmix_buffer_t *buffer, size_t bytes_reqd);
 PMIX_EXPORT bool pmix_bfrop_count_fits(pmix_buffer_t *buffer, size_t count,
                                        pmix_data_type_t type);
 
+/* Check a count taken from a buffer before it sizes an allocation of
+ * count items of esize bytes each, where every item occupies at least
+ * one byte on the wire - a string's or a blob's bytes, or an array of
+ * strings or small integers. True if the unread part of the buffer
+ * holds count bytes and - inside an unpack - count * esize fits what is
+ * left of that unpack's budget, which it is then charged. type names
+ * what is being allocated, for the message a refusal prints. */
+PMIX_EXPORT bool pmix_bfrop_bytes_fit(pmix_buffer_t *buffer, size_t count, size_t esize,
+                                      pmix_data_type_t type);
+
 /* The fewest bytes one element of a type occupies on the wire, and the
  * bytes one element of an array of them occupies in memory - the
  * stride pmix_bfrops_base_tma_data_array_construct() allocates, or
@@ -1184,8 +1212,9 @@ PMIX_EXPORT size_t pmix_bfrop_elem_size(pmix_data_type_t type);
 
 /* Bracket one unpack with its allocation budget. Only the outermost
  * open on a thread sets the budget - K times the bytes then unread in
- * the buffer - so an unpack that re-enters the driver is charged
- * against the one that started it */
+ * the buffer, and no more than bfrops_base_max_unpack_size if that is
+ * set - so an unpack that re-enters the driver is charged against the
+ * one that started it */
 PMIX_EXPORT void pmix_bfrop_unpack_budget_open(pmix_buffer_t *buffer);
 PMIX_EXPORT void pmix_bfrop_unpack_budget_close(void);
 
