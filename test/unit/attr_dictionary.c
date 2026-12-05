@@ -52,17 +52,30 @@ static void report(const char *name, int passed)
 /* ------------------------------------------------------------------ */
 static void test_dictionary(void)
 {
-    size_t n, m;
+    size_t n, m, distinct = 0;
     int dup = 0, oob = 0, empty = 0;
 
     fprintf(stdout, "\n-- dictionary --\n");
 
-    /* The count and the boundary are different quantities. Entries can
-     * share an id (see below), so there are never more distinct ids
-     * than entries - and retiring an attribute pushes the boundary the
-     * other way. Neither relation is an identity; only this bound holds. */
-    report("no more distinct ids than entries",
-           PMIX_INDEX_BOUNDARY <= PMIX_DICTIONARY_SIZE);
+    /* The count and the boundary are different quantities, and neither
+     * bounds the other. Entries can share an id (see below), so there
+     * are never more distinct ids than entries; but the boundary is one
+     * past the highest id ever assigned, so a retired id - or one an
+     * earlier or later release assigned to an attribute this one lacks -
+     * leaves a gap below it. Count the distinct ids themselves. */
+    for (n = 0; n < PMIX_DICTIONARY_SIZE; n++) {
+        for (m = 0; m < n; m++) {
+            if (pmix_dictionary[m].index == pmix_dictionary[n].index) {
+                break;
+            }
+        }
+        if (m == n) {
+            distinct++;
+        }
+    }
+    report("no more distinct ids than entries", distinct <= PMIX_DICTIONARY_SIZE);
+    report("no more distinct ids than the boundary allows",
+           distinct <= (size_t) PMIX_INDEX_BOUNDARY);
 
     for (n = 0; n < PMIX_DICTIONARY_SIZE; n++) {
         if (NULL == pmix_dictionary[n].name || NULL == pmix_dictionary[n].string) {
