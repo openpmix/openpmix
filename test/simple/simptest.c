@@ -778,9 +778,11 @@ static void set_namespace(int nprocs, char *nspace, pmix_op_cbfunc_t cbfunc, myx
         info[k].value.data.uint16 = m;
         ++k;
 
+        /* the node the proc is on - every one is on node 0, the only
+         * node in the map and the one the node-info array describes */
         pmix_strncpy(info[k].key, PMIX_NODEID, PMIX_MAX_KEYLEN);
         info[k].value.type = PMIX_UINT32;
-        info[k].value.data.uint32 = m % 3;
+        info[k].value.data.uint32 = 0;
         ++k;
 
         pmix_strncpy(info[k].key, PMIX_HOSTNAME, PMIX_MAX_KEYLEN);
