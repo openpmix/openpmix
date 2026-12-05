@@ -36,6 +36,20 @@
 #include "examples.h"
 #include <pmix.h>
 
+/* fetch a uint32 job-level value */
+static pmix_status_t get_u32(const pmix_proc_t *proc, const char *key, uint32_t *out)
+{
+    pmix_value_t *val = NULL;
+    pmix_status_t rc;
+
+    rc = PMIx_Get(proc, key, NULL, 0, &val);
+    if (PMIX_SUCCESS == rc) {
+        rc = PMIx_Value_get_number(val, out, PMIX_UINT32);
+        PMIX_VALUE_RELEASE(val);
+    }
+    return rc;
+}
+
 int main(int argc, char **argv)
 {
     pmix_proc_t myproc;
@@ -43,6 +57,8 @@ int main(int argc, char **argv)
     pmix_value_t *val = NULL;
     pmix_proc_t proc;
     char *me = NULL;
+    uint32_t jsize = 0, nnodes = 0, napps = 0, mynode = 0;
+    int exit_code = 1;
 
     EXAMPLES_HIDE_UNUSED_PARAMS(argc, argv);
 
@@ -78,6 +94,29 @@ int main(int argc, char **argv)
     fprintf(stderr, "%s: Rank return correct\n", me);
     PMIX_VALUE_RELEASE(val);
 
+    /* The checks below know where each rank is, because the job has a
+     * fixed shape: two processes, one on each of two nodes and one in
+     * each of two apps - e.g. "prterun --map-by node -n 1 client4 : -n 1
+     * client4" across two nodes. Rank N is then on node N and in app N.
+     * Say so, rather than report the values of any other shape wrong. */
+    PMIX_LOAD_PROCID(&proc, myproc.nspace, PMIX_RANK_WILDCARD);
+    if (PMIX_SUCCESS != (rc = get_u32(&proc, PMIX_JOB_SIZE, &jsize)) ||
+        PMIX_SUCCESS != (rc = get_u32(&proc, PMIX_NUM_NODES, &nnodes)) ||
+        PMIX_SUCCESS != (rc = get_u32(&proc, PMIX_JOB_NUM_APPS, &napps))) {
+        fprintf(stderr, "%s: Get job shape failed - %s\n", me, PMIx_Error_string(rc));
+        fflush(stderr);
+        goto done;
+    }
+    if (2 != jsize || 2 != nnodes || 2 != napps) {
+        if (0 == myproc.rank) {
+            fprintf(stderr, "%s: client4 requires 2 processes, one on each of 2 nodes and "
+                    "one in each of 2 apps - this job has %u on %u node(s) in %u app(s)\n",
+                    me, jsize, nnodes, napps);
+            fflush(stderr);
+        }
+        goto done;
+    }
+
     // get our node ID
     rc = PMIx_Get(&myproc, PMIX_NODEID, NULL, 0, &val);
     if (PMIX_SUCCESS != rc) {
@@ -93,18 +132,26 @@ int main(int argc, char **argv)
         goto done;
     }
     fprintf(stderr, "%s: NodeID return correct\n", me);
+    mynode = val->data.uint32;
     PMIX_VALUE_RELEASE(val);
 
-    // get our node ID with rank=WILDCARD - should fail!
+    // get our node ID with rank=WILDCARD - a node-level key asked of the
+    // wildcard rank is about our own node
     PMIX_LOAD_PROCID(&proc, myproc.nspace, PMIX_RANK_WILDCARD);
     rc = PMIx_Get(&proc, PMIX_NODEID, NULL, 0, &val);
-    if (PMIX_SUCCESS == rc) {
-        fprintf(stderr, "%s: Get my nodeID with WILDCARD rank incorrectly succeeded\n", me);
+    if (PMIX_SUCCESS != rc) {
+        fprintf(stderr, "%s: Get my nodeID with WILDCARD rank failed - %s\n",
+                me, PMIx_Error_string(rc));
         fflush(stderr);
         goto done;
     }
-    fprintf(stderr, "%s: NodeID with WILDCARD rank correctly failed - %s\n",
-            me, PMIx_Error_string(rc));
+    if (val->data.uint32 != mynode) {
+        fprintf(stderr, "%s: Get my nodeID with WILDCARD rank returned %u instead of %u\n",
+                me, val->data.uint32, mynode);
+        fflush(stderr);
+        goto done;
+    }
+    fprintf(stderr, "%s: NodeID with WILDCARD rank return correct\n", me);
     PMIX_VALUE_RELEASE(val);
 
     // get our peer's nodeID
@@ -180,6 +227,8 @@ int main(int argc, char **argv)
     }
     fprintf(stderr, "%s: Peer's Appnum return correct\n", me);
     PMIX_VALUE_RELEASE(val);
+    /* every failure above jumps past this */
+    exit_code = 0;
 
 done:
     /* release the value from whichever Get we bailed out on (the
@@ -190,6 +239,9 @@ done:
     free(me);
     /* finalize us */
     rc = PMIx_Finalize(NULL, 0);
+    if (PMIX_SUCCESS != rc) {
+        exit_code = 1;
+    }
     fflush(stderr);
-    return (0);
+    return exit_code;
 }
