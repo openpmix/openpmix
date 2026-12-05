@@ -22,7 +22,11 @@
 #    library built here, and so does the address of every function the
 #    headers declare: each is exported;
 #  - the dlopen example finds the library built here, and reads back the
-#    stable and provisional ABI versions configure set.
+#    stable and provisional ABI versions configure set;
+#  - each PMIX_<TYPE>_STATIC_INIT initializes its structure exactly as
+#    PMIx_<Type>_construct does. The pairs come from the headers, and a
+#    static initializer or construct function with no partner fails the
+#    test, so a new type is covered the day it is added.
 #
 # Without a shared library to link and dlopen, the test reports SKIP.
 #
@@ -244,6 +248,84 @@ else
             cat "$scratch/run.log"
         fi
     fi
+fi
+
+# each static initializer against its construct function: the pairs are
+# read from pmix_fns.h ("typedef void (*pmix_fabric_construct_fn_t)
+# (pmix_fabric_t *p);") and the PMIX_*_STATIC_INIT macros. Two macros
+# are named for something other than their type, and one construct
+# function takes more than the structure.
+macro_for() {
+    case $1 in
+        device_distance) echo PMIX_DEVICE_DIST_STATIC_INIT ;;
+        pdata) echo PMIX_LOOKUP_STATIC_INIT ;;
+        *) echo "PMIX_$(echo "$1" | tr '[:lower:]' '[:upper:]')_STATIC_INIT" ;;
+    esac
+}
+args_for() {
+    case $1 in
+        data_array) echo ", 0, PMIX_UNDEF" ;;
+        *) echo "" ;;
+    esac
+}
+sed -n 's/^typedef void (\*pmix_\([a-z0-9_]*\)_construct_fn_t)(\(pmix_[a-z0-9_]*_t\) \*[a-z0-9_]*\(.*\));$/\1 \2 \3/p' \
+    "$abidir/pmix_fns.h" > "$scratch/ctors"
+cat "$abidir"/pmix_*.h | sed -n 's/^#define \(PMIX_[A-Z0-9_]*_STATIC_INIT\)\([ (].*\)*$/\1/p' |
+    sort -u > "$scratch/macros"
+: > "$scratch/paired"
+{
+    echo '#include <stdio.h>'
+    echo '#include <string.h>'
+    echo '#include <pmix.h>'
+    echo 'static int nfail = 0;'
+    echo 'static void same(const char *macro, const void *a, const void *b, size_t n)'
+    echo '{'
+    echo '    if (0 != memcmp(a, b, n)) {'
+    printf '%s\n' '        printf("FAIL: %s differs from what its construct function sets\n", macro);'
+    echo '        nfail++;'
+    echo '    }'
+    echo '}'
+    echo 'int main(void)'
+    echo '{'
+    while read -r name type rest; do
+        macro=$(macro_for "$name")
+        args=$(args_for "$name")
+        if ! grep -qx "$macro" "$scratch/macros"; then
+            echo "#error PMIx_${name}_construct has no $macro"
+            continue
+        fi
+        if test -n "$rest" && test -z "$args"; then
+            echo "#error PMIx_${name}_construct takes more arguments: give them in std_abi.sh"
+            continue
+        fi
+        first=$(echo "$name" | cut -c1 | tr '[:lower:]' '[:upper:]')$(echo "$name" | cut -c2-)
+        # static storage: both start with every byte zero, padding too
+        echo "    { static $type s = $macro; static $type c;"
+        echo "      PMIx_${first}_construct(&c$args); same(\"$macro\", &s, &c, sizeof(s)); }"
+        echo "$macro" >> "$scratch/paired"
+    done < "$scratch/ctors"
+    echo '    return nfail;'
+    echo '}'
+} > "$scratch/init.c"
+for m in $(sort "$scratch/paired" | comm -23 "$scratch/macros" -); do
+    fail "$m has no construct function to compare it with: pair it in std_abi.sh"
+done
+npairs=$(wc -l < "$scratch/paired")
+if test "$npairs" -lt 20; then
+    fail "found only $npairs static initializers with construct functions"
+elif ! compile "$scratch/init.c"; then
+    fail "the static initializer comparison does not compile"
+    cat "$scratch/cc.log"
+elif ! "$top_builddir/libtool" --mode=link --tag=CC $CC $CFLAGS $LDFLAGS \
+        -o "$scratch/init" "$scratch/out.o" "$top_builddir/src/libpmix.la" $LIBS \
+        > "$scratch/cc.log" 2>&1; then
+    fail "the static initializer comparison does not link"
+    cat "$scratch/cc.log"
+elif ! "$scratch/init" > "$scratch/run.log" 2>&1; then
+    cat "$scratch/run.log"
+    fail "a static initializer differs from its construct function"
+else
+    echo "$npairs static initializers match their construct functions"
 fi
 
 if test $nfail -ne 0; then

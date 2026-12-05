@@ -286,4 +286,8 @@ the build tree. ``make check`` (``test/unit/std_abi.sh``) also:
   function;
 * links the Standard's macros, and the address of every function the
   headers declare, against the library;
-* runs the ``dlopen`` example.
+* runs the ``dlopen`` example;
+* checks that each ``PMIX_<TYPE>_STATIC_INIT`` initializes its
+  structure exactly as ``PMIx_<Type>_construct`` does. The pairs are
+  read from the headers, and a static initializer or construct
+  function without a partner fails the test.
