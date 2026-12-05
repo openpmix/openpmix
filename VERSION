@@ -62,20 +62,16 @@ std_major=5
 std_minor=0
 std_extension=7
 
-# PMIx Standard ABI Compliance Level(s)
-# The major and minor numbers (MAJOR.MINOR) indicate the version
-# of the official PMIx Standard ABI that is supported
-# by this release. This may be a comma separated list (no spaces)
-# if more than one PMIx Standard ABI level is supported.
-# The PMIx Standard defines a 'stable' and a 'provisional' ABI.
-# Therefore, there are two sets of major/minor values.
-# These are the versions of the ABI headers the Standard publishes
-# (https://github.com/pmix/pmix-abi), NOT Standard version numbers:
-# Standard v5.0 defines Stable ABI 1.0 and Provisional ABI 1.0.
-# Where this release departs from those headers is listed in
-# docs/exceptions.rst.
-std_abi_stable=1.0
-std_abi_provisional=1.0
+# PMIx Standard ABI versions. These are not set here: they follow
+# from the versions above.
+#   Stable ABI      = std_major.std_minor - the Standard version whose
+#                     definitions the stable ABI holds
+#   Provisional ABI = major.minor - this release series, whose
+#                     headers hold everything beyond that Standard,
+#                     marked provisional
+# The Standard reports both in the form MAJOR.MINOR.
+# The ABI headers themselves are generated from this release's
+# headers; see docs/building-apps/standard-abi.rst.
 
 # If repo_rev is empty, then the repository version number will be
 # obtained during "make dist" via the "git describe --tags --always"
