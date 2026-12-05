@@ -39,7 +39,7 @@ noinst_PROGRAMS = simptest simpclient simppub simpdyn simpft simpdmodex \
                   gwtest gwclient stability quietclient simpjctrl simpio simpsched \
                   simpcoord simpcycle simptoolcycle tool_server_switch doubleget simpfabric get_put_example simpvni \
                   hybrid simpqual simpdist legacy refresh simpgrpmember simpgrpref simpgrpnonpart simpgrpdie simpgrpleader \
-                  simpgrpcabort simpgrpctimeout simpgrpddie simpmonitor
+                  simpgrpcabort simpgrpctimeout simpgrpddie simpmonitor abiclient
 
 #########################
 # Wrapper scripts for running these programs out of the build tree.
@@ -130,6 +130,14 @@ simpclient_SOURCES = $(headers) \
         simpclient.c
 simpclient_LDFLAGS = $(PMIX_PKG_CONFIG_LDFLAGS) -no-fast-install
 simpclient_LDADD = \
+    $(top_builddir)/src/libpmix.la
+
+# abiclient includes only <pmix.h>: the cross-version CI also compiles it
+# against an earlier release's installed headers and runs it on this
+# release's library. Building it here keeps it compiling against ours.
+abiclient_SOURCES = abiclient.c
+abiclient_LDFLAGS = $(PMIX_PKG_CONFIG_LDFLAGS) -no-fast-install
+abiclient_LDADD = \
     $(top_builddir)/src/libpmix.la
 
 simppub_SOURCES = $(headers) \
