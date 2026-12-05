@@ -133,8 +133,50 @@ static pmix_server_module_t mymodule = {
 typedef struct {
     pmix_list_item_t super;
     pmix_pdata_t pdata;
+    pmix_persistence_t persist;
 } pmix_locdat_t;
-PMIX_CLASS_INSTANCE(pmix_locdat_t, pmix_list_item_t, NULL, NULL);
+static void ldcon(pmix_locdat_t *p)
+{
+    PMIX_PDATA_CONSTRUCT(&p->pdata);
+    p->persist = PMIX_PERSIST_INDEF;
+}
+static void lddes(pmix_locdat_t *p)
+{
+    PMIX_PDATA_DESTRUCT(&p->pdata);
+}
+PMIX_CLASS_INSTANCE(pmix_locdat_t, pmix_list_item_t, ldcon, lddes);
+
+/* A lookup that asked to wait (PMIX_WAIT) for keys not yet published.
+ * The publish that completes it answers it, or its PMIX_TIMEOUT does.
+ * The publish and lookup upcalls run on the PMIx progress thread, and so
+ * does the timer, so nothing else touches these. */
+typedef struct {
+    pmix_list_item_t super;
+    pmix_event_t ev;
+    bool timer_armed;
+    char **keys;
+    size_t nwait; // how many of the keys must be found; 0 = all
+    pmix_lookup_cbfunc_t cbfunc;
+    void *cbdata;
+} pending_lookup_t;
+static void plcon(pending_lookup_t *p)
+{
+    p->timer_armed = false;
+    p->keys = NULL;
+    p->nwait = 0;
+    p->cbfunc = NULL;
+    p->cbdata = NULL;
+}
+static void pldes(pending_lookup_t *p)
+{
+    if (p->timer_armed) {
+        pmix_event_del(&p->ev);
+    }
+    if (NULL != p->keys) {
+        PMIx_Argv_free(p->keys);
+    }
+}
+PMIX_CLASS_INSTANCE(pending_lookup_t, pmix_list_item_t, plcon, pldes);
 
 typedef struct {
     pmix_object_t super;
@@ -177,6 +219,7 @@ PMIX_CLASS_INSTANCE(wait_tracker_t, pmix_list_item_t, NULL, NULL);
 static volatile int wakeup;
 static int exit_code = 0;
 static pmix_list_t pubdata;
+static pmix_list_t pending_lookups;
 static pmix_event_t handler;
 static pmix_list_t children;
 static bool istimeouttest = false;
@@ -454,6 +497,7 @@ int main(int argc, char **argv)
 
     /* setup the pub data, in case it is used */
     PMIX_CONSTRUCT(&pubdata, pmix_list_t);
+    PMIX_CONSTRUCT(&pending_lookups, pmix_list_t);
 
     /* setup to see sigchld on the forked tests */
     PMIX_CONSTRUCT(&children, pmix_list_t);
@@ -613,6 +657,7 @@ done:
 
     /* release any pub data */
     PMIX_LIST_DESTRUCT(&pubdata);
+    PMIX_LIST_DESTRUCT(&pending_lookups);
 
     /* release the child tracker */
     PMIX_LIST_DESTRUCT(&children);
@@ -978,27 +1023,9 @@ static pmix_status_t dmodex_fn(const pmix_proc_t *proc, const pmix_info_t info[]
     return PMIX_SUCCESS;
 }
 
-static pmix_status_t publish_fn(const pmix_proc_t *proc, const pmix_info_t info[], size_t ninfo,
-                                pmix_op_cbfunc_t cbfunc, void *cbdata)
-{
-    pmix_locdat_t *p;
-    size_t n;
-    PMIX_HIDE_UNUSED_PARAMS(cbfunc, cbdata);
-
-    for (n = 0; n < ninfo; n++) {
-        p = PMIX_NEW(pmix_locdat_t);
-        pmix_strncpy(p->pdata.proc.nspace, proc->nspace, PMIX_MAX_NSLEN);
-        p->pdata.proc.rank = proc->rank;
-        pmix_strncpy(p->pdata.key, info[n].key, PMIX_MAX_KEYLEN);
-        PMIx_Value_xfer(&p->pdata.value, (pmix_value_t *) &info[n].value);
-        pmix_list_append(&pubdata, &p->super);
-    }
-
-    return PMIX_OPERATION_SUCCEEDED;
-}
-
 typedef struct {
     pmix_event_t ev;
+    pmix_status_t status;
     pmix_pdata_t *pd;
     size_t n;
     pmix_lookup_cbfunc_t cbfunc;
@@ -1010,61 +1037,205 @@ static void lkcbfn(int sd, short args, void *cbdata)
     lkobj_t *lk = (lkobj_t *) cbdata;
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
-    lk->cbfunc(PMIX_SUCCESS, lk->pd, lk->n, lk->cbdata);
-    PMIX_PDATA_FREE(lk->pd, lk->n);
+    lk->cbfunc(lk->status, lk->pd, lk->n, lk->cbdata);
+    if (NULL != lk->pd) {
+        PMIX_PDATA_FREE(lk->pd, lk->n);
+    }
     free(lk);
+}
+
+/* answer a lookup - from our own thread, as the library expects */
+static void lookup_reply(pmix_status_t status, pmix_pdata_t *pd, size_t n,
+                         pmix_lookup_cbfunc_t cbfunc, void *cbdata)
+{
+    lkobj_t *lk;
+
+    lk = (lkobj_t *) malloc(sizeof(lkobj_t));
+    if (NULL == lk) {
+        abort();
+    }
+    lk->status = status;
+    lk->pd = pd;
+    lk->n = n;
+    lk->cbfunc = cbfunc;
+    lk->cbdata = cbdata;
+    SIMPTEST_THREADSHIFT(lk, lkcbfn);
+}
+
+static pmix_locdat_t *find_published(const char *key)
+{
+    pmix_locdat_t *p;
+
+    PMIX_LIST_FOREACH (p, &pubdata, pmix_locdat_t) {
+        if (0 == strncmp(key, p->pdata.key, PMIX_MAX_KEYLEN)) {
+            return p;
+        }
+    }
+    return NULL;
+}
+
+/* how many of these keys have been published */
+static size_t count_published(char **keys)
+{
+    size_t n, nfound = 0;
+
+    for (n = 0; NULL != keys[n]; n++) {
+        if (NULL != find_published(keys[n])) {
+            ++nfound;
+        }
+    }
+    return nfound;
+}
+
+/* Copy out what is published under these keys; *npd is the size of the
+ * array returned. A value published to be read once goes with this read. */
+static pmix_pdata_t *take_published(char **keys, size_t *npd)
+{
+    pmix_locdat_t *p;
+    pmix_pdata_t *pd;
+    size_t n, i = 0;
+
+    *npd = count_published(keys);
+    if (0 == *npd) {
+        return NULL;
+    }
+    PMIX_PDATA_CREATE(pd, *npd);
+    if (NULL == pd) {
+        abort();
+    }
+    for (n = 0; NULL != keys[n] && i < *npd; n++) {
+        p = find_published(keys[n]);
+        if (NULL == p) {
+            continue;
+        }
+        PMIX_LOAD_PROCID(&pd[i].proc, p->pdata.proc.nspace, p->pdata.proc.rank);
+        PMIX_LOAD_KEY(pd[i].key, p->pdata.key);
+        PMIx_Value_xfer(&pd[i].value, &p->pdata.value);
+        ++i;
+        if (PMIX_PERSIST_FIRST_READ == p->persist) {
+            pmix_list_remove_item(&pubdata, &p->super);
+            PMIX_RELEASE(p);
+        }
+    }
+    return pd;
+}
+
+static bool lookup_satisfied(char **keys, size_t nwait)
+{
+    size_t nkeys = PMIx_Argv_count(keys);
+
+    if (0 == nwait || nwait > nkeys) {
+        nwait = nkeys;
+    }
+    return count_published(keys) >= nwait;
+}
+
+static pmix_status_t publish_fn(const pmix_proc_t *proc, const pmix_info_t info[], size_t ninfo,
+                                pmix_op_cbfunc_t cbfunc, void *cbdata)
+{
+    pmix_locdat_t *p;
+    pending_lookup_t *pl, *plnext;
+    pmix_persistence_t persist = PMIX_PERSIST_INDEF;
+    pmix_pdata_t *pd;
+    size_t n, npd;
+    PMIX_HIDE_UNUSED_PARAMS(cbfunc, cbdata);
+
+    for (n = 0; n < ninfo; n++) {
+        if (PMIX_CHECK_KEY(&info[n], PMIX_PERSISTENCE) &&
+            PMIX_PERSIST == info[n].value.type) {
+            persist = info[n].value.data.persist;
+        }
+    }
+    for (n = 0; n < ninfo; n++) {
+        /* the "pmix" keys are directives about the data, not data */
+        if (PMIx_Check_reserved_key(info[n].key)) {
+            continue;
+        }
+        p = PMIX_NEW(pmix_locdat_t);
+        PMIX_LOAD_PROCID(&p->pdata.proc, proc->nspace, proc->rank);
+        PMIX_LOAD_KEY(p->pdata.key, info[n].key);
+        PMIx_Value_xfer(&p->pdata.value, (pmix_value_t *) &info[n].value);
+        p->persist = persist;
+        pmix_list_append(&pubdata, &p->super);
+    }
+
+    /* answer any waiting lookup this completes */
+    PMIX_LIST_FOREACH_SAFE (pl, plnext, &pending_lookups, pending_lookup_t) {
+        if (!lookup_satisfied(pl->keys, pl->nwait)) {
+            continue;
+        }
+        pmix_list_remove_item(&pending_lookups, &pl->super);
+        pd = take_published(pl->keys, &npd);
+        lookup_reply(PMIX_SUCCESS, pd, npd, pl->cbfunc, pl->cbdata);
+        PMIX_RELEASE(pl);
+    }
+
+    return PMIX_OPERATION_SUCCEEDED;
+}
+
+static void lookup_timeout(int sd, short args, void *cbdata)
+{
+    pending_lookup_t *pl = (pending_lookup_t *) cbdata;
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    pl->timer_armed = false;
+    pmix_list_remove_item(&pending_lookups, &pl->super);
+    lookup_reply(PMIX_ERR_TIMEOUT, NULL, 0, pl->cbfunc, pl->cbdata);
+    PMIX_RELEASE(pl);
 }
 
 static pmix_status_t lookup_fn(const pmix_proc_t *proc, char **keys, const pmix_info_t info[],
                                size_t ninfo, pmix_lookup_cbfunc_t cbfunc, void *cbdata)
 {
-    pmix_locdat_t *p, *p2;
-    pmix_list_t results;
-    size_t i, n;
-    pmix_pdata_t *pd = NULL;
-    pmix_status_t ret = PMIX_ERR_NOT_FOUND;
-    lkobj_t *lk;
-    PMIX_HIDE_UNUSED_PARAMS(proc, info, ninfo);
+    pending_lookup_t *pl;
+    pmix_pdata_t *pd;
+    size_t n, npd, nwait = 0;
+    bool wait = false;
+    int timeout = 0;
+    struct timeval tv;
+    PMIX_HIDE_UNUSED_PARAMS(proc);
 
-    PMIX_CONSTRUCT(&results, pmix_list_t);
-
-    for (n = 0; NULL != keys[n]; n++) {
-        PMIX_LIST_FOREACH (p, &pubdata, pmix_locdat_t) {
-            if (0 == strncmp(keys[n], p->pdata.key, PMIX_MAX_KEYLEN)) {
-                p2 = PMIX_NEW(pmix_locdat_t);
-                pmix_strncpy(p2->pdata.proc.nspace, p->pdata.proc.nspace, PMIX_MAX_NSLEN);
-                p2->pdata.proc.rank = p->pdata.proc.rank;
-                pmix_strncpy(p2->pdata.key, p->pdata.key, PMIX_MAX_KEYLEN);
-                PMIx_Value_xfer(&p2->pdata.value, &p->pdata.value);
-                pmix_list_append(&results, &p2->super);
-                break;
+    for (n = 0; n < ninfo; n++) {
+        if (PMIX_CHECK_KEY(&info[n], PMIX_WAIT)) {
+            /* the number of keys to wait for, 0 meaning all of them - a
+             * boolean is taken as all of them, or none */
+            if (PMIX_BOOL == info[n].value.type) {
+                wait = PMIX_INFO_TRUE(&info[n]);
+            } else if (PMIX_SUCCESS == PMIx_Value_get_number(&info[n].value, &nwait,
+                                                              PMIX_SIZE)) {
+                wait = true;
+            }
+        } else if (PMIX_CHECK_KEY(&info[n], PMIX_TIMEOUT)) {
+            if (PMIX_SUCCESS != PMIx_Value_get_number(&info[n].value, &timeout, PMIX_INT)) {
+                timeout = 0;
             }
         }
     }
-    if (0 < (n = pmix_list_get_size(&results))) {
-        ret = PMIX_SUCCESS;
-        PMIX_PDATA_CREATE(pd, n);
-        for (i = 0; i < n; i++) {
-            p = (pmix_locdat_t *) pmix_list_remove_first(&results);
-            if (p) {
-                pmix_strncpy(pd[i].proc.nspace, p->pdata.proc.nspace, PMIX_MAX_NSLEN);
-                pd[i].proc.rank = p->pdata.proc.rank;
-                pmix_strncpy(pd[i].key, p->pdata.key, PMIX_MAX_KEYLEN);
-                PMIx_Value_xfer(&pd[i].value, &p->pdata.value);
-            }
+
+    if (!wait || lookup_satisfied(keys, nwait)) {
+        pd = take_published(keys, &npd);
+        if (0 == npd) {
+            return PMIX_ERR_NOT_FOUND;
         }
-    }
-    PMIX_LIST_DESTRUCT(&results);
-    if (PMIX_SUCCESS == ret) {
-        lk = (lkobj_t *) malloc(sizeof(lkobj_t));
-        lk->pd = pd;
-        lk->n = n;
-        lk->cbfunc = cbfunc;
-        lk->cbdata = cbdata;
-        SIMPTEST_THREADSHIFT(lk, lkcbfn);
+        lookup_reply(PMIX_SUCCESS, pd, npd, cbfunc, cbdata);
+        return PMIX_SUCCESS;
     }
 
-    return ret;
+    /* hold it until enough of the keys are published */
+    pl = PMIX_NEW(pending_lookup_t);
+    pl->keys = PMIx_Argv_copy(keys);
+    pl->nwait = nwait;
+    pl->cbfunc = cbfunc;
+    pl->cbdata = cbdata;
+    if (0 < timeout) {
+        pmix_event_evtimer_set(pmix_globals.evbase, &pl->ev, lookup_timeout, pl);
+        tv.tv_sec = timeout;
+        tv.tv_usec = 0;
+        pmix_event_evtimer_add(&pl->ev, &tv);
+        pl->timer_armed = true;
+    }
+    pmix_list_append(&pending_lookups, &pl->super);
+    return PMIX_SUCCESS;
 }
 
 static pmix_status_t unpublish_fn(const pmix_proc_t *proc, char **keys, const pmix_info_t info[],
