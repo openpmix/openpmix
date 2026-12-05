@@ -61,6 +61,14 @@ including the array storage itself, use :ref:`PMIx_Node_pid_free(3)
 <man3-PMIx_Node_pid_free>` instead.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Node_pid_destruct
+
+
 .. seealso::
    :ref:`PMIx_Node_pid_construct(3) <man3-PMIx_Node_pid_construct>`,
    :ref:`PMIx_Node_pid_create(3) <man3-PMIx_Node_pid_create>`,

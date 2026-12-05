@@ -49,6 +49,14 @@ RETURN VALUE
 ``PMIx_Info_set_end`` returns no value (``void``).
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_set_end
+
+
 .. seealso::
    :ref:`PMIx_Info_is_end(3) <man3-PMIx_Info_is_end>`,
    :ref:`pmix_info_t(5) <man5-pmix_info_t>`

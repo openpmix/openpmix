@@ -212,6 +212,14 @@ A registration lasts until the host calls
 |mdash| a client that finalizes, or exits, does not end it.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_register_client
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

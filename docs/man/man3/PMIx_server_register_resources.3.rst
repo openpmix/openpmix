@@ -102,13 +102,13 @@ Any attribute conveying non-namespace resource information may be registered; th
 values are cached and returned to jobs as job-level data. Commonly used
 attributes include:
 
-* ``PMIX_CLUSTER_ID`` (char*) |mdash| a string name for the cluster this
+* :pmix:attr:`PMIX_CLUSTER_ID` (char*) |mdash| a string name for the cluster this
   allocation is on.
-* ``PMIX_RM_NAME`` (char*) |mdash| the name of the resource manager.
-* ``PMIX_RM_VERSION`` (char*) |mdash| the resource-manager version.
-* ``PMIX_SERVER_HOSTNAME`` (char*) |mdash| the host where the target server is
+* :pmix:attr:`PMIX_RM_NAME` (char*) |mdash| the name of the resource manager.
+* :pmix:attr:`PMIX_RM_VERSION` (char*) |mdash| the resource-manager version.
+* :pmix:attr:`PMIX_SERVER_HOSTNAME` (char*) |mdash| the host where the target server is
   located.
-* ``PMIX_NODE_INFO_ARRAY`` (pmix_data_array_t\*) |mdash| an array describing a
+* :pmix:attr:`PMIX_NODE_INFO_ARRAY` (pmix_data_array_t\*) |mdash| an array describing a
   node and the resources it hosts (for example, its ``PMIX_HOSTNAME``,
   ``PMIX_HOSTNAME_ALIASES``, ``PMIX_NODEID``, ``PMIX_AVAIL_PHYS_MEMORY``, and
   fabric-device descriptions).
@@ -116,10 +116,10 @@ attributes include:
 In addition, this API is used internally to convey group bootstrap data via the
 following attributes, which receive special handling:
 
-* ``PMIX_GROUP_INFO_ARRAY`` / ``PMIX_GROUP_INFO`` (pmix_data_array_t\*) |mdash|
+* :pmix:attr:`PMIX_GROUP_INFO_ARRAY` / :pmix:attr:`PMIX_GROUP_INFO` (pmix_data_array_t\*) |mdash|
   group information to be stored in the server's hash table. Requires a
   ``PMIX_GROUP_CONTEXT_ID`` to also be provided.
-* ``PMIX_GROUP_ENDPT_DATA`` (pmix_data_array_t\*) |mdash| an array of
+* :pmix:attr:`PMIX_GROUP_ENDPT_DATA` (pmix_data_array_t\*) |mdash| an array of
   ``pmix_info_t`` carrying the endpoint data contributed by one member of the
   group during construction. The first element must be that process'
   ``PMIX_PROCID`` and the second the ``PMIX_DATA_SCOPE`` at which the remaining
@@ -127,15 +127,15 @@ following attributes, which receive special handling:
   when it contributes endpoint data to a group construct, where it is keyed as
   ``PMIX_PROC_INFO_ARRAY``; the host relabels each contribution with this
   attribute when handing it back to the server.
-* ``PMIX_GROUP_CONTEXT_ID`` (size_t) |mdash| the context identifier associated
+* :pmix:attr:`PMIX_GROUP_CONTEXT_ID` (size_t) |mdash| the context identifier associated
   with the group information being stored.
-* ``PMIX_GROUP_JOB_INFO`` (pmix_byte_object_t) |mdash| packed job-level
+* :pmix:attr:`PMIX_GROUP_JOB_INFO` (pmix_byte_object_t) |mdash| packed job-level
   information associated with the group.
-* ``PMIX_USERID`` (uint32_t, or a user name as a string) |mdash| a user the
+* :pmix:attr:`PMIX_USERID` (uint32_t, or a user name as a string) |mdash| a user the
   server is to know when deciding access to a job by user and group, with the
   groups it belongs to:
 
-  * ``PMIX_USER_GRPIDS`` (``pmix_data_array_t`` of group ids or names) |mdash|
+  * :pmix:attr:`PMIX_USER_GRPIDS` (``pmix_data_array_t`` of group ids or names) |mdash|
     every group the user belongs to, primary and supplementary;
   * or a single ``PMIX_GRPID`` |mdash| the user belongs to that group alone.
     A ``PMIX_GRPID`` array is refused with ``PMIX_ERR_BAD_PARAM``: the groups
@@ -205,6 +205,14 @@ information is static, there is no requirement to deregister it before finalizin
 the library; the library cleans it up as part of normal finalization. Use
 :ref:`PMIx_server_deregister_resources(3) <man3-PMIx_server_deregister_resources>`
 only when client processes should no longer have access to the information.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_register_resources
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

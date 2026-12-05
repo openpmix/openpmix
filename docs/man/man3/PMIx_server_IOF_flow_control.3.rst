@@ -178,6 +178,14 @@ existed. A host can detect support at build time through the
 ``PMIX_CAP_IOF_FLOW_CONTROL`` capability flag in ``pmix_version.h``.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_IOF_flow_control
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

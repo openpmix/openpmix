@@ -75,6 +75,14 @@ Sending heartbeats is only meaningful for a process (client or tool) connected t
 local server; a server does not send heartbeats to itself.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Heartbeat
+
+
 .. seealso::
    :ref:`PMIx_Init(3) <man3-PMIx_Init>`,
    :ref:`PMIx_Process_monitor(3) <man3-PMIx_Process_monitor>`

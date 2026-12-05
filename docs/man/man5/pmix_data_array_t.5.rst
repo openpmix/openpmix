@@ -117,6 +117,14 @@ A statically declared ``pmix_data_array_t`` may be initialized with the
    pmix_data_array_t array = PMIX_DATA_ARRAY_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_data_array_t
+
+
 .. seealso::
    :ref:`pmix_value_t(5) <man5-pmix_value_t>`,
    :ref:`pmix_info_t(5) <man5-pmix_info_t>`

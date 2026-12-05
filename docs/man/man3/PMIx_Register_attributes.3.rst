@@ -106,6 +106,14 @@ describes an alternative signature for this function that takes an array of
 release accepts the simpler ``NULL``-terminated string array shown here.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Register_attributes
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

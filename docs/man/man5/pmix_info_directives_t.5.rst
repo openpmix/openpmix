@@ -79,6 +79,14 @@ ERRORS
 
 PMIx ``errno`` values are defined in ``pmix_common.h``.
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_info_directives_t
+
+
 .. seealso::
    :ref:`pmix_info_t(5) <man5-pmix_info_t>`,
    :ref:`pmix_value_t(5) <man5-pmix_value_t>`,

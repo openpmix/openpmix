@@ -76,6 +76,14 @@ Create and later release an array of device-distance structures:
     PMIx_Device_distance_free(dist, 4);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Device_distance_create
+
+
 .. seealso::
    :ref:`PMIx_Device_distance_free(3) <man3-PMIx_Device_distance_free>`,
    :ref:`PMIx_Device_distance_construct(3) <man3-PMIx_Device_distance_construct>`,

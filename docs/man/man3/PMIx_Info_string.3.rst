@@ -72,6 +72,14 @@ The returned buffer must be freed with ``free()``; do not pass it to
 convenience function and is not part of the PMIx Standard.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_string
+
+
 .. seealso::
    :ref:`PMIx_Info_construct(3) <man3-PMIx_Info_construct>`,
    :ref:`PMIx_Value_string(3) <man3-PMIx_Value_string>`

@@ -171,6 +171,14 @@ A human-readable string representation of a `pmix_data_type_t` value can be
 obtained from :ref:`PMIx_Data_type_string(3) <man3-PMIx_Data_type_string>`.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_data_type_t
+
+
 .. seealso::
    :ref:`PMIx_Data_type_string(3) <man3-PMIx_Data_type_string>`,
    :ref:`pmix_value_t(5) <man5-pmix_value_t>`,

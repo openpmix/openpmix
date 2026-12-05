@@ -99,11 +99,11 @@ The following attributes qualify this operation. PMIx libraries are not required
 to support any of them directly, but must pass any that are provided to the host
 environment; where supported, they are optional for host environments.
 
-* ``PMIX_RANGE`` (pmix_data_range_t) |mdash| the range from which the data is to
+* :pmix:attr:`PMIX_RANGE` (pmix_data_range_t) |mdash| the range from which the data is to
   be removed (e.g., ``PMIX_RANGE_SESSION``, ``PMIX_RANGE_NAMESPACE``,
   ``PMIX_RANGE_GLOBAL``). Must match the range under which the data was
   published. Defaults to ``PMIX_RANGE_SESSION``.
-* ``PMIX_TIMEOUT`` (int) |mdash| maximum time, in seconds, for the operation to
+* :pmix:attr:`PMIX_TIMEOUT` (int) |mdash| maximum time, in seconds, for the operation to
   complete before returning an error (0 => infinite).
 
 
@@ -134,6 +134,15 @@ Unpublishing is scoped to the publishing process and to the specified range: a
 process cannot remove data published by another process, and the range supplied
 must match the one used at publication time. After a successful unpublish, the
 same key may be published again within that range.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Unpublish
+   PMIx_Unpublish_nb
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

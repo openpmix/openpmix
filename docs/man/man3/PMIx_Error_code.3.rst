@@ -74,6 +74,14 @@ explicitly for the ``INT32_MIN`` sentinel rather than assuming any negative retu
 denotes an unrecognized name.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Error_code
+
+
 .. seealso::
    :ref:`PMIx_Error_string(3) <man3-PMIx_Error_string>`,
    :ref:`PMIx_Get_version(3) <man3-PMIx_Get_version>`,

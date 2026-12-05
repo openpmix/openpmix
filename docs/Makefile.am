@@ -36,7 +36,9 @@ SPHINX_OPTS       ?= -W --keep-going -j auto
 # However, it is necessary to list $(srcdir) when using wildcards.
 
 # if you have any .txt files, list them here
-TEXT_SOURCE_FILES =
+TEXT_SOURCE_FILES = \
+        $(srcdir)/availability.txt \
+        $(srcdir)/standard/baseline.txt
 
 MARKDOWN_SOURCE_FILES = \
         $(top_srcdir)/.github/CODE_OF_CONDUCT.md \
@@ -51,13 +53,16 @@ CODE_SOURCE_FILES = \
 # list image files here
 IMAGE_SOURCE_FILES  = \
         $(srcdir)/images/*.png \
-        $(srcdir)/images/*.jpg
+        $(srcdir)/images/*.jpg \
+        $(srcdir)/images/concepts/*.png \
+        $(srcdir)/images/concepts/*.jpg
 
 
 RST_SOURCE_FILES   = \
         $(srcdir)/*.rst \
         $(srcdir)/admin/*.rst \
         $(srcdir)/building-apps/*.rst \
+        $(srcdir)/concepts/*.rst \
         $(srcdir)/developers/*.rst \
         $(srcdir)/how-things-work/*.rst \
         $(srcdir)/how-things-work/authentication/*.rst \
@@ -74,12 +79,20 @@ RST_SOURCE_FILES   = \
         $(srcdir)/man/man3/*.rst \
         $(srcdir)/man/man5/*.rst \
         $(srcdir)/news/*.rst \
-        $(srcdir)/release-notes/*.rst
+        $(srcdir)/release-notes/*.rst \
+        $(srcdir)/standard/*.rst \
+        $(srcdir)/standard/adr/*.rst
 
 
 EXTRA_DIST         = \
         requirements.txt \
         generate-rst-from-md.py \
+        update-availability.py \
+        _ext/pmix_domain.py \
+        _ext/pmix_headers.py \
+        _ext/pmix_standard.py \
+        standard/new-adr.py \
+        standard/_html/index.html \
         $(SPHINX_CONFIG) \
         $(TEXT_SOURCE_FILES) \
         $(MARKDOWN_SOURCE_FILES) \
@@ -467,6 +480,7 @@ PMIX_MAN5 = \
         pmix_boolean_t.5 \
         pmix_value_t.5 \
         pmix_info_t.5 \
+        pmix_attributes.5 \
         pmix_info_directives_t.5 \
         pmix_pdata_t.5 \
         pmix_data_array_t.5 \

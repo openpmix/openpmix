@@ -68,6 +68,14 @@ An inheritance value is passed to
 function returns a string representation of a `pmix_alloc_inheritance_t` value.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_alloc_inheritance_t
+
+
 .. seealso::
    :ref:`PMIx_Allocation_request(3) <man3-PMIx_Allocation_request>`,
    :ref:`PMIx_Alloc_inheritance_string(3) <man3-PMIx_Alloc_inheritance_string>`,

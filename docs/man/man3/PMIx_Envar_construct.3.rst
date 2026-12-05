@@ -81,6 +81,14 @@ Construct a structure:
     PMIx_Envar_construct(&envar);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Envar_construct
+
+
 .. seealso::
    :ref:`PMIx_Envar_destruct(3) <man3-PMIx_Envar_destruct>`,
    :ref:`PMIx_Envar_create(3) <man3-PMIx_Envar_create>`,

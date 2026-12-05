@@ -58,6 +58,14 @@ attribute. The
 returns a string representation of a `pmix_link_state_t` value.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_link_state_t
+
+
 .. seealso::
    :ref:`PMIx_Link_state_string(3) <man3-PMIx_Link_state_string>`,
    :ref:`PMIx_Fabric_register(3) <man3-PMIx_Fabric_register>`,

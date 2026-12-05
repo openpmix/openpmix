@@ -144,45 +144,45 @@ DIRECTIVES
 
 The ``monitor`` argument may carry any of the following actions:
 
-* ``PMIX_MONITOR_HEARTBEAT`` (bool) |mdash| register to have the server monitor the
+* :pmix:attr:`PMIX_MONITOR_HEARTBEAT` (bool) |mdash| register to have the server monitor the
   requestor for heartbeats.
-* ``PMIX_SEND_HEARTBEAT`` (bool) |mdash| send a heartbeat to the local server
+* :pmix:attr:`PMIX_SEND_HEARTBEAT` (bool) |mdash| send a heartbeat to the local server
   (equivalent to calling :ref:`PMIx_Heartbeat(3) <man3-PMIx_Heartbeat>`). A server
   is not permitted to use this action and receives ``PMIX_ERR_BAD_PARAM``.
-* ``PMIX_MONITOR_FILE`` (char*) |mdash| register to monitor the named file for signs
+* :pmix:attr:`PMIX_MONITOR_FILE` (char*) |mdash| register to monitor the named file for signs
   of life. Only a file the caller owns is watched (see
   `LIVENESS MONITORS`_).
-* ``PMIX_MONITOR_PROC_RESOURCE_USAGE`` / ``PMIX_MONITOR_NODE_RESOURCE_USAGE`` /
-  ``PMIX_MONITOR_DISK_RESOURCE_USAGE`` / ``PMIX_MONITOR_NET_RESOURCE_USAGE``
+* :pmix:attr:`PMIX_MONITOR_PROC_RESOURCE_USAGE` / :pmix:attr:`PMIX_MONITOR_NODE_RESOURCE_USAGE` /
+  :pmix:attr:`PMIX_MONITOR_DISK_RESOURCE_USAGE` / :pmix:attr:`PMIX_MONITOR_NET_RESOURCE_USAGE`
   (pmix_data_array_t*) |mdash| report usage of the resources specified in the
   provided array for processes, nodes, disks, or network interfaces respectively.
-* ``PMIX_MONITOR_CANCEL`` (char*) |mdash| cancel a previously requested monitoring
+* :pmix:attr:`PMIX_MONITOR_CANCEL` (char*) |mdash| cancel a previously requested monitoring
   action, identified by the string supplied via ``PMIX_MONITOR_ID`` (``NULL``
   cancels all).
 
 Action-specific directives (placed in the ``directives`` array) include:
 
-* ``PMIX_MONITOR_HEARTBEAT_TIME`` (uint32_t) |mdash| time, in seconds, before a
+* :pmix:attr:`PMIX_MONITOR_HEARTBEAT_TIME` (uint32_t) |mdash| time, in seconds, before a
   missed heartbeat is declared.
-* ``PMIX_MONITOR_HEARTBEAT_DROPS`` (uint32_t) |mdash| number of heartbeats that may
+* :pmix:attr:`PMIX_MONITOR_HEARTBEAT_DROPS` (uint32_t) |mdash| number of heartbeats that may
   be missed before the alarm is raised.
-* ``PMIX_MONITOR_FILE_SIZE`` (bool) |mdash| track whether the file's size is growing
+* :pmix:attr:`PMIX_MONITOR_FILE_SIZE` (bool) |mdash| track whether the file's size is growing
   to determine that the application is running.
-* ``PMIX_MONITOR_FILE_ACCESS`` (char*) |mdash| track time since the file was last
+* :pmix:attr:`PMIX_MONITOR_FILE_ACCESS` (char*) |mdash| track time since the file was last
   accessed.
-* ``PMIX_MONITOR_FILE_MODIFY`` (char*) |mdash| track time since the file was last
+* :pmix:attr:`PMIX_MONITOR_FILE_MODIFY` (char*) |mdash| track time since the file was last
   modified.
-* ``PMIX_MONITOR_FILE_CHECK_TIME`` (uint32_t) |mdash| time, in seconds, between file
+* :pmix:attr:`PMIX_MONITOR_FILE_CHECK_TIME` (uint32_t) |mdash| time, in seconds, between file
   checks.
-* ``PMIX_MONITOR_FILE_DROPS`` (uint32_t) |mdash| number of file checks that may be
+* :pmix:attr:`PMIX_MONITOR_FILE_DROPS` (uint32_t) |mdash| number of file checks that may be
   missed before the alarm is raised.
-* ``PMIX_MONITOR_RESOURCE_RATE`` (uint32_t) |mdash| report resource usage every N
+* :pmix:attr:`PMIX_MONITOR_RESOURCE_RATE` (uint32_t) |mdash| report resource usage every N
   seconds. Each process may hold a limited number of such repeating requests
   on its server - 16 by default, set by the ``pstat_base_max_monitors_per_peer``
   MCA parameter - and one beyond the limit fails with
   ``PMIX_ERR_OUT_OF_RESOURCE``. A repeating request stops counting against the
   limit when it is cancelled or the process disconnects.
-* ``PMIX_MONITOR_TARGET_PROCS`` (pmix_data_array_t*) |mdash| array of process IDs
+* :pmix:attr:`PMIX_MONITOR_TARGET_PROCS` (pmix_data_array_t*) |mdash| array of process IDs
   identifying the processes to be monitored. A rank of
   ``PMIX_RANK_WILDCARD`` includes every process of that namespace. Each
   process is sampled at the pid its host recorded for it
@@ -190,33 +190,33 @@ Action-specific directives (placed in the ``directives`` array) include:
   permitted to access each namespace it names, or the request is refused.
   If no targets are given, every process on the node of a job the caller
   may access is monitored.
-* ``PMIX_MONITOR_TARGET_PIDS`` (pmix_data_array_t*) |mdash| array of
+* :pmix:attr:`PMIX_MONITOR_TARGET_PIDS` (pmix_data_array_t*) |mdash| array of
   ``pmix_node_pid_t`` structures to be monitored. Only the processes the
   caller owns are monitored; a pid the caller does not own is left out, the
   same as a pid with no process. A pid of -1 includes every process on that
   node owned by the caller.
-* ``PMIX_MONITOR_TARGET_NODES`` (pmix_data_array_t*) |mdash| array of string host
+* :pmix:attr:`PMIX_MONITOR_TARGET_NODES` (pmix_data_array_t*) |mdash| array of string host
   names to be monitored.
-* ``PMIX_MONITOR_TARGET_NODEIDS`` (pmix_data_array_t*) |mdash| array of ``uint32_t``
+* :pmix:attr:`PMIX_MONITOR_TARGET_NODEIDS` (pmix_data_array_t*) |mdash| array of ``uint32_t``
   node IDs to be monitored.
-* ``PMIX_MONITOR_TARGET_DISKS`` (pmix_data_array_t*) |mdash| array of disk
+* :pmix:attr:`PMIX_MONITOR_TARGET_DISKS` (pmix_data_array_t*) |mdash| array of disk
   identifiers to be monitored.
-* ``PMIX_MONITOR_TARGET_NETS`` (pmix_data_array_t*) |mdash| array of network
+* :pmix:attr:`PMIX_MONITOR_TARGET_NETS` (pmix_data_array_t*) |mdash| array of network
   identifiers to be monitored.
 
 General directives that may accompany any action include:
 
-* ``PMIX_MONITOR_ID`` (char*) |mdash| string identifier for this request, used later
+* :pmix:attr:`PMIX_MONITOR_ID` (char*) |mdash| string identifier for this request, used later
   to cancel it.
-* ``PMIX_MONITOR_APP_CONTROL`` (bool) |mdash| the application wishes to control the
+* :pmix:attr:`PMIX_MONITOR_APP_CONTROL` (bool) |mdash| the application wishes to control the
   response when the monitor is triggered.
-* ``PMIX_MONITOR_LOCAL_ONLY`` (bool) |mdash| restrict data collection to the local
+* :pmix:attr:`PMIX_MONITOR_LOCAL_ONLY` (bool) |mdash| restrict data collection to the local
   host, regardless of any provided targets.
-* ``PMIX_MONITOR_PROXY`` (pmix_proc_t*) |mdash| the process on whose behalf the
+* :pmix:attr:`PMIX_MONITOR_PROXY` (pmix_proc_t*) |mdash| the process on whose behalf the
   monitoring is being requested, if different from the caller. A host that
   relays a request this way must also pass the ``PMIX_USERID`` of that process
   (see `WHICH PROCESSES ARE MONITORED`_).
-* ``PMIX_RANGE`` (pmix_data_range_t) |mdash| non-default range to use when
+* :pmix:attr:`PMIX_RANGE` (pmix_data_range_t) |mdash| non-default range to use when
   generating the associated event for this monitoring action.
 
 When the library passes a monitoring request to its host environment, the
@@ -316,103 +316,103 @@ element of the array; the ordering of the remaining elements is arbitrary.
 
 Process resource usage:
 
-* ``PMIX_PROC_RESOURCE_USAGE`` (pmix_data_array_t*) |mdash| array of
+* :pmix:attr:`PMIX_PROC_RESOURCE_USAGE` (pmix_data_array_t*) |mdash| array of
   :ref:`pmix_info_t(5) <man5-pmix_info_t>` describing the resource usage of a
   process, with the process ID (marked by ``PMIX_PROCID``) as the first element.
-* ``PMIX_PROC_OS_STATE`` (char*) |mdash| the state of the process as reported by
+* :pmix:attr:`PMIX_PROC_OS_STATE` (char*) |mdash| the state of the process as reported by
   the OS (on Linux, a single character).
-* ``PMIX_PROC_TIME`` (struct timeval) |mdash| cumulative CPU time.
-* ``PMIX_PROC_PERCENT_CPU`` (float) |mdash| percent CPU utilization by the
+* :pmix:attr:`PMIX_PROC_TIME` (struct timeval) |mdash| cumulative CPU time.
+* :pmix:attr:`PMIX_PROC_PERCENT_CPU` (float) |mdash| percent CPU utilization by the
   process (typically the CPU-time / real-time ratio, as a percentage).
-* ``PMIX_PROC_PRIORITY`` (int32_t) |mdash| priority of the process (higher
+* :pmix:attr:`PMIX_PROC_PRIORITY` (int32_t) |mdash| priority of the process (higher
   numbers mean higher priority).
-* ``PMIX_PROC_NUM_THREADS`` (uint16_t) |mdash| number of threads operating in
+* :pmix:attr:`PMIX_PROC_NUM_THREADS` (uint16_t) |mdash| number of threads operating in
   the process.
-* ``PMIX_PROC_PSS`` (float) |mdash| proportional share size |mdash| the
+* :pmix:attr:`PMIX_PROC_PSS` (float) |mdash| proportional share size |mdash| the
   non-swapped physical memory, with shared memory proportionally accounted to
   all tasks mapping it (MBytes).
-* ``PMIX_PROC_VSIZE`` (float) |mdash| virtual memory size of the process
+* :pmix:attr:`PMIX_PROC_VSIZE` (float) |mdash| virtual memory size of the process
   (MBytes).
-* ``PMIX_PROC_RSS`` (float) |mdash| resident set size |mdash| the non-swapped
+* :pmix:attr:`PMIX_PROC_RSS` (float) |mdash| resident set size |mdash| the non-swapped
   physical memory the task has used (MBytes).
-* ``PMIX_PROC_PEAK_VSIZE`` (float) |mdash| peak virtual memory size of the
+* :pmix:attr:`PMIX_PROC_PEAK_VSIZE` (float) |mdash| peak virtual memory size of the
   process (MBytes).
-* ``PMIX_PROC_CPU`` (uint16_t) |mdash| the processor on which the process last
+* :pmix:attr:`PMIX_PROC_CPU` (uint16_t) |mdash| the processor on which the process last
   executed.
-* ``PMIX_PROC_SAMPLE_TIME`` (time_t) |mdash| time when the sample was taken.
+* :pmix:attr:`PMIX_PROC_SAMPLE_TIME` (time_t) |mdash| time when the sample was taken.
   Always included in returned process-usage data.
 
 Disk resource usage:
 
-* ``PMIX_DISK_RESOURCE_USAGE`` (pmix_data_array_t*) |mdash| array of
+* :pmix:attr:`PMIX_DISK_RESOURCE_USAGE` (pmix_data_array_t*) |mdash| array of
   :ref:`pmix_info_t(5) <man5-pmix_info_t>` describing the resource usage of a
   disk, with the disk name (marked by ``PMIX_DISK_ID``) as the first element.
-* ``PMIX_DISK_ID`` (char*) |mdash| string identifier of a disk.
-* ``PMIX_DISK_READ_COMPLETED`` (uint64_t) |mdash| number of completed read
+* :pmix:attr:`PMIX_DISK_ID` (char*) |mdash| string identifier of a disk.
+* :pmix:attr:`PMIX_DISK_READ_COMPLETED` (uint64_t) |mdash| number of completed read
   operations.
-* ``PMIX_DISK_READ_MERGED`` (uint64_t) |mdash| number of merged reads.
-* ``PMIX_DISK_READ_SECTORS`` (uint64_t) |mdash| number of sectors read.
-* ``PMIX_DISK_READ_MILLISEC`` (uint64_t) |mdash| milliseconds spent reading the
+* :pmix:attr:`PMIX_DISK_READ_MERGED` (uint64_t) |mdash| number of merged reads.
+* :pmix:attr:`PMIX_DISK_READ_SECTORS` (uint64_t) |mdash| number of sectors read.
+* :pmix:attr:`PMIX_DISK_READ_MILLISEC` (uint64_t) |mdash| milliseconds spent reading the
   disk.
-* ``PMIX_DISK_WRITE_COMPLETED`` (uint64_t) |mdash| number of completed write
+* :pmix:attr:`PMIX_DISK_WRITE_COMPLETED` (uint64_t) |mdash| number of completed write
   operations.
-* ``PMIX_DISK_WRITE_MERGED`` (uint64_t) |mdash| number of merged writes.
-* ``PMIX_DISK_WRITE_SECTORS`` (uint64_t) |mdash| number of sectors written.
-* ``PMIX_DISK_WRITE_MILLISEC`` (uint64_t) |mdash| milliseconds spent writing to
+* :pmix:attr:`PMIX_DISK_WRITE_MERGED` (uint64_t) |mdash| number of merged writes.
+* :pmix:attr:`PMIX_DISK_WRITE_SECTORS` (uint64_t) |mdash| number of sectors written.
+* :pmix:attr:`PMIX_DISK_WRITE_MILLISEC` (uint64_t) |mdash| milliseconds spent writing to
   the disk.
-* ``PMIX_DISK_IO_IN_PROGRESS`` (uint64_t) |mdash| number of disk I/O operations
+* :pmix:attr:`PMIX_DISK_IO_IN_PROGRESS` (uint64_t) |mdash| number of disk I/O operations
   in progress.
-* ``PMIX_DISK_IO_MILLISEC`` (uint64_t) |mdash| milliseconds spent in I/O
+* :pmix:attr:`PMIX_DISK_IO_MILLISEC` (uint64_t) |mdash| milliseconds spent in I/O
   operations.
-* ``PMIX_DISK_IO_WEIGHTED`` (uint64_t) |mdash| number of I/Os in progress times
+* :pmix:attr:`PMIX_DISK_IO_WEIGHTED` (uint64_t) |mdash| number of I/Os in progress times
   the milliseconds spent doing I/O since the last update |mdash| an indicator of
   accumulating backlog.
-* ``PMIX_DISK_SAMPLE_TIME`` (time_t) |mdash| time when the sample was taken.
+* :pmix:attr:`PMIX_DISK_SAMPLE_TIME` (time_t) |mdash| time when the sample was taken.
   Always included in returned disk-usage data.
 
 Network resource usage:
 
-* ``PMIX_NETWORK_RESOURCE_USAGE`` (pmix_data_array_t*) |mdash| array of
+* :pmix:attr:`PMIX_NETWORK_RESOURCE_USAGE` (pmix_data_array_t*) |mdash| array of
   :ref:`pmix_info_t(5) <man5-pmix_info_t>` describing the resource usage of a
   network interface, with the interface name (marked by ``PMIX_NETWORK_ID``) as
   the first element.
-* ``PMIX_NETWORK_ID`` (char*) |mdash| string identifier of a network interface.
-* ``PMIX_NET_RECVD_BYTES`` (uint64_t) |mdash| number of bytes received.
-* ``PMIX_NET_RECVD_PCKTS`` (uint64_t) |mdash| number of packets received.
-* ``PMIX_NET_RECVD_ERRS`` (uint64_t) |mdash| number of receive errors.
-* ``PMIX_NET_SENT_BYTES`` (uint64_t) |mdash| number of bytes sent.
-* ``PMIX_NET_SENT_PCKTS`` (uint64_t) |mdash| number of packets sent.
-* ``PMIX_NET_SENT_ERRS`` (uint64_t) |mdash| number of send errors.
-* ``PMIX_NET_SAMPLE_TIME`` (time_t) |mdash| time when the sample was taken.
+* :pmix:attr:`PMIX_NETWORK_ID` (char*) |mdash| string identifier of a network interface.
+* :pmix:attr:`PMIX_NET_RECVD_BYTES` (uint64_t) |mdash| number of bytes received.
+* :pmix:attr:`PMIX_NET_RECVD_PCKTS` (uint64_t) |mdash| number of packets received.
+* :pmix:attr:`PMIX_NET_RECVD_ERRS` (uint64_t) |mdash| number of receive errors.
+* :pmix:attr:`PMIX_NET_SENT_BYTES` (uint64_t) |mdash| number of bytes sent.
+* :pmix:attr:`PMIX_NET_SENT_PCKTS` (uint64_t) |mdash| number of packets sent.
+* :pmix:attr:`PMIX_NET_SENT_ERRS` (uint64_t) |mdash| number of send errors.
+* :pmix:attr:`PMIX_NET_SAMPLE_TIME` (time_t) |mdash| time when the sample was taken.
   Always included in returned network-usage data.
 
 Node resource usage:
 
-* ``PMIX_NODE_RESOURCE_USAGE`` (pmix_data_array_t*) |mdash| array of
+* :pmix:attr:`PMIX_NODE_RESOURCE_USAGE` (pmix_data_array_t*) |mdash| array of
   :ref:`pmix_info_t(5) <man5-pmix_info_t>` describing the resource usage of a
   node, with the node ID (marked by ``PMIX_HOSTNAME`` or ``PMIX_NODEID``) as the
   first element.
-* ``PMIX_NODE_LOAD_AVG`` (float) |mdash| load average over the last minute.
-* ``PMIX_NODE_LOAD_AVG5`` (float) |mdash| load average over the last five
+* :pmix:attr:`PMIX_NODE_LOAD_AVG` (float) |mdash| load average over the last minute.
+* :pmix:attr:`PMIX_NODE_LOAD_AVG5` (float) |mdash| load average over the last five
   minutes.
-* ``PMIX_NODE_LOAD_AVG15`` (float) |mdash| load average over the last fifteen
+* :pmix:attr:`PMIX_NODE_LOAD_AVG15` (float) |mdash| load average over the last fifteen
   minutes.
-* ``PMIX_NODE_MEM_TOTAL`` (float) |mdash| total usable RAM |mdash| physical RAM
+* :pmix:attr:`PMIX_NODE_MEM_TOTAL` (float) |mdash| total usable RAM |mdash| physical RAM
   minus reserved bits and kernel binary code (MBytes).
-* ``PMIX_NODE_MEM_FREE`` (float) |mdash| total free RAM (MBytes).
-* ``PMIX_NODE_MEM_BUFFERS`` (float) |mdash| temporary storage for raw disk
+* :pmix:attr:`PMIX_NODE_MEM_FREE` (float) |mdash| total free RAM (MBytes).
+* :pmix:attr:`PMIX_NODE_MEM_BUFFERS` (float) |mdash| temporary storage for raw disk
   blocks (MBytes).
-* ``PMIX_NODE_MEM_CACHED`` (float) |mdash| in-memory cache for files read from
+* :pmix:attr:`PMIX_NODE_MEM_CACHED` (float) |mdash| in-memory cache for files read from
   disk, plus tmpfs and shmem (excluding ``PMIX_NODE_MEM_SWAP_CACHED``) (MBytes).
-* ``PMIX_NODE_MEM_SWAP_CACHED`` (float) |mdash| memory that was swapped out and
+* :pmix:attr:`PMIX_NODE_MEM_SWAP_CACHED` (float) |mdash| memory that was swapped out and
   swapped back in but is still also present in the swapfile (MBytes).
-* ``PMIX_NODE_SWAP_TOTAL`` (float) |mdash| total amount of swap space available
+* :pmix:attr:`PMIX_NODE_SWAP_TOTAL` (float) |mdash| total amount of swap space available
   (MBytes).
-* ``PMIX_NODE_MEM_SWAP_FREE`` (float) |mdash| memory evicted from RAM and
+* :pmix:attr:`PMIX_NODE_MEM_SWAP_FREE` (float) |mdash| memory evicted from RAM and
   temporarily on disk (MBytes).
-* ``PMIX_NODE_MEM_MAPPED`` (float) |mdash| files that have been mmapped, such as
+* :pmix:attr:`PMIX_NODE_MEM_MAPPED` (float) |mdash| files that have been mmapped, such as
   libraries (MBytes).
-* ``PMIX_NODE_SAMPLE_TIME`` (time_t) |mdash| time when the sample was taken.
+* :pmix:attr:`PMIX_NODE_SAMPLE_TIME` (time_t) |mdash| time when the sample was taken.
   Always included in returned node-usage data.
 
 
@@ -461,6 +461,15 @@ later sample reports whatever it finds, which may again be nothing.
 
 Support for individual monitoring actions and directives is implementation- and
 host-environment-dependent.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Process_monitor
+   PMIx_Process_monitor_nb
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

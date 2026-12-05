@@ -88,6 +88,14 @@ The :ref:`PMIx_Job_state_string(3) <man3-PMIx_Job_state_string>` function
 returns a string representation of a `pmix_job_state_t` value.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_job_state_t
+
+
 .. seealso::
    :ref:`PMIx_Job_state_string(3) <man3-PMIx_Job_state_string>`,
    :ref:`pmix_info_t(5) <man5-pmix_info_t>`

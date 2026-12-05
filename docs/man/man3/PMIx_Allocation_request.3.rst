@@ -165,11 +165,11 @@ that does not resolve fails the request with ``PMIX_ERR_NOT_FOUND``. ``PMIX_USER
 Host environments that implement support for this operation are required to
 support the following attributes:
 
-* ``PMIX_ALLOC_REQ_ID`` (char*) |mdash| user-provided string identifier for
+* :pmix:attr:`PMIX_ALLOC_REQ_ID` (char*) |mdash| user-provided string identifier for
   this allocation request, which can later be used to query its status.
-* ``PMIX_ALLOC_NUM_NODES`` (uint64_t) |mdash| number of nodes being requested.
-* ``PMIX_ALLOC_NUM_CPUS`` (uint64_t) |mdash| number of CPUs being requested.
-* ``PMIX_ALLOC_TIME`` (char*) |mdash| time for which the resources are being
+* :pmix:attr:`PMIX_ALLOC_NUM_NODES` (uint64_t) |mdash| number of nodes being requested.
+* :pmix:attr:`PMIX_ALLOC_NUM_CPUS` (uint64_t) |mdash| number of CPUs being requested.
+* :pmix:attr:`PMIX_ALLOC_TIME` (char*) |mdash| time for which the resources are being
   requested, specified in the usual ``months:days:hours:minutes:seconds``
   format, scanned from right to left (i.e., a value of ``"2"`` equates to two
   seconds). It is a duration, and the directive says what is done with it:
@@ -181,7 +181,7 @@ support the following attributes:
 The following attributes are optional for host environments that support this
 operation.
 
-* ``PMIX_REQUESTOR`` (pmix_proc_t\*) |mdash| identifier of the process on whose
+* :pmix:attr:`PMIX_REQUESTOR` (pmix_proc_t\*) |mdash| identifier of the process on whose
   behalf the request is being made, used when one process relays the operation
   to the PMIx library on behalf of another (the API itself takes no requestor
   parameter).
@@ -190,112 +190,112 @@ Identifying an existing allocation (for the ``PMIX_ALLOC_EXTEND``,
 ``PMIX_ALLOC_RELEASE``, ``PMIX_ALLOC_REAQUIRE``, and ``PMIX_ALLOC_REQ_CANCEL``
 directives):
 
-* ``PMIX_ALLOC_ID`` (char*) |mdash| the host-provided string identifier of the
+* :pmix:attr:`PMIX_ALLOC_ID` (char*) |mdash| the host-provided string identifier of the
   allocation to be operated upon (used both as a qualifier on input and, for a
   new-resource request, returned on output |mdash| see below).
 
 Describing the resources being requested:
 
-* ``PMIX_ALLOC_NODE_LIST`` (char*) |mdash| regular expression of the specific
+* :pmix:attr:`PMIX_ALLOC_NODE_LIST` (char*) |mdash| regular expression of the specific
   nodes being requested.
-* ``PMIX_ALLOC_EXCLUDE`` (char*) |mdash| regular expression of nodes to exclude
+* :pmix:attr:`PMIX_ALLOC_EXCLUDE` (char*) |mdash| regular expression of nodes to exclude
   from scheduling consideration.
-* ``PMIX_ALLOC_NUM_CPU_LIST`` (char*) |mdash| regular expression of the number
+* :pmix:attr:`PMIX_ALLOC_NUM_CPU_LIST` (char*) |mdash| regular expression of the number
   of CPUs being requested on each node.
-* ``PMIX_ALLOC_CPU_LIST`` (char*) |mdash| regular expression of the specific
+* :pmix:attr:`PMIX_ALLOC_CPU_LIST` (char*) |mdash| regular expression of the specific
   CPUs being requested on each node.
-* ``PMIX_ALLOC_MEM_SIZE`` (float) |mdash| amount of memory being requested, in
+* :pmix:attr:`PMIX_ALLOC_MEM_SIZE` (float) |mdash| amount of memory being requested, in
   Mbytes.
-* ``PMIX_ALLOC_RES_BLOCK`` (char*) |mdash| name of a previously-defined
+* :pmix:attr:`PMIX_ALLOC_RES_BLOCK` (char*) |mdash| name of a previously-defined
   resource block to be allocated.
-* ``PMIX_ALLOC_NUM_BLOCKS`` (uint64_t) |mdash| number of the specified resource
+* :pmix:attr:`PMIX_ALLOC_NUM_BLOCKS` (uint64_t) |mdash| number of the specified resource
   blocks to allocate.
-* ``PMIX_ALLOC_MAU`` (pmix_data_array_t*) |mdash| minimum allocatable unit for
+* :pmix:attr:`PMIX_ALLOC_MAU` (pmix_data_array_t*) |mdash| minimum allocatable unit for
   the system, expressed as an array of ``pmix_resource_unit_t`` structures.
-* ``PMIX_ALLOC_IMAGE`` (char*) |mdash| name of the image that the requested
+* :pmix:attr:`PMIX_ALLOC_IMAGE` (char*) |mdash| name of the image that the requested
   nodes are to have on them.
-* ``PMIX_MEM_ALLOC_KIND`` (char*) |mdash| comma-delimited list of memory kinds
+* :pmix:attr:`PMIX_MEM_ALLOC_KIND` (char*) |mdash| comma-delimited list of memory kinds
   being allocated (e.g., ``system,mpi,rocm:device``).
-* ``PMIX_GPU_SUPPORT`` (bool) |mdash| direct the application to enable (true)
+* :pmix:attr:`PMIX_GPU_SUPPORT` (bool) |mdash| direct the application to enable (true)
   or disable (false) its internal library's GPU support.
 
 Describing fabric resources being requested:
 
-* ``PMIX_ALLOC_FABRIC`` (pmix_data_array_t*) |mdash| array of
+* :pmix:attr:`PMIX_ALLOC_FABRIC` (pmix_data_array_t*) |mdash| array of
   :ref:`pmix_info_t(5) <man5-pmix_info_t>` structures describing a fabric
   resource request. It must include at least ``PMIX_ALLOC_FABRIC_ID``,
   ``PMIX_ALLOC_FABRIC_TYPE``, and ``PMIX_ALLOC_FABRIC_ENDPTS``, plus any other
   desired descriptors.
-* ``PMIX_ALLOC_FABRIC_ID`` (char*) |mdash| key to be used when accessing this
+* :pmix:attr:`PMIX_ALLOC_FABRIC_ID` (char*) |mdash| key to be used when accessing this
   requested fabric allocation.
-* ``PMIX_ALLOC_FABRIC_TYPE`` (char*) |mdash| type of desired transport (e.g.,
+* :pmix:attr:`PMIX_ALLOC_FABRIC_TYPE` (char*) |mdash| type of desired transport (e.g.,
   ``tcp``, ``udp``).
-* ``PMIX_ALLOC_FABRIC_PLANE`` (char*) |mdash| identifier string for the NIC
+* :pmix:attr:`PMIX_ALLOC_FABRIC_PLANE` (char*) |mdash| identifier string for the NIC
   (fabric plane) to be used for this allocation.
-* ``PMIX_ALLOC_FABRIC_ENDPTS`` (size_t) |mdash| number of endpoints to allocate
+* :pmix:attr:`PMIX_ALLOC_FABRIC_ENDPTS` (size_t) |mdash| number of endpoints to allocate
   per process.
-* ``PMIX_ALLOC_FABRIC_ENDPTS_NODE`` (size_t) |mdash| number of endpoints to
+* :pmix:attr:`PMIX_ALLOC_FABRIC_ENDPTS_NODE` (size_t) |mdash| number of endpoints to
   allocate per node.
-* ``PMIX_ALLOC_FABRIC_QOS`` (char*) |mdash| quality-of-service level being
+* :pmix:attr:`PMIX_ALLOC_FABRIC_QOS` (char*) |mdash| quality-of-service level being
   requested.
-* ``PMIX_ALLOC_BANDWIDTH`` (float) |mdash| bandwidth being requested, in
+* :pmix:attr:`PMIX_ALLOC_BANDWIDTH` (float) |mdash| bandwidth being requested, in
   Mbits/sec.
-* ``PMIX_ALLOC_FABRIC_SEC_KEY`` (pmix_byte_object_t) |mdash| fabric security
+* :pmix:attr:`PMIX_ALLOC_FABRIC_SEC_KEY` (pmix_byte_object_t) |mdash| fabric security
   key.
 
 Controlling scheduling, timing, and lifecycle:
 
-* ``PMIX_ALLOC_QUEUE`` (char*) |mdash| name of the queue being referenced.
-* ``PMIX_ALLOC_PREEMPTIBLE`` (bool) |mdash| whether the jobs in the resulting
+* :pmix:attr:`PMIX_ALLOC_QUEUE` (char*) |mdash| name of the queue being referenced.
+* :pmix:attr:`PMIX_ALLOC_PREEMPTIBLE` (bool) |mdash| whether the jobs in the resulting
   allocation are to be considered preemptible (overridable at the per-job
   level).
-* ``PMIX_ALLOC_BEGIN`` (char*) |mdash| direct the scheduler to defer the
+* :pmix:attr:`PMIX_ALLOC_BEGIN` (char*) |mdash| direct the scheduler to defer the
   allocation until the specified time (see the attribute definition in
   ``pmix_common.h`` for the accepted time formats).
-* ``PMIX_ALLOC_DEPENDENCY`` (char*) |mdash| defer the start of the allocation
+* :pmix:attr:`PMIX_ALLOC_DEPENDENCY` (char*) |mdash| defer the start of the allocation
   until the specified dependencies have successfully completed.
-* ``PMIX_ALLOC_WAIT_ALL_NODES`` (bool) |mdash| whether to wait for all nodes to
+* :pmix:attr:`PMIX_ALLOC_WAIT_ALL_NODES` (bool) |mdash| whether to wait for all nodes to
   be scheduled before beginning to initialize and release nodes for use.
-* ``PMIX_ALLOC_WARN_TIMEOUT`` (uint32_t) |mdash| request that the scheduler
+* :pmix:attr:`PMIX_ALLOC_WARN_TIMEOUT` (uint32_t) |mdash| request that the scheduler
   provide advance warning of the impending expiration of the allocation. The
   value is the number of seconds prior to expiration at which the warning is to
   be delivered via a ``PMIX_ALLOC_TIMEOUT_WARNING`` event.
-* ``PMIX_ALLOC_TIME_LIMIT`` (char*) |mdash| the time limit an existing
+* :pmix:attr:`PMIX_ALLOC_TIME_LIMIT` (char*) |mdash| the time limit an existing
   allocation is to have from now on, in the same format as
   ``PMIX_ALLOC_TIME``, replacing the limit it has |mdash| longer or shorter, or
   where it had none. Given with ``PMIX_ALLOC_EXTEND`` or
   ``PMIX_ALLOC_RELEASE``, and not together with ``PMIX_ALLOC_TIME``. A limit
   shorter than the time the allocation has already run ends it.
-* ``PMIX_ALLOC_LEND`` (char*) |mdash| estimated time before the lent resources
+* :pmix:attr:`PMIX_ALLOC_LEND` (char*) |mdash| estimated time before the lent resources
   shall be available for return, in the same time format as ``PMIX_ALLOC_TIME``
   (used with the ``PMIX_ALLOC_RELEASE`` directive).
-* ``PMIX_ALLOC_RELEASABLE`` (bool) |mdash| true if the entire allocation may be
+* :pmix:attr:`PMIX_ALLOC_RELEASABLE` (bool) |mdash| true if the entire allocation may be
   released.
-* ``PMIX_ALLOC_SEQUENCE`` (uint32_t) |mdash| index recording the order in which
+* :pmix:attr:`PMIX_ALLOC_SEQUENCE` (uint32_t) |mdash| index recording the order in which
   the host environment acquired this allocation relative to the others it holds;
   larger values were acquired later, and no other meaning is implied.
-* ``PMIX_ALLOC_SUBMIT_TIME`` (struct timeval) |mdash| time the host received the
+* :pmix:attr:`PMIX_ALLOC_SUBMIT_TIME` (struct timeval) |mdash| time the host received the
   allocation request. Returned with ``PMIX_ALLOC_GRANT_TIME``, on the same
   clock; the difference is how long the request waited.
-* ``PMIX_ALLOC_GRANT_TIME`` (struct timeval) |mdash| time the host learned the
+* :pmix:attr:`PMIX_ALLOC_GRANT_TIME` (struct timeval) |mdash| time the host learned the
   allocation was granted. Returned in the event reporting the grant and in the
   allocation's properties (``PMIX_QUERY_ALLOC_PROPERTIES``).
-* ``PMIX_ALLOC_NOSHELL`` (bool) |mdash| immediately exit after allocating
+* :pmix:attr:`PMIX_ALLOC_NOSHELL` (bool) |mdash| immediately exit after allocating
   resources, without running a command.
-* ``PMIX_ALLOC_NOT_WAITING`` (bool) |mdash| the requestor is not waiting for
+* :pmix:attr:`PMIX_ALLOC_NOT_WAITING` (bool) |mdash| the requestor is not waiting for
   the allocation to be issued; it will discover the allocation by monitoring
   for the "allocated" event or by querying the system.
-* ``PMIX_ALLOC_PROPERTY`` (char*) |mdash| name of an allocation property.
+* :pmix:attr:`PMIX_ALLOC_PROPERTY` (char*) |mdash| name of an allocation property.
 
 Controlling ownership, sharing, and inheritance:
 
-* ``PMIX_ALLOC_TARGET`` (char*) |mdash| namespace to which the allocated
+* :pmix:attr:`PMIX_ALLOC_TARGET` (char*) |mdash| namespace to which the allocated
   resources are to be assigned; the host reserves the resources to members of
   that namespace.
-* ``PMIX_ALLOC_SHARE`` (bool) |mdash| if true, make the allocated resources
+* :pmix:attr:`PMIX_ALLOC_SHARE` (bool) |mdash| if true, make the allocated resources
   generally available within the requestor's session rather than reserving them
   solely for the requestor's namespace (false by default).
-* ``PMIX_ALLOC_CHILD_SEP`` (bool) |mdash| whether the resulting allocation is
+* :pmix:attr:`PMIX_ALLOC_CHILD_SEP` (bool) |mdash| whether the resulting allocation is
   independent from its parent, the requester. True asks that it not end when
   the requester terminates: it then lasts until it is released, its time
   limit expires, or the host ends it. False asks that it end with the
@@ -304,11 +304,11 @@ Controlling ownership, sharing, and inheritance:
   document what it does. A host that grants allocations to tools will
   usually make them independent, since a tool typically exits as soon as it
   has its answer and the allocation is for what runs in it next.
-* ``PMIX_ALLOC_INHERITANCE`` (pmix_alloc_inheritance_t) |mdash| inheritance
+* :pmix:attr:`PMIX_ALLOC_INHERITANCE` (pmix_alloc_inheritance_t) |mdash| inheritance
   rules to be applied to the allocated resources. If not provided, defaults to
   ``PMIX_ALLOC_INHERIT_DEFAULT``.
-* ``PMIX_ALLOC_UID`` (uint32_t) |mdash| the user id the allocation is for.
-* ``PMIX_ALLOC_GID`` (uint32_t) |mdash| the group id the allocation is for.
+* :pmix:attr:`PMIX_ALLOC_UID` (uint32_t) |mdash| the user id the allocation is for.
+* :pmix:attr:`PMIX_ALLOC_GID` (uint32_t) |mdash| the group id the allocation is for.
   Which values a requester may give is the host's decision; a host would
   typically accept its own user from any requester, and a group the
   requester belongs to. ``PMIX_USERID`` and ``PMIX_GRPID`` cannot say whom an
@@ -318,8 +318,8 @@ Controlling ownership, sharing, and inheritance:
 Naming the resources to be activated (for the ``PMIX_ALLOC_ACTIVATE``
 directive):
 
-* ``PMIX_HOST`` (char*) |mdash| comma-delimited list of hosts to activate.
-* ``PMIX_HOSTFILE`` (char*) |mdash| hostfile naming the hosts to activate.
+* :pmix:attr:`PMIX_HOST` (char*) |mdash| comma-delimited list of hosts to activate.
+* :pmix:attr:`PMIX_HOSTFILE` (char*) |mdash| hostfile naming the hosts to activate.
 
 At least one of the two must be given. The host environment interprets them
 exactly as it interprets the same attributes elsewhere, and it may accept
@@ -335,13 +335,13 @@ group the allocation was granted for.
 Where a scheduler grants less than whole nodes, the returned data describes
 what was granted on each node with:
 
-* ``PMIX_ALLOC_NODE_RESOURCES`` (pmix_data_array_t*) |mdash| an array of
+* :pmix:attr:`PMIX_ALLOC_NODE_RESOURCES` (pmix_data_array_t*) |mdash| an array of
   :ref:`pmix_info_t(5) <man5-pmix_info_t>`, each a ``PMIX_NODE_INFO_ARRAY``
   for one node. It holds the node's ``PMIX_HOSTNAME`` and any of:
 
-  * ``PMIX_ALLOC_CPUSET`` (char*) |mdash| the processing units granted on the
+  * :pmix:attr:`PMIX_ALLOC_CPUSET` (char*) |mdash| the processing units granted on the
     node, as hwloc OS indices in hwloc's list syntax (e.g., ``"0-7"``);
-  * ``PMIX_ALLOC_DEVICES`` (char*) |mdash| a comma-delimited list of the
+  * :pmix:attr:`PMIX_ALLOC_DEVICES` (char*) |mdash| a comma-delimited list of the
     devices granted on the node, each named in a form ``PMIX_DEVICE_ID``
     accepts. A device with a PCI ancestor should be named by its PCI bus id
     (e.g., ``"0000:06:00.0"``), which does not depend on the order in which
@@ -389,6 +389,15 @@ event to notify processes other than the requestor |mdash| for example, the
 members of a job affected by the change |mdash| of the result. The result is
 conveyed in that event through the ``PMIX_ALLOC_STATUS`` (pmix_status_t)
 attribute, which carries the completion status of the allocation request.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Allocation_request
+   PMIx_Allocation_request_nb
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

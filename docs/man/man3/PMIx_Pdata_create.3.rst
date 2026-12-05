@@ -75,6 +75,14 @@ Allocate and free an array:
     PMIx_Pdata_free(array, 4);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Pdata_create
+
+
 .. seealso::
    :ref:`PMIx_Pdata_construct(3) <man3-PMIx_Pdata_construct>`,
    :ref:`PMIx_Pdata_destruct(3) <man3-PMIx_Pdata_destruct>`,

@@ -70,6 +70,14 @@ including the array storage itself, use :ref:`PMIx_Topology_free(3)
 <man3-PMIx_Topology_free>` instead.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Topology_destruct
+
+
 .. seealso::
    :ref:`PMIx_Topology_construct(3) <man3-PMIx_Topology_construct>`,
    :ref:`PMIx_Topology_create(3) <man3-PMIx_Topology_create>`,

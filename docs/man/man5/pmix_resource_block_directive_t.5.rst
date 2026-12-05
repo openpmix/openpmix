@@ -71,6 +71,14 @@ function returns a string representation of a
 `pmix_resource_block_directive_t` value.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_resource_block_directive_t
+
+
 .. seealso::
    :ref:`PMIx_Resource_block(3) <man3-PMIx_Resource_block>`,
    :ref:`PMIx_Resource_block_directive_string(3) <man3-PMIx_Resource_block_directive_string>`,

@@ -65,6 +65,14 @@ merely constructed with :ref:`PMIx_Node_pid_construct(3)
 not allocated by the library.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Node_pid_free
+
+
 .. seealso::
    :ref:`PMIx_Node_pid_create(3) <man3-PMIx_Node_pid_create>`,
    :ref:`PMIx_Node_pid_construct(3) <man3-PMIx_Node_pid_construct>`,

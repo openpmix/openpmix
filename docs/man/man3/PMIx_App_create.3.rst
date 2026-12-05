@@ -77,6 +77,14 @@ Create an array of three app structures:
     PMIx_App_free(apps, 3);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_App_create
+
+
 .. seealso::
    :ref:`PMIx_App_construct(3) <man3-PMIx_App_construct>`,
    :ref:`PMIx_App_destruct(3) <man3-PMIx_App_destruct>`,

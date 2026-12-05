@@ -99,6 +99,14 @@ Load a string value into a pdata structure:
     PMIx_Pdata_destruct(&pdata);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Pdata_load
+
+
 .. seealso::
    :ref:`PMIx_Pdata_construct(3) <man3-PMIx_Pdata_construct>`,
    :ref:`PMIx_Pdata_destruct(3) <man3-PMIx_Pdata_destruct>`,

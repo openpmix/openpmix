@@ -87,6 +87,14 @@ A statically declared ``pmix_geometry_t`` may be initialized with the
    pmix_geometry_t geometry = PMIX_GEOMETRY_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_geometry_t
+
+
 .. seealso::
    :ref:`pmix_coord_t(5) <man5-pmix_coord_t>`,
    :ref:`pmix_coord_view_t(5) <man5-pmix_coord_view_t>`,

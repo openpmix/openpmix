@@ -73,6 +73,14 @@ queries made via :ref:`PMIx_Get(3) <man3-PMIx_Get>` or
 :ref:`PMIx_Query_info(3) <man3-PMIx_Query_info>`.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_storage_persistence_t
+
+
 .. seealso::
    :ref:`PMIx_Get(3) <man3-PMIx_Get>`,
    :ref:`PMIx_Query_info(3) <man3-PMIx_Query_info>`,

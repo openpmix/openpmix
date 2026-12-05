@@ -149,6 +149,14 @@ sequence of :ref:`PMIx_Data_pack(3) <man3-PMIx_Data_pack>` calls is recovered wi
 matching sequence of ``PMIx_Data_unpack`` calls issued in the same order.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Data_unpack
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

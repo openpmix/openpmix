@@ -58,6 +58,14 @@ implementation of the ``PMIX_CHECK_KEY`` macro. Both arguments must point to
 valid, NULL-terminated strings; the routine performs no ``NULL`` checking.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Check_key
+
+
 .. seealso::
    :ref:`PMIx_Load_key(3) <man3-PMIx_Load_key>`,
    :ref:`PMIx_Check_reserved_key(3) <man3-PMIx_Check_reserved_key>`,

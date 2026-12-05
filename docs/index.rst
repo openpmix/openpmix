@@ -1,6 +1,14 @@
 OpenPMIx |opmix_ver|
 ====================
 
+.. admonition:: Request for comment
+   :class: important
+
+   These documents include a proposal for maintaining the PMIx Standard
+   as part of them, in place of the separate LaTeX document. See
+   :ref:`label-standard-proposal` for what is proposed, a guided tour,
+   and how to comment.
+
 The charter of the PMIx community is to:
 
 #. Develop an open source (non-copy-left licensed) and independent
@@ -19,13 +27,11 @@ The charter of the PMIx community is to:
    interactions.
 
   .. note:: You will see ``OpenPMIx`` frequently referred to
-            as just ``PMIx``. While there is a separate PMIx Standard, there
-            are (as of this writing) no alternative implementations of that
-            Standard. In fact, the Standard post-dates the library by several
-            years, and often lags behind the library in terms of new definitions.
-            Thus, it is customary to refer to the library as just ``PMIx`` and
-            drop the longer name - at least, until some other implementation
-            arises (which many consider unlikely).
+            as just ``PMIx``: there are no other implementations of PMIx.
+            The *PMIx Standard* is the part of the API described here that
+            the PMIx committee has voted on, and each function and attribute
+            is marked with its status in it |mdash| see
+            :ref:`label-standard`.
 
 PMIx is designed to be particularly easy for resource managers to
 adopt, thus facilitating a rapid uptake into that community for
@@ -79,6 +85,8 @@ Table of contents
    installing-pmix/index
    admin/index
    hosts/index
+   concepts/index
+   standard/index
    how-things-work/index
    release-notes
    history

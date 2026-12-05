@@ -67,6 +67,14 @@ A statically declared ``pmix_byte_object_t`` may be initialized with the
    pmix_byte_object_t bo = PMIX_BYTE_OBJECT_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_byte_object_t
+
+
 .. seealso::
    :ref:`pmix_value_t(5) <man5-pmix_value_t>`,
    :ref:`pmix_info_t(5) <man5-pmix_info_t>`

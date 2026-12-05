@@ -94,6 +94,14 @@ only removes the definition on the local server; it does not propagate the
 deletion to peer servers.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_delete_process_set
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

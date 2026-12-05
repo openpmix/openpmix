@@ -68,6 +68,14 @@ the library (for example, a stack array of string literals); doing so passes
 non-heap pointers to ``free`` and produces undefined behavior.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Argv_free
+
+
 .. seealso::
    :ref:`PMIx_Argv_append_nosize(3) <man3-PMIx_Argv_append_nosize>`,
    :ref:`PMIx_Argv_prepend_nosize(3) <man3-PMIx_Argv_prepend_nosize>`,

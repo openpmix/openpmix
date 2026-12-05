@@ -61,6 +61,14 @@ Returns ``PMIX_SUCCESS`` on success, or a negative PMIx error constant such as
 ``PMIX_ERR_NOMEM`` if the entry could not be allocated.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_list_xfer
+
+
 .. seealso::
    :ref:`PMIx_Info_list_start(3) <man3-PMIx_Info_list_start>`,
    :ref:`PMIx_Info_list_xfer_unique(3) <man3-PMIx_Info_list_xfer_unique>`,

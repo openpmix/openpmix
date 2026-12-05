@@ -69,6 +69,14 @@ obtained from
 :ref:`PMIx_Value_comparison_string(3) <man3-PMIx_Value_comparison_string>`.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_value_cmp_t
+
+
 .. seealso::
    :ref:`PMIx_Value_comparison_string(3) <man3-PMIx_Value_comparison_string>`,
    :ref:`pmix_value_t(5) <man5-pmix_value_t>`

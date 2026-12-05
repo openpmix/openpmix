@@ -64,6 +64,14 @@ The convenience macro ``PMIX_CPUSET_FREE`` wraps this function and additionally
 sets the caller's pointer to ``NULL``.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Cpuset_free
+
+
 .. seealso::
    :ref:`PMIx_Cpuset_create(3) <man3-PMIx_Cpuset_create>`,
    :ref:`PMIx_Cpuset_construct(3) <man3-PMIx_Cpuset_construct>`,

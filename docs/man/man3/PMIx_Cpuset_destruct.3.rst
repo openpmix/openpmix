@@ -62,6 +62,14 @@ The convenience macro ``PMIX_CPUSET_DESTRUCT`` is provided as a direct wrapper
 around this function.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Cpuset_destruct
+
+
 .. seealso::
    :ref:`PMIx_Cpuset_construct(3) <man3-PMIx_Cpuset_construct>`,
    :ref:`PMIx_Cpuset_create(3) <man3-PMIx_Cpuset_create>`,

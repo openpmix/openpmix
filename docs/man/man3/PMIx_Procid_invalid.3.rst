@@ -59,6 +59,14 @@ to a valid structure; the routine dereferences ``p`` and performs no ``NULL``
 checking on the pointer itself.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Procid_invalid
+
+
 .. seealso::
    :ref:`PMIx_Nspace_invalid(3) <man3-PMIx_Nspace_invalid>`,
    :ref:`PMIx_Check_procid(3) <man3-PMIx_Check_procid>`,

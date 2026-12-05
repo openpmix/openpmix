@@ -98,6 +98,14 @@ A statically declared ``pmix_device_distance_t`` may be initialized with the
    pmix_device_distance_t dist = PMIX_DEVICE_DIST_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_device_distance_t
+
+
 .. seealso::
    :ref:`PMIx_Compute_distances(3) <man3-PMIx_Compute_distances>`,
    :ref:`pmix_device_type_t(5) <man5-pmix_device_type_t>`,

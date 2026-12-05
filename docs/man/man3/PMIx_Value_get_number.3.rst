@@ -204,5 +204,13 @@ width that can hold it, so a host need not care which spelling the caller
 chose.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Value_get_number
+
+
 .. seealso::
    :ref:`pmix_value_t(5) <man5-pmix_value_t>`

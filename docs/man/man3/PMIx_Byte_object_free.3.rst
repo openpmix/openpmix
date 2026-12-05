@@ -66,6 +66,14 @@ The convenience macro ``PMIX_BYTE_OBJECT_FREE`` wraps this function and
 additionally sets the caller's pointer to ``NULL``.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Byte_object_free
+
+
 .. seealso::
    :ref:`PMIx_Byte_object_create(3) <man3-PMIx_Byte_object_create>`,
    :ref:`PMIx_Byte_object_construct(3) <man3-PMIx_Byte_object_construct>`,

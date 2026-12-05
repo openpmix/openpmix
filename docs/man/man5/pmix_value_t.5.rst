@@ -204,6 +204,14 @@ A statically declared ``pmix_value_t`` may be initialized with the
    pmix_value_t value = PMIX_VALUE_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_value_t
+
+
 .. seealso::
    :ref:`PMIx_Put(3) <man3-PMIx_Put>`,
    :ref:`PMIx_Get(3) <man3-PMIx_Get>`,

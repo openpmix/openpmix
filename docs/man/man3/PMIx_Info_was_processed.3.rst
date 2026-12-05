@@ -51,6 +51,14 @@ Returns ``true`` if the ``PMIX_INFO_REQD_PROCESSED`` flag is set in the
 structure, and ``false`` otherwise.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_was_processed
+
+
 .. seealso::
    :ref:`PMIx_Info_processed(3) <man3-PMIx_Info_processed>`,
    :ref:`PMIx_Info_is_required(3) <man3-PMIx_Info_is_required>`,

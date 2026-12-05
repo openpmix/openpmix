@@ -88,6 +88,14 @@ A statically declared ``pmix_cpuset_t`` may be initialized with the
    pmix_cpuset_t cpuset = PMIX_CPUSET_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_cpuset_t
+
+
 .. seealso::
    :ref:`PMIx_Get_cpuset(3) <man3-PMIx_Get_cpuset>`,
    :ref:`PMIx_Parse_cpuset_string(3) <man3-PMIx_Parse_cpuset_string>`,

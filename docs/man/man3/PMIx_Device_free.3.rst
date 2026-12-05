@@ -66,6 +66,14 @@ releases only the contents of a structure, ``PMIx_Device_free`` also frees the
 memory occupied by the array itself.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Device_free
+
+
 .. seealso::
    :ref:`PMIx_Device_create(3) <man3-PMIx_Device_create>`,
    :ref:`PMIx_Device_construct(3) <man3-PMIx_Device_construct>`,

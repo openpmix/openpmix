@@ -127,3 +127,11 @@ include:
   ``id``, or a fence, connect or disconnect with no ``procs``.
 * ``PMIX_ERR_WOULD_BLOCK`` |mdash| the blocking form was called from the
   progress thread.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_collective_expire

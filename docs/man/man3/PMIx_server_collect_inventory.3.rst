@@ -92,9 +92,9 @@ directives honored are determined by the active ``pnet`` and ``pgpu`` plugins
 and are therefore implementation-defined; an unrecognized directive is ignored.
 Directives that are commonly meaningful include:
 
-* ``PMIX_HOSTNAME`` (char*) |mdash| restrict or label the request with respect
+* :pmix:attr:`PMIX_HOSTNAME` (char*) |mdash| restrict or label the request with respect
   to a specific host.
-* ``PMIX_NODEID`` (uint32_t) |mdash| restrict or label the request with respect
+* :pmix:attr:`PMIX_NODEID` (uint32_t) |mdash| restrict or label the request with respect
   to a specific node identifier.
 
 Whether a server returns node-local inventory only, or also infrastructure
@@ -153,6 +153,14 @@ Collected inventory is intended to be delivered to the library (typically on a
 gateway associated with the system scheduler) via
 :ref:`PMIx_server_deliver_inventory(3) <man3-PMIx_server_deliver_inventory>`
 for storage and subsequent use during allocation and application setup.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_collect_inventory
 
 
 .. seealso::

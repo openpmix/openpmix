@@ -66,6 +66,14 @@ Use ``PMIx_Query_free`` only on storage obtained from
 freeing the structure storage.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Query_free
+
+
 .. seealso::
    :ref:`PMIx_Query_construct(3) <man3-PMIx_Query_construct>`,
    :ref:`PMIx_Query_destruct(3) <man3-PMIx_Query_destruct>`,

@@ -68,6 +68,14 @@ for backward compatibility and simply expands to a call to this function; new
 code may call either form.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_destruct
+
+
 .. seealso::
    :ref:`PMIx_Info_construct(3) <man3-PMIx_Info_construct>`,
    :ref:`PMIx_Info_create(3) <man3-PMIx_Info_create>`,

@@ -134,32 +134,45 @@ As with all non-blocking PMIx APIs, callers of ``PMIx_Get_nb`` **must** keep the
 DIRECTIVES
 ----------
 
-The following attributes are relevant to this operation. All but ``PMIX_TIMEOUT``
-are required to be supported by all PMIx libraries; ``PMIX_TIMEOUT`` is optional
-for host environments.
+The following attributes are relevant to this operation.
 
-* ``PMIX_OPTIONAL`` (bool) |mdash| look only in the client's local data store; do
+Implemented by the PMIx library
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+These are honored in every environment.
+
+* :pmix:attr:`PMIX_OPTIONAL` (bool) |mdash| look only in the client's local data store; do
   not request the data from the PMIx server if it is not found locally.
-* ``PMIX_IMMEDIATE`` (bool) |mdash| direct the PMIx server to immediately return an
+* :pmix:attr:`PMIX_IMMEDIATE` (bool) |mdash| direct the PMIx server to immediately return an
   error if the requested data is not in its store, rather than requesting it from
   the host resource manager.
-* ``PMIX_GET_REFRESH_CACHE`` (bool) |mdash| refresh the local cache for the target
+* :pmix:attr:`PMIX_GET_REFRESH_CACHE` (bool) |mdash| refresh the local cache for the target
   process from the server before returning, picking up values put and committed
   since the last refresh. A ``NULL`` key refreshes all values for the process; a
   rank of ``PMIX_RANK_WILDCARD`` refreshes job-related information.
-* ``PMIX_DATA_SCOPE`` (pmix_scope_t) |mdash| restrict the search to a target on
+* :pmix:attr:`PMIX_DATA_SCOPE` (pmix_scope_t) |mdash| restrict the search to a target on
   the caller's node (``PMIX_LOCAL``), to a target on another node
   (``PMIX_REMOTE``), or to either (``PMIX_GLOBAL``). See `DATA SCOPE`_ below.
-* ``PMIX_GET_POINTER_VALUES`` (bool) |mdash| return a pointer to the value in the
+* :pmix:attr:`PMIX_GET_POINTER_VALUES` (bool) |mdash| return a pointer to the value in the
   library's key-value store instead of a copy; the caller must not free it.
-* ``PMIX_GET_STATIC_VALUES`` (bool) |mdash| return the value in storage provided by
+* :pmix:attr:`PMIX_GET_STATIC_VALUES` (bool) |mdash| return the value in storage provided by
   the caller via the ``val`` parameter.
-* ``PMIX_SESSION_INFO`` / ``PMIX_JOB_INFO`` / ``PMIX_APP_INFO`` /
-  ``PMIX_NODE_INFO`` (bool) |mdash| direct that the requested key be retrieved from
+* :pmix:attr:`PMIX_SESSION_INFO` / :pmix:attr:`PMIX_JOB_INFO` / :pmix:attr:`PMIX_APP_INFO` /
+  :pmix:attr:`PMIX_NODE_INFO` (bool) |mdash| direct that the requested key be retrieved from
   the session-, job-, application-, or node-level information, respectively.
-* ``PMIX_TIMEOUT`` (int) |mdash| maximum time, in seconds, for the get to complete
+
+Requiring host environment support
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+These depend in part on the host environment, and may have no effect
+where the host does not support them.
+
+* :pmix:attr:`PMIX_TIMEOUT` (int) |mdash| maximum time, in seconds, for the get to complete
   before returning an error. Helps avoid "hangs" when the target process never
-  exposes the requested data.
+  exposes the requested data. The library enforces the timeout itself while
+  it waits for data expected to arrive at the local server. When the data
+  must instead be requested from the host environment, the library sets no
+  timer of its own and enforcing the timeout is left to the host.
 
 
 DATA SCOPE
@@ -241,31 +254,31 @@ available:
 
 **Process identity and rank**
 
-* ``PMIX_NSPACE`` (char*) |mdash| namespace of the process's job.
-* ``PMIX_JOBID`` (char*) |mdash| job identifier assigned by the scheduler.
-* ``PMIX_PROCID`` (pmix_proc_t\*) |mdash| process identifier (namespace and
+* :pmix:attr:`PMIX_NSPACE` (char*) |mdash| namespace of the process's job.
+* :pmix:attr:`PMIX_JOBID` (char*) |mdash| job identifier assigned by the scheduler.
+* :pmix:attr:`PMIX_PROCID` (pmix_proc_t\*) |mdash| process identifier (namespace and
   rank). Self-referential: see below.
-* ``PMIX_RANK`` (pmix_rank_t) |mdash| rank of the process within its job.
+* :pmix:attr:`PMIX_RANK` (pmix_rank_t) |mdash| rank of the process within its job.
   Self-referential: see below.
-* ``PMIX_GLOBAL_RANK`` (pmix_rank_t) |mdash| rank of the process spanning across
+* :pmix:attr:`PMIX_GLOBAL_RANK` (pmix_rank_t) |mdash| rank of the process spanning across
   all jobs in this session.
-* ``PMIX_APP_RANK`` (pmix_rank_t) |mdash| rank of the process within its
+* :pmix:attr:`PMIX_APP_RANK` (pmix_rank_t) |mdash| rank of the process within its
   application.
-* ``PMIX_LOCAL_RANK`` (uint16_t) |mdash| rank of the process on its node within
+* :pmix:attr:`PMIX_LOCAL_RANK` (uint16_t) |mdash| rank of the process on its node within
   its job.
-* ``PMIX_NODE_RANK`` (uint16_t) |mdash| rank of the process on its node spanning
+* :pmix:attr:`PMIX_NODE_RANK` (uint16_t) |mdash| rank of the process on its node spanning
   all jobs.
-* ``PMIX_PACKAGE_RANK`` (uint16_t) |mdash| rank of the process within its job on
+* :pmix:attr:`PMIX_PACKAGE_RANK` (uint16_t) |mdash| rank of the process within its job on
   the package where it resides.
-* ``PMIX_NPROC_OFFSET`` (pmix_rank_t) |mdash| starting global rank of this job.
-* ``PMIX_LOCALLDR`` (pmix_rank_t) |mdash| lowest rank on this node within this
+* :pmix:attr:`PMIX_NPROC_OFFSET` (pmix_rank_t) |mdash| starting global rank of this job.
+* :pmix:attr:`PMIX_LOCALLDR` (pmix_rank_t) |mdash| lowest rank on this node within this
   job.
-* ``PMIX_APPLDR`` (pmix_rank_t) |mdash| lowest rank in this application within
+* :pmix:attr:`PMIX_APPLDR` (pmix_rank_t) |mdash| lowest rank in this application within
   this job.
-* ``PMIX_APPNUM`` (uint32_t) |mdash| application number within the job in which
+* :pmix:attr:`PMIX_APPNUM` (uint32_t) |mdash| application number within the job in which
   the process is included.
-* ``PMIX_SESSION_ID`` (uint32_t) |mdash| session identifier.
-* ``PMIX_PROC_PID`` (pid_t) |mdash| operating-system process identifier (pid) of
+* :pmix:attr:`PMIX_SESSION_ID` (uint32_t) |mdash| session identifier.
+* :pmix:attr:`PMIX_PROC_PID` (pid_t) |mdash| operating-system process identifier (pid) of
   the specified process.
 
 .. note::
@@ -276,10 +289,10 @@ available:
    not supported. Each is instead retrieved by leaving the corresponding part
    of ``proc`` unspecified, which asks "who am I?":
 
-   * ``PMIX_RANK`` |mdash| pass a ``proc`` whose namespace is the caller's own
+   * :pmix:attr:`PMIX_RANK` |mdash| pass a ``proc`` whose namespace is the caller's own
      and whose rank is ``PMIX_RANK_INVALID``. The caller's own rank is
      returned, as a ``PMIX_PROC_RANK`` value.
-   * ``PMIX_PROCID`` |mdash| pass ``NULL`` for ``proc``. The caller's own
+   * :pmix:attr:`PMIX_PROCID` |mdash| pass ``NULL`` for ``proc``. The caller's own
      process identifier is returned.
 
    Passing a fully specified ``proc`` with either key returns
@@ -298,83 +311,83 @@ available:
 
 **Node and host information**
 
-* ``PMIX_HOSTNAME`` (char*) |mdash| name of the host on which the specified
+* :pmix:attr:`PMIX_HOSTNAME` (char*) |mdash| name of the host on which the specified
   process is located.
-* ``PMIX_HOSTNAME_ALIASES`` (char*) |mdash| comma-delimited list of names by
+* :pmix:attr:`PMIX_HOSTNAME_ALIASES` (char*) |mdash| comma-delimited list of names by
   which the node is known.
-* ``PMIX_HOSTNAME_KEEP_FQDN`` (bool) |mdash| indicates that fully-qualified
+* :pmix:attr:`PMIX_HOSTNAME_KEEP_FQDN` (bool) |mdash| indicates that fully-qualified
   domain-name hostnames are being retained.
-* ``PMIX_NODEID`` (uint32_t) |mdash| node identifier where the specified process
+* :pmix:attr:`PMIX_NODEID` (uint32_t) |mdash| node identifier where the specified process
   is located.
-* ``PMIX_CLUSTER_ID`` (char*) |mdash| string name of the cluster on which the
+* :pmix:attr:`PMIX_CLUSTER_ID` (char*) |mdash| string name of the cluster on which the
   process is executing.
-* ``PMIX_NODE_LIST`` (char*) |mdash| comma-delimited list of nodes running
+* :pmix:attr:`PMIX_NODE_LIST` (char*) |mdash| comma-delimited list of nodes running
   processes for the specified namespace.
-* ``PMIX_ALLOCATED_NODELIST`` (char*) |mdash| comma-delimited list of all nodes
+* :pmix:attr:`PMIX_ALLOCATED_NODELIST` (char*) |mdash| comma-delimited list of all nodes
   in this allocation, regardless of whether or not they currently host
   processes.
-* ``PMIX_LOCAL_PEERS`` (char*) |mdash| comma-delimited string of ranks on this
+* :pmix:attr:`PMIX_LOCAL_PEERS` (char*) |mdash| comma-delimited string of ranks on this
   node within the specified namespace.
-* ``PMIX_LOCAL_PROCS`` (pmix_data_array_t\*) |mdash| array of
+* :pmix:attr:`PMIX_LOCAL_PROCS` (pmix_data_array_t\*) |mdash| array of
   :ref:`pmix_proc_t(5) <man5-pmix_proc_t>` structures identifying the processes
   on the specified node.
-* ``PMIX_LOCAL_CPUSETS`` (char*) |mdash| colon-delimited cpusets of the local
+* :pmix:attr:`PMIX_LOCAL_CPUSETS` (char*) |mdash| colon-delimited cpusets of the local
   peers within the specified namespace.
 
 **Sizes and counts**
 
-* ``PMIX_UNIV_SIZE`` (uint32_t) |mdash| number of slots in this session.
-* ``PMIX_JOB_SIZE`` (uint32_t) |mdash| number of processes in this job.
-* ``PMIX_JOB_NUM_APPS`` (uint32_t) |mdash| number of applications in this job.
-* ``PMIX_APP_SIZE`` (uint32_t) |mdash| number of processes in the application.
-* ``PMIX_LOCAL_SIZE`` (uint32_t) |mdash| number of processes in this job on the
+* :pmix:attr:`PMIX_UNIV_SIZE` (uint32_t) |mdash| number of slots in this session.
+* :pmix:attr:`PMIX_JOB_SIZE` (uint32_t) |mdash| number of processes in this job.
+* :pmix:attr:`PMIX_JOB_NUM_APPS` (uint32_t) |mdash| number of applications in this job.
+* :pmix:attr:`PMIX_APP_SIZE` (uint32_t) |mdash| number of processes in the application.
+* :pmix:attr:`PMIX_LOCAL_SIZE` (uint32_t) |mdash| number of processes in this job on the
   local node.
-* ``PMIX_NODE_SIZE`` (uint32_t) |mdash| number of processes across all jobs on
+* :pmix:attr:`PMIX_NODE_SIZE` (uint32_t) |mdash| number of processes across all jobs on
   this node.
-* ``PMIX_MAX_PROCS`` (uint32_t) |mdash| maximum number of processes for this
+* :pmix:attr:`PMIX_MAX_PROCS` (uint32_t) |mdash| maximum number of processes for this
   job.
-* ``PMIX_NUM_SLOTS`` (uint32_t) |mdash| number of slots allocated.
-* ``PMIX_NUM_NODES`` (uint32_t) |mdash| number of nodes currently hosting
+* :pmix:attr:`PMIX_NUM_SLOTS` (uint32_t) |mdash| number of slots allocated.
+* :pmix:attr:`PMIX_NUM_NODES` (uint32_t) |mdash| number of nodes currently hosting
   processes in the specified realm.
-* ``PMIX_NUM_ALLOCATED_NODES`` (uint32_t) |mdash| number of nodes in the
+* :pmix:attr:`PMIX_NUM_ALLOCATED_NODES` (uint32_t) |mdash| number of nodes in the
   specified realm, regardless of whether or not they currently host processes.
 
 **Scratch directories**
 
-* ``PMIX_TMPDIR`` (char*) |mdash| top-level temporary directory assigned to the
+* :pmix:attr:`PMIX_TMPDIR` (char*) |mdash| top-level temporary directory assigned to the
   session.
-* ``PMIX_NSDIR`` (char*) |mdash| sub-directory of the session temporary
+* :pmix:attr:`PMIX_NSDIR` (char*) |mdash| sub-directory of the session temporary
   directory assigned to the namespace.
-* ``PMIX_PROCDIR`` (char*) |mdash| sub-directory of the namespace directory
+* :pmix:attr:`PMIX_PROCDIR` (char*) |mdash| sub-directory of the namespace directory
   assigned to the process.
 
 **Process state and launch**
 
-* ``PMIX_SPAWNED`` (bool) |mdash| true if this process resulted from a call to
+* :pmix:attr:`PMIX_SPAWNED` (bool) |mdash| true if this process resulted from a call to
   :ref:`PMIx_Spawn(3) <man3-PMIx_Spawn>`.
-* ``PMIX_PARENT_ID`` (pmix_proc_t\*) |mdash| identifier of the process that
+* :pmix:attr:`PMIX_PARENT_ID` (pmix_proc_t\*) |mdash| identifier of the process that
   called :ref:`PMIx_Spawn(3) <man3-PMIx_Spawn>` to launch this process's
   application.
-* ``PMIX_EXIT_CODE`` (int) |mdash| exit code returned when the specified process
+* :pmix:attr:`PMIX_EXIT_CODE` (int) |mdash| exit code returned when the specified process
   terminated.
-* ``PMIX_REINCARNATION`` (uint32_t) |mdash| number of times this process has
+* :pmix:attr:`PMIX_REINCARNATION` (uint32_t) |mdash| number of times this process has
   been instantiated |mdash| i.e., a count of the number of times it has been
   restarted.
-* ``PMIX_NODE_OVERSUBSCRIBED`` (bool) |mdash| true if the number of processes
+* :pmix:attr:`PMIX_NODE_OVERSUBSCRIBED` (bool) |mdash| true if the number of processes
   from this job on this node exceeds the number of slots allocated to it.
-* ``PMIX_CPUSET_BITMAP`` (pmix_cpuset_t\*) |mdash| bitmap applied to the process
+* :pmix:attr:`PMIX_CPUSET_BITMAP` (pmix_cpuset_t\*) |mdash| bitmap applied to the process
   at launch.
-* ``PMIX_CREDENTIAL`` (char*) |mdash| security credential assigned to the
+* :pmix:attr:`PMIX_CREDENTIAL` (char*) |mdash| security credential assigned to the
   process.
 
 **Process set membership**
 
-* ``PMIX_PSET_NAMES`` (pmix_data_array_t\*) |mdash| array of the string names of
+* :pmix:attr:`PMIX_PSET_NAMES` (pmix_data_array_t\*) |mdash| array of the string names of
   the process sets in which the specified process is a member.
 
 **Fabric locality**
 
-* ``PMIX_SWITCH_PEERS`` (pmix_data_array_t\*) |mdash| the peer ranks that share a
+* :pmix:attr:`PMIX_SWITCH_PEERS` (pmix_data_array_t\*) |mdash| the peer ranks that share a
   switch with the specified process. Returns an array of ``pmix_info_t``, one per
   local fabric device; each element is itself a ``PMIX_SWITCH_PEERS`` entry
   holding a three-element array that gives the device's
@@ -383,7 +396,7 @@ available:
 
 **Device assignment**
 
-* ``PMIX_DEVICE_ID`` (pmix_data_array_t\*) |mdash| the device(s) the host
+* :pmix:attr:`PMIX_DEVICE_ID` (pmix_data_array_t\*) |mdash| the device(s) the host
   assigned to the specified process, e.g., the devices it was mapped against.
   The value is an array of :ref:`pmix_device_t(5) <man5-pmix_device_t>`, and is
   an array even when it holds a single device; each element gives the
@@ -506,6 +519,15 @@ process has published, not only the key named in the call, so one refresh
 updates the caller's whole view of that process.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Get
+   PMIx_Get_nb
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 
@@ -519,4 +541,5 @@ updates the caller's whole view of that process.
    :ref:`pmix_value_t(5) <man5-pmix_value_t>`,
    :ref:`pmix_status_t(5) <man5-pmix_status_t>`,
    :ref:`pmix_proc_t(5) <man5-pmix_proc_t>`,
+   :ref:`pmix_attributes(5) <man5-pmix_attributes>`,
    :doc:`Modex: Exchanging Process Data </how-things-work/modex>`

@@ -92,6 +92,15 @@ deregistration, the ``fabric`` structure must not be used again until it is
 re-registered.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Fabric_deregister
+   PMIx_Fabric_deregister_nb
+
+
 .. seealso::
    :ref:`PMIx_Fabric_register(3) <man3-PMIx_Fabric_register>`,
    :ref:`PMIx_Fabric_update(3) <man3-PMIx_Fabric_update>`,

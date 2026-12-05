@@ -60,6 +60,14 @@ for valid rank values, and the ``PMIX_RANK_IS_VALID(r)`` macro tests whether a
 given rank ``r`` is valid (i.e., less than ``PMIX_RANK_VALID``).
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_rank_t
+
+
 .. seealso::
    :ref:`pmix_proc_t(5) <man5-pmix_proc_t>`,
    :ref:`pmix_nspace_t(5) <man5-pmix_nspace_t>`

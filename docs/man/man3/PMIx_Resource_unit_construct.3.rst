@@ -68,6 +68,14 @@ Construct a structure:
     PMIx_Resource_unit_construct(&unit);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Resource_unit_construct
+
+
 .. seealso::
    :ref:`PMIx_Resource_unit_destruct(3) <man3-PMIx_Resource_unit_destruct>`,
    :ref:`PMIx_Resource_unit_create(3) <man3-PMIx_Resource_unit_create>`,

@@ -129,6 +129,14 @@ type; the pack/unpack routines handle the encoding-specific framing based
 on the ``type`` prefix.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_generate_regex2
+
+
 .. seealso::
    :ref:`PMIx_parse_regex2(3) <man3-PMIx_parse_regex2>`,
    :ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`,

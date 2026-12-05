@@ -70,6 +70,14 @@ be obtained from
 :ref:`PMIx_Group_operation_string(3) <man3-PMIx_Group_operation_string>`.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_group_operation_t
+
+
 .. seealso::
    :ref:`PMIx_Group_construct(3) <man3-PMIx_Group_construct>`,
    :ref:`PMIx_Group_destruct(3) <man3-PMIx_Group_destruct>`,

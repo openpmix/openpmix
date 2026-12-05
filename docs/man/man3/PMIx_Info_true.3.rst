@@ -80,6 +80,14 @@ only when the result is ``PMIX_BOOL_TRUE``), whereas this function returns the
 full three-valued :ref:`pmix_boolean_t(5) <man5-pmix_boolean_t>`.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_true
+
+
 .. seealso::
    :ref:`PMIx_Info_load(3) <man3-PMIx_Info_load>`,
    :ref:`pmix_info_t(5) <man5-pmix_info_t>`,

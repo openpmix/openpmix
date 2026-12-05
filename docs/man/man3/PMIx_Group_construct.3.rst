@@ -256,62 +256,62 @@ DIRECTIVES
 
 The following attributes are relevant to this operation:
 
-* ``PMIX_GROUP_ID`` (char*) |mdash| the user-provided group identifier. This is
+* :pmix:attr:`PMIX_GROUP_ID` (char*) |mdash| the user-provided group identifier. This is
   normally passed as the ``grp`` argument; the attribute form is accepted as an
   equivalent means of conveying the identifier.
-* ``PMIX_GROUP_LEADER`` (bool) |mdash| declare this process to be the leader of
+* :pmix:attr:`PMIX_GROUP_LEADER` (bool) |mdash| declare this process to be the leader of
   the construction procedure. If a process provides this attribute, failure
   notification for any participating process goes only to that process. In the
   absence of a declared leader, failure events go to all participants.
-* ``PMIX_GROUP_OPTIONAL`` (bool) |mdash| participation is optional; do not return
+* :pmix:attr:`PMIX_GROUP_OPTIONAL` (bool) |mdash| participation is optional; do not return
   an error if any of the specified processes terminate without having joined
   (default: ``false``).
-* ``PMIX_GROUP_NOTIFY_TERMINATION`` (bool) |mdash| establishes the group's failure
+* :pmix:attr:`PMIX_GROUP_NOTIFY_TERMINATION` (bool) |mdash| establishes the group's failure
   policy for the eventual teardown: when a member is lost before it calls destruct,
   report the loss to the survivors via a ``PMIX_GROUP_MEMBER_FAILED`` event and
   complete the destruct with success, rather than reporting an error (default:
   ``false``). This directive is supplied here at construct time but governs
   :ref:`PMIx_Group_destruct(3) <man3-PMIx_Group_destruct>`; the library remembers it
   and re-applies it to the destruct automatically.
-* ``PMIX_GROUP_ASSIGN_CONTEXT_ID`` (bool) |mdash| request that the resource
+* :pmix:attr:`PMIX_GROUP_ASSIGN_CONTEXT_ID` (bool) |mdash| request that the resource
   manager assign a unique numerical (``size_t``) context ID to the group. The
   value is returned in the ``results`` array (or in the callback).
-* ``PMIX_GROUP_BOOTSTRAP`` (size_t) |mdash| select the *bootstrap* construction
+* :pmix:attr:`PMIX_GROUP_BOOTSTRAP` (size_t) |mdash| select the *bootstrap* construction
   method (see `DESCRIPTION`_). The value is the number of leaders that will start
   the construction. Each leader passes only its own process ID in ``procs``.
   Required of every leader participating in a bootstrap operation.
-* ``PMIX_GROUP_ADD_MEMBERS`` (pmix_data_array_t\*) |mdash| an array of
+* :pmix:attr:`PMIX_GROUP_ADD_MEMBERS` (pmix_data_array_t\*) |mdash| an array of
   ``pmix_proc_t`` naming processes that are not included in the ``procs`` array but
   are to be part of the final group. May be supplied by any leader in either the
   collective or bootstrap method. Each named process must itself call
   ``PMIx_Group_construct`` with ``NULL`` for ``procs``.
-* ``PMIX_GROUP_FT_COLLECTIVE`` (bool) |mdash| if true, complete the construct on
+* :pmix:attr:`PMIX_GROUP_FT_COLLECTIVE` (bool) |mdash| if true, complete the construct on
   the surviving members when a required member is lost, delivering a
   ``PMIX_GROUP_MEMBER_FAILED`` event for each loss, instead of aborting the
   operation (default: ``false``).
-* ``PMIX_GROUP_INFO`` (pmix_data_array_t\*) |mdash| an array of
+* :pmix:attr:`PMIX_GROUP_INFO` (pmix_data_array_t\*) |mdash| an array of
   :ref:`pmix_info_t(5) <man5-pmix_info_t>` containing data that is to be shared
   across all members of the group during construction. When the array is passed
   to the host, its first element must be the process ID (marked by
   ``PMIX_PROCID``) of the process that provided it.
-* ``PMIX_GROUP_LOCAL_CID`` (size_t) |mdash| the local context ID for the
+* :pmix:attr:`PMIX_GROUP_LOCAL_CID` (size_t) |mdash| the local context ID for the
   providing process as a member of this group. It is supplied as an entry within
   the process's ``PMIX_GROUP_INFO`` array so that it is shared with the other
   group members during construction.
-* ``PMIX_GROUP_LOCAL_ONLY`` (bool) |mdash| the group operation involves only
+* :pmix:attr:`PMIX_GROUP_LOCAL_ONLY` (bool) |mdash| the group operation involves only
   processes that are local to this node, allowing the library to complete it
   without engaging the host environment.
-* ``PMIX_TIMEOUT`` (int) |mdash| return an error if the group does not assemble
+* :pmix:attr:`PMIX_TIMEOUT` (int) |mdash| return an error if the group does not assemble
   within the specified number of seconds. This targets the scenario where a
   process fails to participate due to hanging.
 
 The following values may be returned in the ``results`` array (or the
 non-blocking callback):
 
-* ``PMIX_GROUP_CONTEXT_ID`` (size_t) |mdash| the numerical context ID assigned to
+* :pmix:attr:`PMIX_GROUP_CONTEXT_ID` (size_t) |mdash| the numerical context ID assigned to
   the group by the resource manager, returned when ``PMIX_GROUP_ASSIGN_CONTEXT_ID``
   was requested.
-* ``PMIX_GROUP_MEMBERSHIP`` (pmix_data_array_t\*) |mdash| an array of
+* :pmix:attr:`PMIX_GROUP_MEMBERSHIP` (pmix_data_array_t\*) |mdash| an array of
   ``pmix_proc_t`` giving the final membership of the constructed group. This is
   also carried by the ``PMIX_GROUP_MEMBERSHIP_UPDATE`` event. The library does
   not reorder the membership the host returns, and a group rank - the group
@@ -343,6 +343,15 @@ was successfully accepted for processing; the final status is delivered to
 * ``PMIX_ERR_INIT`` |mdash| the PMIx library has not been initialized.
 
 Any other value indicates an appropriate error condition.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Group_construct
+   PMIx_Group_construct_nb
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

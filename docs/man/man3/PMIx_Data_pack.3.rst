@@ -134,6 +134,14 @@ Packing and unpacking are strictly ordered, complementary operations: values mus
 unpacked in the same sequence, and with the same types, in which they were packed.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Data_pack
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

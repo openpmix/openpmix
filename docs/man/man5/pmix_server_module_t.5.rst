@@ -149,16 +149,16 @@ what that process may see or do:
   and one ``PMIX_GRPID``, and at most one ``PMIX_REQUESTOR_PID`` and one
   ``PMIX_REQUESTED_GRPID``. For ``query`` they are in the qualifiers of every
   query.
-* ``PMIX_USERID`` and ``PMIX_GRPID`` are always the user and group IDs
+* :pmix:attr:`PMIX_USERID` and :pmix:attr:`PMIX_GRPID` are always the user and group IDs
   established when the process connected. Any the requester put in its own
   request are removed. These describe the process connected to this server
   |mdash| a relay, if the request was relayed |mdash| and are what the host
   authorizes on.
-* ``PMIX_REQUESTOR_PID`` is the process ID the kernel reported for the
+* :pmix:attr:`PMIX_REQUESTOR_PID` is the process ID the kernel reported for the
   requester's connection. It is included only where the kernel reports one
   (the local transport, on platforms that do), never for a peer connected
   over TCP. Any the requester supplied is removed.
-* ``PMIX_REQUESTED_GRPID`` is the group the requester asked to have the work
+* :pmix:attr:`PMIX_REQUESTED_GRPID` is the group the requester asked to have the work
   charged to, if its request names one |mdash| typically the group, or
   account, the work is to be charged to. The requester may name it with
   ``PMIX_REQUESTED_GRPID``, or with ``PMIX_GRPID`` as earlier releases
@@ -829,18 +829,18 @@ name by then.
 
 The array carries:
 
-* ``PMIX_USERID`` and ``PMIX_GRPID`` - the identity the server established when
+* :pmix:attr:`PMIX_USERID` and :pmix:attr:`PMIX_GRPID` - the identity the server established when
   the client connected, which the security component checked against the
   kernel and against the client's registration.
-* ``PMIX_CRED_TYPE`` - the name of the security component that established
+* :pmix:attr:`PMIX_CRED_TYPE` - the name of the security component that established
   them (``native``, ``munge``).
-* ``PMIX_PROC_PID`` - the client's pid. The client's PMIx library obtains it with
+* :pmix:attr:`PMIX_PROC_PID` - the client's pid. The client's PMIx library obtains it with
   ``getpid()`` and sends it when it connects, since the kernel does not report the
   pid at the other end of a TCP connection. A client in a container with its own
   process-ID namespace sends its pid within that namespace.
-* ``PMIX_REALUID`` and ``PMIX_REALGID`` - the client's real (as opposed to
+* :pmix:attr:`PMIX_REALUID` and :pmix:attr:`PMIX_REALGID` - the client's real (as opposed to
   effective) user and group IDs, as the client's PMIx library sent them.
-* ``PMIX_TIMEOUT`` - the seconds the host is asked to answer within: what the
+* :pmix:attr:`PMIX_TIMEOUT` - the seconds the host is asked to answer within: what the
   client has left of the time it waits for this reply - the server's
   ``ptl_base_handshake_wait_time``, less what it has waited already. Absent
   when that wait is unbounded. A process with none left is refused with
@@ -956,6 +956,14 @@ ahead of ``cbfunc``. For a request from a client or tool, the array carries
 the requester's ``PMIX_USERID`` and ``PMIX_GRPID``, as established when it
 connected (see the requester's identity above). When the host itself calls
 `PMIx_Abort`, the array is empty.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_server_module_t
 
 
 .. seealso::

@@ -93,6 +93,14 @@ Build a list, convert it, and release it:
     PMIx_Info_list_release(ilist);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_list_start
+
+
 .. seealso::
    :ref:`PMIx_Info_list_add(3) <man3-PMIx_Info_list_add>`,
    :ref:`PMIx_Info_list_add_unique(3) <man3-PMIx_Info_list_add_unique>`,

@@ -63,6 +63,14 @@ The pointer remains valid for the lifetime of the process and must not be
 freed.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Proc_state_string
+
+
 .. seealso::
    :ref:`PMIx_Register_event_handler(3) <man3-PMIx_Register_event_handler>`,
    :ref:`PMIx_Notify_event(3) <man3-PMIx_Notify_event>`,

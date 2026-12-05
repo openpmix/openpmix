@@ -16,6 +16,15 @@ build:
     pre_build:
       - python3 docs/generate-rst-from-md.py --input .github/CODE_OF_CONDUCT.md --label .github/CODE_OF_CONDUCT.md --output docs/code-of-conduct.rst
       - python3 docs/generate-rst-from-md.py --input SECURITY.md --label SECURITY.md --output docs/security.rst
+    # The standalone PMIx Standard (see docs/standard/index.rst), built
+    # into the same site so that it can be read alongside the library
+    # documentation: as ratified, as a draft including everything ready
+    # for vote, and as a PDF where LaTeX is available.  A failed PDF
+    # build does not fail the documentation build.
+    post_build:
+      - python -m sphinx -W --keep-going -q -b html -d _build/std-doctrees -t standard docs $READTHEDOCS_OUTPUT/html/pmix-standard
+      - python -m sphinx -W --keep-going -q -b html -d _build/draft-doctrees -t standard_draft docs $READTHEDOCS_OUTPUT/html/pmix-standard-draft
+      - if command -v latexmk >/dev/null; then python -m sphinx -M latexpdf docs _build/std-pdf -q -t standard && cp _build/std-pdf/latex/pmix-standard.pdf $READTHEDOCS_OUTPUT/html/pmix-standard/ || echo "PMIx Standard PDF build failed"; fi
 
 python:
   install:

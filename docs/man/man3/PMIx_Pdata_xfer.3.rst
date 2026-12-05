@@ -88,6 +88,14 @@ Copy one structure into another:
     PMIx_Pdata_destruct(&dest);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Pdata_xfer
+
+
 .. seealso::
    :ref:`PMIx_Pdata_construct(3) <man3-PMIx_Pdata_construct>`,
    :ref:`PMIx_Pdata_destruct(3) <man3-PMIx_Pdata_destruct>`,

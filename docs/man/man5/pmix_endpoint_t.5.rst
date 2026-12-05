@@ -74,6 +74,14 @@ A statically declared ``pmix_endpoint_t`` may be initialized with the
    pmix_endpoint_t endpoint = PMIX_ENDPOINT_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_endpoint_t
+
+
 .. seealso::
    :ref:`pmix_byte_object_t(5) <man5-pmix_byte_object_t>`,
    :ref:`pmix_data_array_t(5) <man5-pmix_data_array_t>`,

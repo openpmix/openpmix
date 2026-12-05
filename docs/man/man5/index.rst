@@ -15,6 +15,7 @@ Config file manual pages (section 5)
    pmix_boolean_t.5.rst
    pmix_value_t.5.rst
    pmix_info_t.5.rst
+   pmix_attributes.5.rst
    pmix_info_directives_t.5.rst
    pmix_pdata_t.5.rst
    pmix_data_array_t.5.rst

@@ -75,6 +75,14 @@ Create and later release an array of byte objects:
     PMIx_Byte_object_free(array, 4);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Byte_object_create
+
+
 .. seealso::
    :ref:`PMIx_Byte_object_free(3) <man3-PMIx_Byte_object_free>`,
    :ref:`PMIx_Byte_object_construct(3) <man3-PMIx_Byte_object_construct>`,

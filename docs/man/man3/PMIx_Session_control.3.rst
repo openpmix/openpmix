@@ -100,77 +100,77 @@ environment.
 
 Identifying the request:
 
-* ``PMIX_SESSION_CTRL_ID`` (char*) |mdash| a string identifier for this request,
+* :pmix:attr:`PMIX_SESSION_CTRL_ID` (char*) |mdash| a string identifier for this request,
   allowing its status to later be queried or the operation to be cancelled.
-* ``PMIX_REQUESTOR`` (pmix_proc_t\*) |mdash| identifier of the process on whose
+* :pmix:attr:`PMIX_REQUESTOR` (pmix_proc_t\*) |mdash| identifier of the process on whose
   behalf the request is being made, used when one process relays the operation
   to the PMIx library on behalf of another (the API itself takes no requestor
   parameter).
 
 Instantiating a session (typically issued by a scheduler):
 
-* ``PMIX_SESSION_INSTANTIATE`` (bool) |mdash| instantiate the specified session.
-* ``PMIX_ALLOC_UID`` (uint32_t) |mdash| the user id the session belongs to.
-* ``PMIX_ALLOC_GID`` (uint32_t) |mdash| the group id the session belongs to.
+* :pmix:attr:`PMIX_SESSION_INSTANTIATE` (bool) |mdash| instantiate the specified session.
+* :pmix:attr:`PMIX_ALLOC_UID` (uint32_t) |mdash| the user id the session belongs to.
+* :pmix:attr:`PMIX_ALLOC_GID` (uint32_t) |mdash| the group id the session belongs to.
   A scheduler instantiates a session on behalf of a user, and these say which
   one. ``PMIX_USERID`` and ``PMIX_GRPID`` cannot: the library sets them to the
   calling process's own user and group, which are the scheduler's.
-* ``PMIX_SESSION_RESOURCES`` (pmix_data_array_t*) |mdash| array of
+* :pmix:attr:`PMIX_SESSION_RESOURCES` (pmix_data_array_t*) |mdash| array of
   :ref:`pmix_info_t(5) <man5-pmix_info_t>` structures describing the resources
   to be included in the session (e.g., a regular expression of node names, an
   array of resource blocks, etc.). Where the session holds less than whole
   nodes, ``PMIX_ALLOC_NODE_RESOURCES`` says what it holds on each, as
   described in :ref:`PMIx_Allocation_request(3)
   <man3-PMIx_Allocation_request>`.
-* ``PMIX_SESSION_APP`` (pmix_data_array_t*) |mdash| array of ``pmix_app_t``
+* :pmix:attr:`PMIX_SESSION_APP` (pmix_data_array_t*) |mdash| array of ``pmix_app_t``
   structures to be executed in the assigned session upon instantiation.
-* ``PMIX_SESSION_JOB`` (pmix_data_array_t*) |mdash| array of
+* :pmix:attr:`PMIX_SESSION_JOB` (pmix_data_array_t*) |mdash| array of
   :ref:`pmix_info_t(5) <man5-pmix_info_t>` structures describing the job
   information to be applied in conjunction with the specified
   ``PMIX_SESSION_APP`` definitions. It is an error to provide this without a
   ``PMIX_SESSION_APP`` description.
-* ``PMIX_SESSION_PROVISION`` (pmix_data_array_t*) |mdash| description of the
+* :pmix:attr:`PMIX_SESSION_PROVISION` (pmix_data_array_t*) |mdash| description of the
   nodes to be provisioned with a specified image.
-* ``PMIX_SESSION_PROVISION_NODES`` (char*) |mdash| regular expression
+* :pmix:attr:`PMIX_SESSION_PROVISION_NODES` (char*) |mdash| regular expression
   identifying nodes that are to be provisioned.
-* ``PMIX_SESSION_PROVISION_IMAGE`` (char*) |mdash| name of the image that is to
+* :pmix:attr:`PMIX_SESSION_PROVISION_IMAGE` (char*) |mdash| name of the image that is to
   be provisioned.
 
 Controlling a session's operation:
 
-* ``PMIX_SESSION_PAUSE`` (bool) |mdash| pause all jobs in the specified session.
-* ``PMIX_SESSION_RESUME`` (bool) |mdash| resume ("un-pause") all jobs in the
+* :pmix:attr:`PMIX_SESSION_PAUSE` (bool) |mdash| pause all jobs in the specified session.
+* :pmix:attr:`PMIX_SESSION_RESUME` (bool) |mdash| resume ("un-pause") all jobs in the
   specified session.
-* ``PMIX_SESSION_PREEMPT`` (bool) |mdash| preempt the indicated jobs (named via
+* :pmix:attr:`PMIX_SESSION_PREEMPT` (bool) |mdash| preempt the indicated jobs (named via
   a ``PMIX_NSPACE`` attribute in the accompanying array) in the specified
   session and recover all their resources. If no ``PMIX_NSPACE`` is given, all
   jobs in the session are preempted.
-* ``PMIX_SESSION_RESTORE`` (bool) |mdash| restore the indicated jobs (named via
+* :pmix:attr:`PMIX_SESSION_RESTORE` (bool) |mdash| restore the indicated jobs (named via
   a ``PMIX_NSPACE`` attribute in the accompanying array) in the specified
   session, including all their resources. If no ``PMIX_NSPACE`` is given, all
   jobs in the session are restored.
-* ``PMIX_SESSION_SIGNAL`` (int) |mdash| send the given signal to all processes
+* :pmix:attr:`PMIX_SESSION_SIGNAL` (int) |mdash| send the given signal to all processes
   of every job in the session.
-* ``PMIX_SESSION_EXTEND`` (bool) |mdash| extend the specified session, either in
+* :pmix:attr:`PMIX_SESSION_EXTEND` (bool) |mdash| extend the specified session, either in
   time or in resources, based on additional provided attributes:
   ``PMIX_SESSION_RESOURCES`` to add, ``PMIX_ALLOC_TIME`` to add to what its
   time limit has left, or ``PMIX_ALLOC_TIME_LIMIT`` to set the limit.
-* ``PMIX_SESSION_REDUCE`` (bool) |mdash| reduce the specified session, either in
+* :pmix:attr:`PMIX_SESSION_REDUCE` (bool) |mdash| reduce the specified session, either in
   time or in resources: ``PMIX_SESSION_RESOURCES`` to release from it,
   ``PMIX_ALLOC_TIME`` to take off what its time limit has left, or
   ``PMIX_ALLOC_TIME_LIMIT`` to set the limit. A limit reduced below the time
   the session has already run ends the session. The runtime reports released
   resources back with ``PMIX_SESSION_RETURNED`` once it has recovered them.
-* ``PMIX_SESSION_SEP`` (bool) |mdash| separate the specified session from its
+* :pmix:attr:`PMIX_SESSION_SEP` (bool) |mdash| separate the specified session from its
   parent |mdash| i.e., allow the two to terminate independently.
-* ``PMIX_SESSION_TERMINATE`` (bool) |mdash| terminate all jobs in the specified
+* :pmix:attr:`PMIX_SESSION_TERMINATE` (bool) |mdash| terminate all jobs in the specified
   session and recover all resources included in the session.
-* ``PMIX_SESSION_COMPLETE`` (bool) |mdash| indicate that the specified session
+* :pmix:attr:`PMIX_SESSION_COMPLETE` (bool) |mdash| indicate that the specified session
   has completed and all of its resources have been recovered and are available
   for scheduling. The accompanying array must include
   :ref:`pmix_info_t(5) <man5-pmix_info_t>` structures reporting the returned
   status of any jobs executed in the session.
-* ``PMIX_SESSION_RETURNED`` (bool) |mdash| indicate that some of the specified
+* :pmix:attr:`PMIX_SESSION_RETURNED` (bool) |mdash| indicate that some of the specified
   session's resources have been recovered and are available for scheduling,
   while the session continues with the rest |mdash| for example, nodes released
   from it, once the runtime has vacated them. The accompanying
@@ -216,6 +216,14 @@ non-blocking behavior based on whether ``cbfunc`` is ``NULL``.
 
 ``PMIx_Session_control`` is a PMIx library extension and is not part of the
 published PMIx Standard.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Session_control
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

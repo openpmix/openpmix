@@ -119,11 +119,11 @@ The following attributes are relevant to this operation. There are no required
 attributes; implementations may internally integrate with a security environment
 (for example, contacting a *munge* server).
 
-* ``PMIX_CRED_TYPE`` (char*) |mdash| a prioritized, comma-delimited list of
+* :pmix:attr:`PMIX_CRED_TYPE` (char*) |mdash| a prioritized, comma-delimited list of
   desired credential types, for use in environments where multiple authentication
   mechanisms may be available. When returned in the callback, a string identifier
   of the credential type that was actually provided.
-* ``PMIX_TIMEOUT`` (int) |mdash| maximum time, in seconds, to wait for a
+* :pmix:attr:`PMIX_TIMEOUT` (int) |mdash| maximum time, in seconds, to wait for a
   credential before timing out and returning an error. Optional for host
   environments that support the operation.
 
@@ -163,6 +163,15 @@ The credential is opaque and is understandable only by a service compatible with
 its issuer. The information array delivered to the non-blocking callback is owned
 by the PMIx library and must not be released or modified by the caller; it is
 unrelated to the ``info`` array passed into the call.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Get_credential
+   PMIx_Get_credential_nb
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

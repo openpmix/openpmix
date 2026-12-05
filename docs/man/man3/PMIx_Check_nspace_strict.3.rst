@@ -80,6 +80,14 @@ Choosing between the two routines is a question of what is being asked:
   the system.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Check_nspace_strict
+
+
 .. seealso::
    :ref:`PMIx_Check_nspace(3) <man3-PMIx_Check_nspace>`,
    :ref:`PMIx_Load_nspace(3) <man3-PMIx_Load_nspace>`,

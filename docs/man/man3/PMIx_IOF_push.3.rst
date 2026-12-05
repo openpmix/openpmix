@@ -102,25 +102,25 @@ DIRECTIVES
 The following attributes are required to be supported by PMIx libraries that
 provide I/O forwarding:
 
-* ``PMIX_IOF_CACHE_SIZE`` (uint32_t) |mdash| requested size, in bytes, of the
+* :pmix:attr:`PMIX_IOF_CACHE_SIZE` (uint32_t) |mdash| requested size, in bytes, of the
   server cache for each specified channel.
-* ``PMIX_IOF_DROP_OLDEST`` (bool) |mdash| in an overflow situation, drop the
+* :pmix:attr:`PMIX_IOF_DROP_OLDEST` (bool) |mdash| in an overflow situation, drop the
   oldest cached bytes to make room for newly arriving data.
-* ``PMIX_IOF_DROP_NEWEST`` (bool) |mdash| in an overflow situation, drop newly
+* :pmix:attr:`PMIX_IOF_DROP_NEWEST` (bool) |mdash| in an overflow situation, drop newly
   arriving bytes until room becomes available in the cache.
 
 The following attributes are optional:
 
-* ``PMIX_IOF_BUFFERING_SIZE`` (uint32_t) |mdash| control the grouping of data
+* :pmix:attr:`PMIX_IOF_BUFFERING_SIZE` (uint32_t) |mdash| control the grouping of data
   so that it is delivered in blocks of the requested size.
-* ``PMIX_IOF_BUFFERING_TIME`` (uint32_t) |mdash| maximum time, in seconds, to
+* :pmix:attr:`PMIX_IOF_BUFFERING_TIME` (uint32_t) |mdash| maximum time, in seconds, to
   buffer data before delivering it.
-* ``PMIX_IOF_PUSH_STDIN`` (bool) |mdash| request that the PMIx library collect
+* :pmix:attr:`PMIX_IOF_PUSH_STDIN` (bool) |mdash| request that the PMIx library collect
   the ``stdin`` of the caller and forward it to the specified targets. All
   collected data is sent to the same targets until ``stdin`` is closed or a
   subsequent ``PMIx_IOF_push`` call carrying ``PMIX_IOF_COMPLETE`` terminates
   the forwarding.
-* ``PMIX_IOF_COMPLETE`` (bool) |mdash| indicate that forwarding of ``stdin``
+* :pmix:attr:`PMIX_IOF_COMPLETE` (bool) |mdash| indicate that forwarding of ``stdin``
   to the targets is to be terminated.
 
 
@@ -164,6 +164,14 @@ NOTES
 Use of ``PMIX_RANK_WILDCARD`` to target all processes in a namespace is
 supported but should be used with care due to the bandwidth and memory
 footprint it can incur.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_IOF_push
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

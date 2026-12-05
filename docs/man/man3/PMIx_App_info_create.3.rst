@@ -63,6 +63,14 @@ or freed |mdash| via :ref:`PMIx_App_destruct(3) <man3-PMIx_App_destruct>`,
 app to one of those routines.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_App_info_create
+
+
 .. seealso::
    :ref:`PMIx_App_construct(3) <man3-PMIx_App_construct>`,
    :ref:`PMIx_App_destruct(3) <man3-PMIx_App_destruct>`,

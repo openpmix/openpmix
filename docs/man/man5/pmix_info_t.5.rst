@@ -89,6 +89,14 @@ A statically declared ``pmix_info_t`` may be initialized with the
    pmix_info_t info = PMIX_INFO_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_info_t
+
+
 .. seealso::
    :ref:`PMIx_Info_construct(3) <man3-PMIx_Info_construct>`,
    :ref:`PMIx_Info_create(3) <man3-PMIx_Info_create>`,

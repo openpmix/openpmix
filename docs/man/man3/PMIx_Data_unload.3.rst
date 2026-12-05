@@ -98,6 +98,14 @@ The unloaded payload is in packed (wire) form. It may be reloaded into a buffer
 for later unpacking with :ref:`PMIx_Data_load(3) <man3-PMIx_Data_load>`.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Data_unload
+
+
 .. seealso::
    :ref:`PMIx_Data_load(3) <man3-PMIx_Data_load>`,
    :ref:`PMIx_Data_embed(3) <man3-PMIx_Data_embed>`,

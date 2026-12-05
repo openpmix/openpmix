@@ -57,6 +57,14 @@ RETURN VALUE
 ``PMIx_Device_destruct`` returns no value (``void``).
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Device_destruct
+
+
 .. seealso::
    :ref:`PMIx_Device_construct(3) <man3-PMIx_Device_construct>`,
    :ref:`PMIx_Device_create(3) <man3-PMIx_Device_create>`,

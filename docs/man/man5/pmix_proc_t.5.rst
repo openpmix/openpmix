@@ -71,6 +71,14 @@ A statically declared ``pmix_proc_t`` may be initialized with the
    pmix_proc_t proc = PMIX_PROC_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_proc_t
+
+
 .. seealso::
    :ref:`pmix_nspace_t(5) <man5-pmix_nspace_t>`,
    :ref:`pmix_rank_t(5) <man5-pmix_rank_t>`,

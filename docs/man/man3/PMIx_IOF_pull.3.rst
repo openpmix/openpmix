@@ -104,30 +104,30 @@ DIRECTIVES
 The following attributes are required to be supported by PMIx libraries that
 provide I/O forwarding:
 
-* ``PMIX_IOF_CACHE_SIZE`` (uint32_t) |mdash| requested size, in bytes, of the
+* :pmix:attr:`PMIX_IOF_CACHE_SIZE` (uint32_t) |mdash| requested size, in bytes, of the
   server cache for each specified channel.
-* ``PMIX_IOF_DROP_OLDEST`` (bool) |mdash| in an overflow situation, drop the
+* :pmix:attr:`PMIX_IOF_DROP_OLDEST` (bool) |mdash| in an overflow situation, drop the
   oldest cached bytes to make room for newly arriving data.
-* ``PMIX_IOF_DROP_NEWEST`` (bool) |mdash| in an overflow situation, drop newly
+* :pmix:attr:`PMIX_IOF_DROP_NEWEST` (bool) |mdash| in an overflow situation, drop newly
   arriving bytes until room becomes available in the cache.
 
 The following attributes are optional:
 
-* ``PMIX_IOF_BUFFERING_SIZE`` (uint32_t) |mdash| control the grouping of
+* :pmix:attr:`PMIX_IOF_BUFFERING_SIZE` (uint32_t) |mdash| control the grouping of
   output on the specified channel(s) so that data is delivered in blocks of
   the requested size rather than as it arrives.
-* ``PMIX_IOF_BUFFERING_TIME`` (uint32_t) |mdash| maximum time, in seconds, to
+* :pmix:attr:`PMIX_IOF_BUFFERING_TIME` (uint32_t) |mdash| maximum time, in seconds, to
   buffer output before delivering it, used in conjunction with the buffering
   size.
-* ``PMIX_IOF_TAG_OUTPUT`` (bool) |mdash| tag each line of output with the
+* :pmix:attr:`PMIX_IOF_TAG_OUTPUT` (bool) |mdash| tag each line of output with the
   identity (namespace/rank) and channel from which it originated.
-* ``PMIX_IOF_TIMESTAMP_OUTPUT`` (bool) |mdash| timestamp the output.
-* ``PMIX_IOF_XML_OUTPUT`` (bool) |mdash| format the output in XML.
-* ``PMIX_IOF_COPY`` (bool) |mdash| request that the host environment deliver a
+* :pmix:attr:`PMIX_IOF_TIMESTAMP_OUTPUT` (bool) |mdash| timestamp the output.
+* :pmix:attr:`PMIX_IOF_XML_OUTPUT` (bool) |mdash| format the output in XML.
+* :pmix:attr:`PMIX_IOF_COPY` (bool) |mdash| request that the host environment deliver a
   *copy* of the specified output stream(s) to the requesting tool while the
   stream(s) continue to be delivered to their current final destination. This
   lets the tool tap into the output without redirecting it.
-* ``PMIX_IOF_REDIRECT`` (bool) |mdash| request that the host environment
+* :pmix:attr:`PMIX_IOF_REDIRECT` (bool) |mdash| request that the host environment
   *intercept* the specified output stream(s) and deliver them to the requesting
   tool instead of their current final destination |mdash| for example, to keep
   debugger-related output out of the application's result files. The original
@@ -235,6 +235,14 @@ the first request that is approved for it, and delivered to that request only.
 A request registered after that receives the output from that point on; the
 server does not keep output that has already been delivered in case another
 request arrives later.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_IOF_pull
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

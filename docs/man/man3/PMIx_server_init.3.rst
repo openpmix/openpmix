@@ -5,7 +5,8 @@ PMIx_server_init
 
 .. include_body
 
-``PMIx_server_init`` |mdash| Initialize the PMIx server support library.
+``PMIx_server_init``, ``PMIx_server_init2`` |mdash| Initialize the PMIx server
+support library.
 
 
 SYNOPSIS
@@ -150,14 +151,14 @@ what it does, and :ref:`label-host-env-starting` what to pass for each goal.
 Server identity and directories
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-* ``PMIX_SERVER_NSPACE`` (char\*) |mdash| namespace to assign to this PMIx
+* :pmix:attr:`PMIX_SERVER_NSPACE` (char\*) |mdash| namespace to assign to this PMIx
   server. If not given, the ``PMIX_SERVER_NSPACE`` environment variable is
   used - a launcher that starts the server itself sets it - and otherwise the
   namespace is ``pmix-server``.
-* ``PMIX_SERVER_RANK`` (pmix_rank_t) |mdash| rank to assign to this PMIx server.
+* :pmix:attr:`PMIX_SERVER_RANK` (pmix_rank_t) |mdash| rank to assign to this PMIx server.
   If not given, the ``PMIX_SERVER_RANK`` environment variable is used, and
   otherwise the server's pid.
-* ``PMIX_SERVER_TMPDIR`` (char\*) |mdash| temporary directory in which the
+* :pmix:attr:`PMIX_SERVER_TMPDIR` (char\*) |mdash| temporary directory in which the
   server is to place its session-level files. The rendezvous files tools use
   to find it go under ``PMIX_SYSTEM_TMPDIR`` instead (see `Rendezvous
   files`_). If not given, the
@@ -166,7 +167,7 @@ Server identity and directories
   made here too, and its path must fit a socket address (see `The local
   socket`_). The directory must already exist. Its path is checked at init,
   with the system tmpdir's: see `The tmpdirs`_.
-* ``PMIX_SYSTEM_TMPDIR`` (char\*) |mdash| temporary directory beneath which
+* :pmix:attr:`PMIX_SYSTEM_TMPDIR` (char\*) |mdash| temporary directory beneath which
   the server places its rendezvous files: those tools find it by, in
   ``pmix-user.<uid>``, and its system-level file (system server, scheduler,
   system controller), which a root server given no system tmpdir puts in
@@ -177,7 +178,7 @@ Server identity and directories
 Role and support attributes
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-* ``PMIX_SERVER_TOOL_SUPPORT`` (bool) |mdash| the host is willing to accept
+* :pmix:attr:`PMIX_SERVER_TOOL_SUPPORT` (bool) |mdash| the host is willing to accept
   connection requests from tools, and rendezvous files naming the server by PID
   and by namespace are written (see `Rendezvous files`_). Without it, every
   tool is refused with ``PMIX_ERR_NOT_SUPPORTED`` - including one a client or
@@ -188,37 +189,37 @@ Role and support attributes
   (``PMIX_SOCKET_MODE``, ``PMIX_USERID``, ``PMIX_GRPID``), which a server
   does not do by itself. Tools of root, and of the user named by
   ``PMIX_USERID``, are not refused this way.
-* ``PMIX_SERVER_SYSTEM_SUPPORT`` (bool) |mdash| the server is the node's
+* :pmix:attr:`PMIX_SERVER_SYSTEM_SUPPORT` (bool) |mdash| the server is the node's
   system server: tools asking for the system server find it through a
   system-level rendezvous file. Takes effect only together with
   ``PMIX_SERVER_TOOL_SUPPORT``. As for that attribute, the file is readable
   only by the host's user ID unless ``PMIX_SERVER_ALLOW_FOREIGN_TOOLS`` is
   given.
-* ``PMIX_SERVER_SESSION_SUPPORT`` (bool) |mdash| the server is the session
+* :pmix:attr:`PMIX_SERVER_SESSION_SUPPORT` (bool) |mdash| the server is the session
   server of its session, found by tools through a rendezvous file named by
   ``PMIX_SESSION_RNDZ_ID``, else by ``PMIX_SESSION_ID``: without either
   ``PMIx_server_init`` fails. Servers of different
   sessions share a node; a second server of one session on a node fails
   ``PMIx_server_init``. Takes effect only together with
   ``PMIX_SERVER_TOOL_SUPPORT``.
-* ``PMIX_SESSION_RNDZ_ID`` (uint32_t) |mdash| the ID naming the session
+* :pmix:attr:`PMIX_SESSION_RNDZ_ID` (uint32_t) |mdash| the ID naming the session
   server's rendezvous file, unique among the session servers on a node; see
   ``PMIX_SERVER_SESSION_SUPPORT``. The host chooses it, so that it need
   not change ``PMIX_SESSION_ID``, the session's ID as the scheduler
   assigned it, to name the file - which is named by ``PMIX_SESSION_ID``
   when this is not given.
-* ``PMIX_SERVER_GATEWAY`` (bool) |mdash| the server is acting as a gateway that
+* :pmix:attr:`PMIX_SERVER_GATEWAY` (bool) |mdash| the server is acting as a gateway that
   can relay operations (e.g., logging) requiring routing to other nodes.
-* ``PMIX_SERVER_SCHEDULER`` (bool) |mdash| the server is hosting the system
+* :pmix:attr:`PMIX_SERVER_SCHEDULER` (bool) |mdash| the server is hosting the system
   scheduler (workload manager) and expects to receive scheduler-related
   requests. The runtimes that find it connect as tools, so it implies
   ``PMIX_SERVER_TOOL_SUPPORT``; passing that attribute false as well
   fails the init.
-* ``PMIX_SERVER_SYS_CONTROLLER`` (bool) |mdash| the server is hosting the
+* :pmix:attr:`PMIX_SERVER_SYS_CONTROLLER` (bool) |mdash| the server is hosting the
   system controller. As for ``PMIX_SERVER_SCHEDULER``, the processes that
   find it are tools: it implies ``PMIX_SERVER_TOOL_SUPPORT``, and passing
   that attribute false as well fails the init.
-* ``PMIX_SERVER_LEGACY_PEERS`` (bool) |mdash| take (or refuse) connections
+* :pmix:attr:`PMIX_SERVER_LEGACY_PEERS` (bool) |mdash| take (or refuse) connections
   from clients and tools of PMIx releases before v7.0, which connect over
   TCP. Overrides the ``ptl_base_legacy_clients`` MCA parameter (and
   ``ptl_base_legacy_peers``, which sets it in a build with legacy clients), which defaults to ``false``. With it, the server listens on a loopback
@@ -232,12 +233,12 @@ Role and support attributes
   ``ptl_base_legacy_clients`` set true there fails the init, and
   ``ptl_base_legacy_peers`` asks such a build for nothing. A host that
   does not pass it leaves the decision to the site's parameter.
-* ``PMIX_SERVER_REMOTE_CONNECTIONS`` (bool) |mdash| **deprecated**. A server
+* :pmix:attr:`PMIX_SERVER_REMOTE_CONNECTIONS` (bool) |mdash| **deprecated**. A server
   takes connections from its own host only: ``true`` fails the init, and
   ``false`` changes nothing. A client or tool does not dial a server at an
   address that is not its own host's, and the server refuses a TCP peer at
   such an address.
-* ``PMIX_SERVER_ALLOW_FOREIGN_TOOLS`` (bool) |mdash| mark the rendezvous
+* :pmix:attr:`PMIX_SERVER_ALLOW_FOREIGN_TOOLS` (bool) |mdash| mark the rendezvous
   files as readable by all users and allow tools running under user IDs other
   than that of the server to connect. Defaults to ``false``: without it, a
   connection request from a tool under another user ID is refused. The host
@@ -250,32 +251,32 @@ Role and support attributes
 Connection attributes
 ^^^^^^^^^^^^^^^^^^^^^
 
-* ``PMIX_SOCKET_MODE`` (uint32_t) |mdash| the mode (nine permission bits)
+* :pmix:attr:`PMIX_SOCKET_MODE` (uint32_t) |mdash| the mode (nine permission bits)
   of the server's local socket. Default 0600: only the server's user can
   connect. See `The local socket`_.
-* ``PMIX_USERID`` (uint32_t, or a user name as char\*) |mdash| the owner
+* :pmix:attr:`PMIX_USERID` (uint32_t, or a user name as char\*) |mdash| the owner
   of the server's local socket. Default: the server's user. Its directory
   stays the server's. Tools of this user are taken without
   ``PMIX_SERVER_ALLOW_FOREIGN_TOOLS``, as the server's own user's are.
-* ``PMIX_GRPID`` (uint32_t, or a group name as char\*) |mdash| the group
+* :pmix:attr:`PMIX_GRPID` (uint32_t, or a group name as char\*) |mdash| the group
   of the server's local socket and of its directory. Default: the
   server's effective group.
-* ``PMIX_LAUNCHER_RENDEZVOUS_FILE`` (char\*) |mdash| full pathname of an
+* :pmix:attr:`PMIX_LAUNCHER_RENDEZVOUS_FILE` (char\*) |mdash| full pathname of an
   additional rendezvous file in which the server is to write its contact
   information |mdash| for example, so that a debugger can find a launcher.
   Missing directories on the path are created. The file is written whether or
   not ``PMIX_SERVER_TOOL_SUPPORT`` is given; a tool that reads it is accepted
   only with that attribute.
-* ``PMIX_CONNECT_TO_SYSTEM``, ``PMIX_CONNECT_SYSTEM_FIRST``,
-  ``PMIX_CONNECT_TO_SCHEDULER``, ``PMIX_CONNECT_TO_SYS_CONTROLLER`` (bool),
-  ``PMIX_CONNECTION_ORDER`` (char\*), ``PMIX_SERVER_PIDINFO`` (pid_t),
-  ``PMIX_TOOL_ATTACHMENT_FILE`` (char\*) |mdash| connect the server to the
+* :pmix:attr:`PMIX_CONNECT_TO_SYSTEM`, :pmix:attr:`PMIX_CONNECT_SYSTEM_FIRST`,
+  :pmix:attr:`PMIX_CONNECT_TO_SCHEDULER`, :pmix:attr:`PMIX_CONNECT_TO_SYS_CONTROLLER` (bool),
+  :pmix:attr:`PMIX_CONNECTION_ORDER` (char\*), :pmix:attr:`PMIX_SERVER_PIDINFO` (pid_t),
+  :pmix:attr:`PMIX_TOOL_ATTACHMENT_FILE` (char\*) |mdash| connect the server to the
   server these name, as for :ref:`PMIx_tool_init(3) <man3-PMIx_tool_init>`,
   and make it this server's own server |mdash| the one, for example, an
   allocation request is sent to. A malformed value fails the init. With
   ``PMIX_TOOL_CONNECT_OPTIONAL`` a server that cannot be reached is not an
   error.
-* ``PMIX_TCP_REPORT_URI`` (char\*) |mdash| report the server's URI: ``-``
+* :pmix:attr:`PMIX_TCP_REPORT_URI` (char\*) |mdash| report the server's URI: ``-``
   writes the local socket's URI to stdout and ``+`` to stderr; ``tcp-`` and
   ``tcp+`` write the TCP URI instead, for a reader of a release before v7.0,
   and fail the init when the server takes no legacy clients and so has no TCP
@@ -283,44 +284,44 @@ Connection attributes
   closed: the TCP URI's string and then the local socket's, each ending in a
   NUL, when the server takes legacy clients, else the local socket's alone.
   Anything else is taken as the name of a file to write it to.
-* ``PMIX_TCP_IF_INCLUDE`` (char\*) |mdash| comma-delimited list of devices
+* :pmix:attr:`PMIX_TCP_IF_INCLUDE` (char\*) |mdash| comma-delimited list of devices
   and/or CIDR notation to listen on. Cannot be combined with
   ``PMIX_TCP_IF_EXCLUDE``.
-* ``PMIX_TCP_IF_EXCLUDE`` (char\*) |mdash| comma-delimited list of devices
+* :pmix:attr:`PMIX_TCP_IF_EXCLUDE` (char\*) |mdash| comma-delimited list of devices
   and/or CIDR notation not to listen on.
-* ``PMIX_TCP_IPV4_PORT`` (int or char\*) |mdash| IPv4 port to listen on, or
+* :pmix:attr:`PMIX_TCP_IPV4_PORT` (int or char\*) |mdash| IPv4 port to listen on, or
   (as a string) a comma-delimited list of ports and ranges to try in order.
   ``0`` or ``-1`` lets the kernel choose.
-* ``PMIX_TCP_IPV6_PORT`` (int or char\*) |mdash| as ``PMIX_TCP_IPV4_PORT``,
+* :pmix:attr:`PMIX_TCP_IPV6_PORT` (int or char\*) |mdash| as ``PMIX_TCP_IPV4_PORT``,
   for IPv6.
-* ``PMIX_TCP_DISABLE_IPV4`` (bool) |mdash| do not listen on IPv4 addresses.
-* ``PMIX_TCP_DISABLE_IPV6`` (bool) |mdash| do not listen on IPv6 addresses.
+* :pmix:attr:`PMIX_TCP_DISABLE_IPV4` (bool) |mdash| do not listen on IPv4 addresses.
+* :pmix:attr:`PMIX_TCP_DISABLE_IPV6` (bool) |mdash| do not listen on IPv6 addresses.
 
 Topology and behavior attributes
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-* ``PMIX_TOPOLOGY2`` (pmix_topology_t) |mdash| pointer to an
+* :pmix:attr:`PMIX_TOPOLOGY2` (pmix_topology_t) |mdash| pointer to an
   implementation-specific description of the local node topology.
-* ``PMIX_SERVER_SHARE_TOPOLOGY`` (bool) |mdash| the server is to scalably
+* :pmix:attr:`PMIX_SERVER_SHARE_TOPOLOGY` (bool) |mdash| the server is to scalably
   expose the node topology to its local clients (for example, via shared-memory
   backing stores), cleaning up any artifacts at finalize.
-* ``PMIX_HOMOGENEOUS_SYSTEM`` (bool) |mdash| the nodes in the system are
+* :pmix:attr:`PMIX_HOMOGENEOUS_SYSTEM` (bool) |mdash| the nodes in the system are
   topologically identical, so the server need not compute or exchange
   per-node topology descriptions.
-* ``PMIX_SERVER_ENABLE_MONITORING`` (bool) |mdash| enable the internal
+* :pmix:attr:`PMIX_SERVER_ENABLE_MONITORING` (bool) |mdash| enable the internal
   monitoring capabilities of the PMIx server.
-* ``PMIX_EXTERNAL_PROGRESS`` (bool) |mdash| the host will progress the PMIx
+* :pmix:attr:`PMIX_EXTERNAL_PROGRESS` (bool) |mdash| the host will progress the PMIx
   library as needed via calls to ``PMIx_Progress`` rather than PMIx spawning
   its own internal progress thread.
-* ``PMIX_SINGLETON`` (char\*) |mdash| the server is operating in support of a
+* :pmix:attr:`PMIX_SINGLETON` (char\*) |mdash| the server is operating in support of a
   singleton process; the value is the ``nspace.rank`` string of that singleton.
-* ``PMIX_IOF_LOCAL_OUTPUT`` (bool) |mdash| write output streams to the server's
+* :pmix:attr:`PMIX_IOF_LOCAL_OUTPUT` (bool) |mdash| write output streams to the server's
   own stdout/stderr.
-* ``PMIX_BIND_PROGRESS_THREAD`` (char\*) |mdash| comma-delimited ranges of CPUs to
+* :pmix:attr:`PMIX_BIND_PROGRESS_THREAD` (char\*) |mdash| comma-delimited ranges of CPUs to
   which the internal PMIx progress thread is to be bound.
-* ``PMIX_BIND_REQUIRED`` (bool) |mdash| return an error if the internal PMIx
+* :pmix:attr:`PMIX_BIND_REQUIRED` (bool) |mdash| return an error if the internal PMIx
   progress thread cannot be bound as requested.
-* ``PMIX_EXTERNAL_AUX_EVENT_BASE`` (void\*) |mdash| pointer to an ``event_base``
+* :pmix:attr:`PMIX_EXTERNAL_AUX_EVENT_BASE` (void\*) |mdash| pointer to an ``event_base``
   the library is to use for auxiliary functions (e.g., capturing signals) that
   would otherwise interfere with the host.
 
@@ -493,6 +494,15 @@ directory. The ``ptl_base_tmpdir_check`` MCA parameter changes that:
 ``refuse`` (the default), ``warn`` - report it and continue - or ``silent``,
 not to check. The last two are for a directory no other user shares that the
 rule misjudges, such as a Kubernetes ``emptyDir`` mounted at ``/tmp``.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_init
+   PMIx_server_init2
 
 
 .. seealso::

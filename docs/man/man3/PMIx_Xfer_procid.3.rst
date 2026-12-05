@@ -65,6 +65,14 @@ implementation of the ``PMIX_XFER_PROCID`` macro. Both arguments must point
 to valid structures; the routine performs no ``NULL`` checking.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Xfer_procid
+
+
 .. seealso::
    :ref:`PMIx_Load_procid(3) <man3-PMIx_Load_procid>`,
    :ref:`PMIx_Check_procid(3) <man3-PMIx_Check_procid>`,

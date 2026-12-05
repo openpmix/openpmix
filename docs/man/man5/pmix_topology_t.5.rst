@@ -67,6 +67,14 @@ A statically declared ``pmix_topology_t`` may be initialized with the
    pmix_topology_t topology = PMIX_TOPOLOGY_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_topology_t
+
+
 .. seealso::
    :ref:`PMIx_Load_topology(3) <man3-PMIx_Load_topology>`,
    :ref:`PMIx_Compute_distances(3) <man3-PMIx_Compute_distances>`,

@@ -110,6 +110,15 @@ information; the other is to register for ``PMIX_FABRIC_UPDATE_PENDING`` and
 :ref:`PMIx_Fabric_register(3) <man3-PMIx_Fabric_register>` for details.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Fabric_update
+   PMIx_Fabric_update_nb
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

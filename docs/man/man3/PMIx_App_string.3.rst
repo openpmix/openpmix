@@ -75,6 +75,14 @@ The ``app`` argument is dereferenced directly and is not checked for ``NULL``; t
 caller must supply a valid pointer.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_App_string
+
+
 .. seealso::
    :ref:`PMIx_Spawn(3) <man3-PMIx_Spawn>`,
    :ref:`PMIx_Info_string(3) <man3-PMIx_Info_string>`,

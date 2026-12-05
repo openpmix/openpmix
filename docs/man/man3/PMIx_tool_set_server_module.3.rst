@@ -5,8 +5,8 @@ PMIx_tool_set_server_module
 
 .. include_body
 
-``PMIx_tool_set_server_module`` |mdash| Install a server function module so
-that a tool can also act as a PMIx server.
+``PMIx_tool_set_server_module``, ``PMIx_tool_set_server_module2`` |mdash|
+Install a server function module so that a tool can also act as a PMIx server.
 
 
 SYNOPSIS
@@ -140,6 +140,15 @@ This function is available only to processes that initialized as *tools*
 via :ref:`PMIx_tool_init(3) <man3-PMIx_tool_init>`. A process whose sole
 role is that of a PMIx server should instead supply its module through
 ``PMIx_server_init``.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_tool_set_server_module
+   PMIx_tool_set_server_module2
 
 
 .. seealso::

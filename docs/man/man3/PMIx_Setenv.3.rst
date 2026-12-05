@@ -90,3 +90,11 @@ NOTES
 the global ``environ``, the update follows C-library ``setenv``/``unsetenv``
 semantics; for any other array the entry is stored using PMIx ``argv``-style
 management. The array remains ``NULL``-terminated after the call.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Setenv

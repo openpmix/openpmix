@@ -61,6 +61,14 @@ using ``sizeof(pmix_nspace_t)`` and instead rely on the ``PMIX_MAX_NSLEN``
 constant.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_nspace_t
+
+
 .. seealso::
    :ref:`pmix_proc_t(5) <man5-pmix_proc_t>`,
    :ref:`pmix_key_t(5) <man5-pmix_key_t>`

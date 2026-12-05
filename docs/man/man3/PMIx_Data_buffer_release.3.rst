@@ -64,6 +64,14 @@ macro, which calls this function and then sets the caller's pointer to
 ``NULL``.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Data_buffer_release
+
+
 .. seealso::
    :ref:`PMIx_Data_buffer_create(3) <man3-PMIx_Data_buffer_create>`,
    :ref:`PMIx_Data_buffer_destruct(3) <man3-PMIx_Data_buffer_destruct>`,

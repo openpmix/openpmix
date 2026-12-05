@@ -80,6 +80,14 @@ Create and later free an array:
     PMIx_Topology_free(array, 2);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Topology_create
+
+
 .. seealso::
    :ref:`PMIx_Topology_free(3) <man3-PMIx_Topology_free>`,
    :ref:`PMIx_Topology_construct(3) <man3-PMIx_Topology_construct>`,

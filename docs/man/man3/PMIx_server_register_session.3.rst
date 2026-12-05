@@ -149,6 +149,14 @@ The library cannot tell when a session has ended: a session with no
 job running is an ordinary state.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_register_session
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

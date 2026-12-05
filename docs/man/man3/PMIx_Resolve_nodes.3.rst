@@ -116,6 +116,14 @@ is the normal indication that no nodes host processes in the requested namespace
 |mdash| it is not an error.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Resolve_nodes
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

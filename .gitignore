@@ -507,3 +507,4 @@ py??
 vpath-macos-pmix/
 vpath-macos-pmix-opt/
 vpath-macos-prte/
+docs/_ext/__pycache__/

@@ -69,6 +69,14 @@ Construct a structure:
     PMIx_Pdata_construct(&pdata);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Pdata_construct
+
+
 .. seealso::
    :ref:`PMIx_Pdata_destruct(3) <man3-PMIx_Pdata_destruct>`,
    :ref:`PMIx_Pdata_create(3) <man3-PMIx_Pdata_create>`,

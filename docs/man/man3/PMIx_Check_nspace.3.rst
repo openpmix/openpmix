@@ -73,6 +73,14 @@ pass the filter", use
 :ref:`PMIx_Check_nspace_strict(3) <man3-PMIx_Check_nspace_strict>`.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Check_nspace
+
+
 .. seealso::
    :ref:`PMIx_Check_nspace_strict(3) <man3-PMIx_Check_nspace_strict>`,
    :ref:`PMIx_Load_nspace(3) <man3-PMIx_Load_nspace>`,

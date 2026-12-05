@@ -60,6 +60,14 @@ RETURN VALUE
 ``PMIx_Resource_unit_destruct`` returns no value (``void``).
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Resource_unit_destruct
+
+
 .. seealso::
    :ref:`PMIx_Resource_unit_construct(3) <man3-PMIx_Resource_unit_construct>`,
    :ref:`PMIx_Resource_unit_create(3) <man3-PMIx_Resource_unit_create>`,

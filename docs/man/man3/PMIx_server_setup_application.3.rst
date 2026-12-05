@@ -98,35 +98,35 @@ DIRECTIVES
 The following attributes are relevant to this operation. PMIx libraries that
 support this operation are **required** to support:
 
-* ``PMIX_SETUP_APP_ENVARS`` (bool) |mdash| harvest and include relevant
+* :pmix:attr:`PMIX_SETUP_APP_ENVARS` (bool) |mdash| harvest and include relevant
   environment variables.
-* ``PMIX_SETUP_APP_NONENVARS`` (bool) |mdash| include all relevant data other than
+* :pmix:attr:`PMIX_SETUP_APP_NONENVARS` (bool) |mdash| include all relevant data other than
   environment variables.
-* ``PMIX_SETUP_APP_ALL`` (bool) |mdash| include all relevant data.
-* ``PMIX_ALLOC_FABRIC`` (pmix_data_array_t\*) |mdash| request fabric allocations,
+* :pmix:attr:`PMIX_SETUP_APP_ALL` (bool) |mdash| include all relevant data.
+* :pmix:attr:`PMIX_ALLOC_FABRIC` (pmix_data_array_t\*) |mdash| request fabric allocations,
   described by the accompanying fabric attributes below.
-* ``PMIX_ALLOC_FABRIC_ID`` (char*) |mdash| a string identifier for the requested
+* :pmix:attr:`PMIX_ALLOC_FABRIC_ID` (char*) |mdash| a string identifier for the requested
   fabric allocation.
-* ``PMIX_ALLOC_FABRIC_SEC_KEY`` (bool) |mdash| a fabric security key is requested.
-* ``PMIX_ALLOC_FABRIC_TYPE`` (char*) |mdash| type of desired fabric transport.
-* ``PMIX_ALLOC_FABRIC_PLANE`` (char*) |mdash| identifier of the fabric plane to be
+* :pmix:attr:`PMIX_ALLOC_FABRIC_SEC_KEY` (bool) |mdash| a fabric security key is requested.
+* :pmix:attr:`PMIX_ALLOC_FABRIC_TYPE` (char*) |mdash| type of desired fabric transport.
+* :pmix:attr:`PMIX_ALLOC_FABRIC_PLANE` (char*) |mdash| identifier of the fabric plane to be
   used for the allocation.
-* ``PMIX_ALLOC_FABRIC_ENDPTS`` (size_t) |mdash| number of endpoints to allocate
+* :pmix:attr:`PMIX_ALLOC_FABRIC_ENDPTS` (size_t) |mdash| number of endpoints to allocate
   per process.
-* ``PMIX_ALLOC_FABRIC_ENDPTS_NODE`` (size_t) |mdash| number of endpoints to
+* :pmix:attr:`PMIX_ALLOC_FABRIC_ENDPTS_NODE` (size_t) |mdash| number of endpoints to
   allocate per node.
-* ``PMIX_PROC_MAP`` (char*) |mdash| regular expression describing the process
+* :pmix:attr:`PMIX_PROC_MAP` (char*) |mdash| regular expression describing the process
   placement (ranks to nodes) for the job or application.
-* ``PMIX_NODE_MAP`` (char*) |mdash| regular expression describing the nodes
+* :pmix:attr:`PMIX_NODE_MAP` (char*) |mdash| regular expression describing the nodes
   involved in the job or application.
 
 PMIx libraries **may** additionally support:
 
-* ``PMIX_ALLOC_BANDWIDTH`` (float) |mdash| fabric bandwidth (in Mbits/sec) being
+* :pmix:attr:`PMIX_ALLOC_BANDWIDTH` (float) |mdash| fabric bandwidth (in Mbits/sec) being
   requested.
-* ``PMIX_ALLOC_FABRIC_QOS`` (char*) |mdash| fabric quality-of-service level being
+* :pmix:attr:`PMIX_ALLOC_FABRIC_QOS` (char*) |mdash| fabric quality-of-service level being
   requested.
-* ``PMIX_SESSION_INFO`` (bool) |mdash| in this context, indicates that the
+* :pmix:attr:`PMIX_SESSION_INFO` (bool) |mdash| in this context, indicates that the
   ``PMIX_NODE_MAP`` describes the entire session rather than just this namespace,
   allowing subsequent calls to omit node-level information.
 
@@ -134,9 +134,9 @@ The following optional attributes identify the programming model being executed,
 which the library may use to harvest or forward model-specific environment
 variables:
 
-* ``PMIX_PROGRAMMING_MODEL`` (char*) |mdash| the programming model (e.g., "MPI").
-* ``PMIX_MODEL_LIBRARY_NAME`` (char*) |mdash| the model library name.
-* ``PMIX_MODEL_LIBRARY_VERSION`` (char*) |mdash| the model library version.
+* :pmix:attr:`PMIX_PROGRAMMING_MODEL` (char*) |mdash| the programming model (e.g., "MPI").
+* :pmix:attr:`PMIX_MODEL_LIBRARY_NAME` (char*) |mdash| the model library name.
+* :pmix:attr:`PMIX_MODEL_LIBRARY_VERSION` (char*) |mdash| the model library version.
 
 
 CALLBACK FUNCTION
@@ -201,6 +201,14 @@ A ``PMIX_USERID`` or ``PMIX_GRPID`` in ``info`` may be given as a number
 (``uint32_t``) or as a user or group name (``char*``). The library resolves a
 name before using it, and fails the request with ``PMIX_ERR_NOT_FOUND`` if it
 does not resolve. The ``info`` array itself is not changed.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_setup_application
 
 
 .. seealso::

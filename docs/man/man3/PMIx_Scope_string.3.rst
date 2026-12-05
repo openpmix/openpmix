@@ -62,6 +62,14 @@ The pointer remains valid for the lifetime of the process and must not be
 freed.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Scope_string
+
+
 .. seealso::
    :ref:`PMIx_Put(3) <man3-PMIx_Put>`,
    :ref:`pmix_scope_t(5) <man5-pmix_scope_t>`

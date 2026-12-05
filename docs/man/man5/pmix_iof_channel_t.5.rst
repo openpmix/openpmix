@@ -68,6 +68,14 @@ The :ref:`PMIx_IOF_channel_string(3) <man3-PMIx_IOF_channel_string>` function
 returns a string representation of a `pmix_iof_channel_t` value.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_iof_channel_t
+
+
 .. seealso::
    :ref:`PMIx_IOF_channel_string(3) <man3-PMIx_IOF_channel_string>`,
    :ref:`pmix_info_t(5) <man5-pmix_info_t>`

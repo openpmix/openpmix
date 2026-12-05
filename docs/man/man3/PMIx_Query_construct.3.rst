@@ -80,6 +80,14 @@ Construct a structure:
     PMIx_Query_construct(&query);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Query_construct
+
+
 .. seealso::
    :ref:`PMIx_Query_destruct(3) <man3-PMIx_Query_destruct>`,
    :ref:`PMIx_Query_create(3) <man3-PMIx_Query_create>`,

@@ -70,6 +70,14 @@ NOTES
 ``PMIx_Value_compare`` is an OpenPMIx convenience routine.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Value_compare
+
+
 .. seealso::
    :ref:`PMIx_Value_true(3) <man3-PMIx_Value_true>`,
    :ref:`PMIx_Value_load(3) <man3-PMIx_Value_load>`,

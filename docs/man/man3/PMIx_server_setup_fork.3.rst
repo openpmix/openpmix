@@ -127,6 +127,14 @@ This function is a server-role API and is available only after
 ``env`` array and is responsible for freeing it.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_setup_fork
+
+
 .. seealso::
    :ref:`PMIx_server_init(3) <man3-PMIx_server_init>`,
    :ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`,

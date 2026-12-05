@@ -81,6 +81,14 @@ Allocate and free an array:
     array = NULL;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Pdata_free
+
+
 .. seealso::
    :ref:`PMIx_Pdata_construct(3) <man3-PMIx_Pdata_construct>`,
    :ref:`PMIx_Pdata_destruct(3) <man3-PMIx_Pdata_destruct>`,

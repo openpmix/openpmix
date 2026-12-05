@@ -67,6 +67,14 @@ Every handle obtained from
 exactly once to avoid leaking memory.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_list_release
+
+
 .. seealso::
    :ref:`PMIx_Info_list_start(3) <man3-PMIx_Info_list_start>`,
    :ref:`PMIx_Info_list_add(3) <man3-PMIx_Info_list_add>`,

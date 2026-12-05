@@ -163,45 +163,45 @@ supported by all PMIx libraries. They govern the placement of the handler
 within the ordered list of handlers |mdash| its *precedence* |mdash| and label
 the registration.
 
-* ``PMIX_EVENT_HDLR_NAME`` (char*) |mdash| a string name identifying this
+* :pmix:attr:`PMIX_EVENT_HDLR_NAME` (char*) |mdash| a string name identifying this
   handler, used both for diagnostics and as the target referenced by the
   ``PMIX_EVENT_HDLR_BEFORE`` and ``PMIX_EVENT_HDLR_AFTER`` directives.
-* ``PMIX_EVENT_HDLR_FIRST`` (bool) |mdash| invoke this handler before any other
+* :pmix:attr:`PMIX_EVENT_HDLR_FIRST` (bool) |mdash| invoke this handler before any other
   handler, across all categories. Only one handler may hold this position;
   registering a second returns an error.
-* ``PMIX_EVENT_HDLR_LAST`` (bool) |mdash| invoke this handler after all other
+* :pmix:attr:`PMIX_EVENT_HDLR_LAST` (bool) |mdash| invoke this handler after all other
   handlers have been called. Only one handler may hold this position.
-* ``PMIX_EVENT_HDLR_FIRST_IN_CATEGORY`` (bool) |mdash| invoke this handler
+* :pmix:attr:`PMIX_EVENT_HDLR_FIRST_IN_CATEGORY` (bool) |mdash| invoke this handler
   before any other handler in its category (single-code, multi-code, or
   default).
-* ``PMIX_EVENT_HDLR_LAST_IN_CATEGORY`` (bool) |mdash| invoke this handler after
+* :pmix:attr:`PMIX_EVENT_HDLR_LAST_IN_CATEGORY` (bool) |mdash| invoke this handler after
   all other handlers in its category have been called.
-* ``PMIX_EVENT_HDLR_PREPEND`` (bool) |mdash| prepend this handler to the
+* :pmix:attr:`PMIX_EVENT_HDLR_PREPEND` (bool) |mdash| prepend this handler to the
   precedence list within its category.
-* ``PMIX_EVENT_HDLR_APPEND`` (bool) |mdash| append this handler to the
+* :pmix:attr:`PMIX_EVENT_HDLR_APPEND` (bool) |mdash| append this handler to the
   precedence list within its category.
-* ``PMIX_EVENT_HDLR_BEFORE`` (char*) |mdash| place this handler immediately
+* :pmix:attr:`PMIX_EVENT_HDLR_BEFORE` (char*) |mdash| place this handler immediately
   before the handler whose name is given in the value.
-* ``PMIX_EVENT_HDLR_AFTER`` (char*) |mdash| place this handler immediately
+* :pmix:attr:`PMIX_EVENT_HDLR_AFTER` (char*) |mdash| place this handler immediately
   after the handler whose name is given in the value.
-* ``PMIX_EVENT_CUSTOM_RANGE`` (pmix_data_array_t\*) |mdash| an array of
+* :pmix:attr:`PMIX_EVENT_CUSTOM_RANGE` (pmix_data_array_t\*) |mdash| an array of
   ``pmix_proc_t`` (or a single ``pmix_proc_t``) identifying the processes that
   are to receive this notification.
-* ``PMIX_RANGE`` (pmix_data_range_t) |mdash| restrict the range over which the
+* :pmix:attr:`PMIX_RANGE` (pmix_data_range_t) |mdash| restrict the range over which the
   handler applies.
-* ``PMIX_EVENT_RETURN_OBJECT`` (void*) |mdash| an object to be returned to this
+* :pmix:attr:`PMIX_EVENT_RETURN_OBJECT` (void*) |mdash| an object to be returned to this
   process whenever the registered handler is invoked. The object is returned
   only to the process that registered it.
-* ``PMIX_EVENT_ONESHOT`` (bool) |mdash| automatically deregister this handler
+* :pmix:attr:`PMIX_EVENT_ONESHOT` (bool) |mdash| automatically deregister this handler
   after it has been invoked once.
 
 Host environments that implement PMIx event notification are additionally
 required to support the following directives, which restrict the handler to
 events affecting the indicated process(es):
 
-* ``PMIX_EVENT_AFFECTED_PROC`` (pmix_proc_t) |mdash| the single process that
+* :pmix:attr:`PMIX_EVENT_AFFECTED_PROC` (pmix_proc_t) |mdash| the single process that
   must be affected by the event for this handler to be invoked.
-* ``PMIX_EVENT_AFFECTED_PROCS`` (pmix_data_array_t\*) |mdash| an array of
+* :pmix:attr:`PMIX_EVENT_AFFECTED_PROCS` (pmix_data_array_t\*) |mdash| an array of
   ``pmix_proc_t`` identifying the affected processes for which this handler is
   to be invoked.
 
@@ -242,6 +242,14 @@ that register their own event codes are advised to use values that lie outside
 the range of the PMIx standard's error and event codes |mdash| that is,
 positive values, or negative values beyond the ``PMIX_EXTERNAL_ERR_BASE``
 boundary.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Register_event_handler
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

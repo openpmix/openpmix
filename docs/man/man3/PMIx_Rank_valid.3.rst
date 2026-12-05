@@ -56,6 +56,14 @@ NOTES
 implementation of the ``PMIX_RANK_IS_VALID`` macro.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Rank_valid
+
+
 .. seealso::
    :ref:`PMIx_Check_rank(3) <man3-PMIx_Check_rank>`,
    :ref:`pmix_rank_t(5) <man5-pmix_rank_t>`

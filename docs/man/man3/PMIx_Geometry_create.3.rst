@@ -80,6 +80,14 @@ Create and later free an array:
     PMIx_Geometry_free(array, 4);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Geometry_create
+
+
 .. seealso::
    :ref:`PMIx_Geometry_free(3) <man3-PMIx_Geometry_free>`,
    :ref:`PMIx_Geometry_construct(3) <man3-PMIx_Geometry_construct>`,

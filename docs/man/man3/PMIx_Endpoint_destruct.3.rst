@@ -58,6 +58,14 @@ RETURN VALUE
 ``PMIx_Endpoint_destruct`` returns no value (``void``).
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Endpoint_destruct
+
+
 .. seealso::
    :ref:`PMIx_Endpoint_construct(3) <man3-PMIx_Endpoint_construct>`,
    :ref:`PMIx_Endpoint_create(3) <man3-PMIx_Endpoint_create>`,

@@ -70,6 +70,14 @@ which releases only the contents of a structure, ``PMIx_Device_distance_free``
 also frees the memory occupied by the array itself.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Device_distance_free
+
+
 .. seealso::
    :ref:`PMIx_Device_distance_create(3) <man3-PMIx_Device_distance_create>`,
    :ref:`PMIx_Device_distance_construct(3) <man3-PMIx_Device_distance_construct>`,

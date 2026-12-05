@@ -131,14 +131,14 @@ The following attributes qualify this operation. PMIx libraries are not required
 to support any of them directly, but must pass any that are provided to the host
 environment; where supported, they are optional for host environments.
 
-* ``PMIX_RANGE`` (pmix_data_range_t) |mdash| restrict the search to publishers
+* :pmix:attr:`PMIX_RANGE` (pmix_data_range_t) |mdash| restrict the search to publishers
   within the specified range (e.g., ``PMIX_RANGE_SESSION``,
   ``PMIX_RANGE_NAMESPACE``, ``PMIX_RANGE_GLOBAL``). Defaults to
   ``PMIX_RANGE_SESSION``.
-* ``PMIX_WAIT`` (int) |mdash| direct the datastore to wait until the requested
+* :pmix:attr:`PMIX_WAIT` (int) |mdash| direct the datastore to wait until the requested
   data has been published rather than returning immediately with whatever is
   currently available. The datastore waits until all requested data is available.
-* ``PMIX_TIMEOUT`` (int) |mdash| maximum time, in seconds, to wait for the data
+* :pmix:attr:`PMIX_TIMEOUT` (int) |mdash| maximum time, in seconds, to wait for the data
   to become available before returning an error (0 => infinite). Helps avoid
   indefinite waits when combined with ``PMIX_WAIT``.
 
@@ -184,6 +184,15 @@ always examine each returned ``pmix_pdata_t`` element: an element left with a
 value type of ``PMIX_UNDEF`` was not resolved. Data is only visible to a
 requester whose user ID matches the publisher and whose process falls within the
 publication range.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Lookup
+   PMIx_Lookup_nb
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

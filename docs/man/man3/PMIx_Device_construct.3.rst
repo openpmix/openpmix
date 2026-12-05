@@ -73,6 +73,14 @@ Construct a structure:
     PMIx_Device_construct(&dev);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Device_construct
+
+
 .. seealso::
    :ref:`PMIx_Device_destruct(3) <man3-PMIx_Device_destruct>`,
    :ref:`PMIx_Device_create(3) <man3-PMIx_Device_create>`,

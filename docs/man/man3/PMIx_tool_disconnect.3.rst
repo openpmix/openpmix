@@ -94,6 +94,14 @@ To close *all* connections and release the library, call
 currently connected servers before selecting one to disconnect.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_tool_disconnect
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

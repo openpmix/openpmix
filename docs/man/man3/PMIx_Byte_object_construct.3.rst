@@ -75,6 +75,14 @@ Construct a structure:
     PMIx_Byte_object_construct(&bo);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Byte_object_construct
+
+
 .. seealso::
    :ref:`PMIx_Byte_object_destruct(3) <man3-PMIx_Byte_object_destruct>`,
    :ref:`PMIx_Byte_object_create(3) <man3-PMIx_Byte_object_create>`,

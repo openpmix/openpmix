@@ -102,6 +102,14 @@ Load a string into a value:
     PMIx_Value_destruct(&val);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Value_load
+
+
 .. seealso::
    :ref:`PMIx_Value_unload(3) <man3-PMIx_Value_unload>`,
    :ref:`PMIx_Value_xfer(3) <man3-PMIx_Value_xfer>`,

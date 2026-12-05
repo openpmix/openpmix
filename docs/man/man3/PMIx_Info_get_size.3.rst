@@ -82,6 +82,14 @@ The returned size includes the size of the
 delegating to :ref:`PMIx_Value_get_size(3) <man3-PMIx_Value_get_size>`.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_get_size
+
+
 .. seealso::
    :ref:`PMIx_Value_get_size(3) <man3-PMIx_Value_get_size>`,
    :ref:`pmix_info_t(5) <man5-pmix_info_t>`,

@@ -64,6 +64,14 @@ returned by :ref:`PMIx_Query_create(3) <man3-PMIx_Query_create>` with
 :ref:`PMIx_Query_destruct(3) <man3-PMIx_Query_destruct>` instead.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Query_release
+
+
 .. seealso::
    :ref:`PMIx_Query_construct(3) <man3-PMIx_Query_construct>`,
    :ref:`PMIx_Query_destruct(3) <man3-PMIx_Query_destruct>`,

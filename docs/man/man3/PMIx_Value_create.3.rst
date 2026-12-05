@@ -82,6 +82,14 @@ Create and later release an array of values:
     PMIx_Value_free(array, 4);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Value_create
+
+
 .. seealso::
    :ref:`PMIx_Value_free(3) <man3-PMIx_Value_free>`,
    :ref:`PMIx_Value_construct(3) <man3-PMIx_Value_construct>`,

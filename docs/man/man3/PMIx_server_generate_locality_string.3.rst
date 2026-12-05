@@ -100,6 +100,14 @@ successful :ref:`PMIx_server_init(3) <man3-PMIx_server_init>`. The
 returned string is owned by the caller.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_generate_locality_string
+
+
 .. seealso::
    :ref:`PMIx_server_init(3) <man3-PMIx_server_init>`,
    :ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`,

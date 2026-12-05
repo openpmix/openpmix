@@ -83,6 +83,14 @@ Load an allocated buffer into a byte object:
     PMIx_Byte_object_destruct(&bo);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Byte_object_load
+
+
 .. seealso::
    :ref:`PMIx_Byte_object_construct(3) <man3-PMIx_Byte_object_construct>`,
    :ref:`PMIx_Byte_object_destruct(3) <man3-PMIx_Byte_object_destruct>`,

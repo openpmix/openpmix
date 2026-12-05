@@ -61,6 +61,14 @@ NOTES
 implementation of the ``PMIX_LOAD_NSPACE`` macro.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Load_nspace
+
+
 .. seealso::
    :ref:`PMIx_Check_nspace(3) <man3-PMIx_Check_nspace>`,
    :ref:`PMIx_Nspace_invalid(3) <man3-PMIx_Nspace_invalid>`,

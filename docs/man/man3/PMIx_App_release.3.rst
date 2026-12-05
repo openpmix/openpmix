@@ -60,6 +60,14 @@ with :ref:`PMIx_App_construct(3) <man3-PMIx_App_construct>`; use
 :ref:`PMIx_App_destruct(3) <man3-PMIx_App_destruct>` for that case.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_App_release
+
+
 .. seealso::
    :ref:`PMIx_App_construct(3) <man3-PMIx_App_construct>`,
    :ref:`PMIx_App_destruct(3) <man3-PMIx_App_destruct>`,

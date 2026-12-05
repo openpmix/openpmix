@@ -63,6 +63,14 @@ calling ``PMIx_Data_array_free`` on such a structure would attempt to free
 storage the library did not allocate.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Data_array_free
+
+
 .. seealso::
    :ref:`PMIx_Data_array_init(3) <man3-PMIx_Data_array_init>`,
    :ref:`PMIx_Data_array_construct(3) <man3-PMIx_Data_array_construct>`,

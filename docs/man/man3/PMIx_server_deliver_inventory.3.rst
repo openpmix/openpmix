@@ -101,9 +101,9 @@ directives honored are determined by the active ``pnet`` and ``pgpu`` plugins
 and are therefore implementation-defined; an unrecognized directive is ignored.
 Directives that are commonly meaningful include:
 
-* ``PMIX_HOSTNAME`` (char*) |mdash| associate the delivered inventory with a
+* :pmix:attr:`PMIX_HOSTNAME` (char*) |mdash| associate the delivered inventory with a
   specific host.
-* ``PMIX_NODEID`` (uint32_t) |mdash| associate the delivered inventory with a
+* :pmix:attr:`PMIX_NODEID` (uint32_t) |mdash| associate the delivered inventory with a
   specific node identifier.
 
 
@@ -144,6 +144,14 @@ that the request was immediately processed and completed successfully |mdash|
 
 Any other negative value indicates an appropriate error condition. PMIx error
 constants are defined in ``pmix_common.h``.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_deliver_inventory
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

@@ -61,6 +61,14 @@ This flag is closely associated with the required/optional directives; see
 :ref:`PMIx_Info_required(3) <man3-PMIx_Info_required>`.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Info_processed
+
+
 .. seealso::
    :ref:`PMIx_Info_was_processed(3) <man3-PMIx_Info_was_processed>`,
    :ref:`PMIx_Info_required(3) <man3-PMIx_Info_required>`,

@@ -155,6 +155,14 @@ this API has no additional effect once
 those operations for that namespace.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_setup_local_support
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

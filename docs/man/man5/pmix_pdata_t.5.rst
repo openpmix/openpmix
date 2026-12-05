@@ -77,6 +77,14 @@ A statically declared ``pmix_pdata_t`` may be initialized with the
 For historical reasons this macro is named ``PMIX_LOOKUP_STATIC_INIT`` rather than ``PMIX_PDATA_STATIC_INIT``.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_pdata_t
+
+
 .. seealso::
    :ref:`PMIx_Lookup(3) <man3-PMIx_Lookup>`,
    :ref:`PMIx_Publish(3) <man3-PMIx_Publish>`,

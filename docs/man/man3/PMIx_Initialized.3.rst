@@ -54,6 +54,14 @@ otherwise.
    this matches the signature of prior PMI libraries.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Initialized
+
+
 .. seealso::
    :ref:`PMIx_Init(3) <man3-PMIx_Init>`,
    :ref:`PMIx_Finalize(3) <man3-PMIx_Finalize>`,

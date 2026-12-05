@@ -107,11 +107,11 @@ The following attributes qualify this operation. PMIx libraries are not required
 to support any of them directly, but must pass any that are provided to the host
 environment; where supported, they are optional for host environments.
 
-* ``PMIX_RANGE`` (pmix_data_range_t) |mdash| define the constraint on which
+* :pmix:attr:`PMIX_RANGE` (pmix_data_range_t) |mdash| define the constraint on which
   processes may access the published data (e.g., ``PMIX_RANGE_SESSION``,
   ``PMIX_RANGE_NAMESPACE``, ``PMIX_RANGE_GLOBAL``). Only processes that meet the
   constraint are allowed to access it. Defaults to ``PMIX_RANGE_SESSION``.
-* ``PMIX_PERSISTENCE`` (pmix_persistence_t) |mdash| declare how long the
+* :pmix:attr:`PMIX_PERSISTENCE` (pmix_persistence_t) |mdash| declare how long the
   datastore is to retain the data (e.g., ``PMIX_PERSIST_FIRST_READ``,
   ``PMIX_PERSIST_PROC``, ``PMIX_PERSIST_APP``, ``PMIX_PERSIST_NSPACE``,
   ``PMIX_PERSIST_SESSION``, ``PMIX_PERSIST_INDEF``). Defaults to
@@ -122,14 +122,14 @@ environment; where supported, they are optional for host environments.
   comprising several applications shares a single namespace, and its
   applications need not terminate together, so a publisher that means
   "until my job is over" wants ``PMIX_PERSIST_NSPACE``.
-* ``PMIX_ACCESS_PERMISSIONS`` (pmix_data_array_t) |mdash| define access
+* :pmix:attr:`PMIX_ACCESS_PERMISSIONS` (pmix_data_array_t) |mdash| define access
   permissions for the published data. The value contains an array of
   :ref:`pmix_info_t(5) <man5-pmix_info_t>` structures specifying the permissions.
-* ``PMIX_ACCESS_USERIDS`` (pmix_data_array_t) |mdash| array of effective user IDs
+* :pmix:attr:`PMIX_ACCESS_USERIDS` (pmix_data_array_t) |mdash| array of effective user IDs
   that are allowed to access the published data.
-* ``PMIX_ACCESS_GRPIDS`` (pmix_data_array_t) |mdash| array of effective group IDs
+* :pmix:attr:`PMIX_ACCESS_GRPIDS` (pmix_data_array_t) |mdash| array of effective group IDs
   that are allowed to access the published data.
-* ``PMIX_TIMEOUT`` (int) |mdash| maximum time, in seconds, for the operation to
+* :pmix:attr:`PMIX_TIMEOUT` (int) |mdash| maximum time, in seconds, for the operation to
   complete before returning an error (0 => infinite).
 
 
@@ -164,6 +164,15 @@ Because published data is constrained by both range and user ID,
 :ref:`PMIx_Lookup(3) <man3-PMIx_Lookup>` will only return data published by the
 same user whose range includes the requesting process. Choose the publication
 range deliberately so the intended recipients fall within it.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Publish
+   PMIx_Publish_nb
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

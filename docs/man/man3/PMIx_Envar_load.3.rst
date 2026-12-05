@@ -91,6 +91,14 @@ Load a colon-separated ``PATH`` addition:
     PMIx_Envar_destruct(&envar);
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Envar_load
+
+
 .. seealso::
    :ref:`PMIx_Envar_construct(3) <man3-PMIx_Envar_construct>`,
    :ref:`PMIx_Envar_destruct(3) <man3-PMIx_Envar_destruct>`,

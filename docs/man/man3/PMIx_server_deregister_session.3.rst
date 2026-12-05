@@ -106,6 +106,14 @@ stopped, with ``PMIX_ERR_BAD_PARAM`` if ``sessionID`` is
 allocated.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_server_deregister_session
+
+
 .. include:: /man/no-blocking-in-progress-thread.rst
 
 

@@ -64,6 +64,14 @@ to the ``array`` field, release it with :ref:`PMIx_Data_array_destruct(3)
 <man3-PMIx_Data_array_destruct>`.
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Data_array_init
+
+
 .. seealso::
    :ref:`PMIx_Data_array_construct(3) <man3-PMIx_Data_array_construct>`,
    :ref:`PMIx_Data_array_destruct(3) <man3-PMIx_Data_array_destruct>`,

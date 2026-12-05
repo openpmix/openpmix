@@ -116,7 +116,7 @@ implementer-defined directives.
 
 The ``info`` array may additionally carry the following attribute:
 
-* ``PMIX_RESOURCE_BLOCK_NAME`` (char\*) |mdash| name of the resource block that
+* :pmix:attr:`PMIX_RESOURCE_BLOCK_NAME` (char\*) |mdash| name of the resource block that
   the operation concerns.
 
 
@@ -154,6 +154,15 @@ resource-block request against itself and will receive
 
 ``PMIx_Resource_block`` is a PMIx library extension and is not part of the
 published PMIx Standard.
+
+
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   PMIx_Resource_block
+   PMIx_Resource_block_nb
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

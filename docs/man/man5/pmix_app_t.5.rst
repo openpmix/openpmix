@@ -97,6 +97,14 @@ A statically declared ``pmix_app_t`` may be initialized with the
    pmix_app_t app = PMIX_APP_STATIC_INIT;
 
 
+AVAILABILITY
+------------
+
+.. pmix:availability::
+
+   pmix_app_t
+
+
 .. seealso::
    :ref:`PMIx_Spawn(3) <man3-PMIx_Spawn>`,
    :ref:`pmix_info_t(5) <man5-pmix_info_t>`
