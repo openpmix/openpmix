@@ -638,6 +638,7 @@ static void set_namespace(int nprocs, char *nspace, pmix_op_cbfunc_t cbfunc, myx
     int n, m, k, nnodes;
     pmix_data_array_t *array;
     pmix_info_t *info, *iptr, *ip;
+    pmix_proc_t *procs;
     pmix_info_t *isv1, *isv2;
     myxfer_t cd, lock;
     pmix_status_t rc;
@@ -657,7 +658,8 @@ static void set_namespace(int nprocs, char *nspace, pmix_op_cbfunc_t cbfunc, myx
     free(rks);
     nnodes = 1;
 
-    x->ninfo = 1 + nprocs + nnodes;
+    // the job array, PMIX_LOCAL_PROCS, one array per node and one per proc
+    x->ninfo = 2 + nprocs + nnodes;
     PMIX_INFO_CREATE(x->info, x->ninfo);
 
     n = 0;
@@ -725,6 +727,18 @@ static void set_namespace(int nprocs, char *nspace, pmix_op_cbfunc_t cbfunc, myx
     }
     PMIX_DESTRUCT(&lock);
     PMIX_DESTRUCT(&cd);
+
+    /* every proc is on this node. The library does not derive this from
+     * the maps, so a host supplies it - as PRRTE does, and as clients
+     * such as examples/client expect */
+    pmix_strncpy(x->info[n].key, PMIX_LOCAL_PROCS, PMIX_MAX_KEYLEN);
+    x->info[n].value.type = PMIX_DATA_ARRAY;
+    PMIX_DATA_ARRAY_CREATE(x->info[n].value.data.darray, nprocs, PMIX_PROC);
+    procs = (pmix_proc_t *) x->info[n].value.data.darray->array;
+    for (m = 0; m < nprocs; m++) {
+        PMIX_LOAD_PROCID(&procs[m], nspace, m);
+    }
+    ++n;
 
     /* create the node-info arrays */
     for (m = 0; m < nnodes; m++) {
