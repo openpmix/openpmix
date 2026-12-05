@@ -24,14 +24,19 @@
 
 #include "src/include/pmix_config.h"
 
+#include <string.h>
+
 #include "pmix.h"
 
 /* v5 resource usage statistics - replaced by the arrays of pmix_info_t
  * that PMIx_Process_monitor returns. Nothing creates one of these
- * structures any more, so there is nothing to initialize or release. */
+ * structures any more, so there is nothing to release - but a program
+ * that constructs one gets what PMIX_PROC_STATS_STATIC_INIT gives it. */
 
-void PMIx_Proc_stats_construct(pmix_proc_stats_t *p __pmix_attribute_unused__)
+void PMIx_Proc_stats_construct(pmix_proc_stats_t *p)
 {
+    memset(p, 0, sizeof(*p));
+    p->proc.rank = PMIX_RANK_UNDEF;
 }
 
 void PMIx_Proc_stats_destruct(pmix_proc_stats_t *p __pmix_attribute_unused__)

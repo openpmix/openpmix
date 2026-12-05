@@ -586,6 +586,7 @@ void pmix_bfrops_base_tma_proc_info_construct(pmix_proc_info_t *p,
     PMIX_HIDE_UNUSED_PARAMS(tma);
 
     memset(p, 0, sizeof(pmix_proc_info_t));
+    pmix_bfrops_base_tma_proc_construct(&p->proc, tma);
     p->state = PMIX_PROC_STATE_UNDEF;
 }
 
@@ -2199,6 +2200,7 @@ void pmix_bfrops_base_tma_pdata_construct(pmix_pdata_t *p,
     PMIX_HIDE_UNUSED_PARAMS(tma);
 
     memset(p, 0, sizeof(pmix_pdata_t));
+    pmix_bfrops_base_tma_proc_construct(&p->proc, tma);
     p->value.type = PMIX_UNDEF;
 }
 
