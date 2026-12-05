@@ -773,6 +773,51 @@ static void abort_cbfunc(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
     PMIX_WAKEUP_THREAD(&cb->lock);
 }
 
+/* Read our own node id and app number back out of the job data we were
+ * just sent. The get path answers "this node" and "this app" from
+ * pmix_globals.nodeid and pmix_globals.appnum: a node-realm key asked of
+ * a wildcard or undefined rank, or of a NULL proc, and an app-realm key
+ * asked of ourselves. So they must be set whichever gds module holds the
+ * data. gds/hash sets them while it unpacks the data; gds/shmem3 keeps
+ * the data in a segment it never unpacks, so without this a shmem3
+ * client never learned either value - a PMIx_Get of PMIX_NODEID for the
+ * wildcard rank found nothing, and an app-realm get answered from app 0
+ * for a process in any other app. A key the host did not provide leaves
+ * the global as it was. Runs on the progress thread. */
+static void cache_own_location(void)
+{
+    char *const keys[] = {PMIX_NODEID, PMIX_APPNUM};
+    uint32_t *const dest[] = {&pmix_globals.nodeid, &pmix_globals.appnum};
+    pmix_info_t optional;
+    pmix_kval_t *kv;
+    pmix_cb_t cb;
+    pmix_status_t rc;
+    uint32_t u32;
+    size_t n;
+
+    PMIX_INFO_LOAD(&optional, PMIX_OPTIONAL, NULL, PMIX_BOOL);
+    for (n = 0; n < sizeof(keys) / sizeof(keys[0]); n++) {
+        PMIX_CONSTRUCT(&cb, pmix_cb_t);
+        cb.proc = &pmix_globals.myid;
+        cb.key = keys[n];
+        cb.info = &optional;
+        cb.ninfo = 1;
+        cb.copy = true;
+        PMIX_GDS_FETCH_KV(rc, pmix_client_globals.myserver, &cb);
+        if (PMIX_SUCCESS == rc) {
+            kv = (pmix_kval_t *) pmix_list_remove_first(&cb.kvs);
+            if (NULL != kv) {
+                if (NULL != kv->value &&
+                    PMIX_SUCCESS == PMIx_Value_get_number(kv->value, &u32, PMIX_UINT32)) {
+                    *dest[n] = u32;
+                }
+                PMIX_RELEASE(kv);
+            }
+        }
+        PMIX_DESTRUCT(&cb);
+    }
+}
+
 /* callback to receive job info */
 static void job_data(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
                      pmix_buffer_t *buf, void *cbdata)
@@ -823,6 +868,9 @@ static void job_data(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
      * sees a storage failure (e.g. PMIX_ERR_TAKE_NEXT_OPTION when a shmem3
      * segment cannot be attached) rather than having it masked as success */
     PMIX_GDS_STORE_JOB_INFO(cb->status, pmix_client_globals.myserver, nspace, buf);
+    if (PMIX_SUCCESS == cb->status) {
+        cache_own_location();
+    }
 
     free(nspace);
     PMIX_POST_OBJECT(cb);
