@@ -371,6 +371,7 @@ test/unit/iof_log_target
 test/unit/proc_array_id
 test/unit/attr_dictionary
 test/unit/get_api
+test/unit/client_own_location
 test/unit/data_pack_peer
 test/unit/get_perf
 test/unit/ptl_uri
