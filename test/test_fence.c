@@ -2,7 +2,7 @@
  * Copyright (c) 2016-2020 Intel, Inc.  All rights reserved.
  * Copyright (c) 2015-2017 Mellanox Technologies, Inc.
  *                         All rights reserved.
- * Copyright (c) 2021-2025 Nanook Consulting  All rights reserved.
+ * Copyright (c) 2021-2026 Nanook Consulting  All rights reserved.
  * $COPYRIGHT$
  *
  * Additional copyrights may follow
@@ -427,11 +427,28 @@ int test_job_fence(test_params params, char *my_nspace, pmix_rank_t my_rank)
                     TEST_ERROR(("%s:%d: PMIx_Get of remote key on local proc", my_nspace, my_rank));
                     exit(PMIX_ERROR);
                 }
+                /* "not found" is the answer this get expects, but it is the
+                 * only failure that is. GET() prints any other one and
+                 * leaves it in rc, and this check used to look only for an
+                 * unexpected success - so a get that timed out, or returned
+                 * a wrong value, was logged and the client still exited 0,
+                 * which pmix_test reports as a pass */
+                if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
+                    TEST_ERROR(("%s:%d: PMIx_Get of remote key on local proc failed: %s",
+                                my_nspace, my_rank, PMIx_Error_string(rc)));
+                    exit(PMIX_ERROR);
+                }
             } else {
                 GET(int, (12340 + j), my_nspace, i + params.base_rank, 100, j, 0, 0, 1);
                 if (PMIX_SUCCESS == rc && (i + params.base_rank) != my_rank) {
                     TEST_ERROR(
                         ("%s:%d: PMIx_Get of local key on the remote proc", my_nspace, my_rank));
+                    exit(PMIX_ERROR);
+                }
+                /* as above: only "not found" is an expected failure */
+                if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
+                    TEST_ERROR(("%s:%d: PMIx_Get of local key on the remote proc failed: %s",
+                                my_nspace, my_rank, PMIx_Error_string(rc)));
                     exit(PMIX_ERROR);
                 }
 
