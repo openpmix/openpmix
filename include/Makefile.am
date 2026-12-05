@@ -9,6 +9,9 @@
 # $HEADER$
 #
 
+# The PMIx Standard ABI headers, generated from these
+SUBDIRS = abi
+
 # Install the PMIx headers unless told not to
 
 if WANT_PRIMARY_HEADERS

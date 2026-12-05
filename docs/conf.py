@@ -50,6 +50,10 @@ for opmix_line in opmix_lines:
 opmix_series = f"v{opmix_data['major']}.{opmix_data['minor']}.x"
 opmix_ver = f"v{opmix_data['major']}.{opmix_data['minor']}.{opmix_data['release']}{opmix_data['greek']}"
 std_ver = f"{opmix_data['std_major']}.{opmix_data['std_minor']}"
+# The Standard ABI versions (config/pmix_get_version.sh): the stable ABI
+# is the Standard's version, the provisional ABI this release series'
+abi_stable_ver = std_ver
+abi_prov_ver = f"{opmix_data['major']}.{opmix_data['minor']}"
 
 hwloc_min_version = f"{opmix_data['hwloc_min_version']}"
 event_min_version = f"{opmix_data['event_min_version']}"
@@ -206,6 +210,8 @@ rst_prolog = f"""
 .. |opmix_ver| replace:: {opmix_ver}
 .. |opmix_series| replace:: {opmix_series}
 .. |std_ver| replace:: {std_ver}
+.. |abi_stable_ver| replace:: {abi_stable_ver}
+.. |abi_prov_ver| replace:: {abi_prov_ver}
 .. |hwloc_min_version| replace:: {hwloc_min_version}
 .. |event_min_version| replace:: {event_min_version}
 .. |automake_min_version| replace:: {automake_min_version}
