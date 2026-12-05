@@ -82,6 +82,7 @@ int main(int argc, char **argv)
     uint32_t nprocs;
     mylock_t mylock;
     pid_t pid;
+    int nbad = 0;
 
     EXAMPLES_HIDE_UNUSED_PARAMS(argc, argv);
 
@@ -96,7 +97,7 @@ int main(int argc, char **argv)
     if (PMIX_SUCCESS != (rc = PMIx_Init(&myproc, NULL, 0))) {
         fprintf(stderr, "Client ns %s rank %d: PMIx_Init failed: %s\n", myproc.nspace, myproc.rank,
                 PMIx_Error_string(rc));
-        exit(0);
+        exit(1);
     }
     fprintf(stderr, "Client ns %s rank %d pid %lu: Running\n", myproc.nspace, myproc.rank,
             (unsigned long) pid);
@@ -113,6 +114,7 @@ int main(int argc, char **argv)
     if (PMIX_SUCCESS != rc) {
         fprintf(stderr, "[%s:%d] Default handler registration failed\n", myproc.nspace,
                 myproc.rank);
+        ++nbad;
         goto done;
     }
 
@@ -127,6 +129,7 @@ int main(int argc, char **argv)
     if (PMIX_SUCCESS != (rc = PMIx_Get(&proc, PMIX_JOB_SIZE, NULL, 0, &val))) {
         fprintf(stderr, "Client ns %s rank %d: PMIx_Get job size failed: %s\n", myproc.nspace,
                 myproc.rank, PMIx_Error_string(rc));
+        ++nbad;
         goto done;
     }
     nprocs = val->data.uint32;
@@ -137,18 +140,21 @@ int main(int argc, char **argv)
     if (PMIX_SUCCESS != (rc = PMIx_Get(&proc, PMIX_LOCAL_PROCS, NULL, 0, &val))) {
         fprintf(stderr, "Client ns %s rank %d: PMIx_Get local procs with WILDCARD rank failed: %s\n", myproc.nspace,
                 myproc.rank, PMIx_Error_string(rc));
+        ++nbad;
         goto done;
     }
     // get the list using our proc ID
     if (PMIX_SUCCESS != (rc = PMIx_Get(&myproc, PMIX_LOCAL_PROCS, NULL, 0, &val2))) {
         fprintf(stderr, "Client ns %s rank %d: PMIx_Get local procs with my ID failed: %s\n", myproc.nspace,
                 myproc.rank, PMIx_Error_string(rc));
+        ++nbad;
         goto done;
     }
     if (PMIX_EQUAL == PMIx_Value_compare(val, val2)) {
         fprintf(stderr, "Client ns %s rank %d: PMIx_Get local procs GOOD\n", myproc.nspace, myproc.rank);
     } else {
         fprintf(stderr, "Client ns %s rank %d: PMIx_Get local procs mismatch\n", myproc.nspace, myproc.rank);
+        ++nbad;
     }
     PMIX_VALUE_RELEASE(val);
     PMIX_VALUE_RELEASE(val2);
@@ -157,16 +163,19 @@ int main(int argc, char **argv)
     if (PMIX_SUCCESS != (rc = PMIx_Get(NULL, PMIX_NODEID, NULL, 0, &val))) {
         fprintf(stderr, "Client ns %s rank %d: PMIx_Get nodeID with NULL proc failed: %s\n", myproc.nspace,
                 myproc.rank, PMIx_Error_string(rc));
+        ++nbad;
     }
     // get the nodeID using our proc ID
     if (PMIX_SUCCESS != (rc = PMIx_Get(&myproc, PMIX_NODEID, NULL, 0, &val2))) {
         fprintf(stderr, "Client ns %s rank %d: PMIx_Get nodeID with my ID failed: %s\n", myproc.nspace,
                 myproc.rank, PMIx_Error_string(rc));
+        ++nbad;
     }
     if (NULL != val && NULL != val2 && PMIX_EQUAL == PMIx_Value_compare(val, val2)) {
         fprintf(stderr, "Client ns %s rank %d: PMIx_Get nodeID GOOD\n", myproc.nspace, myproc.rank);
     } else {
         fprintf(stderr, "Client ns %s rank %d: PMIx_Get nodeID mismatch\n", myproc.nspace, myproc.rank);
+        ++nbad;
     }
     PMIX_VALUE_RELEASE(val);
     PMIX_VALUE_RELEASE(val2);
@@ -175,18 +184,21 @@ int main(int argc, char **argv)
     if (PMIX_SUCCESS != (rc = PMIx_Get(NULL, PMIX_HOSTNAME, NULL, 0, &val))) {
         fprintf(stderr, "Client ns %s rank %d: PMIx_Get hostname with NULL proc failed: %s\n", myproc.nspace,
                 myproc.rank, PMIx_Error_string(rc));
+        ++nbad;
         goto done;
     }
     // get the nodeID using our proc ID
     if (PMIX_SUCCESS != (rc = PMIx_Get(&myproc, PMIX_HOSTNAME, NULL, 0, &val2))) {
         fprintf(stderr, "Client ns %s rank %d: PMIx_Get hostname with my ID failed: %s\n", myproc.nspace,
                 myproc.rank, PMIx_Error_string(rc));
+        ++nbad;
         goto done;
     }
     if (PMIX_EQUAL == PMIx_Value_compare(val, val2)) {
         fprintf(stderr, "Client ns %s rank %d: PMIx_Get hostname GOOD\n", myproc.nspace, myproc.rank);
     } else {
         fprintf(stderr, "Client ns %s rank %d: PMIx_Get hostname mismatch\n", myproc.nspace, myproc.rank);
+        ++nbad;
     }
     PMIX_VALUE_RELEASE(val);
     PMIX_VALUE_RELEASE(val2);
@@ -197,10 +209,12 @@ done:
     if (PMIX_SUCCESS != (rc = PMIx_Finalize(NULL, 0))) {
         fprintf(stderr, "Client ns %s rank %d:PMIx_Finalize failed: %s\n", myproc.nspace,
                 myproc.rank, PMIx_Error_string(rc));
+        ++nbad;
     } else {
         fprintf(stderr, "Client ns %s rank %d:PMIx_Finalize successfully completed\n",
                 myproc.nspace, myproc.rank);
     }
     fflush(stderr);
-    return (0);
+    /* a check that failed fails the run */
+    return (0 == nbad) ? 0 : 1;
 }
