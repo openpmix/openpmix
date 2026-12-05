@@ -154,13 +154,6 @@ static pmix_status_t session_del(uint32_t sessionID)
  * Nothing is packed for a job with no session, which is the ordinary
  * case for a host that never described one.
  */
-/* File a lone realm key where its realm keeps values - see the note on
- * the definition. Used by every path that takes one: the registration
- * that first stores a job description, the reply to a keyed get, and
- * the job-level values an update carries. */
-static pmix_status_t store_lone_realm_key(pmix_job_t *trk, uint32_t sid,
-                                          const char *key, pmix_value_t *value);
-
 /* Store what a PMIX_PROC_INFO_ARRAY says about its rank on the job's
  * internal table, which is where registration puts a rank's job data -
  * hash_cache_job_info() on the server, the proc blobs in
@@ -498,8 +491,8 @@ static pmix_status_t hash_accept_update(pmix_buffer_t *buff)
             for (u = 0; u < nu; u++) {
                 pmix_kval_t ukv;
 
-                rc = store_lone_realm_key(trk, UINT32_MAX, uptr[u].key,
-                                          &uptr[u].value);
+                rc = pmix_gds_hash_store_lone_realm_key(trk, UINT32_MAX, uptr[u].key,
+                                                         &uptr[u].value);
                 if (PMIX_ERR_TAKE_NEXT_OPTION == rc) {
                     /* no realm of its own - the job's own table */
                     ukv.key = uptr[u].key;
@@ -1024,12 +1017,14 @@ static pmix_status_t hash_cache_job_info(struct pmix_namespace_t *ns,
             // pass this info to the pmdl framework
             pmix_pmdl.setup_nspace(trk->nptr, &info[n]);
         } else if (PMIX_ERR_TAKE_NEXT_OPTION !=
-                   (rc = store_lone_realm_key(trk, sid, info[n].key,
-                                              &info[n].value))) {
+                   (rc = pmix_gds_hash_store_lone_realm_key(trk, sid, info[n].key,
+                                                             &info[n].value))) {
             /* A lone key naming a realm. The rule - this job's session,
-             * this node, the one app - lives in store_lone_realm_key()
-             * so that the other path taking one, the reply to a keyed
-             * get in accept_kvs_resp(), cannot file it somewhere else.
+             * this node, the one app - lives in
+             * pmix_gds_hash_store_lone_realm_key() so that the other
+             * paths taking one - the reply to a keyed get in
+             * accept_kvs_resp(), and a realm key inside a
+             * PMIX_JOB_INFO_ARRAY - cannot file it somewhere else.
              * TAKE_NEXT_OPTION means the key names no realm, and the
              * arms below handle it as job data. */
             if (PMIX_SUCCESS != rc) {
@@ -2342,8 +2337,8 @@ static pmix_status_t realm_list_set(pmix_list_t *target, const char *key,
  * Returns PMIX_ERR_TAKE_NEXT_OPTION for a key with no realm of its own,
  * which the caller stores as job-level data.
  */
-static pmix_status_t store_lone_realm_key(pmix_job_t *trk, uint32_t sid,
-                                          const char *key, pmix_value_t *value)
+pmix_status_t pmix_gds_hash_store_lone_realm_key(pmix_job_t *trk, uint32_t sid,
+                                                const char *key, pmix_value_t *value)
 {
     pmix_session_t *s;
     pmix_nodeinfo_t *nd;
@@ -2536,12 +2531,13 @@ static pmix_status_t accept_kvs_resp(pmix_buffer_t *buf, pmix_list_t *jobvals)
                  * says it is, exactly as the registration path does, or a
                  * session-, node- or app-realm value lands at job level
                  * and the fetch that follows looks for it in its realm
-                 * and misses. See store_lone_realm_key(). */
+                 * and misses. See pmix_gds_hash_store_lone_realm_key(). */
                 pmix_job_t *ltrk = pmix_gds_hash_get_tracker(proct.nspace, true);
                 if (NULL == ltrk) {
                     rc = PMIX_ERR_NOMEM;
                 } else {
-                    rc = store_lone_realm_key(ltrk, UINT32_MAX, kv.key, kv.value);
+                    rc = pmix_gds_hash_store_lone_realm_key(ltrk, UINT32_MAX, kv.key,
+                                                            kv.value);
                     if (PMIX_ERR_TAKE_NEXT_OPTION == rc) {
                         /* no realm of its own - job data */
                         rc = pmix_gds_hash_store(&proct, PMIX_INTERNAL, &kv);

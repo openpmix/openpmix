@@ -140,6 +140,18 @@ below.
   two arms are transcriptions of each other; if you add a case to one,
   add it to the other.
 
+  *Job-level* is the operative word. A key of the session, node or app
+  realm (`PMIX_UNIV_SIZE`, `PMIX_NODE_SIZE`, `PMIX_WDIR`, ...) is
+  answered from its realm, never from `internal`, so both arms send it
+  there through `pmix_gds_hash_store_lone_realm_key()`. The job-array arm
+  used not to, and such a key inside a `PMIX_JOB_INFO_ARRAY` was stored
+  where no get for it looked: the server's own `PMIx_Get` missed, and so
+  did a gds/shmem3 client, whose session and node segments are built
+  from what this module holds in those realms
+  (`test/unit/session_job_array`). `PMIX_SESSION_ID` is the exception:
+  a job names its session at the top level or in its session array, and
+  an id in a job array binds nothing.
+
   There used to be a second home — a `jobinfo` list on the `pmix_job_t`,
   written only by the job-array arm — and the whole of what follows is
   why it is gone. Do not reintroduce a side list for "the whole job info"
