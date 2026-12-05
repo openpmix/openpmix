@@ -15,6 +15,9 @@
 #    stable-only mode;
 #  - no stable definition differs from the one recorded in
 #    include/abi/stable-<version>.txt;
+#  - in a git clone, no definition a tagged release made differs from
+#    it, but for the bug fixes include/abi/fixes.txt records, and a
+#    patch release adds none (generate_abi.py --check-releases);
 #  - stable-only code that uses the Standard's macros links against the
 #    library built here, and so does the address of every function the
 #    headers declare: each is exported;
@@ -29,6 +32,7 @@
 
 top_builddir=${ABI_TOP_BUILDDIR:?}
 top_srcdir=${ABI_TOP_SRCDIR:?}
+prov=${ABI_PROVISIONAL:?}
 
 if test -f "$top_builddir/include/abi/pmix_fns.h"; then
     abidir=$top_builddir/include/abi
@@ -107,7 +111,6 @@ fi
 
 # the stable definitions, as recorded
 stable=$("$top_srcdir/config/pmix_get_version.sh" "$top_srcdir/VERSION" --std-abi-stable-version)
-prov=$("$top_srcdir/config/pmix_get_version.sh" "$top_srcdir/VERSION" --std-abi-provisional-version)
 recorded=$top_srcdir/include/abi/stable-$stable.txt
 if ! test -f "$recorded"; then
     fail "nothing records stable ABI $stable: no $recorded"
@@ -115,6 +118,23 @@ elif ! diff "$recorded" "$abidir/abi-stable.txt" > "$scratch/sig.log" 2>&1; then
     fail "a stable definition changed (< recorded, > now):"
     grep '^[<>] [A-Za-z]' "$scratch/sig.log"
     echo "If the change is deliberate, see docs/building-apps/standard-abi.rst."
+fi
+
+# the definitions of every tagged release (a git clone has Python; a
+# tarball, which has no tags to check against, may not)
+py=${PYTHON:-python3}
+if ! "$py" -c 'import sys' > /dev/null 2>&1; then
+    echo "NOTE: not checked against the releases: no Python"
+else
+    "$py" -B "$top_srcdir/include/abi/generate_abi.py" --srcdir "$top_srcdir" \
+        --check-releases > "$scratch/rel.log" 2>&1
+    case $? in
+        0) ;;
+        77) echo "NOTE: not checked against the releases: $(cat "$scratch/rel.log")" ;;
+        *) fail "the headers break what a release defined:"
+           cat "$scratch/rel.log"
+           echo "See docs/building-apps/standard-abi.rst." ;;
+    esac
 fi
 
 # the Standard's macros, in stable-only mode, linked against this library

@@ -725,6 +725,15 @@ The rules are strict:
 - **An API signature cannot be altered.** Once a function appears in an official PMIx release, its name, return type, and parameter list are frozen.
 - **A data type definition cannot be altered.** Struct layouts and typedef'd types are ABI; changing them breaks binary compatibility.
 - **An attribute cannot be removed.** A string key published in a release must continue to be accepted (and handled gracefully) by all future releases.
+- **A patch release adds no definitions.** New APIs, types, constants and attributes go in a minor or major release; that is what lets the provisional Standard ABI be numbered by release.
+
+`make check` (`test/unit/std_abi.sh`) enforces these rules for every
+definition a release tagged `vX.Y.0` (from v7.0.0 on) shipped: it
+fails on a definition that was removed, one that changed, and one a
+`vX.Y.x` branch added after `vX.Y.0`. A change that fixes a bug is the
+one exception: the test prints the line that records it in
+`include/abi/fixes.txt`. See
+[`docs/building-apps/standard-abi.rst`](docs/building-apps/standard-abi.rst).
 
 ### Deprecating a user-facing API
 

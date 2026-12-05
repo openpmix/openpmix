@@ -4,7 +4,7 @@
 #
 # include/abi/generate_abi.py lists, in the README, each function the
 # stable ABI declares that is not here: a program built with
-# PMIX_ABI_STABLE_ONLY that calls one needs OpenPMIx v7.0.0 or later.
+# PMIX_ABI_STABLE_ONLY that calls one cannot run against v5.0.x.
 #
 # Taken from "nm" of the v5.0.8 library, which declares the same
 # functions as v5.0.7. (Both declare PMIx_Fabric_construct but do not

@@ -62,16 +62,17 @@ std_major=5
 std_minor=0
 std_extension=7
 
-# PMIx Standard ABI versions. These are not set here: they follow
-# from the versions above.
+# PMIx Standard ABI versions, in the form MAJOR.MINOR the Standard
+# reports them in. Neither is set by hand.
 #   Stable ABI      = std_major.std_minor - the Standard version whose
 #                     definitions the stable ABI holds
-#   Provisional ABI = major.minor - this release series, whose
-#                     headers hold everything beyond that Standard,
-#                     marked provisional
-# The Standard reports both in the form MAJOR.MINOR.
-# The ABI headers themselves are generated from this release's
-# headers; see docs/building-apps/standard-abi.rst.
+#   Provisional ABI = the major.minor of the release whose definitions
+#                     the headers hold: the newest release vX.Y.0 if
+#                     these headers define nothing it did not, else
+#                     this release's. A git clone works it out from
+#                     the release tags; make dist records it below.
+# See docs/building-apps/standard-abi.rst.
+std_abi_provisional=
 
 # If repo_rev is empty, then the repository version number will be
 # obtained during "make dist" via the "git describe --tags --always"

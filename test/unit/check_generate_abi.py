@@ -27,6 +27,14 @@
 #    holds one typedef for a function declared twice;
 #  - abi-stable.txt hashes the stable definitions only;
 #  - the templates are configured;
+#  - against a release tagged in a scratch git repository: the
+#    provisional ABI stays the release's until something is added, and
+#    then is the release's own; an added enum member changes nothing
+#    released; a changed definition is refused until fixes.txt records
+#    it; a removed one is refused, and so is an addition in a patch
+#    release; a tag before v7.0.0 or of a release candidate counts for
+#    nothing; without tags nothing is checked, and a tarball's VERSION
+#    gives the number;
 # and the shapes it must refuse rather than guess at: an enum member
 # whose removal would renumber a later one, a provisional member sharing
 # a line with a stable one or with a brace of its enum, a declaration
@@ -188,6 +196,46 @@ def make_tree(root, enum=ENUM_OK, prov=PROV_OK):
             fp.write(text)
 
 
+def set_version(root, version, extra=''):
+    major, minor, release = re.match(r'(\d+)\.(\d+)\.(\d+)', version).groups()
+    greek = version[len('%s.%s.%s' % (major, minor, release)):]
+    text = VERSION
+    for k, v in (('major', major), ('minor', minor), ('release', release), ('greek', greek)):
+        text = re.sub(r'^%s=.*$' % k, '%s=%s' % (k, v), text, flags=re.M)
+    with open(os.path.join(root, 'VERSION'), 'w') as fp:
+        fp.write(text + extra)
+
+
+def edit(root, name, old, new):
+    path = os.path.join(root, 'include', name)
+    with open(path) as fp:
+        text = fp.read()
+    assert old in text, old
+    with open(path, 'w') as fp:
+        fp.write(text.replace(old, new, 1))
+
+
+def git(root, *args):
+    subprocess.run(['git', '-c', 'user.name=abi', '-c', 'user.email=abi@example.invalid',
+                    '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false',
+                    '-c', 'init.defaultBranch=main'] + list(args),
+                   cwd=root, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def release(root, tag):
+    """Commit the tree, and tag it."""
+    git(root, 'add', '-A')
+    git(root, 'commit', '-q', '-m', tag)
+    git(root, 'tag', tag)
+
+
+def ask(script, root, what):
+    p = subprocess.run([sys.executable, '-B', script, '--srcdir', root, what],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       universal_newlines=True)
+    return p.returncode, p.stdout.strip()
+
+
 def run(script, root):
     out = os.path.join(root, 'out')
     report = os.path.join(root, 'report.txt')
@@ -326,6 +374,99 @@ def main():
                 common = fp.read()
             check(find(common, 'PMIX_C = 4') not in guarded_lines(common),
                   'the member a stable member\'s value names is guarded')
+
+        # the releases
+        have_git = subprocess.run(['git', '--version'], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL).returncode == 0 \
+            if shutil.which('git') else False
+        if not have_git:
+            print('NOTE: no git: the release checks are not tested')
+        else:
+            def tree(name):
+                root = os.path.join(scratch, name)
+                make_tree(root)
+                git(root, 'init', '-q')
+                set_version(root, '7.0.0')
+                release(root, 'v7.0.0')
+                return root
+
+            def prov(root, want, what):
+                rc, out = ask(script, root, '--provisional-version')
+                check(rc == 0 and out == want, '%s: provisional ABI %r, not %s (rc %d)'
+                      % (what, out, want, rc))
+
+            def releases(root, want_rc, expect, what):
+                rc, out = ask(script, root, '--check-releases')
+                check(rc == want_rc and expect in out, '%s: rc %d, not %d, and %r:\n%s'
+                      % (what, rc, want_rc, expect, out))
+                return out
+
+            root = tree('rel-same')
+            set_version(root, '7.0.1')
+            prov(root, '7.0', 'a patch release that adds nothing')
+            releases(root, 0, '', 'a patch release that adds nothing')
+            set_version(root, '8.0.0', 'greek=a1\n')
+            prov(root, '7.0', 'a major release that adds nothing')
+
+            root = tree('rel-added')
+            set_version(root, '8.0.0')
+            edit(root, 'pmix_common.h.in', '#define PMIX_NEW_AFTER  3',
+                 '#define PMIX_NEW_AFTER  3\n#define PMIX_ADDED 4')
+            prov(root, '8.0', 'a release that adds a definition')
+            releases(root, 0, '', 'a release that adds a definition')
+            set_version(root, '7.0.1')
+            releases(root, 1, 'A v7.0.x patch release adds no definitions',
+                     'a patch release that adds a definition')
+
+            root = tree('rel-member')
+            set_version(root, '8.0.0')
+            edit(root, 'pmix_common.h.in', '    PMIX_C\n}', '    PMIX_C,\n    PMIX_D\n}')
+            prov(root, '8.0', 'a release that adds an enum member')
+            releases(root, 0, '', 'a release that adds an enum member')
+
+            root = tree('rel-changed')
+            set_version(root, '8.0.0')
+            edit(root, 'pmix_common.h.in', '"pmix.std"', '"pmix.std2"')
+            out = releases(root, 1, 'PMIX_STD_ATTR: changed since v7.0.0',
+                           'a changed definition')
+            line = re.search(r'^\s*(PMIX_STD_ATTR [0-9a-f]{16})\s', out, re.M)
+            check(line is not None, 'no line to record the fix with:\n' + out)
+            if line:
+                os.makedirs(os.path.join(root, 'include', 'abi'))
+                with open(os.path.join(root, 'include', 'abi', 'fixes.txt'), 'w') as fp:
+                    fp.write('# fixes\n%s  # the string was wrong\n' % line.group(1))
+                releases(root, 0, '', 'a changed definition fixes.txt records')
+                edit(root, 'pmix_common.h.in', '"pmix.std2"', '"pmix.std3"')
+                releases(root, 1, 'PMIX_STD_ATTR: changed',
+                         'a definition changed again after its fix')
+
+            root = tree('rel-removed')
+            edit(root, 'pmix_common.h.in', '#define PMIX_NEW_AFTER  3\n', '')
+            releases(root, 1, 'PMIX_NEW_AFTER: v7.0.0 defines it', 'a removed definition')
+
+            # only vX.Y.0 from v7.0.0 on is a release
+            root = os.path.join(scratch, 'rel-old')
+            make_tree(root)
+            git(root, 'init', '-q')
+            set_version(root, '6.0.0')
+            release(root, 'v6.0.0')
+            set_version(root, '7.0.0', 'greek=rc1\n')
+            release(root, 'v7.0.0rc1')
+            edit(root, 'pmix_common.h.in', '#define PMIX_NEW_AFTER  3\n', '')
+            releases(root, 0, '', 'a change since v6.0.0 or v7.0.0rc1')
+            prov(root, '7.0', 'no release from v7.0.0 on')
+
+            # no tags, no git, a tarball
+            root = os.path.join(scratch, 'rel-notags')
+            make_tree(root)
+            git(root, 'init', '-q')
+            releases(root, 77, 'no release tags', 'a clone without tags')
+            root = os.path.join(scratch, 'rel-tarball')
+            make_tree(root)
+            releases(root, 77, 'no release tags', 'a tarball')
+            prov(root, '7.0', 'a tarball without a recorded number')
+            set_version(root, '8.0.0', 'std_abi_provisional=7.0\n')
+            prov(root, '7.0', 'a tarball whose VERSION records the number')
 
         # the shapes it must refuse
         for name, kw, expect in (

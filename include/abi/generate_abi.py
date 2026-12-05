@@ -28,6 +28,16 @@
 # abi-stable.txt holds a hash of each stable definition, which make
 # check compares with the recorded one (stable-<version>.txt).
 #
+# The provisional ABI is numbered for the release whose definitions it
+# holds. In a git clone that is worked out from the release tags: a
+# release vX.Y.0 fixes its definitions, so if these headers define
+# nothing the newest such release did not, the provisional ABI is still
+# that release's X.Y; if they do, it is this release's own MAJOR.MINOR.
+# --check-releases holds the headers to what every tagged release
+# defined: nothing removed, nothing changed but what fixes.txt records
+# as a bug fix, and nothing added in a patch release. A tarball has no
+# tags: make dist writes the number into its VERSION.
+#
 # Structural surprises - a definition that would be cut across an #if
 # or a comment, an enum member whose removal would shift the value of a
 # member after it or take a brace with it - are errors, never guesses.
@@ -36,6 +46,7 @@ import argparse
 import hashlib
 import os
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -45,6 +56,13 @@ HEADERS = ('pmix.h', 'pmix_server.h', 'pmix_tool.h', 'pmix_common.h.in',
            'pmix_deprecated.h', 'pmix_version.h.in')
 
 GUARD = 'PMIX_ABI_STABLE_ONLY'
+
+# The first release whose tag fixes its definitions: the releases before
+# it were never held to these checks.
+FIRST_RELEASE = (7, 0)
+
+# Bug fixes to released definitions, in include/abi
+FIXES = 'fixes.txt'
 
 # Header plumbing rather than API: never guarded, never reported.
 _INFRA = re.compile(r'^(?:\w+_H_?|PMIX_EXPORT|PMIX_HAVE_VISIBILITY)$')
@@ -332,19 +350,25 @@ def read_names(path):
         return {line.split('#', 1)[0].strip() for line in fp} - {''}
 
 
-def read_version(path):
+def version_text(text):
     v = {}
-    with open(path) as fp:
-        for line in fp:
-            m = re.match(r'^(\w+)=(.*)$', line.strip())
-            if m:
-                v[m.group(1)] = m.group(2).strip('"')
+    for line in text.split('\n'):
+        m = re.match(r'^(\w+)=(.*)$', line.strip())
+        if m:
+            v[m.group(1)] = m.group(2).strip('"')
     return v
 
 
-def configure_text(name, text, ver):
+def read_version(path):
+    with open(path) as fp:
+        return version_text(fp.read())
+
+
+def configure_text(name, text, ver, lenient=False):
     """Do what configure does to the two templates, for no particular
-    build."""
+    build. lenient: a substitution this script does not know is left
+    as 0 rather than refused - for the headers of a release, which only
+    need to be read."""
     if name == 'pmix_version.h.in':
         subs = {
             'pmixmajor': ver['major'] + 'L',
@@ -367,6 +391,9 @@ def configure_text(name, text, ver):
     elif name == 'pmix_common.h.in':
         text = text.replace('#undef PMIX_HAVE_VISIBILITY',
                             '#define PMIX_HAVE_VISIBILITY 0')
+    if lenient:
+        text = re.sub(r'@\w+@', '0', text)
+        text = re.sub(r'^#undef\s+(\w+)', r'#define \1 0', text, flags=re.M)
     left = re.findall(r'@\w+@|^#undef\s+\w+', text, re.M)
     if left:
         raise GenError('%s: unconfigured %s' % (name, ', '.join(sorted(set(left)))))
@@ -578,7 +605,7 @@ def fill(template, ver):
     with open(template) as fp:
         text = fp.read()
     text = text.replace('@STABLE@', '%s.%s' % (ver['std_major'], ver['std_minor']))
-    text = text.replace('@PROVISIONAL@', '%s.%s' % (ver['major'], ver['minor']))
+    text = text.replace('@PROVISIONAL@', ver['provisional'])
     return text.replace('@RELEASE@', '%s.%s.%s%s' % (ver['major'], ver['minor'],
                                                      ver['release'], ver.get('greek', '')))
 
@@ -638,6 +665,168 @@ def signature(parsed, stable_members, ver):
     return head + '\n'.join(sorted(rows, key=lambda r: (r.lower(), r))) + '\n'
 
 
+def parse_headers(read, ver, lenient=False):
+    """Parse the headers, read(name) giving the text of each."""
+    return {hdr: parse(hdr, configure_text(hdr, read(hdr), ver, lenient))
+            for hdr in HEADERS}
+
+
+def _digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def definitions(parsed):
+    """Every name the headers define, with (hash, text) of its
+    definition, comments and spacing aside: an enum member on its own,
+    so that a new member changes no other. The version header's names
+    carry None: their values are the release's own numbers."""
+    defs = {}
+    for hdr in HEADERS:
+        lines, _, units, _, _ = parsed[hdr]
+        clines = mask('\n'.join(lines), keep_strings=True).split('\n')
+        for u in units:
+            names = [n for n in u.names if not _INFRA.match(n)]
+            members = [m[0] for m in u.members]
+            if not names and not members:
+                continue
+            if hdr == 'pmix_version.h.in':
+                for n in names + members:
+                    defs.setdefault(n, None)
+                continue
+            text = ' '.join(clines[k].rstrip().rstrip('\\') for k in range(u.start, u.end + 1))
+            text = ' '.join(text.split())
+            if members:
+                ob, cb = text.index('{'), text.rindex('}')
+                for part in text[ob + 1:cb].split(','):
+                    part = part.strip()
+                    mm = re.match(r'(\w+)', part)
+                    if mm:
+                        defs.setdefault(mm.group(1), (_digest(part), part))
+                text = text[:ob + 1] + ' ' + text[cb:]
+            for n in names:
+                # the first declaration of a name declared twice
+                defs.setdefault(n, (_digest(text), text))
+    return defs
+
+
+def _git(srcdir, *args):
+    try:
+        p = subprocess.run(['git', '-C', srcdir] + list(args), stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, universal_newlines=True)
+    except OSError:
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def release_tags(srcdir, ver):
+    """The tags vX.Y.0 from FIRST_RELEASE to this release's own X.Y,
+    oldest first - or None when they cannot be known: srcdir is not a
+    git clone (a tarball), or its tags were not fetched."""
+    top = _git(srcdir, 'rev-parse', '--show-toplevel')
+    if top is None or os.path.realpath(top.strip()) != os.path.realpath(srcdir):
+        return None
+    tags = _git(srcdir, 'tag', '-l', 'v*')
+    if not tags:
+        return None
+    own = (int(ver['major']), int(ver['minor']))
+    found = []
+    for tag in tags.split():
+        m = re.match(r'^v(\d+)\.(\d+)\.0$', tag)
+        if m and FIRST_RELEASE <= (int(m.group(1)), int(m.group(2))) <= own:
+            found.append(((int(m.group(1)), int(m.group(2))), tag))
+    return [tag for (_, tag) in sorted(found)]
+
+
+def release_definitions(srcdir, tag):
+    """definitions() of the headers a release tag holds."""
+    def read(name):
+        text = _git(srcdir, 'show', '%s:%s' % (tag, name))
+        if text is None:
+            raise GenError('cannot read %s at %s' % (name, tag))
+        return text
+    try:
+        return definitions(parse_headers(lambda h: read('include/' + h),
+                                         version_text(read('VERSION')), lenient=True))
+    except GenError as e:
+        raise GenError('the headers of %s: %s' % (tag, e))
+
+
+def _series(tag):
+    return '.'.join(re.match(r'v(\d+)\.(\d+)', tag).groups())
+
+
+def provisional_version(srcdir, ver, now):
+    """The provisional ABI: what make dist recorded in VERSION, or the
+    newest release's X.Y if these headers define nothing it did not, or
+    else this release's own MAJOR.MINOR."""
+    if ver.get('std_abi_provisional'):
+        return ver['std_abi_provisional']
+    own = '%s.%s' % (ver['major'], ver['minor'])
+    tags = release_tags(srcdir, ver)
+    if not tags:
+        return own
+    if set(now) - set(release_definitions(srcdir, tags[-1])):
+        return own
+    return _series(tags[-1])
+
+
+def read_fixes(path):
+    """{name: set of hashes} the fixes file accepts."""
+    fixes = {}
+    try:
+        with open(path) as fp:
+            for line in fp:
+                f = line.split('#', 1)[0].split()
+                if len(f) == 2:
+                    fixes.setdefault(f[0], set()).add(f[1])
+    except OSError:
+        pass
+    return fixes
+
+
+def check_releases(srcdir, ver, now, fixes):
+    """What these headers do that no release allows, or None when the
+    release tags cannot be read."""
+    tags = release_tags(srcdir, ver)
+    if tags is None:
+        return None
+    problems = []
+    seen = set()
+    for tag in reversed(tags):
+        old = release_definitions(srcdir, tag)
+        for name in sorted(old):
+            if old[name] is None or name in seen:
+                continue
+            seen.add(name)
+            if name not in now:
+                problems.append('%s: %s defines it, and these headers do not. A released '
+                                'definition is never removed: deprecate it instead.'
+                                % (name, tag))
+            elif now[name] is not None and now[name][0] != old[name][0] and \
+                    now[name][0] not in fixes.get(name, ()):
+                problems.append(
+                    '%s: changed since %s\n'
+                    '    was: %s\n'
+                    '    now: %s\n'
+                    '  A released definition does not change. If this is a bug fix,\n'
+                    '  add this line to include/abi/%s, saying what it fixes:\n'
+                    '    %s %s  # <what was wrong>'
+                    % (name, tag, old[name][1], now[name][1], FIXES, name, now[name][0]))
+        own = 'v%s.%s.0' % (ver['major'], ver['minor'])
+        if tag == own:
+            added = sorted(set(now) - set(old))
+            if added:
+                problems.append(
+                    'VERSION says %s.%s.%s%s, a v%s.%s.x release - and %s has shipped. These '
+                    'headers define what %s did not: %s.\n'
+                    '  A v%s.%s.x patch release adds no definitions: they belong in the next '
+                    'minor or major release. (On master, VERSION should name that release.)'
+                    % (ver['major'], ver['minor'], ver['release'], ver.get('greek', ''),
+                       ver['major'], ver['minor'], own, own, ', '.join(added),
+                       ver['major'], ver['minor']))
+    return problems
+
+
 def write_if_changed(path, text):
     """Replace path with text, unless it already holds it. The new
     content is written to a fresh file beside it and renamed into place,
@@ -667,9 +856,16 @@ def write_if_changed(path, text):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--srcdir', required=True, help='top of the PMIx source tree')
-    ap.add_argument('--outdir', required=True, help='where to write the headers')
+    ap.add_argument('--outdir', help='where to write the headers')
     ap.add_argument('--report', help='write the classification report here')
+    ap.add_argument('--provisional-version', action='store_true',
+                    help='print the provisional ABI version, and write nothing')
+    ap.add_argument('--check-releases', action='store_true',
+                    help='check the headers against the tagged releases, and write '
+                    'nothing: exit 0 if they pass, 1 if not, 77 if there are no tags')
     args = ap.parse_args()
+    if not (args.outdir or args.provisional_version or args.check_releases):
+        ap.error('one of --outdir, --provisional-version, --check-releases is required')
 
     incdir = os.path.join(args.srcdir, 'include')
     ver = read_version(os.path.join(args.srcdir, 'VERSION'))
@@ -678,12 +874,27 @@ def main():
     here = os.path.dirname(os.path.abspath(__file__))
     floor = read_names(os.path.join(here, 'v5.0.7-exports.txt'))
 
+    def read(hdr):
+        with open(os.path.join(incdir, hdr)) as fp:
+            return fp.read()
+
     try:
-        parsed = {}
-        for hdr in HEADERS:
-            with open(os.path.join(incdir, hdr)) as fp:
-                text = configure_text(hdr, fp.read(), ver)
-            parsed[hdr] = parse(hdr, text)
+        parsed = parse_headers(read, ver)
+        now = definitions(parsed)
+        if args.check_releases:
+            problems = check_releases(args.srcdir, ver, now, read_fixes(
+                os.path.join(args.srcdir, 'include', 'abi', FIXES)))
+            if problems is None:
+                print('no release tags to check against: not a git clone, or its '
+                      'tags were not fetched')
+                return 77
+            for p in problems:
+                print(p)
+            return 1 if problems else 0
+        ver['provisional'] = provisional_version(args.srcdir, ver, now)
+        if args.provisional_version:
+            print(ver['provisional'])
+            return 0
         stable_members, required = classify(parsed, stable_names)
 
         defined = set()
@@ -724,9 +935,8 @@ def main():
         provisional = sorted(n for n in defined
                              if n not in stable_members and not _INFRA.match(n))
         with open(args.report, 'w') as fp:
-            fp.write('# stable ABI %s.%s, provisional ABI %s.%s.%s\n'
-                     % (ver['std_major'], ver['std_minor'],
-                        ver['major'], ver['minor'], ver['release']))
+            fp.write('# stable ABI %s.%s, provisional ABI %s\n'
+                     % (ver['std_major'], ver['std_minor'], ver['provisional']))
             for what, title in ((None, 'not in the Standard'),
                                 ('deprecated', 'deprecated by the Standard'),
                                 ('provisional', 'provisional in the Standard')):

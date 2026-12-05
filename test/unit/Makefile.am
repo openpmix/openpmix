@@ -74,6 +74,7 @@ PY_LOG_COMPILER = $(PYTHON)
 SH_LOG_COMPILER = env CC="$(CC)" CFLAGS="$(CFLAGS)" CPPFLAGS="$(CPPFLAGS)" \
         LDFLAGS="$(LDFLAGS)" LIBS="$(LIBS)" \
         ABI_TOP_BUILDDIR="$(abs_top_builddir)" ABI_TOP_SRCDIR="$(abs_top_srcdir)" \
+        ABI_PROVISIONAL="$(PMIX_STD_ABI_PROVISIONAL_VERSION)" PYTHON="$(PYTHON)" \
         $(SHELL)
 
 EXTRA_DIST = ctor_coverage_baseline.txt run_gds_fallback.pl.in run_simpcycle.pl.in run_toolcycle.pl.in run_toolswitch.pl.in run_grpmember.pl.in run_grpref.pl.in run_grpnonpart.pl.in run_grpbadinfo.pl.in run_getconcurrent.pl.in run_getscope.pl.in run_grpinvite.pl.in run_grpinviteendpts.pl.in run_grpinviteothers.pl.in run_grpinvitesuppress.pl.in run_grpinvitenb.pl.in run_grptimeout.pl.in run_grpdecline.pl.in run_grpabort.pl.in run_grpmemberfail.pl.in run_grpleader.pl.in run_grpcabort.pl.in run_grpctimeout.pl.in run_monitor.pl.in run_tools.pl.in

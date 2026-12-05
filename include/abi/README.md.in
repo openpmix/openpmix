@@ -1,7 +1,7 @@
 # PMIx Standard ABI headers
 
 Stable ABI **@STABLE@** (PMIx Standard v@STABLE@)
-Provisional ABI **@PROVISIONAL@** (OpenPMIx v@PROVISIONAL@.x)
+Provisional ABI **@PROVISIONAL@** (the definitions of OpenPMIx v@PROVISIONAL@)
 
 These headers let you compile a program against PMIx without a PMIx
 installation, and run it against any PMIx library that supports the
@@ -17,7 +17,8 @@ An OpenPMIx installation carries the same files in
 * The **provisional ABI** is everything else the OpenPMIx v@RELEASE@
   headers define: definitions beyond the Standard, ones the Standard
   marks provisional, and ones the Standard or OpenPMIx has deprecated.
-  A later release may change them.
+  Its version is that of the release that defined them. A later
+  release adds to them, but never changes or removes them.
 
 By default the headers define both. Define `PMIX_ABI_STABLE_ONLY` to
 `1` before including them, and anything provisional becomes a compile
@@ -30,7 +31,8 @@ At run time, a library reports the ABIs it supports through
 `PMIX_QUERY_STABLE_ABI_VERSION` and `PMIX_QUERY_PROVISIONAL_ABI_VERSION`
 return strings such as `"@STABLE@"` and `"@PROVISIONAL@"`. A program built
 with `PMIX_ABI_STABLE_ONLY` needs a library whose stable ABI is at least
-the one it was built against.
+the one it was built against; any other program needs one whose
+provisional ABI is at least the one it was built against.
 
 ## Files
 
@@ -64,19 +66,18 @@ but the stable ABI includes them:
 
 @REQUIRED@
 
-## Releases before v7.0.0
+## Earlier releases
 
 OpenPMIx v5.0.7 and later v5.0.x releases report stable ABI @STABLE@,
 but differ from these headers:
 
-* They do not export these stable functions: @NEWER@. A program
-  built with `PMIX_ABI_STABLE_ONLY` that calls one needs OpenPMIx
-  v7.0.0 or later.
+* They do not export these stable functions: @NEWER@.
 * `PMIX_JOB_CTRL_CHECKPOINT_TIMEOUT`, `PMIX_QUERY_SUPPORTED_QUALIFIERS`
   and `PMIX_FABRIC_COORDINATES` have other strings there:
   `"pmix.jctrl.ckptsig"`, `"pmix.qry.quals"` and `"pmix.fab.coord"`.
-  A program that passes one of these attributes needs OpenPMIx v7.0.0
-  or later.
+
+OpenPMIx v7.0.x reports stable ABI 5.0 and provisional ABI 7.0, and
+has every stable definition as these headers have it.
 
 ## Changes from ABI 1.0
 
@@ -96,7 +97,8 @@ provisional definitions. These headers differ from it in that:
   structure the host was built with;
 * `PMIX_FABRIC_STATIC_INIT` sets `index` to `SIZE_MAX`, and
   `PMIX_DEVICE_DIST_STATIC_INIT` sets `mindist` and `maxdist` to
-  `UINT16_MAX`, not `0`. The Standard marks both macros provisional;
+  `UINT16_MAX`, as the construct functions do. ABI 1.0 set them to `0`,
+  a real index and a real distance: a bug, since fixed;
 * they define what the Standard v@STABLE@ defines and ABI 1.0 left out,
   including the two ABI query keys;
 * in stable-only mode they leave out what the Standard marks

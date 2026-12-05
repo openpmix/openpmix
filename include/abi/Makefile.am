@@ -38,6 +38,7 @@ EXTRA_DIST = \
         example/abi-query-dlopen.c.in \
         example/Makefile.example \
         v5.0.7-exports.txt \
+        fixes.txt \
         stable-$(PMIX_STD_ABI_STABLE_VERSION).txt \
         abi.stamp \
         $(abi_outputs)

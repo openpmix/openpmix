@@ -166,7 +166,8 @@ Commonly used **keys**:
   |mdash| return the stable or provisional Standard ABI version supported by the
   library (char*). The stable ABI version is the version of the PMIx Standard
   whose definitions it holds (e.g., "5.0"); the provisional ABI version is the
-  OpenPMIx release series whose headers it was generated from (e.g., "7.0"). See
+  MAJOR.MINOR of the OpenPMIx release whose definitions the headers hold
+  (e.g., "7.0"). See
   :doc:`/building-apps/standard-abi`. These are resolved locally and may be
   queried before initialization.
 

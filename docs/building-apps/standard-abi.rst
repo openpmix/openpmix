@@ -16,10 +16,13 @@ own version:
 * The **provisional ABI** holds everything else an OpenPMIx release's
   headers define: definitions the Standard does not have yet, ones the
   Standard marks provisional, and ones the Standard or OpenPMIx has
-  deprecated. Its version is the release series it comes from, in the
-  MAJOR.MINOR form the Standard uses for both: provisional ABI 7.0 is
-  the OpenPMIx v7.0.x series. A later release may change a provisional
-  definition.
+  deprecated. Its version is the MAJOR.MINOR of the release whose
+  definitions it holds - the form the Standard uses for both versions.
+  A release that defines nothing new keeps the number of the release
+  before it; one that adds definitions takes its own. Nothing a
+  release defined is removed later, or changed other than to fix a
+  bug (it may be deprecated), so provisional ABI 8.0 holds everything
+  7.0 does.
 
 OpenPMIx |opmix_ver| supports stable ABI |abi_stable_ver| and
 provisional ABI |abi_prov_ver|.
@@ -34,7 +37,7 @@ Getting the headers
 
 * Each OpenPMIx release also publishes them on their own, as
   ``pmix-abi-<stable>-<release>.tar.gz`` (for example
-  ``pmix-abi-5.0-7.0.0.tar.gz``), for building on a system that has no
+  ``pmix-abi-5.0-8.0.0.tar.gz``), for building on a system that has no
   PMIx installed. The tarball holds the headers in ``include/``, a
   ``README.md``, and an example in ``example/``.
 
@@ -65,8 +68,9 @@ At run time, a program asks the library which ABIs it supports through
 ``PMIX_QUERY_PROVISIONAL_ABI_VERSION``. Both may be asked before
 ``PMIx_Init``. A program built with ``PMIX_ABI_STABLE_ONLY`` needs a
 library whose stable ABI is at least the one it was built against -
-with the exceptions in `Releases before v7.0.0`_. A program that uses
-provisional definitions needs the release it was built against.
+with the exceptions in `Earlier releases`_. A program that uses
+provisional definitions needs a library whose provisional ABI is at
+least the one it was built against.
 
 A host - a program that calls ``PMIx_server_init`` - is held to more
 than that: it must run against a library of the same major version as
@@ -82,11 +86,14 @@ The releases that report an ABI:
      - Stable ABI
      - Provisional ABI
    * - v5.0.7 - v5.0.x
-     - 5.0, with the exceptions in `Releases before v7.0.0`_
+     - 5.0, with the exceptions in `Earlier releases`_
      - 5.0
    * - v7.0.x
      - 5.0
      - 7.0
+   * - |opmix_series|
+     - |abi_stable_ver|
+     - |abi_prov_ver| (see `Numbering the provisional ABI`_)
    * - every other release
      - none (reports 0.0)
      - none (reports 0.0)
@@ -121,11 +128,11 @@ Standard. The stable ABI includes those functions and types; the
 README lists them.
 
 
-Releases before v7.0.0
-----------------------
+Earlier releases
+----------------
 
 OpenPMIx v5.0.7 and the later v5.0.x releases report stable ABI 5.0,
-but differ from the v7.0.0 headers in two ways:
+but differ from these headers in two ways:
 
 * They do not export four stable functions:
 
@@ -140,9 +147,8 @@ but differ from the v7.0.0 headers in two ways:
   ``PMIX_FABRIC_COORDINATES`` is ``"pmix.fab.coord"`` (see
   :ref:`Programs built against ABI 1.0 <exceptions-abi-1-0-label>`).
 
-A program built with ``PMIX_ABI_STABLE_ONLY`` that calls one of the
-four functions, or passes one of the three attributes, needs OpenPMIx
-v7.0.0 or later.
+OpenPMIx v7.0.x has every stable definition as these headers have
+it.
 
 
 Changes from ABI 1.0
@@ -167,8 +173,9 @@ headers replace it, and differ from it in that:
 * ``PMIX_FABRIC_STATIC_INIT`` sets ``index`` to ``SIZE_MAX``, and
   ``PMIX_DEVICE_DIST_STATIC_INIT`` sets ``mindist`` and ``maxdist`` to
   ``UINT16_MAX``, as ``PMIx_Fabric_construct`` and
-  ``PMIx_Device_distance_construct`` do; ABI 1.0 set them to ``0``.
-  The Standard marks both macros provisional;
+  ``PMIx_Device_distance_construct`` do. ABI 1.0, and OpenPMIx before
+  v7.0, set them to ``0``, which is a real index and a real distance:
+  a bug, since fixed;
 * they define what the Standard v5.0 defines and ABI 1.0 left out,
   including the two ABI query keys, ``PMIX_TAG_OUTPUT`` and the other
   output attributes, ``PMIX_EVENT_BASE``, the ``PMIX_DATA_BUFFER_``
@@ -227,14 +234,49 @@ the Standard, for example - is recorded with:
 
    make -C include/abi update-stable-abi
 
-and described in `Releases before v7.0.0`_ or `Changes from ABI 1.0`_.
+and described in `Earlier releases`_ or `Changes from ABI 1.0`_.
 
 When the Standard adopts new definitions, add them to
 ``docs/standard/baseline.txt`` and raise ``std_major`` / ``std_minor``
-in ``VERSION``. The stable ABI version follows from ``std_major`` and
-``std_minor``, and the provisional ABI version from the release
-number; neither is set by hand. A new stable ABI starts a new
-``stable-<version>.txt``.
+in ``VERSION``. The stable ABI version follows from them. A new stable
+ABI starts a new ``stable-<version>.txt``.
+
+
+Numbering the provisional ABI
+-----------------------------
+
+Nobody sets the provisional ABI version; the release tags do. A
+release's tag, ``vX.Y.0``, fixes the definitions it shipped. In a git
+clone, the generator reads the headers at each such tag from
+``v7.0.0`` on (release candidates do not count), and:
+
+* if these headers define nothing the newest such release did not,
+  the provisional ABI is that release's ``X.Y``;
+* if they do, it is this release's own MAJOR.MINOR.
+
+Until a release is tagged, nothing is fixed: a branch working toward
+it reports its own MAJOR.MINOR, and changes freely. A release tarball
+has no tags, so ``make dist`` writes the number into the tarball's
+``VERSION`` (``std_abi_provisional``).
+
+``make check`` (``test/unit/std_abi.sh``) holds the headers to every
+tagged release:
+
+* **Nothing is removed.** A definition a release made is deprecated,
+  never deleted.
+* **Nothing changes, unless it is a bug fix.** For a definition that
+  differs from a release's, the test prints both and a line to record
+  the change with. If the change fixes a bug, add that line to
+  ``include/abi/fixes.txt``, saying what was wrong. The provisional
+  ABI number does not change for a bug fix. If the change is not a
+  fix, it cannot be made: add a new definition instead.
+* **A patch release adds nothing.** Once ``vX.Y.0`` is tagged, the
+  ``vX.Y.x`` branch can add no definitions: they belong in the next
+  minor or major release.
+
+This needs the release tags. A clone without them - a CI checkout
+that fetched none - has nothing to check against: the test says so,
+and does not fail. The CI workflows fetch the tags.
 
 For a release, ``make dist-abi`` writes the ABI tarball to the top of
 the build tree. ``make check`` (``test/unit/std_abi.sh``) also:

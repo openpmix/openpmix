@@ -57,6 +57,7 @@ else
     s/^greek/PMIX_GREEK_VERSION/
     s/^std_major/PMIX_STD_MAJOR_VERSION/
     s/^std_minor/PMIX_STD_MINOR_VERSION/
+    s/^std_abi_provisional/PMIX_STD_ABI_PROVISIONAL_VERSION/
     s/^repo_rev/PMIX_REPO_REV/
     s/^tarball_version/PMIX_TARBALL_VERSION/
     s/^date/PMIX_RELEASE_DATE/
@@ -70,11 +71,10 @@ else
         PMIX_VERSION="${PMIX_VERSION}${PMIX_GREEK_VERSION}"
 
         PMIX_STD_VERSION="$PMIX_STD_MAJOR_VERSION.$PMIX_STD_MINOR_VERSION"
-        # The stable ABI is the Standard version's; the provisional ABI
-        # is this release series' (the Standard reports both as
-        # MAJOR.MINOR)
+        # The stable ABI is the Standard version's. The provisional ABI
+        # (std_abi_provisional, which make dist fills in) is worked out
+        # below, only when asked for.
         PMIX_STD_ABI_STABLE_VERSION="$PMIX_STD_VERSION"
-        PMIX_STD_ABI_PROVISIONAL_VERSION="$PMIX_MAJOR_VERSION.$PMIX_MINOR_VERSION"
 
         if test "$PMIX_TARBALL_VERSION" = ""; then
             PMIX_TARBALL_VERSION=$PMIX_VERSION
@@ -138,6 +138,20 @@ case "$option" in
     echo $PMIX_STD_ABI_STABLE_VERSION
     ;;
     --std-abi-provisional-version)
+    # The release whose definitions the headers hold - from the release
+    # tags of a git clone (include/abi/generate_abi.py); without them,
+    # this release's MAJOR.MINOR
+    if test -z "$PMIX_STD_ABI_PROVISIONAL_VERSION"; then
+        for py in "$PYTHON" python3 python; do
+            if test -n "$py" && "$py" -c 'import sys; sys.exit(sys.version_info < (3, 6))' > /dev/null 2>&1; then
+                PMIX_STD_ABI_PROVISIONAL_VERSION=`"$py" -B "$srcdir/include/abi/generate_abi.py" --srcdir "$srcdir" --provisional-version`
+                break
+            fi
+        done
+    fi
+    if test -z "$PMIX_STD_ABI_PROVISIONAL_VERSION"; then
+        PMIX_STD_ABI_PROVISIONAL_VERSION="$PMIX_MAJOR_VERSION.$PMIX_MINOR_VERSION"
+    fi
     echo $PMIX_STD_ABI_PROVISIONAL_VERSION
     ;;
     --repo-rev)
