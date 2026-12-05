@@ -370,14 +370,13 @@ static pmix_status_t process_request(const pmix_proc_t *proc, const char key[],
     }
     /* if the proc param is NULL, then we are seeking a key that
      * must be globally unique, so communicate this to the hash
-     * functions with the UNDEF rank */
+     * functions with the UNDEF rank. A node- or app-realm key asked
+     * this way is about our own node or app: get_data() reads an
+     * UNDEF rank so for those realms, as it does a WILDCARD one.
+     * (The realm is not known yet here - it is settled at the end of
+     * this function - so it cannot be consulted to pick the rank.) */
     if (NULL == proc) {
-        // if they want node or app info, then use our rank
-        if (lg->nodeinfo || lg->appinfo) {
-            lg->p.rank = pmix_globals.myid.rank;
-        } else {
-            lg->p.rank = PMIX_RANK_UNDEF;
-        }
+        lg->p.rank = PMIX_RANK_UNDEF;
     } else {
         lg->p.rank = proc->rank;
     }
