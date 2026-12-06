@@ -24,12 +24,14 @@ warnings) for backward compatibility.
 Departures from the Standard ABI
 --------------------------------
 
-OpenPMIx |opmix_ver| reports PMIx Standard ABI 1.0, both stable and
-provisional (``PMIX_QUERY_STABLE_ABI_VERSION`` and
-``PMIX_QUERY_PROVISIONAL_ABI_VERSION``). That is the ABI the PMIx
-Standard defines for its v5.0 release, published as a set of headers
-at https://github.com/pmix/pmix-abi. OpenPMIx departs from those
-headers in four places:
+OpenPMIx |opmix_ver| reports stable ABI 5.0 and provisional ABI 7.0
+(``PMIX_QUERY_STABLE_ABI_VERSION`` and
+``PMIX_QUERY_PROVISIONAL_ABI_VERSION``). The stable ABI version is
+that of the PMIx Standard whose stable definitions the library holds;
+the provisional ABI version is the OpenPMIx release series that
+defined the rest. The Standard v5.0 was published with a set of
+headers, ABI 1.0, at https://github.com/pmix/pmix-abi. OpenPMIx
+departs from those headers in four places:
 
 * **Two attribute strings.** In the ABI headers - and in the Standard's
   text - ``PMIX_JOB_CTRL_CHECKPOINT_TIMEOUT`` has the same string as
