@@ -51,7 +51,8 @@ Highlights
 
 * **Group construction by invitation now works end to end,** including
   endpoint exchange, context-id assignment, and invitations that name a
-  whole namespace. ``PMIX_CAP_GROUP_JOIN_COMPLETES``.
+  whole namespace. ``PMIX_CAP_GROUP_JOIN_COMPLETES``,
+  ``PMIX_CAP_GROUP_INVITE_CTXID``.
 
 * **Startup moves far less data.** ``PMIx_Commit`` and the collecting
   fence send only what changed since the last commit rather than the
@@ -61,7 +62,9 @@ Highlights
 
 * **New shared-memory datastore.** ``gds/shmem3`` replaces
   ``gds/shmem2``, with lock-free reads and the ability to update the
-  data of a running job.
+  data of a running job. Each user's jobs in a session share a copy of
+  the session's data that only that user can read, kept in the server's
+  own directory until the last of that user's jobs in the session ends.
 
 * **Access control by user and group.** Every job records its owner --
   named by the host, or the user its clients run as -- together with an
@@ -102,7 +105,7 @@ Highlights
   rank, which is bound to the first process that presents it. A rank
   has one connection at a time, the host's decision on a connection
   has a deadline, and a client or tool checks who runs the server it
-  reached.
+  reached. ``PMIX_CAP_LOCAL_SOCKET``.
 
 * **Servers are found in directories only their user writes.** A
   server's rendezvous files go in ``<system tmpdir>/pmix-user.<uid>``,
@@ -137,6 +140,35 @@ Highlights
   ``PMIX_ALLOC_GRANT_TIME`` gives the time the scheduler granted an
   allocation that the host answered before the grant, so the time a
   request spent queued can be told from the time the DVM took to grow.
+  ``PMIX_ALLOC_SUBMIT_TIME`` gives the time the host received the
+  request, on the same clock, so the two differ by the time the request
+  waited.
+
+* **Allocations can shrink as well as grow.** ``PMIX_ALLOC_TIME`` is a
+  duration: the limit with ``PMIX_ALLOC_NEW``, added to the time left
+  with ``PMIX_ALLOC_EXTEND``, and taken off it with
+  ``PMIX_ALLOC_RELEASE``. The new ``PMIX_ALLOC_TIME_LIMIT`` sets the
+  limit an existing allocation has from now on, longer or shorter. A
+  scheduler directs a runtime to release resources from a session, or
+  to shorten or set its limit, with the new ``PMIX_SESSION_REDUCE``, the
+  counterpart of ``PMIX_SESSION_EXTEND``, and a runtime tells the
+  scheduler that resources a session gave up have been recovered, while
+  the session goes on, with the new ``PMIX_SESSION_RETURNED``.
+
+* **Resources below the whole node.** A scheduler that allocates parts
+  of nodes learns from ``PMIX_QUERY_ALLOCATION`` which processing units
+  of each node the host can use (``PMIX_AVAIL_CPUSET``), how a node's
+  topology differs from the one it shares with nodes of the same
+  hardware (``PMIX_TOPOLOGY_DIFF``), and each topology with the index
+  its nodes refer to it by (``PMIX_TOPOLOGY_INFO``). A grant says what
+  it gave on each node with ``PMIX_ALLOC_NODE_RESOURCES``, holding
+  ``PMIX_ALLOC_CPUSET`` and ``PMIX_ALLOC_DEVICES``, in the answer to an
+  allocation request and in ``PMIX_SESSION_RESOURCES``; a node granted
+  whole carries neither. A resource block can count packages and NUMA
+  domains (``PMIX_DEVTYPE_PACKAGE``, ``PMIX_DEVTYPE_NUMA``), and
+  ``PMIX_QUERY_MIN_ALLOC_UNIT`` is documented to answer in
+  ``pmix_resource_unit_t``, the form ``PMIX_ALLOC_MAU`` is given in.
+  ``PMIX_CAP_NODE_RESOURCES``.
 
 * **New compression components.** ``zstd`` (preferred when available,
   roughly 6x faster than zlib) and ``lz4``. All nodes in a job must use
@@ -155,7 +187,8 @@ Highlights
   CUDA even where hwloc was built without NVML, from the identity the
   NVIDIA driver publishes for it; a host that discovers the topology
   itself records that identity with
-  ``pmix_hwloc_add_driver_identities()``. ``PMIX_CAP_DEVICE_ENUM``.
+  ``pmix_hwloc_add_driver_identities()``. ``PMIX_CAP_DEVICE_ENUM``,
+  ``PMIX_CAP_DRIVER_IDENTITIES``.
 
 * **NICs are named to the libraries that use them.** A process mapped
   against network devices is told which through the variable its fabric
@@ -191,7 +224,17 @@ Highlights
 * **Distances can be measured from a device.**
   ``PMIX_DEVICE_DIST_ORIGIN`` answers questions such as which NICs are
   nearest a given GPU, and distances now account for the PCIe tree.
-  ``PMIX_CAP_DEVICE_DIST_ORIGIN``.
+  ``PMIX_DEVICE_ID`` and ``PMIX_DEVICE_DIST_ORIGIN`` take a
+  ``pmix_device_t``, or an array of them -- the form ``PMIx_Get``
+  returns a process's own ``PMIX_DEVICE_ID`` in -- as well as a string.
+  A device named by its PCI bus id is matched by value, so the
+  eight-digit domain ``nvidia-smi`` prints names it as well as the
+  four-digit one ``lspci`` prints, and a network interface is also
+  named by its hardware address. A ``PMIX_DEVICE_TYPE`` of any type but
+  ``PMIX_DEVTYPE`` or ``PMIX_UINT64`` is refused with
+  ``PMIX_ERR_BAD_PARAM``. ``PMIx_Compute_distances(3)`` describes each
+  way of naming a device. ``PMIX_CAP_DEVICE_DIST_ORIGIN``,
+  ``PMIX_CAP_DEVICE_ID_STRUCT``, ``PMIX_CAP_DEVICE_ID_MAC``.
 
 * **Connections no longer stall a process.** A silent or unresponsive
   peer can no longer hang a server, client, or tool, and intermittent
@@ -217,13 +260,16 @@ Highlights
   ``PMIX_ERR_TIMEOUT`` as its local status, rather than failed where the
   host never hears of it, and the new ``PMIx_server_collective_expire``
   lets a host hand up every server's collective at its own deadline.
+  ``PMIX_CAP_COLLECTIVE_EXPIRE``.
 
 * **A group ID belongs to one group.** A group ID is held by one group
   until it is destructed, and may not name a job the server knows.
   Every caller of a construct or destruct must be a participant and
-  name the same participants, and a destruct runs over the recorded
-  membership. An invitation is aborted when its leader departs, and a
-  get by group rank is answered only for a member of the group.
+  name the same participants -- a bootstrap or add-members leader
+  included, which must name itself -- and a destruct runs over the
+  recorded membership. An invitation is aborted when its leader
+  departs, and a get by group rank is answered only for a member of the
+  group. ``PMIX_CAP_GROUP_LEADER_NAMED``.
 
 * **Output files are written as the job's owner.** A server that is
   not the job's owner creates and opens the job's output files in a
@@ -256,6 +302,26 @@ Highlights
 * **Registering a rank again updates it,** and returns the new success
   status ``PMIX_UPDATED``.
 
+* **A running job can grow and shrink.** A host marks a registration
+  of a namespace it already registered as an update with the new
+  ``PMIX_NSPACE_UPDATE``, and an update's ``nlocalprocs`` is the
+  namespace's count of processes on the node once the update is carried
+  out. A rank registered past that count raises it. A collective
+  counted before a rank was added does not wait for it, and slots an
+  update drops are taken out of the collectives that counted them. The
+  node and process maps, and the node, app, and process arrays, in an
+  update are applied: the values derived from them -- such as
+  ``PMIX_LOCAL_PEERS``, ``PMIX_LOCAL_RANK``, and ``PMIX_NODE_LIST`` --
+  are revised and what changed is sent to the running clients, and a
+  client that connects later is given the job's data as it then stands.
+  The ranks left after a shrink need not be contiguous: a job's data
+  reaches every rank it holds, and its wildcard rank names the ranks
+  the maps place rather than 0 through its size. Session values in an
+  update, at the top level or in a job or session array, revise the
+  job's session. ``PMIx_server_register_nspace(3)`` describes how a
+  host changes the size of a running job; nothing yet tells a running
+  process that its job has changed. ``PMIX_CAP_NSPACE_UPDATE``.
+
 * **New regex interface.** ``PMIx_generate_regex2`` and
   ``PMIx_parse_regex2`` work on a structured ``pmix_regex2_t``; the
   ``preg/native`` component has been removed. ``PMIX_CAP_REGEX2``.
@@ -272,6 +338,23 @@ Highlights
   of the same process with no directives, so a get for a key a peer
   never posted no longer fails the other gets for that peer.
 
+* **Gets find what the host registered.** A session, node, or app key
+  given inside a ``PMIX_JOB_INFO_ARRAY`` is filed by its realm, so a
+  ``PMIX_UNIV_SIZE`` given there can be read back. ``PMIX_NODEID``
+  qualified by ``PMIX_HOSTNAME`` answers that node's ID, and
+  ``PMIX_HOSTNAME`` qualified by ``PMIX_NODEID`` its name. A client's
+  get of its own ``PMIX_SESSION_ID`` answers its session, and jobs
+  registered without ``PMIX_SESSION_ID`` no longer share one session's
+  values.
+
+* **Queries reach the host as they were asked.** The keys of one
+  ``PMIx_Query_info`` query that the library cannot answer go to the
+  host together, as one query carrying that query's qualifiers, and the
+  qualifiers a tool or client gives -- such as the functions named with
+  ``PMIX_HOST_ATTRIBUTES`` -- reach its server as given. A scheduler's
+  own queries go to the controller it is attached to rather than to its
+  own host module. ``PMIX_CAP_SCHED_QUERY_CONTROLLER``.
+
 * **A get returns the copy meant for the reader.** A key posted at both
   ``PMIX_LOCAL`` and ``PMIX_REMOTE`` scope with different values -- as
   Open MPI's UCX layer posts its addresses -- is answered from the
@@ -286,11 +369,13 @@ Highlights
 * **PMIX_ANL_MAP on request.** When the host does not supply it, a
   server computes ``PMIX_ANL_MAP`` from the job's node list and each
   node's local peers, so MPICH need not resolve its peers node by node.
+  ``PMIX_CAP_ANL_MAP_COMPUTED``.
 
 * **Finalize reports its outcome.** ``PMIx_Finalize`` and
   ``PMIx_tool_finalize`` return the host's answer to the finalize
   request, or ``PMIX_ERR_TIMEOUT``, and a server writes out the replies
   it has queued before its progress thread stops.
+  ``PMIX_CAP_FINALIZE_STATUS``.
 
 * **Safer file handling.** Shared-memory, ``hwloc.sm``, and rendezvous
   files are created exclusively and verified before they are reused or
@@ -301,6 +386,48 @@ Highlights
   sizes an allocation, and the datatype of each element is verified
   before it is read -- across ``bfrops``, ``gds``, ``pstat``, ``ptl``,
   the event system, and the client, server, and tool message handlers.
+  Each unpack is also held to a budget: what it allocates for arrays,
+  strings, and byte objects may not exceed
+  ``bfrops_base_max_unpack_expansion`` times the bytes left to read --
+  140, the most a well-formed message needs -- nor, where it is set,
+  ``bfrops_base_max_unpack_size`` bytes, and what it decompresses in all
+  may not exceed ``pcompress_base_max_size``. A string's length is
+  checked against the buffer before anything is allocated for it.
+
+* **Programs built against earlier releases need no rebuild.** A
+  program built against any v4 or v5 release runs with the v7 library
+  unchanged, and needs no legacy support: a program that loads the v7
+  library is a v7 client. The seventeen functions that the macros of
+  v4.0.0 through v4.1.2 compile into a program -- ``pmix_value_load``,
+  ``pmix_argv_split``, ``pmix_info_list_start``, and the rest -- are
+  exported again, so such a program, which could not start with v4.1.3
+  through v5.0, starts with v7, and ``PMIX_DEBUG_WAIT_FOR_NOTIFY`` is
+  restored. :ref:`label-transition-v7-no-rebuild` says how to point a
+  program at the v7 library, and lists the three exceptions.
+
+* **Clients of earlier releases start cleanly.** A server lists in
+  ``PMIX_SECURITY_MODE`` and ``PMIX_GDS_MODULE`` only the components any
+  release can take, and its full lists in the new
+  ``PMIX_SECURITY_MODE70`` and ``PMIX_GDS_MODULE70``, so a v3.2.0
+  through v3.2.3 client -- as Open MPI 4.1 bundles -- starts under a v7
+  server that takes legacy clients, and a v4.2.2 through v5.0 client no
+  longer reports a missing component. A get the server answers once
+  the target's data arrives is written in the requester's encoding, as
+  one answered at once always was, and the extra byte a v4.1.0 through
+  v4.2.2 client or tool sends with its connection is no longer logged
+  as an error. A v7 client reports a same-node key a v3.2 server does
+  not hold as ``PMIX_ERR_NOT_FOUND`` rather than ``PMIX_ERR_TIMEOUT``.
+
+* **PMIx Standard v5.0.** The library reports Standard 5.0, at
+  extension level 7, and Standard ABI 1.0, stable and provisional,
+  through its version string, configure, and
+  ``PMIX_QUERY_STABLE_ABI_VERSION`` and
+  ``PMIX_QUERY_PROVISIONAL_ABI_VERSION`` -- which a blocking
+  ``PMIx_Query_info`` answers before initialization, as the Standard
+  permits. ``docs/exceptions.rst`` lists where the library departs from
+  the ABI 1.0 headers, and ``PMIX_FABRIC_COORDINATES`` and
+  ``PMIX_FABRIC_DEVICE_COORDINATES`` take the strings the Standard
+  gives them (see below).
 
 * **A value of every type is handled.** The ``pmix_value_t`` union
   gains ``infodirs``, ``dtype``, and ``channel`` members, without
@@ -340,8 +467,32 @@ Highlights
   input against all of an option's choices and reports ambiguous
   abbreviations. ``PMIX_CAP_CLI_MATCH``.
 
+* **Command-line shortcuts.** The new
+  ``pmix_cmd_line_apply_shortcuts()`` applies options that are
+  shorthand for an MCA parameter as a command-line setting of that
+  parameter, and refuses one given with a different setting of the same
+  parameter, naming both. ``PMIX_CAP_CLI_SHORTCUTS``.
+
 * **Argv lookup.** ``PMIx_Argv_idx`` returns the position of a string
   in an argv array. ``PMIX_CAP_ARGV_IDX``.
+
+* **Capability flags for what v7 changed.** A consumer that supports
+  both v6 and v7 can tell them apart by flags for the changes no
+  ``#ifdef`` detects, each named with its entry here, and for these:
+  the ``PMIx_Info_list_*`` calls record the first failure on a list,
+  and ``PMIx_Info_list_convert`` reports it
+  (``PMIX_CAP_INFO_LIST_STATUS``); ``PMIx_Job_control`` acts on
+  ``PMIX_CLEANUP_EMPTY`` (``PMIX_CAP_CLEANUP_EMPTY``);
+  ``PMIx_Group_destruct`` honors ``PMIX_GROUP_NOTIFY_TERMINATION``
+  (``PMIX_CAP_GROUP_DESTRUCT_NOTIFY``); a data array of data arrays can
+  be constructed, unpacked, copied, and destructed
+  (``PMIX_CAP_NESTED_DARRAY``); ``PMIx_server_init`` takes the
+  directed-connect attributes (``PMIX_CAP_SERVER_DIRECTED_CONNECT``);
+  and the exported functions PRRTE calls
+  (``PMIX_CAP_DIRPATH_UNDER``, ``PMIX_CAP_RUN_AS``,
+  ``PMIX_CAP_SHOW_HELP_NORENDER_DIRS``,
+  ``PMIX_CAP_JOB_CONTROL_RELAY``). Every flag in ``pmix_version.h`` now
+  says what it promises.
 
 * **Memory binding.** ``PMIX_MEMBIND`` names the memory attribute (for
   example, ``latency`` or ``bandwidth``) by which ``PMIx_Spawn`` selects
@@ -365,15 +516,20 @@ Highlights
   environments, system administration, and moving from v5 to v7 for
   each role, schedulers included. The transition guide lists the NIC
   variables PMIx sets at launch, and the allocation-request and
-  session-control pages explain how the two calls work together.
+  session-control pages explain how the two calls work together. A
+  page for administrators covers containers and Kubernetes, including
+  a server's tmpdir check in a pod
+  (:ref:`label-sysadmin-containers`).
 
 * **Testing.** New unit tests, multi-node Docker Swarm suites,
   multi-user output-file tests, AddressSanitizer CI, cross-version CI
   with clients back to v2.1, a CI build without support for earlier
   releases, topologies from Slingshot, CN5000, MI350, and AWS GPU
-  nodes as device-discovery fixtures, and a CI check of each pull
+  nodes as device-discovery fixtures, a CI check of each pull
   request's public headers for changes that break programs built
-  against the earlier ones.
+  against the earlier ones, and a CI job that runs a program built
+  against v3.2, v4.1.2, v4.2, and v5.0, unrebuilt, on this release's
+  library.
 
 Compatibility notes
 ^^^^^^^^^^^^^^^^^^^
@@ -393,6 +549,18 @@ Compatibility notes
   fills the structure with positional initializers must be corrected.
   The v6.x series has been withdrawn; see :ref:`label-v6-withdrawn`.
 
+* **A host tells the library how large its server module is.**
+  ``PMIx_server_init`` and ``PMIx_tool_set_server_module`` are now
+  macros that pass ``sizeof(pmix_server_module_t)`` to the new
+  ``PMIx_server_init2`` and ``PMIx_tool_set_server_module2``, and the
+  library reads no member past that size. A host needs no source
+  change, only a rebuild. A host built against earlier headers calls
+  the original symbols, which read the members through
+  ``resource_block`` and fall back from ``tool_connected2``, ``log2``,
+  and ``abort2`` to ``tool_connected``, ``log``, and ``abort``; one
+  built against an earlier v7.0 release candidate loses those three
+  until it is rebuilt. ``PMIX_CAP_SERVER_MODULE_SIZE``.
+
 * **Earlier releases are supported only when built for.** A default
   build speaks only this release's wire format and has no TCP
   transport. Configure with ``--enable-legacy-clients`` for a server to
@@ -404,7 +572,12 @@ Compatibility notes
   ``ptl_base_legacy_peers`` ask for both. A client of an earlier
   release under a server that does not take legacy clients cannot
   connect, and runs as a singleton. Refusals by version report
-  ``PMIX_ERR_OUTDATED``.
+  ``PMIX_ERR_OUTDATED``. In a build without legacy clients,
+  ``PMIX_SERVER_LEGACY_PEERS`` true asks for nothing -- the server
+  starts with no TCP listener -- so a host may pass it whatever the
+  build, while ``ptl_base_legacy_clients`` set alone still fails the
+  init. ``PMIX_CAP_LEGACY_CLIENTS`` and ``PMIX_CAP_LEGACY_SERVERS`` are
+  defined only in a build that serves that direction.
 
 * **Tools on other hosts are not supported.** A server takes
   connections from its own host only, and a process connects only to a
@@ -452,7 +625,21 @@ Compatibility notes
   session-level server must be given ``PMIX_SESSION_RNDZ_ID`` or
   ``PMIX_SESSION_ID``, and a server given no namespace takes
   ``pmix-server-<host>-<pid>``. A host should not register the
-  namespace a self-started tool names.
+  namespace a self-started tool names. ``PMIX_CAP_REGISTER_JOB_SIZE``,
+  ``PMIX_CAP_CLIENT_NEEDS_NSPACE``. A host should name each job's
+  session with ``PMIX_SESSION_ID``, as the Standard requires: an update
+  that changes a session value of a job registered without one is
+  refused, as is an update naming another session.
+
+* **A namespace registered again is updated.** A registration of a
+  namespace the server already holds is applied as an update to it,
+  not as a fresh registration. Mark an update with
+  ``PMIX_NSPACE_UPDATE``. A negative ``nlocalprocs`` without the
+  attribute still makes the call an update, but is deprecated and may
+  change in a future major release; with the attribute false it is
+  refused with ``PMIX_ERR_BAD_PARAM``. A host that changes where a
+  job's processes run must supply the revised ``PMIX_NODE_MAP`` and
+  ``PMIX_PROC_MAP`` in the update to every server hosting the job.
 
 * **A user's groups come from the host.** The library no longer looks
   a user's groups up. A host supplies them with ``PMIX_USER_GRPIDS``,
@@ -472,6 +659,15 @@ Compatibility notes
   ``PMIX_ERR_LOST_CONNECTION`` is a degraded success, and the group
   forms on the survivors.
 
+* A host's ``spawn`` and ``direct_modex`` up-calls may not return
+  ``PMIX_OPERATION_SUCCEEDED``, since their result travels only in the
+  callback; such a request is refused. ``PMIX_CAP_UPCALL_RESULT_CB``.
+
+* ``PMIx_Put`` refuses a key beginning with the reserved ``pmix``
+  prefix with ``PMIX_ERR_BAD_PARAM``. A server drops such a key from
+  the commit of a client of an earlier release and stores the rest of
+  it. ``PMIX_CAP_PUT_RESERVED_KEYS``.
+
 * A direct-modex request no longer passes the reader's
   ``PMIX_DATA_SCOPE`` to the host. A request naming
   ``PMIX_REQUIRED_KEY`` waits until that key is posted at
@@ -483,12 +679,20 @@ Compatibility notes
   was the node's index in the job map; a node the host gave no ID takes
   its map index, as before.
 
+* ``PMIx_Get`` of ``PMIX_APPNUM`` for the caller's own namespace with
+  ``PMIX_RANK_WILDCARD`` or a NULL proc returns the caller's app
+  number, as ``PMIX_NODEID`` asked that way returns its node ID, where
+  it returned ``PMIX_ERR_NOT_FOUND``.
+
 * Group membership keeps the order the host provided, and group ranks
   follow it. ``PMIX_GROUP_FINAL_MEMBERSHIP_ORDER`` is deprecated and
   ignored.
 
 * A blocking ``PMIx_IOF_pull`` now returns the registration id (a
-  non-negative value) instead of ``PMIX_OPERATION_SUCCEEDED``.
+  non-negative value) instead of ``PMIX_OPERATION_SUCCEEDED``
+  (``PMIX_CAP_IOF_PULL_REFID``). Output for a pull is forwarded only
+  once the host approves it; what arrives meanwhile is held until then
+  (``PMIX_CAP_IOF_PULL_APPROVAL``).
 
 * ``PMIx_Finalize`` and ``PMIx_tool_finalize`` can return
   ``PMIX_ERR_TIMEOUT``, and ``PMIx_tool_finalize`` returns
@@ -504,7 +708,7 @@ Compatibility notes
 * ``PMIX_SERVER_ALLOW_FOREIGN_TOOLS`` now defaults to ``false``. Hosts
   that want tools from other users to connect must pass it; PRRTE does.
   Tools of the user the host names as ``PMIX_USERID`` are taken without
-  it.
+  it. ``PMIX_CAP_FOREIGN_TOOLS_OPTIN``.
 
 * A command-line option value must now be a leading part of the name it
   matches, so ``packagefoo`` no longer matches ``package``.
@@ -522,7 +726,7 @@ Compatibility notes
 
 * ``PMIX_USERID`` and ``PMIX_GRPID`` may now be given as a user or
   group name as well as a number. ``palloc`` drops ``--uid`` and
-  accepts a group name for ``--gid``.
+  accepts a group name for ``--gid``. ``PMIX_CAP_ID_NAMES``.
 
 * A tool looks for a server's rendezvous file in the ``pmix-user``
   directories of the users whose servers it may talk to -- its own,
@@ -547,7 +751,11 @@ Compatibility notes
   ``pmix_server_max_invites_per_peer`` (each 1024) cap what one
   connection may hold; ``pmix_max_events_per_source`` (a quarter of
   ``pmix_max_events``) caps one namespace's share of the event cache;
-  ``pcompress_base_max_size`` (512MB) caps a decompressed size;
+  ``pcompress_base_max_size`` (512MB) caps a decompressed size, and
+  what one unpack decompresses in all;
+  ``bfrops_base_max_unpack_expansion`` (140) bounds what one unpack
+  allocates as a multiple of the bytes it has left to read, and
+  ``bfrops_base_max_unpack_size`` (0, no limit) in bytes;
   ``plog_base_max_suppressed`` (1024) caps the log messages held for
   duplicate suppression; ``pmdl_ompi_max_param_file_size`` (1MB) caps
   an Open MPI parameter file read for a job; ``iof_writer_backlog``
@@ -580,10 +788,19 @@ Compatibility notes
   built against v5.0 still loads, but nothing produces or accepts them:
   each ``*_create`` function returns ``NULL`` and the others do
   nothing. Three attributes that shared another attribute's string in
-  v5.0 --
-  ``PMIX_FABRIC_DEVICE_COORDINATES``,
+  v5.0 -- ``PMIX_FABRIC_COORDINATES``,
   ``PMIX_JOB_CTRL_CHECKPOINT_TIMEOUT``, and
-  ``PMIX_QUERY_SUPPORTED_QUALIFIERS`` -- now have strings of their own.
+  ``PMIX_QUERY_SUPPORTED_QUALIFIERS`` -- now have strings of their own,
+  and the fabric pair has the strings the Standard gives it. A program
+  built against an earlier release that uses one of the three still
+  sends the old string, which is read as the other attribute of its
+  pair.
+
+* ``PMIx_Proc_info_construct`` and ``PMIx_Pdata_construct`` set the
+  rank of their ``pmix_proc_t`` to ``PMIX_RANK_UNDEF``, as their static
+  initializers do, where they left it 0, and
+  ``PMIx_Proc_stats_construct`` initializes its structure as
+  ``PMIX_PROC_STATS_STATIC_INIT`` does.
 
 * ``PMIX_SESSION_PROVISION``, missing since v5.0, is restored, and
   ``PMIX_CAP_BASE`` is again 1, as it was in v5.0.
