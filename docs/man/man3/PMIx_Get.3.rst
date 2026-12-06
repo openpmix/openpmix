@@ -263,7 +263,9 @@ available:
 * ``PMIX_APPLDR`` (pmix_rank_t) |mdash| lowest rank in this application within
   this job.
 * ``PMIX_APPNUM`` (uint32_t) |mdash| application number within the job in which
-  the process is included.
+  the process is included. Asked of the caller's own namespace with
+  ``PMIX_RANK_WILDCARD``, or with a ``NULL`` ``proc``, it returns the caller's
+  own application number.
 * ``PMIX_SESSION_ID`` (uint32_t) |mdash| session identifier.
 * ``PMIX_PROC_PID`` (pid_t) |mdash| operating-system process identifier (pid) of
   the specified process.
@@ -305,7 +307,8 @@ available:
 * ``PMIX_HOSTNAME_KEEP_FQDN`` (bool) |mdash| indicates that fully-qualified
   domain-name hostnames are being retained.
 * ``PMIX_NODEID`` (uint32_t) |mdash| node identifier where the specified process
-  is located.
+  is located. Asked with ``PMIX_RANK_WILDCARD``, or with a ``NULL`` ``proc``, it
+  returns the caller's own node identifier.
 * ``PMIX_CLUSTER_ID`` (char*) |mdash| string name of the cluster on which the
   process is executing.
 * ``PMIX_NODE_LIST`` (char*) |mdash| comma-delimited list of nodes running
