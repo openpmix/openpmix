@@ -69,13 +69,14 @@ std_extension=7
 # if more than one PMIx Standard ABI level is supported.
 # The PMIx Standard defines a 'stable' and a 'provisional' ABI.
 # Therefore, there are two sets of major/minor values.
-# These are the versions of the ABI headers the Standard publishes
-# (https://github.com/pmix/pmix-abi), NOT Standard version numbers:
-# Standard v5.0 defines Stable ABI 1.0 and Provisional ABI 1.0.
-# Where this release departs from those headers is listed in
+# The stable ABI version is the version of the PMIx Standard whose
+# stable definitions this release holds. The provisional ABI version
+# is the release series (MAJOR.MINOR) that defined the rest. Where
+# this release departs from the headers published with the Standard
+# v5.0 (https://github.com/pmix/pmix-abi) is listed in
 # docs/exceptions.rst.
-std_abi_stable=1.0
-std_abi_provisional=1.0
+std_abi_stable=5.0
+std_abi_provisional=7.0
 
 # If repo_rev is empty, then the repository version number will be
 # obtained during "make dist" via the "git describe --tags --always"
