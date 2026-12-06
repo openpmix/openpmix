@@ -42,7 +42,7 @@ jobs:
         submodules: recursive
         repository: openpmix/prrte
         path: prrte/master
-        ref: master
+        ref: v5.0
 
     - name: Build PRRTE
       run: |
@@ -61,7 +61,7 @@ jobs:
         submodules: recursive
         repository: open-mpi/ompi
         path: mpi-build
-        ref: main
+        ref: v6.0.x
         clean: false
 
     - name: Bootstrap Open MPI
