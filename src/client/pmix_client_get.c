@@ -196,6 +196,22 @@ static pmix_info_t *qualified_value(const pmix_kval_t *kv)
     return (pmix_info_t *) kv->value->data.darray->array;
 }
 
+/* Did the caller choose the realm by directive, whatever the value? */
+static bool request_names_realm(const pmix_info_t info[], size_t ninfo)
+{
+    size_t n;
+
+    for (n = 0; n < ninfo; n++) {
+        if (PMIX_CHECK_KEY(&info[n], PMIX_JOB_INFO) ||
+            PMIX_CHECK_KEY(&info[n], PMIX_SESSION_INFO) ||
+            PMIX_CHECK_KEY(&info[n], PMIX_NODE_INFO) ||
+            PMIX_CHECK_KEY(&info[n], PMIX_APP_INFO)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static pmix_status_t process_request(const pmix_proc_t *proc, const char key[],
                                      const pmix_info_t info[], size_t ninfo,
                                      pmix_get_logic_t *lg, pmix_value_t **val)
@@ -447,6 +463,21 @@ static pmix_status_t process_request(const pmix_proc_t *proc, const char key[],
      * the three flags below are set FROM it so nothing in this file
      * derives a second one either. */
     lg->realm = pmix_gds_base_request_realm(key, info, ninfo);
+    /* PMIX_APPNUM is stored per process, so its key alone leaves it in
+     * the job realm - where a wildcard or undefined rank, asking about
+     * no process in particular, finds nothing. Asked that way of our own
+     * namespace, it means our own app's number, just as PMIX_NODEID
+     * asked that way means our own node. The app realm answers exactly
+     * that (see get_data()), so send it there. A realm the caller chose
+     * by directive is left alone, and so is another namespace's
+     * wildcard: our app number says nothing about that job */
+    if (PMIX_REALM_JOB == lg->realm &&
+        NULL != key && PMIx_Check_key(key, PMIX_APPNUM) &&
+        !PMIX_RANK_IS_VALID(lg->p.rank) &&
+        PMIX_CHECK_NSPACE(lg->p.nspace, pmix_globals.myid.nspace) &&
+        !request_names_realm(info, ninfo)) {
+        lg->realm = PMIX_REALM_APP;
+    }
     lg->sessioninfo = (PMIX_REALM_SESSION == lg->realm);
     lg->nodeinfo = (PMIX_REALM_NODE == lg->realm);
     lg->appinfo = (PMIX_REALM_APP == lg->realm);
