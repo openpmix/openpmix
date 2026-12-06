@@ -193,17 +193,23 @@ int main(int argc, char **argv)
     fprintf(stderr, "%s: Appnum return correct\n", me);
     PMIX_VALUE_RELEASE(val);
 
-    // get appnum with WILDCARD - should fail!
+    // get our appnum with rank=WILDCARD - asked of our own namespace's
+    // wildcard rank, it is about our own app, as the nodeID is
     PMIX_LOAD_PROCID(&proc, myproc.nspace, PMIX_RANK_WILDCARD);
     rc = PMIx_Get(&proc, PMIX_APPNUM, NULL, 0, &val);
-    if (PMIX_SUCCESS == rc) {
-        fprintf(stderr, "%s: Get appnum with WILDCARD incorrectly succeeded - returned %u\n",
-                me, val->data.uint32);
+    if (PMIX_SUCCESS != rc) {
+        fprintf(stderr, "%s: Get my appnum with WILDCARD rank failed - %s\n",
+                me, PMIx_Error_string(rc));
         fflush(stderr);
         goto done;
     }
-    fprintf(stderr, "%s: Appnum with WILDCARD rank correctly failed - %s\n",
-            me, PMIx_Error_string(rc));
+    if (val->data.uint32 != myproc.rank) {
+        fprintf(stderr, "%s: Get my appnum with WILDCARD rank returned %u instead of %u\n",
+                me, val->data.uint32, myproc.rank);
+        fflush(stderr);
+        goto done;
+    }
+    fprintf(stderr, "%s: Appnum with WILDCARD rank return correct\n", me);
     PMIX_VALUE_RELEASE(val);
 
     // get peer's appnum
