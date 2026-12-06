@@ -155,6 +155,8 @@ static int run_client(const char *want)
     bad += check("own node id with a NULL proc", NULL, PMIX_NODEID, COL_NODEID);
     bad += check("own node id by own rank", &me, PMIX_NODEID, COL_NODEID);
     bad += check("own app number by own rank", &me, PMIX_APPNUM, 1);
+    bad += check("own app number by wildcard rank", &wild, PMIX_APPNUM, 1);
+    bad += check("own app number with a NULL proc", NULL, PMIX_APPNUM, 1);
     bad += check("own app's leader with a NULL proc", NULL, PMIX_APPLDR, 1);
     bad += check("own app's leader by own rank", &me, PMIX_APPLDR, 1);
     bad += check("own app's size by own rank", &me, PMIX_APP_SIZE, 1);
