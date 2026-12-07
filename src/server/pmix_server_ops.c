@@ -6024,8 +6024,10 @@ static void _fabric_response(int sd, short args, void *cbdata)
     pmix_query_caddy_t *qcd = (pmix_query_caddy_t *) cbdata;
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
-    qcd->cbfunc(PMIX_SUCCESS, qcd->info, qcd->ninfo, qcd->cbdata, NULL, NULL);
-    PMIX_RELEASE(qcd);
+    /* qcd->cbfunc is the server's fabric_cbfunc, which takes the query
+     * caddy - not the server caddy hanging off qcd->cbdata - and
+     * releases it along with its info array */
+    qcd->cbfunc(PMIX_SUCCESS, qcd->info, qcd->ninfo, qcd, NULL, NULL);
 }
 
 /* we are being called from the PMIx server's switchyard function,
@@ -6055,7 +6057,6 @@ pmix_status_t pmix_server_fabric_register(pmix_server_caddy_t *cd, pmix_buffer_t
     PMIX_BFROPS_UNPACK(rc, cd->peer, buf, &qcd->ninfo, &cnt, PMIX_SIZE);
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
-        PMIX_RELEASE(qcd);
         goto exit;
     }
     /* Screen the count before it sizes an allocation. PMIx_Info_create
@@ -6083,7 +6084,6 @@ pmix_status_t pmix_server_fabric_register(pmix_server_caddy_t *cd, pmix_buffer_t
         PMIX_BFROPS_UNPACK(rc, cd->peer, buf, qcd->info, &cnt, PMIX_INFO);
         if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
-            PMIX_RELEASE(qcd);
             goto exit;
         }
     }
@@ -6143,9 +6143,15 @@ pmix_status_t pmix_server_fabric_register(pmix_server_caddy_t *cd, pmix_buffer_t
     return PMIX_SUCCESS;
 
 exit:
+    /* every path reaching here failed before qcd was handed to a
+     * callback, so release it - and the reference it took on the
+     * server caddy, which the query caddy's destructor does not know
+     * about. The caller releases the caddy's own reference on our
+     * error return. */
     if (NULL != qcd) {
         PMIX_RELEASE(qcd);
     }
+    PMIX_RELEASE(cd);
     return rc;
 }
 
@@ -6167,6 +6173,7 @@ pmix_status_t pmix_server_fabric_update(pmix_server_caddy_t *cd, pmix_buffer_t *
         return PMIX_ERR_NOMEM;
     }
     PMIX_RETAIN(cd);
+    qcd->cbfunc = cbfunc;
     qcd->cbdata = cd;
 
     /* unpack the fabric index */
@@ -6206,6 +6213,11 @@ pmix_status_t pmix_server_fabric_update(pmix_server_caddy_t *cd, pmix_buffer_t *
     /* add the index */
     qcd->ninfo = 1;
     PMIX_INFO_CREATE(qcd->info, qcd->ninfo);
+    if (NULL == qcd->info) {
+        qcd->ninfo = 0;
+        rc = PMIX_ERR_NOMEM;
+        goto exit;
+    }
     PMIX_INFO_LOAD(&qcd->info[0], PMIX_FABRIC_INDEX, &index, PMIX_SIZE);
 
     /* ask the host to execute the request */
@@ -6217,6 +6229,9 @@ pmix_status_t pmix_server_fabric_update(pmix_server_caddy_t *cd, pmix_buffer_t *
     return PMIX_SUCCESS;
 
 exit:
+    /* as in pmix_server_fabric_register */
+    PMIX_RELEASE(qcd);
+    PMIX_RELEASE(cd);
     return rc;
 }
 
