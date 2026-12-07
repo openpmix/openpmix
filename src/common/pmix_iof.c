@@ -23,6 +23,8 @@
 #    endif
 #endif
 #include <ctype.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "src/include/pmix_socket_errno.h"
 #include "src/include/pmix_stdint.h"
@@ -749,6 +751,35 @@ pmix_status_t PMIx_IOF_push(const pmix_proc_t targets[], size_t ntargets, pmix_b
     return rc;
 }
 
+/* Settle an output file we just opened, through its descriptor. Only a
+ * regular file with a single name, owned by us, is written: the name is
+ * one we composed, but it may sit in a directory another user controls,
+ * so a file reached through a second name is some other file - and one
+ * we do not own is not ours to write over. The file is opened without
+ * O_TRUNC and emptied here, once it has passed. Returns the descriptor,
+ * or -1 having closed it */
+static int output_fd(int fd)
+{
+    struct stat buf;
+
+    if (0 > fd) {
+        return fd;
+    }
+    if (0 != fstat(fd, &buf) || !S_ISREG(buf.st_mode) || 1 != buf.st_nlink ||
+        geteuid() != buf.st_uid) {
+        pmix_output_verbose(2, pmix_server_globals.iof_output,
+                            "IOF: output file is not a regular file of ours with one name "
+                            "- not written");
+        close(fd);
+        return -1;
+    }
+    if (0 != ftruncate(fd, 0)) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
 static pmix_iof_write_event_t* pmix_iof_setup(pmix_namespace_t *nptr,
                                               pmix_rank_t rank,
                                               pmix_iof_channel_t stream)
@@ -805,8 +836,8 @@ static pmix_iof_write_event_t* pmix_iof_setup(pmix_namespace_t *nptr,
                 free(outdir);
                 return NULL;
             }
-            fdout = pmix_os_dirpath_open_file_under(nptr->iof_flags.directory, outfile,
-                                                    O_CREAT | O_RDWR | O_TRUNC, 0644);
+            fdout = output_fd(pmix_os_dirpath_open_file_under(nptr->iof_flags.directory, outfile,
+                                                              O_CREAT | O_RDWR, 0644));
             free(outfile);
             if (fdout < 0) {
                 /* couldn't be opened */
@@ -834,8 +865,8 @@ static pmix_iof_write_event_t* pmix_iof_setup(pmix_namespace_t *nptr,
                 free(outdir);
                 return NULL;
             }
-            fdout = pmix_os_dirpath_open_file_under(nptr->iof_flags.directory, outfile,
-                                                    O_CREAT | O_RDWR | O_TRUNC, 0644);
+            fdout = output_fd(pmix_os_dirpath_open_file_under(nptr->iof_flags.directory, outfile,
+                                                              O_CREAT | O_RDWR, 0644));
             free(outfile);
             if (fdout < 0) {
                 /* couldn't be opened */
@@ -887,7 +918,7 @@ static pmix_iof_write_event_t* pmix_iof_setup(pmix_namespace_t *nptr,
             }
             /* the directory was named by the caller; the leaf is composed
              * here, so a symlink at it is declined */
-            fdout = pmix_os_dirpath_open_file(outfile, O_CREAT | O_RDWR | O_TRUNC, 0644);
+            fdout = output_fd(pmix_os_dirpath_open_file(outfile, O_CREAT | O_RDWR, 0644));
             free(outfile);
             if (fdout < 0) {
                 /* couldn't be opened */
@@ -927,7 +958,7 @@ static pmix_iof_write_event_t* pmix_iof_setup(pmix_namespace_t *nptr,
             }
             /* the directory was named by the caller; the leaf is composed
              * here, so a symlink at it is declined */
-            fdout = pmix_os_dirpath_open_file(outfile, O_CREAT | O_RDWR | O_TRUNC, 0644);
+            fdout = output_fd(pmix_os_dirpath_open_file(outfile, O_CREAT | O_RDWR, 0644));
             free(outfile);
             if (fdout < 0) {
                 /* couldn't be opened */

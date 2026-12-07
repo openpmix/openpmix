@@ -53,6 +53,7 @@
 #ifdef HAVE_GRP_H
 #    include <grp.h>
 #endif /* HAVE_GRP_H */
+#include <pwd.h>
 
 #include "pmix_common.h"
 
@@ -739,14 +740,75 @@ static void epilog_drain(pmix_epilog_t *epi)
  * for the duration of the walk. The epilog runs at job termination and
  * never on a hot path, so a fork per privileged cleanup is affordable and
  * the window simply does not exist.
+ *
+ * The child takes the requester's supplementary groups, so that it can
+ * remove what the requester reaches only through one. They are looked up
+ * here, before the fork: a lookup in the child could reach NSS, whose
+ * locks another of our threads may hold at the fork. When they cannot
+ * be found, the child keeps only the requester's gid, which errs toward
+ * removing too little.
  */
+#if defined(HAVE_FORK) && defined(HAVE_WAITPID)
+static gid_t *epilog_groups(uid_t uid, gid_t gid, int *ngroups)
+{
+    gid_t *groups = NULL;
+#    if defined(HAVE_GETGROUPLIST)
+    struct passwd pwd, *pw = NULL;
+    char *pwbuf;
+    long pwlen;
+    int n = 32, have, pass;
+
+    pwlen = sysconf(_SC_GETPW_R_SIZE_MAX);
+    if (0 >= pwlen) {
+        pwlen = 16384;
+    }
+    pwbuf = (char *) malloc((size_t) pwlen);
+    if (NULL != pwbuf && 0 == getpwuid_r(uid, &pwd, pwbuf, (size_t) pwlen, &pw) &&
+        NULL != pw) {
+        /* the list may be longer than our first guess - getgrouplist
+         * says how long it is when it does not fit */
+        for (pass = 0; pass < 2; pass++) {
+            groups = (gid_t *) calloc((size_t) n, sizeof(gid_t));
+            if (NULL == groups) {
+                break;
+            }
+            have = n;
+            /* the list argument is gid_t * on some platforms and int *
+             * on others, both the same size */
+            if (0 <= getgrouplist(pw->pw_name, gid, (void *) groups, &have)) {
+                *ngroups = have;
+                free(pwbuf);
+                return groups;
+            }
+            free(groups);
+            groups = NULL;
+            if (have <= n) {
+                break;
+            }
+            n = have;
+        }
+    }
+    free(pwbuf);
+#    else
+    PMIX_HIDE_UNUSED_PARAMS(uid);
+#    endif
+    groups = (gid_t *) malloc(sizeof(gid_t));
+    if (NULL != groups) {
+        groups[0] = gid;
+        *ngroups = 1;
+    }
+    return groups;
+}
+#endif
+
 /* One identity's walk: in place when we already are that identity, else
  * in a child that drops to it */
 static void epilog_run_as(pmix_epilog_t *epi, uid_t uid, gid_t gid)
 {
 #if defined(HAVE_FORK) && defined(HAVE_WAITPID)
     pid_t pid, r;
-    int status;
+    int status, ngroups = 0;
+    gid_t *groups;
 #endif
 
     if ((uid_t) -1 == uid || (gid_t) -1 == gid) {
@@ -759,6 +821,10 @@ static void epilog_run_as(pmix_epilog_t *epi, uid_t uid, gid_t gid)
     }
 
 #if defined(HAVE_FORK) && defined(HAVE_WAITPID)
+    groups = epilog_groups(uid, gid, &ngroups);
+    if (NULL == groups) {
+        return;
+    }
     pid = fork();
     if (0 > pid) {
         /* we cannot get to the requester's identity, and doing the
@@ -766,6 +832,7 @@ static void epilog_run_as(pmix_epilog_t *epi, uid_t uid, gid_t gid)
          * stop */
         pmix_output_verbose(10, pmix_globals.debug_output,
                             "epilog: cannot fork to drop privileges: %s", strerror(errno));
+        free(groups);
         return;
     }
     if (0 == pid) {
@@ -773,15 +840,17 @@ static void epilog_run_as(pmix_epilog_t *epi, uid_t uid, gid_t gid)
          * exit(), because this is a forked child of a threaded process
          * and running the parent's atexit handlers would tear down a
          * library that is still very much alive in the parent. */
-#    ifdef HAVE_SETGROUPS
+#    if defined(HAVE_SETGROUPS)
         /* setuid() does not touch the supplementary groups, so without
          * this the child keeps *our* group memberships and can reach a
-         * file the requester cannot. Dropping them all rather than
-         * adopting the requester's own set errs toward removing too
-         * little, which is the safe direction for a deletion */
-        if (0 != setgroups(0, NULL)) {
+         * file the requester cannot */
+        if (0 != setgroups(ngroups, groups)) {
             _exit(1);
         }
+#    else
+        /* without setgroups() the child would keep our own groups, so
+         * do nothing rather than act with them */
+        _exit(1);
 #    endif
         /* group first: once the uid is gone so is the privilege needed
          * to change the gid */
@@ -800,6 +869,7 @@ static void epilog_run_as(pmix_epilog_t *epi, uid_t uid, gid_t gid)
         epilog_walk(epi, uid, gid);
         _exit(0);
     }
+    free(groups);
 
     /* Parent. Wait for our own child by pid, and only our own. The host
      * process we are embedded in may sweep with waitpid(-1) or set
