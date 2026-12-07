@@ -163,9 +163,11 @@ static pmix_status_t native_decode_int(pmix_data_type_t type, void *src, size_t 
         PMIX_ERROR_LOG(rc);
         return rc;
     }
-    /* sanity check */
-    if (src_len != val_size) {
-        rc = PMIX_ERR_UNPACK_FAILURE;
+    /* src_len is what remains of the buffer, so a fixed-width value
+     * needs at least val_size of it - and a shortfall has to stop the
+     * read below, not just set a status the conversion then overwrites */
+    if (src_len < val_size) {
+        return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
     }
 
     memcpy(&tmp, src, val_size);
