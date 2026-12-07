@@ -1115,6 +1115,11 @@ static void construct_cbfunc(struct pmix_peer_t *pr,
         PMIX_ERROR_LOG(rc);
         ret = rc;
     }
+    /* a failed construct is answered with the status alone, and
+     * forms no group */
+    if (PMIX_SUCCESS != ret) {
+        goto report;
+    }
     /* unpack the final membership */
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, pmix_client_globals.myserver, buf, &nmembers, &cnt, PMIX_SIZE);
@@ -1129,18 +1134,22 @@ static void construct_cbfunc(struct pmix_peer_t *pr,
             nmembers = 0;
             goto report;
         }
-        PMIX_PROC_CREATE(members, nmembers);
-        if (PMIX_UNLIKELY(NULL == members && 0 < nmembers)) {
-            ret = PMIX_ERR_NOMEM;
-            nmembers = 0;
-            goto report;
-        }
-        cnt = nmembers;
-        PMIX_BFROPS_UNPACK(rc, pmix_client_globals.myserver, buf, members, &cnt, PMIX_PROC);
-        if (PMIX_SUCCESS != rc) {
-            PMIX_ERROR_LOG(rc);
-            ret = rc;
-            goto report;
+        /* the server packs no procs after a count of zero, so
+         * there is nothing to unpack - and nowhere to put it */
+        if (0 < nmembers) {
+            PMIX_PROC_CREATE(members, nmembers);
+            if (PMIX_UNLIKELY(NULL == members)) {
+                ret = PMIX_ERR_NOMEM;
+                nmembers = 0;
+                goto report;
+            }
+            cnt = nmembers;
+            PMIX_BFROPS_UNPACK(rc, pmix_client_globals.myserver, buf, members, &cnt, PMIX_PROC);
+            if (PMIX_SUCCESS != rc) {
+                PMIX_ERROR_LOG(rc);
+                ret = rc;
+                goto report;
+            }
         }
     }
 
@@ -1161,16 +1170,20 @@ static void construct_cbfunc(struct pmix_peer_t *pr,
      * the group to out list of groups. Always sort the
      * the array to maintain the same view across participants.*/
     grp = PMIX_NEW(pmix_group_t);
-    PMIX_PROC_CREATE(grp->members, nmembers);
-    memcpy(grp->members, members, nmembers * sizeof(pmix_proc_t));
-    qsort(grp->members, nmembers, sizeof(pmix_proc_t), pmix_util_compare_proc);
+    if (0 < nmembers) {
+        PMIX_PROC_CREATE(grp->members, nmembers);
+        memcpy(grp->members, members, nmembers * sizeof(pmix_proc_t));
+        qsort(grp->members, nmembers, sizeof(pmix_proc_t), pmix_util_compare_proc);
+    }
     grp->nmbrs = nmembers;
     grp->grpid = strdup(cb->grpid);
     pmix_list_append(&pmix_client_globals.groups, &grp->super);
     darray.array = grp->members;
     darray.size = grp->nmbrs;
     darray.type = PMIX_PROC;
-    ++ninfo;
+    if (0 < nmembers) {
+        ++ninfo;
+    }
 
     ++ninfo; // account for the grpID
 

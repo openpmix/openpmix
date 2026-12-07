@@ -4813,6 +4813,15 @@ static void _grpcbfunc(int sd, short args, void *cbdata)
             nmembers = scd->info[n].value.data.darray->size;
         }
     }
+    /* a host that does not say who the members are - or no host at
+     * all, for a group formed locally - leaves the participants the
+     * group was constructed with as its members. Without them the
+     * callers record a group with no members, which they cannot then
+     * destruct */
+    if (NULL == members || 0 == nmembers) {
+        members = trk->pcs;
+        nmembers = trk->npcs;
+    }
 
     /* if data was returned, then we need to have the modex cbfunc
      * store it for us before releasing the group members */
