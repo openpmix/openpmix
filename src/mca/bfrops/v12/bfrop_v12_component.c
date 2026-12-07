@@ -89,5 +89,12 @@ pmix_status_t component_close(void)
 
 static pmix_bfrops_module_t *assign_module(void)
 {
-    return &pmix_bfrops_pmix12_module;
+    /* This is the wire format of the 1.x series, whose processes reach
+     * a server only through the usock transport, and this release has
+     * no usock transport - so no peer that genuinely speaks it can be
+     * connected. A peer that names "v12" in its handshake therefore
+     * gets no module, and the connection is refused, rather than having
+     * its messages read by unpackers that were never brought up to the
+     * checks the current formats make. */
+    return NULL;
 }
