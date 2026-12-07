@@ -120,6 +120,9 @@ int pmix_tsd_keys_destruct(void)
     }
     if (0 < pmix_tsd_key_values_count) {
         free(pmix_tsd_key_values);
+        /* null the registry so the next pmix_tsd_key_create reallocs from
+         * a clean base rather than a freed pointer */
+        pmix_tsd_key_values = NULL;
         pmix_tsd_key_values_count = 0;
     }
     return PMIX_SUCCESS;
