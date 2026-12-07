@@ -693,8 +693,10 @@ static pmix_status_t pack_val(pmix_pointer_array_t *regtypes, pmix_buffer_t *buf
         }
         break;
     case PMIX_QUERY:
+        /* a query is held in the value itself, not behind a pointer -
+         * see the base pack_val() */
         if (PMIX_SUCCESS
-            != (ret = pmix20_bfrop_pack_buffer(regtypes, buffer, p->data.darray, 1, PMIX_QUERY))) {
+            != (ret = pmix20_bfrop_pack_buffer(regtypes, buffer, &p->data, 1, PMIX_QUERY))) {
             return ret;
         }
         break;

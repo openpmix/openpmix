@@ -612,6 +612,41 @@ pmix_status_t pmix20_bfrop_unpack_status(pmix_pointer_array_t *regtypes, pmix_bu
 
 /* UNPACK FUNCTIONS FOR GENERIC PMIX TYPES */
 
+/* A 2.0 value could hold a PMIX_INFO_ARRAY. The value union has no
+ * member for it now, so it is delivered as the PMIX_DATA_ARRAY of
+ * PMIX_INFO it is equivalent to - as the base unpacker delivers one
+ * from a 2.1 or 2.2 peer */
+static pmix_status_t unpack_legacy_info_array(pmix_pointer_array_t *regtypes,
+                                              pmix_buffer_t *buffer, pmix_value_t *val)
+{
+    pmix_info_array_t ia;
+    pmix_data_array_t *darray;
+    int32_t m = 1;
+    pmix_status_t ret;
+
+    memset(&ia, 0, sizeof(ia));
+    ret = pmix20_bfrop_unpack_buffer(regtypes, buffer, &ia, &m, PMIX_INFO_ARRAY);
+    if (PMIX_SUCCESS != ret) {
+        if (NULL != ia.array) {
+            PMIX_INFO_FREE(ia.array, ia.size);
+        }
+        return ret;
+    }
+    darray = (pmix_data_array_t *) calloc(1, sizeof(pmix_data_array_t));
+    if (NULL == darray) {
+        if (NULL != ia.array) {
+            PMIX_INFO_FREE(ia.array, ia.size);
+        }
+        return PMIX_ERR_NOMEM;
+    }
+    darray->type = PMIX_INFO;
+    darray->size = ia.size;
+    darray->array = ia.array;
+    val->type = PMIX_DATA_ARRAY;
+    val->data.darray = darray;
+    return PMIX_SUCCESS;
+}
+
 /*
  * PMIX_VALUE
  */
@@ -792,9 +827,10 @@ static pmix_status_t unpack_val(pmix_pointer_array_t *regtypes, pmix_buffer_t *b
         }
         break;
     case PMIX_PERSIST:
+        /* as pack_val() packed it */
         if (PMIX_SUCCESS
-            != (ret = pmix20_bfrop_unpack_buffer(regtypes, buffer, &val->data.proc, &m,
-                                                 PMIX_PROC))) {
+            != (ret = pmix20_bfrop_unpack_buffer(regtypes, buffer, &val->data.persist, &m,
+                                                 PMIX_PERSIST))) {
             return ret;
         }
         break;
@@ -851,26 +887,19 @@ static pmix_status_t unpack_val(pmix_pointer_array_t *regtypes, pmix_buffer_t *b
         }
         break;
     case PMIX_QUERY:
+        /* a query is held in the value itself, as the base unpacker
+         * holds it - nothing has set a pointer to unpack through */
         if (PMIX_SUCCESS
-            != (ret = pmix20_bfrop_unpack_buffer(regtypes, buffer, val->data.darray, &m,
+            != (ret = pmix20_bfrop_unpack_buffer(regtypes, buffer, &val->data, &m,
                                                  PMIX_QUERY))) {
             return ret;
         }
         break;
     /**** DEPRECATED ****/
     case PMIX_INFO_ARRAY:
-        /* we don't know anything about info array's so we
-         * have to convert this to a data array */
-        val->data.darray = (pmix_data_array_t *) calloc(1, sizeof(pmix_data_array_t));
-        val->data.darray->type = PMIX_INFO_ARRAY;
-        val->data.darray->size = m;
-        /* unpack into it */
-        if (PMIX_SUCCESS
-            != (ret = pmix20_bfrop_unpack_buffer(regtypes, buffer, &val->data.darray->array, &m,
-                                                 PMIX_INFO_ARRAY))) {
-            return ret;
-        }
-        break;
+        /* the value union has no member for an info array, so deliver
+         * the PMIX_DATA_ARRAY of PMIX_INFO it is equivalent to */
+        return unpack_legacy_info_array(regtypes, buffer, val);
     /********************/
     default:
         pmix_output(0, "UNPACK-PMIX-VALUE: UNSUPPORTED TYPE %d", (int) val->type);
@@ -1706,6 +1735,9 @@ pmix_status_t pmix20_bfrop_unpack_alloc_directive(pmix_pointer_array_t *regtypes
 }
 
 /**** DEPRECATED ****/
+/* The elements of an info array are pmix_info_t, packed by
+ * pmix_bfrops_base_pack_info() in pmix20_bfrop_pack_array(), so they
+ * are read back with the matching base unpacker */
 pmix_status_t pmix20_bfrop_unpack_array(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
                                         void *dest, int32_t *num_vals, pmix_data_type_t type)
 {
@@ -1744,8 +1776,8 @@ pmix_status_t pmix20_bfrop_unpack_array(pmix_pointer_array_t *regtypes, pmix_buf
             }
             m = ptr[i].size;
             if (PMIX_SUCCESS
-                != (ret = pmix20_bfrop_unpack_value(regtypes, buffer, ptr[i].array, &m,
-                                                    PMIX_INFO))) {
+                != (ret = pmix_bfrops_base_unpack_info(regtypes, buffer, ptr[i].array, &m,
+                                                       PMIX_INFO))) {
                 return ret;
             }
         }
