@@ -201,8 +201,12 @@ How the headers are made
 (``include/*.h`` and the ``.h.in`` templates) and from
 ``docs/standard/baseline.txt``, which lists every definition in the
 PMIx Standard v5.0 and whether the Standard marked it provisional or
-deprecated. A git clone regenerates them whenever one of those
+deprecated. A git clone regenerates the headers whenever one of those
 changes; a release tarball ships them.
+
+``contrib/latex2rst.py`` wrote ``baseline.txt`` from the v5.0 tag of
+the LaTeX Standard (https://github.com/pmix/pmix-standard). The file's
+header gives the command, which reproduces it exactly.
 
 The generator configures the templates for no particular build - the
 version numbers from ``VERSION``, no symbol visibility, and none of
