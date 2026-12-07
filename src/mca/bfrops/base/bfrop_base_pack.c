@@ -835,19 +835,48 @@ pmix_status_t pmix_bfrops_base_pack_pinfo(pmix_pointer_array_t *regtypes, pmix_b
     return PMIX_SUCCESS;
 }
 
+/* Two encodings of an array descriptor are in use, and they differ only
+ * in what follows an element type of PMIX_UNDEF:
+ *
+ * - "sized": every descriptor is its element type and its size, an
+ *   untyped one included, and the next descriptor follows it. This is
+ *   what every release before v6.1 writes and reads, so it is what the
+ *   v21, v3, v4, v41 and v51 components register.
+ *
+ * - "terminated": an untyped descriptor is its type tag alone, and ends
+ *   the array - nothing after it is packed. This is what v6.1 reads, and
+ *   what the v61 and v70 components register.
+ *
+ * Neither reader can tell the other's untyped descriptor apart from the
+ * start of whatever follows it in the message, so the two must never
+ * meet: a peer is spoken to in the encoding its component registers. */
 static pmix_status_t pack_darray(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
-                                 const void *src, int32_t num_vals, pmix_data_type_t type)
+                                 const void *src, int32_t num_vals, bool sized)
 {
     pmix_data_array_t *p = (pmix_data_array_t *) src;
     pmix_status_t ret;
+    size_t zero = 0;
     int32_t i;
-
-    PMIX_HIDE_UNUSED_PARAMS(type);
 
     // handle the case of a NULL data array pointer
     if (NULL == src) {
-        ret = pmix_bfrop_store_data_type(regtypes, buffer, PMIX_UNDEF);
-        return ret;
+        if (!sized) {
+            ret = pmix_bfrop_store_data_type(regtypes, buffer, PMIX_UNDEF);
+            return ret;
+        }
+        /* the sized encoding has no way to say "no descriptor", so send
+         * the nearest thing it does have: an empty, untyped one */
+        for (i = 0; i < num_vals; i++) {
+            ret = pmix_bfrop_store_data_type(regtypes, buffer, PMIX_UNDEF);
+            if (PMIX_SUCCESS != ret) {
+                return ret;
+            }
+            PMIX_BFROPS_PACK_TYPE(ret, buffer, &zero, 1, PMIX_SIZE, regtypes);
+            if (PMIX_SUCCESS != ret) {
+                return ret;
+            }
+        }
+        return PMIX_SUCCESS;
     }
 
     for (i = 0; i < num_vals; i++) {
@@ -855,16 +884,16 @@ static pmix_status_t pack_darray(pmix_pointer_array_t *regtypes, pmix_buffer_t *
         if (PMIX_SUCCESS != (ret = pmix_bfrop_store_data_type(regtypes, buffer, p[i].type))) {
             return ret;
         }
-        /* An undefined element type is the same "there is no array here"
-         * marker the NULL-pointer case above emits, and the unpacker
-         * reads it that way: it stops as soon as it sees the tag and
-         * does not look for a size. Emitting one here would leave that
-         * size in the stream for whatever is unpacked next to misread,
-         * so mirror the unpacker exactly and stop. An array descriptor
-         * with no element type is trivially produced - copying a value
-         * whose darray pointer was NULL yields one - so this is not a
-         * theoretical case. */
-        if (PMIX_UNDEF == p[i].type) {
+        /* In the terminated encoding an undefined element type is the
+         * same "there is no array here" marker the NULL-pointer case
+         * above emits, and the unpacker reads it that way: it stops as
+         * soon as it sees the tag and does not look for a size. Emitting
+         * one here would leave that size in the stream for whatever is
+         * unpacked next to misread, so mirror the unpacker exactly and
+         * stop. An array descriptor with no element type is trivially
+         * produced - copying a value whose darray pointer was NULL yields
+         * one - so this is not a theoretical case. */
+        if (!sized && PMIX_UNDEF == p[i].type) {
             return PMIX_SUCCESS;
         }
         /* pack the number of array elements */
@@ -872,7 +901,7 @@ static pmix_status_t pack_darray(pmix_pointer_array_t *regtypes, pmix_buffer_t *
         if (PMIX_SUCCESS != ret) {
             return ret;
         }
-        if (0 == p[i].size) {
+        if (0 == p[i].size || PMIX_UNDEF == p[i].type) {
             /* nothing left to do */
             continue;
         }
@@ -900,8 +929,9 @@ static PMIX_BFROP_THREAD_LOCAL unsigned int array_depth = 0;
  * pmix_bfrops_base_pack_val() for the value types that nest without an
  * array, so that we do not emit a message our peer will refuse (or that
  * would sink its stack) */
-pmix_status_t pmix_bfrops_base_pack_darray(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
-                                           const void *src, int32_t num_vals, pmix_data_type_t type)
+static pmix_status_t pack_darray_bounded(pmix_pointer_array_t *regtypes,
+                                         pmix_buffer_t *buffer, const void *src,
+                                         int32_t num_vals, bool sized)
 {
     pmix_status_t ret;
 
@@ -914,10 +944,29 @@ pmix_status_t pmix_bfrops_base_pack_darray(pmix_pointer_array_t *regtypes, pmix_
     }
 
     array_depth++;
-    ret = pack_darray(regtypes, buffer, src, num_vals, type);
+    ret = pack_darray(regtypes, buffer, src, num_vals, sized);
     array_depth--;
 
     return ret;
+}
+
+/* the terminated encoding - see pack_darray() */
+pmix_status_t pmix_bfrops_base_pack_darray(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
+                                           const void *src, int32_t num_vals, pmix_data_type_t type)
+{
+    PMIX_HIDE_UNUSED_PARAMS(type);
+
+    return pack_darray_bounded(regtypes, buffer, src, num_vals, false);
+}
+
+/* the sized encoding of the releases before v6.1 - see pack_darray() */
+pmix_status_t pmix_bfrops_base_pack_darray_sized(pmix_pointer_array_t *regtypes,
+                                                 pmix_buffer_t *buffer, const void *src,
+                                                 int32_t num_vals, pmix_data_type_t type)
+{
+    PMIX_HIDE_UNUSED_PARAMS(type);
+
+    return pack_darray_bounded(regtypes, buffer, src, num_vals, true);
 }
 
 pmix_status_t pmix_bfrops_base_pack_rank(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,

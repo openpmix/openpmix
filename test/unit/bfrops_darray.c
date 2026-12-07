@@ -591,6 +591,191 @@ static void test_undef_array_keeps_the_stream_in_step(void)
     report("an undefined-element array does not desync the stream", ok);
 }
 
+/* ------------------------------------------------------------------ */
+/* each component writes an untyped array descriptor as its release did */
+/* ------------------------------------------------------------------ */
+
+/* Releases before v6.1 write an untyped descriptor as its type tag and
+ * its size, and read the size back; v6.1 and later write and read the
+ * tag alone. Each component speaks for a release, so each must use that
+ * release's form - a peer of an earlier release otherwise misreads every
+ * field after the descriptor. The expected bytes are assembled here from
+ * bare values, each packed with the component's own encoders, so the
+ * check does not depend on the array code it is checking. */
+
+/* every pack of one value is [count 1][value]; the count is an int32,
+ * so packing the int32 1 yields the prefix twice over */
+static size_t count_prefix_len(pmix_bfrops_module_t *mod)
+{
+    pmix_buffer_t tmp;
+    int32_t one = 1;
+    size_t len = 0;
+
+    PMIX_CONSTRUCT(&tmp, pmix_buffer_t);
+    tmp.type = PMIX_BFROP_BUFFER_NON_DESC;
+    if (PMIX_SUCCESS == mod->pack(&tmp, &one, 1, PMIX_INT32)) {
+        len = tmp.bytes_used / 2;
+    }
+    PMIX_DESTRUCT(&tmp);
+    return len;
+}
+
+typedef struct {
+    char *bytes;
+    size_t len;
+} wire_t;
+
+static int wire_add(wire_t *w, const char *bytes, size_t n)
+{
+    char *grown = (char *) realloc(w->bytes, w->len + n);
+
+    if (NULL == grown) {
+        return 0;
+    }
+    w->bytes = grown;
+    memcpy(w->bytes + w->len, bytes, n);
+    w->len += n;
+    return 1;
+}
+
+/* append what the component packs for one value: with its count prefix
+ * when "whole", or the bare value when not */
+static int wire_pack(wire_t *w, pmix_bfrops_module_t *mod, const void *val,
+                     pmix_data_type_t type, int whole)
+{
+    pmix_buffer_t tmp;
+    size_t skip = whole ? 0 : count_prefix_len(mod);
+    int ok;
+
+    PMIX_CONSTRUCT(&tmp, pmix_buffer_t);
+    tmp.type = PMIX_BFROP_BUFFER_NON_DESC;
+    ok = (PMIX_SUCCESS == mod->pack(&tmp, val, 1, type)) && (0 < skip || whole)
+         && (tmp.bytes_used > skip)
+         && wire_add(w, tmp.base_ptr + skip, tmp.bytes_used - skip);
+    PMIX_DESTRUCT(&tmp);
+    return ok;
+}
+
+/* hand the assembled bytes to a buffer the component can unpack */
+static void wire_load(pmix_buffer_t *buf, wire_t *w)
+{
+    PMIX_CONSTRUCT(buf, pmix_buffer_t);
+    buf->type = PMIX_BFROP_BUFFER_NON_DESC;
+    buf->base_ptr = w->bytes;
+    buf->bytes_allocated = w->len;
+    buf->bytes_used = w->len;
+    buf->unpack_ptr = buf->base_ptr;
+    buf->pack_ptr = buf->base_ptr + w->len;
+    w->bytes = NULL;
+    w->len = 0;
+}
+
+static void check_untyped_descriptor_layout(const char *version, int sized)
+{
+    pmix_bfrops_module_t *mod;
+    pmix_buffer_t buf;
+    pmix_data_array_t da, out;
+    pmix_value_t val, vout;
+    uint16_t undef = PMIX_UNDEF;
+    size_t zero = 0, five = 5;
+    char *sentinel = "SENTINEL";
+    char *back = NULL;
+    wire_t want = {NULL, 0}, got = {NULL, 0};
+    char label[128];
+    pmix_status_t rc;
+    int32_t cnt;
+    int ok;
+
+    mod = pmix_bfrops_base_assign_module(version);
+    if (NULL == mod) {
+        fprintf(stdout, "  SKIP: bfrops %s not available\n", version);
+        return;
+    }
+
+    /* the bytes of an untyped descriptor: [count 1][PMIX_UNDEF], and
+     * then [size 0] where the release wrote one */
+    memset(&da, 0, sizeof(da));
+    ok = wire_pack(&got, mod, &da, PMIX_DATA_ARRAY, 1);
+    ok = ok && wire_pack(&want, mod, &undef, PMIX_UINT16, 1);
+    if (sized) {
+        ok = ok && wire_pack(&want, mod, &zero, PMIX_SIZE, 0);
+    }
+    ok = ok && (want.len == got.len) && (0 == memcmp(want.bytes, got.bytes, want.len));
+    free(want.bytes);
+    free(got.bytes);
+    want.bytes = got.bytes = NULL;
+    want.len = got.len = 0;
+    snprintf(label, sizeof(label), "%s: an untyped descriptor is written %s", version,
+             sized ? "as tag and size" : "as the tag alone");
+    report(label, ok);
+
+    /* a value whose array pointer is NULL round-trips and keeps the
+     * stream in step */
+    PMIX_VALUE_CONSTRUCT(&val);
+    val.type = PMIX_DATA_ARRAY;
+    val.data.darray = NULL;
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    buf.type = PMIX_BFROP_BUFFER_NON_DESC;
+    rc = mod->pack(&buf, &val, 1, PMIX_VALUE);
+    ok = (PMIX_SUCCESS == rc);
+    rc = mod->pack(&buf, &sentinel, 1, PMIX_STRING);
+    ok = ok && (PMIX_SUCCESS == rc);
+    PMIX_VALUE_CONSTRUCT(&vout);
+    cnt = 1;
+    rc = mod->unpack(&buf, &vout, &cnt, PMIX_VALUE);
+    ok = ok && (PMIX_SUCCESS == rc) && (PMIX_DATA_ARRAY == vout.type);
+    cnt = 1;
+    rc = mod->unpack(&buf, &back, &cnt, PMIX_STRING);
+    ok = ok && (PMIX_SUCCESS == rc) && (NULL != back) && (0 == strcmp(back, sentinel));
+    free(back);
+    back = NULL;
+    PMIX_VALUE_DESTRUCT(&vout);
+    PMIX_DESTRUCT(&buf);
+    snprintf(label, sizeof(label), "%s: a NULL array value keeps the stream in step", version);
+    report(label, ok);
+
+    if (!sized) {
+        return;
+    }
+
+    /* what a peer of an earlier release sends for an untyped descriptor
+     * that still holds a size: [count 1][PMIX_UNDEF][5], no elements */
+    ok = wire_pack(&want, mod, &undef, PMIX_UINT16, 1);
+    ok = ok && wire_pack(&want, mod, &five, PMIX_SIZE, 0);
+    ok = ok && wire_pack(&want, mod, &sentinel, PMIX_STRING, 1);
+    if (!ok) {
+        free(want.bytes);
+        report("could not assemble an earlier release's descriptor", 0);
+        return;
+    }
+    wire_load(&buf, &want);
+    memset(&out, 0, sizeof(out));
+    cnt = 1;
+    rc = mod->unpack(&buf, &out, &cnt, PMIX_DATA_ARRAY);
+    ok = (PMIX_SUCCESS == rc) && (PMIX_UNDEF == out.type) && (0 == out.size)
+         && (NULL == out.array);
+    cnt = 1;
+    rc = mod->unpack(&buf, &back, &cnt, PMIX_STRING);
+    ok = ok && (PMIX_SUCCESS == rc) && (NULL != back) && (0 == strcmp(back, sentinel));
+    free(back);
+    PMIX_DESTRUCT(&buf);
+    snprintf(label, sizeof(label), "%s: an earlier release's untyped descriptor is read", version);
+    report(label, ok);
+}
+
+static void test_untyped_descriptor_per_release(void)
+{
+#if PMIX_ENABLE_LEGACY_SUPPORT
+    check_untyped_descriptor_layout("v21", 1);
+    check_untyped_descriptor_layout("v3", 1);
+    check_untyped_descriptor_layout("v4", 1);
+    check_untyped_descriptor_layout("v41", 1);
+    check_untyped_descriptor_layout("v51", 1);
+    check_untyped_descriptor_layout("v61", 0);
+#endif
+    check_untyped_descriptor_layout("v70", 0);
+}
+
 static void test_null_darray_value_keeps_the_stream_in_step(void)
 {
     pmix_data_buffer_t buf;
@@ -919,6 +1104,7 @@ int main(int argc, char **argv)
     test_uncopyable_cpuset_array_declines_cleanly();
     test_undef_array_keeps_the_stream_in_step();
     test_null_darray_value_keeps_the_stream_in_step();
+    test_untyped_descriptor_per_release();
     test_data_buffer_roundtrip_is_readable();
     test_kval_array_with_empty_elements();
     test_populated_array_contents_survive();
