@@ -774,13 +774,23 @@ static pmix_iof_write_event_t* pmix_iof_setup(pmix_namespace_t *nptr,
 
     /* see if we are to output to a directory */
     if (NULL != nptr->iof_flags.directory) {
-        /* construct the directory where the output files will go */
-        pmix_asprintf(&outdir, "%s/%s/rank.%0*u", nptr->iof_flags.directory,
-                      nptr->nspace, numdigs, rank);
+        /* Construct the part of the directory PMIx composes itself, kept
+         * separate from the part the caller handed us. iof_flags.directory
+         * is theirs and is taken as given; the namespace and rank
+         * components below it are ours, and are built one at a time so
+         * that a symlink at either does not send the output files
+         * somewhere the caller never named - see
+         * pmix_os_dirpath_create_under(). */
+        pmix_asprintf(&outdir, "%s/rank.%0*u", nptr->nspace, numdigs, rank);
+        if (NULL == outdir) {
+            PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+            return NULL;
+        }
         /* ensure the directory exists. An existing directory is fine:
          * the job may legitimately be writing into one that is already
          * there (a rerun, or another rank that got here first) */
-        rc = pmix_os_dirpath_create(outdir, S_IRWXU | S_IRGRP | S_IXGRP);
+        rc = pmix_os_dirpath_create_under(nptr->iof_flags.directory, outdir,
+                                          S_IRWXU | S_IRGRP | S_IXGRP);
         if (PMIX_SUCCESS != rc && PMIX_ERR_EXISTS != rc) {
             PMIX_ERROR_LOG(rc);
             free(outdir);
@@ -790,7 +800,13 @@ static pmix_iof_write_event_t* pmix_iof_setup(pmix_namespace_t *nptr,
             nptr->iof_flags.merge) {
             /* setup the stdout sink */
             pmix_asprintf(&outfile, "%s/stdout", outdir);
-            fdout = open(outfile, O_CREAT | O_RDWR | O_TRUNC, 0644);
+            if (NULL == outfile) {
+                PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+                free(outdir);
+                return NULL;
+            }
+            fdout = pmix_os_dirpath_open_file_under(nptr->iof_flags.directory, outfile,
+                                                    O_CREAT | O_RDWR | O_TRUNC, 0644);
             free(outfile);
             if (fdout < 0) {
                 /* couldn't be opened */
@@ -813,7 +829,13 @@ static pmix_iof_write_event_t* pmix_iof_setup(pmix_namespace_t *nptr,
         } else {
             /* setup the stderr sink */
             pmix_asprintf(&outfile, "%s/stderr", outdir);
-            fdout = open(outfile, O_CREAT | O_RDWR | O_TRUNC, 0644);
+            if (NULL == outfile) {
+                PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+                free(outdir);
+                return NULL;
+            }
+            fdout = pmix_os_dirpath_open_file_under(nptr->iof_flags.directory, outfile,
+                                                    O_CREAT | O_RDWR | O_TRUNC, 0644);
             free(outfile);
             if (fdout < 0) {
                 /* couldn't be opened */
@@ -859,7 +881,13 @@ static pmix_iof_write_event_t* pmix_iof_setup(pmix_namespace_t *nptr,
                 pmix_asprintf(&outfile, "%s.%s.%0*u.out", nptr->iof_flags.file,
                               nptr->nspace, numdigs, rank);
             }
-            fdout = open(outfile, O_CREAT | O_RDWR | O_TRUNC, 0644);
+            if (NULL == outfile) {
+                PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+                return NULL;
+            }
+            /* the directory was named by the caller; the leaf is composed
+             * here, so a symlink at it is declined */
+            fdout = pmix_os_dirpath_open_file(outfile, O_CREAT | O_RDWR | O_TRUNC, 0644);
             free(outfile);
             if (fdout < 0) {
                 /* couldn't be opened */
@@ -893,7 +921,13 @@ static pmix_iof_write_event_t* pmix_iof_setup(pmix_namespace_t *nptr,
                 pmix_asprintf(&outfile, "%s.%s.%0*u.err", nptr->iof_flags.file,
                               nptr->nspace, numdigs, rank);
             }
-            fdout = open(outfile, O_CREAT | O_RDWR | O_TRUNC, 0644);
+            if (NULL == outfile) {
+                PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+                return NULL;
+            }
+            /* the directory was named by the caller; the leaf is composed
+             * here, so a symlink at it is declined */
+            fdout = pmix_os_dirpath_open_file(outfile, O_CREAT | O_RDWR | O_TRUNC, 0644);
             free(outfile);
             if (fdout < 0) {
                 /* couldn't be opened */
