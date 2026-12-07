@@ -4312,11 +4312,13 @@ cleanup:
         PMIX_PROC_FREE(cd->procs, cd->nprocs);
     }
     PMIX_INFO_FREE(cd->info, cd->ninfo);
-    /* we are done */
+    /* we are done - pmix_server_iofreg returned PMIX_SUCCESS to the
+     * switchyard, so the server caddy is ours to release too */
+    PMIX_RELEASE(scd);
     PMIX_RELEASE(cd);
 }
 
-static void iofdereg(pmix_status_t status, void *cbdata)
+static void _iofdereg(int sd, short args, void *cbdata)
 {
     pmix_setup_caddy_t *cd = (pmix_setup_caddy_t *) cbdata;
     pmix_server_caddy_t *scd = (pmix_server_caddy_t *) cd->cbdata;
@@ -4324,7 +4326,7 @@ static void iofdereg(pmix_status_t status, void *cbdata)
     pmix_status_t rc;
 
     PMIX_ACQUIRE_OBJECT(cd);
-    PMIX_HIDE_UNUSED_PARAMS(status);
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
     /* setup the reply to the requestor */
     reply = PMIX_NEW(pmix_buffer_t);
@@ -4342,7 +4344,7 @@ static void iofdereg(pmix_status_t status, void *cbdata)
     }
 
     pmix_output_verbose(2, pmix_server_globals.iof_output,
-                        "server:_iofreg reply being sent to %s:%u", scd->peer->info->pname.nspace,
+                        "server:_iofdereg reply being sent to %s:%u", scd->peer->info->pname.nspace,
                         scd->peer->info->pname.rank);
     PMIX_SERVER_QUEUE_REPLY(rc, scd->peer, scd->hdr.tag, reply);
     if (PMIX_SUCCESS != rc) {
@@ -4350,7 +4352,20 @@ static void iofdereg(pmix_status_t status, void *cbdata)
     }
 
 cleanup:
+    /* pmix_server_iofdereg returned PMIX_SUCCESS to the switchyard, so
+     * the server caddy is ours to release too */
+    PMIX_RELEASE(scd);
     PMIX_RELEASE(cd);
+}
+
+/* the host may call this from its own thread - record the status
+ * and shift to the progress thread to reply */
+static void iofdereg(pmix_status_t status, void *cbdata)
+{
+    pmix_setup_caddy_t *cd = (pmix_setup_caddy_t *) cbdata;
+
+    cd->status = status;
+    PMIX_THREADSHIFT(cd, _iofdereg);
 }
 
 static void iof_cbfunc(pmix_status_t status, void *cbdata)
