@@ -24,6 +24,7 @@
 #include "src/util/pmix_argv.h"
 #include "src/util/pmix_error.h"
 
+#include "src/mca/bfrops/base/base.h"
 #include "src/mca/gds/base/base.h"
 #include "src/server/pmix_server_ops.h"
 
@@ -162,6 +163,19 @@ pmix_status_t pmix_gds_base_store_modex(struct pmix_namespace_t *nspace, pmix_bu
                 break;
             }
 
+            /* the size came off the wire. Each key name occupies bytes
+             * of the envelope, so it must hold that many before an
+             * array is sized by it - which also keeps kmap_size + 1
+             * from wrapping to zero */
+            if (!pmix_bfrop_count_fits(&bkt, kmap_size, PMIX_STRING)) {
+                rc = PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+                PMIX_ERROR_LOG(rc);
+                PMIX_DESTRUCT(&bkt);
+                goto exit;
+            }
+            /* a map belongs to the envelope that carried it */
+            PMIx_Argv_free(kmap);
+            kmap = NULL;
             /* init and unpack key names map, the position of the key name
              * in the array determines the unique key index */
             kmap = (char **) (calloc(kmap_size + 1, sizeof(char *)));
