@@ -579,6 +579,10 @@ pmix_status_t pmix_ptl_base_connect_to_peer(struct pmix_peer_t *pr,
     /* every path out hands back the URI it got as far as - none, yet */
     *suriout = NULL;
 
+    /* the URI an earlier connect was given is not this one's */
+    free(pmix_ptl_base.uri);
+    pmix_ptl_base.uri = NULL;
+
     /* check for common directives */
     rc = pmix_ptl_base_check_directives(info, ninfo);
     if (PMIX_SUCCESS != rc) {
