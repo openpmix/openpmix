@@ -178,7 +178,12 @@ int main(int argc, char **argv)
     pmix_cli_item_t *opt;
     char **fns = NULL, *ptr, *shown;
     size_t n, m;
-    myquery_data_t mq;
+    myquery_data_t mq = {
+        .lock = PMIX_LOCK_STATIC_INIT,
+        .status = 0,
+        .info = NULL,
+        .ninfo = 0
+    };
     pmix_query_t query;
     pmix_regattr_t *reg;
     pmix_data_array_t *darray;
@@ -314,6 +319,7 @@ int main(int argc, char **argv)
             for (n = 0; NULL != fns[n]; n++) {
                 fprintf(stderr, "%s\n", fns[n]);
             }
+            PMIx_Argv_free(fns);
         }
         goto done;
     }
@@ -427,6 +433,8 @@ int main(int argc, char **argv)
     rc = PMIx_Query_info_nb(&query, 1, querycbfunc, (void *) &mq);
     if (PMIX_SUCCESS != rc) {
         fprintf(stderr, "PMIx_Query_info failed: %d\n", rc);
+        PMIX_DESTRUCT_LOCK(&mq.lock);
+        PMIX_QUERY_DESTRUCT(&query);
         goto done;
     }
     PMIX_WAIT_THREAD(&mq.lock);
@@ -434,6 +442,9 @@ int main(int argc, char **argv)
     if (PMIX_SUCCESS != mq.status) {
         fprintf(stderr, "PMIx_Query_info returned: %s\n", PMIx_Error_string(mq.status));
         rc = mq.status;
+    } else if (0 == mq.ninfo || NULL == mq.info) {
+        fprintf(stderr, "PMIx_Query_info returned no results\n");
+        rc = PMIX_ERR_NOT_FOUND;
     } else if (!PMIX_CHECK_KEY(&mq.info[0], PMIX_QUERY_ATTRIBUTE_SUPPORT)) {
         /* the server's to supply - see pmix_util_printable() */
         shown = pmix_util_printable(mq.info[0].key);
@@ -515,6 +526,11 @@ int main(int argc, char **argv)
             ans = NULL;
         }
     }
+    /* the results are ours, copied out of the library's reply */
+    if (NULL != mq.info) {
+        PMIX_INFO_FREE(mq.info, mq.ninfo);
+    }
+    PMIX_QUERY_DESTRUCT(&query);
 
 done:
     PMIx_tool_finalize();
