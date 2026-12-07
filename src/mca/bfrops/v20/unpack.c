@@ -32,6 +32,7 @@
 #include "src/util/pmix_argv.h"
 #include "src/util/pmix_error.h"
 #include "src/util/pmix_output.h"
+#include "src/util/pmix_show_help.h"
 
 pmix_status_t pmix20_bfrop_unpack(pmix_buffer_t *buffer, void *dst, int32_t *num_vals,
                                   pmix_data_type_t type)
@@ -650,7 +651,7 @@ static pmix_status_t unpack_legacy_info_array(pmix_pointer_array_t *regtypes,
 /*
  * PMIX_VALUE
  */
-static pmix_status_t unpack_val(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
+static pmix_status_t unpack_val_inner(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
                                 pmix_value_t *val)
 {
     int32_t m;
@@ -907,6 +908,37 @@ static pmix_status_t unpack_val(pmix_pointer_array_t *regtypes, pmix_buffer_t *b
     }
 
     return PMIX_SUCCESS;
+}
+
+/* How many levels of nesting the v20 unpack running on this thread is
+ * inside. Every cycle through the v20 unpackers - a data array of info
+ * whose values are data arrays, a query whose qualifiers hold queries,
+ * an info array of info arrays - passes through a value of one of the
+ * types below, so this is where the recursion is bounded, against the
+ * same bfrops_base_max_array_depth the base unpackers honor. Each level
+ * costs a few bytes of message and a stack frame here. */
+static PMIX_BFROP_THREAD_LOCAL unsigned int v20_depth = 0;
+
+static pmix_status_t unpack_val(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
+                                pmix_value_t *val)
+{
+    pmix_status_t ret;
+
+    if (PMIX_DATA_ARRAY != val->type && PMIX_QUERY != val->type &&
+        PMIX_INFO_ARRAY != val->type) {
+        return unpack_val_inner(regtypes, buffer, val);
+    }
+    if (0 < pmix_bfrops_globals.max_array_depth &&
+        pmix_bfrops_globals.max_array_depth <= v20_depth) {
+        pmix_show_help("help-pmix-runtime.txt", "bfrops:array_depth", true,
+                       "unpack", (unsigned long) v20_depth + 1,
+                       (unsigned long) pmix_bfrops_globals.max_array_depth);
+        return PMIX_ERR_UNPACK_FAILURE;
+    }
+    v20_depth++;
+    ret = unpack_val_inner(regtypes, buffer, val);
+    v20_depth--;
+    return ret;
 }
 
 pmix_status_t pmix20_bfrop_unpack_value(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
