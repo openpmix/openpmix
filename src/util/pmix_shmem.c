@@ -152,7 +152,13 @@ pmix_shmem_segment_create(
      * over from an earlier run - the name carries a pid, and pids get
      * reused - or something this code did not put there. Either way it
      * is not ours to open: the create is exclusive, and a leftover is
-     * removed once and the create retried. */
+     * removed once and the create retried.
+     *
+     * The exclusive create is also what makes "a freshly created segment
+     * reads as zero" a guarantee rather than an assumption. Reusing a
+     * leftover would not do even if it were ours: ftruncate() to the same
+     * or a smaller size leaves its bytes in place, and only an extension
+     * past the old end reads as zero. */
     const int fd = pmix_os_dirpath_create_file(backing_path, O_RDWR, 0600,
                                                NULL, NULL);
     if (-1 == fd) {
