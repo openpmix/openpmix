@@ -213,8 +213,8 @@ static pmix_status_t init(void)
                        pmix_bfrops_base_unpack_pinfo, pmix_bfrops_base_copy_pinfo,
                        pmix_bfrops_base_print_pinfo, &pmix_mca_bfrops_v41_component.types);
 
-    PMIX_REGISTER_TYPE("PMIX_DATA_ARRAY", PMIX_DATA_ARRAY, pmix_bfrops_base_pack_darray,
-                       pmix_bfrops_base_unpack_darray, pmix_bfrops_base_copy_darray,
+    PMIX_REGISTER_TYPE("PMIX_DATA_ARRAY", PMIX_DATA_ARRAY, pmix_bfrops_base_pack_darray_sized,
+                       pmix_bfrops_base_unpack_darray_sized, pmix_bfrops_base_copy_darray,
                        pmix_bfrops_base_print_darray, &pmix_mca_bfrops_v41_component.types);
 
     PMIX_REGISTER_TYPE("PMIX_PROC_RANK", PMIX_PROC_RANK, pmix_bfrops_base_pack_rank,
