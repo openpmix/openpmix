@@ -1144,13 +1144,15 @@ static void _register_nspace(int sd, short args, void *cbdata)
      * the host server could have spawned the local client and
      * it called back into the collective -before- our local event
      * would fire the register_client callback. Deal with that here. */
-    all_def = true;
     PMIX_LIST_FOREACH (trk, &pmix_server_globals.collectives, pmix_server_trkr_t) {
         /* if this tracker is already complete, then we
          * don't need to update it */
         if (trk->def_complete) {
             continue;
         }
+        /* whether every namespace this tracker names is registered is a
+         * question about this tracker alone */
+        all_def = true;
         /* the fact that the tracker is here means that the tracker was
          * created in response to at least one collective call being received
          * from a participant. However, not all local participants may have
@@ -1970,13 +1972,15 @@ static void _register_client(int sd, short args, void *cbdata)
          * the host server could have spawned the local client and
          * it called back into the collective -before- our local event
          * would fire the register_client callback. Deal with that here. */
-        all_def = true;
         PMIX_LIST_FOREACH (trk, &pmix_server_globals.collectives, pmix_server_trkr_t) {
             /* if this tracker is already complete, then we
              * don't need to update it */
             if (trk->def_complete) {
                 continue;
             }
+            /* whether every namespace this tracker names is registered
+             * is a question about this tracker alone */
+            all_def = true;
             /* the fact that the tracker is here means that the tracker was
              * created in response to at least one collective call being received
              * from a participant. However, not all local participants may have
