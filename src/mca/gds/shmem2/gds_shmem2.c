@@ -26,6 +26,7 @@
 #include "src/util/pmix_vmem.h"
 
 #include "src/client/pmix_client_ops.h"
+#include "src/mca/bfrops/base/base.h"
 #include "src/server/pmix_server_ops.h"
 
 //
@@ -2060,7 +2061,13 @@ unpack_srv_kindx_info(
             break;
         }
 
+        // The per-element keys below fill in tmpsrvdict[tabindex], so
+        // they need a table that has room for that element.
+        const bool slot = (NULL != tmpsrvdict && tabindex < tabsize);
+
         if (PMIX_CHECK_KEY(&kv, SHMEM2_KIDX_NSID_KEY)) {
+            free(nspace_name);
+            nspace_name = NULL;
             int nw = asprintf(&nspace_name, "%s", kv.value->data.string);
             if (PMIX_UNLIKELY(nw == -1)) {
                 rc = PMIX_ERR_NOMEM;
@@ -2070,27 +2077,35 @@ unpack_srv_kindx_info(
         }
         else if (PMIX_CHECK_KEY(&kv, SHMEM2_KIDX_TAB_SIZE_KEY)) {
             // Create a temporary dict to unpack into - this is the
-            // size of the server's dictionary
-            assert(kv.value->type == PMIX_UINT32);
-            tabsize = kv.value->data.uint32;
-            if (NULL == tmpsrvdict) {
-                tmpsrvdict = calloc(tabsize, sizeof(*tmpsrvdict));
+            // size of the server's dictionary. It is given once, as a
+            // uint32_t, and every element it promises ends with at least
+            // one more kval in this buffer - so the buffer bounds it.
+            if (PMIX_UINT32 != kv.value->type || NULL != tmpsrvdict ||
+                0 == kv.value->data.uint32 ||
+                !pmix_bfrop_count_fits(&buffer, kv.value->data.uint32, PMIX_KVAL)) {
+                rc = PMIX_ERR_BAD_PARAM;
+                PMIX_ERROR_LOG(rc);
+                break;
             }
+            tmpsrvdict = calloc(kv.value->data.uint32, sizeof(*tmpsrvdict));
             if (NULL == tmpsrvdict) {
                 rc = PMIX_ERR_NOMEM;
                 PMIX_ERROR_LOG(rc);
                 break;
             }
+            tabsize = (int) kv.value->data.uint32;
         }
         else if (PMIX_CHECK_KEY(&kv, SHMEM2_KIDX_INDEX_KEY) &&
-                 PMIX_UINT32 == kv.value->type && tmpsrvdict) {
+                 PMIX_UINT32 == kv.value->type && slot) {
             tmpsrvdict[tabindex].index = kv.value->data.uint32;
         }
         else if (PMIX_CHECK_KEY(&kv, SHMEM2_KIDX_TYPE_KEY) &&
-                 PMIX_UINT16 == kv.value->type && tmpsrvdict) {
+                 PMIX_UINT16 == kv.value->type && slot) {
             tmpsrvdict[tabindex].type = (pmix_data_type_t)kv.value->data.uint16;
         }
-        else if (PMIX_CHECK_KEY(&kv, SHMEM2_KIDX_NAME_KEY) && tmpsrvdict) {
+        else if (PMIX_CHECK_KEY(&kv, SHMEM2_KIDX_NAME_KEY) && slot) {
+            free(tmpsrvdict[tabindex].name);
+            tmpsrvdict[tabindex].name = NULL;
             const int nw = asprintf(
                 &tmpsrvdict[tabindex].name, "%s", kv.value->data.string
             );
@@ -2100,7 +2115,9 @@ unpack_srv_kindx_info(
                 break;
             }
         }
-        else if (PMIX_CHECK_KEY(&kv, SHMEM2_KIDX_STRING_KEY) && tmpsrvdict) {
+        else if (PMIX_CHECK_KEY(&kv, SHMEM2_KIDX_STRING_KEY) && slot) {
+            free(tmpsrvdict[tabindex].string);
+            tmpsrvdict[tabindex].string = NULL;
             const int nw = asprintf(
                 &tmpsrvdict[tabindex].string, "%s", kv.value->data.string
             );
@@ -2110,7 +2127,8 @@ unpack_srv_kindx_info(
                 break;
             }
         }
-        else if (PMIX_CHECK_KEY(&kv, SHMEM2_KIDX_DESCRIPTION_KEY) && tmpsrvdict) {
+        else if (PMIX_CHECK_KEY(&kv, SHMEM2_KIDX_DESCRIPTION_KEY) && slot) {
+            PMIx_Argv_free(tmpsrvdict[tabindex].description);
             tmpsrvdict[tabindex].description = PMIx_Argv_split(
                 kv.value->data.string, '\n'
             );
@@ -2120,7 +2138,15 @@ unpack_srv_kindx_info(
                 break;
             }
         }
-        else if (PMIX_CHECK_KEY(&kv, SHMEM2_KIDX_ELEM_DONE_KEY) && tmpsrvdict) {
+        else if (PMIX_CHECK_KEY(&kv, SHMEM2_KIDX_ELEM_DONE_KEY) && slot) {
+            // The dictionary merge compares entries by name, so an
+            // element must have named itself before it is complete.
+            if (NULL == tmpsrvdict[tabindex].name ||
+                NULL == tmpsrvdict[tabindex].string) {
+                rc = PMIX_ERR_BAD_PARAM;
+                PMIX_ERROR_LOG(rc);
+                break;
+            }
             // Done with this element, so on to the next one.
             tabindex += 1;
         }
@@ -2138,6 +2164,12 @@ unpack_srv_kindx_info(
 
     if (PMIX_UNLIKELY(PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER != rc)) {
         PMIX_ERROR_LOG(rc);
+        rc = PMIX_ERR_UNPACK_FAILURE;
+        PMIX_ERROR_LOG(rc);
+    }
+    else if (PMIX_UNLIKELY(NULL == nspace_name || tabindex != tabsize)) {
+        // the namespace names the job to update, and the table size
+        // promised that many complete elements
         rc = PMIX_ERR_UNPACK_FAILURE;
         PMIX_ERROR_LOG(rc);
     }
