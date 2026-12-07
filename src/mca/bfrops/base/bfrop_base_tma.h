@@ -3653,9 +3653,18 @@ void pmix_bfrops_base_tma_data_array_destruct(pmix_data_array_t *d,
         case PMIX_PROC_INFO:
             pmix_bfrops_base_tma_proc_info_free(d->array, d->size, tma);
             break;
-        case PMIX_DATA_ARRAY:
-            pmix_bfrops_base_tma_data_array_destruct(d->array, tma);
+        case PMIX_DATA_ARRAY: {
+            /* the block holds d->size descriptors - release each, then
+             * the block. An unpacked zero-length array has no block */
+            if (NULL != d->array) {
+                pmix_data_array_t *const da = (pmix_data_array_t *)d->array;
+                for (size_t n = 0; n < d->size; n++) {
+                    pmix_bfrops_base_tma_data_array_destruct(&da[n], tma);
+                }
+                pmix_tma_free(tma, d->array);
+            }
             break;
+        }
         case PMIX_QUERY:
             pmix_bfrops_base_tma_query_free(d->array, d->size, tma);
             break;
@@ -3675,6 +3684,11 @@ void pmix_bfrops_base_tma_data_array_destruct(pmix_data_array_t *d,
         case PMIX_TOPO:
             // TODO(skg) Add TMA support when necessary.
             pmix_hwloc_release_topology(d->array, d->size);
+            /* that destructs each element but, unlike the cpuset
+             * release, leaves the block itself to the caller */
+            if (NULL != d->array) {
+                pmix_tma_free(tma, d->array);
+            }
             break;
         case PMIX_GEOMETRY:
             pmix_bfrops_base_tma_geometry_free(d->array, d->size, tma);
@@ -3767,12 +3781,25 @@ void pmix_bfrops_base_tma_data_array_construct(pmix_data_array_t *p,
         } else if (PMIX_QUERY == type) {
             p->array = pmix_bfrops_base_tma_query_create(num, tma);
 
+        } else if (PMIX_DATA_ARRAY == type) {
+            /* an array whose elements are themselves data arrays: the
+             * block holds "num" complete pmix_data_array_t descriptors,
+             * which is what pack and unpack assume. Zero them so an
+             * element the caller never fills is a valid empty array */
+            p->array = pmix_tma_calloc(tma, num, sizeof(pmix_data_array_t));
+
         } else if (PMIX_APP == type) {
             p->array = pmix_bfrops_base_tma_app_create(num, tma);
 
         } else if (PMIX_BYTE_OBJECT == type ||
-                   PMIX_COMPRESSED_STRING == type) {
+                   PMIX_COMPRESSED_STRING == type ||
+                   PMIX_COMPRESSED_BYTE_OBJECT == type) {
             p->array = pmix_bfrops_base_tma_byte_object_create(num, tma);
+
+            /* PMIX_REGEX is intentionally absent: the packer and unpacker
+             * stride an array of them as char* while the destructor
+             * strides it as pmix_byte_object_t, so it is left
+             * unconstructible (size 0, NULL array), as it always was */
 
         } else if (PMIX_ALLOC_DIRECTIVE == type ||
                    PMIX_PROC_STATE == type ||
@@ -3781,7 +3808,9 @@ void pmix_bfrops_base_tma_data_array_construct(pmix_data_array_t *p,
                    PMIX_DATA_RANGE == type ||
                    PMIX_BYTE == type ||
                    PMIX_INT8 == type ||
-                   PMIX_UINT8 == type) {
+                   PMIX_UINT8 == type ||
+                   PMIX_COMMAND == type ||
+                   PMIX_JOB_STATE == type) {
             p->array = pmix_tma_calloc(tma, num, sizeof(int8_t));
             memset(p->array, 0, num * sizeof(int8_t));
 
@@ -3813,6 +3842,8 @@ void pmix_bfrops_base_tma_data_array_construct(pmix_data_array_t *p,
 
         } else if (PMIX_IOF_CHANNEL == type ||
                    PMIX_DATA_TYPE == type ||
+                   PMIX_LOCTYPE == type ||
+                   PMIX_STOR_ACCESS_TYPE == type ||
                    PMIX_INT16 == type ||
                    PMIX_UINT16 == type) {
             p->array = pmix_tma_calloc(tma, num, sizeof(int16_t));
@@ -3826,7 +3857,11 @@ void pmix_bfrops_base_tma_data_array_construct(pmix_data_array_t *p,
             memset(p->array, 0, num * sizeof(int32_t));
 
         } else if (PMIX_INT64 == type ||
-                   PMIX_UINT64 == type) {
+                   PMIX_UINT64 == type ||
+                   PMIX_DEVTYPE == type ||
+                   PMIX_STOR_MEDIUM == type ||
+                   PMIX_STOR_ACCESS == type ||
+                   PMIX_STOR_PERSIST == type) {
             p->array = pmix_tma_calloc(tma, num, sizeof(int64_t));
             memset(p->array, 0, num * sizeof(int64_t));
 
@@ -3890,6 +3925,28 @@ void pmix_bfrops_base_tma_data_array_construct(pmix_data_array_t *p,
 
         } else if (PMIX_PROC_CPUSET == type) {
             p->array = pmix_bfrops_base_tma_cpuset_create(num, tma);
+
+        } else if (PMIX_TOPO == type) {
+            p->array = pmix_bfrops_base_tma_topology_create(num, tma);
+
+        } else if (PMIX_DATA_BUFFER == type) {
+            p->array = pmix_tma_calloc(tma, num, sizeof(pmix_data_buffer_t));
+
+        } else if (PMIX_KVAL == type) {
+            p->array = pmix_tma_calloc(tma, num, sizeof(pmix_kval_t));
+
+        } else if (PMIX_BUFFER == type) {
+            /* constructed here so that the destructor, which destructs
+             * every element, can release an array the unpacker did not
+             * finish filling */
+            pmix_buffer_t *pb = (pmix_buffer_t *)pmix_tma_calloc(tma, num,
+                                                                 sizeof(pmix_buffer_t));
+            if (PMIX_LIKELY(NULL != pb)) {
+                for (size_t m = 0; m < num; m++) {
+                    PMIX_CONSTRUCT(&pb[m], pmix_buffer_t, tma);
+                }
+            }
+            p->array = pb;
 
         } else {
             p->array = NULL;
