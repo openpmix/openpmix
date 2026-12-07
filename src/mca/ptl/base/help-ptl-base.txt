@@ -287,3 +287,16 @@ The value of ptl_base_tmpdir_check could not be used:
 
 It must be "warn" (the default), "refuse", or "silent". The tmpdirs are
 checked as with "warn".
+#
+[report-file-not-ours]
+This PMIx server was asked to report its URI in the file
+
+  %s
+
+but a file of another user's (uid %lu) is at that name. The server
+does not write into another user's file: it would stay theirs, and they
+could rewrite it afterwards. The server runs on, but its URI is not
+written to that file.
+
+Name a file in a directory of your own, or have the file's owner remove
+it.

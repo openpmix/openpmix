@@ -1404,47 +1404,64 @@ complete:
                 FILE *fp = NULL;
                 struct stat sbuf;
                 int fd;
+                bool notours = false;
                 /* anyone may read it; only we write it */
                 fd = pmix_os_dirpath_open_file(pmix_ptl_base.report_uri,
                                                O_WRONLY | O_CREAT,
                                                S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
                 if (0 <= fd) {
-                    if (0 != fstat(fd, &sbuf) || !S_ISREG(sbuf.st_mode) ||
-                        1 != sbuf.st_nlink || 0 != ftruncate(fd, 0) ||
-                        NULL == (fp = fdopen(fd, "w"))) {
+                    /* One already there is reused only if it is ours: a
+                     * file of anyone else's - root's too, unless we are
+                     * root - would stay theirs, to rewrite as they like
+                     * once we had written it. Say so and leave it, and
+                     * run on without a report file. Ours, or new, it is
+                     * given its mode whatever the umask or an earlier
+                     * run made it: we write it, anyone may read it */
+                    if (0 == fstat(fd, &sbuf) && S_ISREG(sbuf.st_mode) &&
+                        geteuid() != sbuf.st_uid) {
+                        pmix_show_help("help-ptl-base.txt", "report-file-not-ours", true,
+                                       pmix_ptl_base.report_uri, (unsigned long) sbuf.st_uid);
+                        close(fd);
+                        notours = true;
+                    } else if (0 != fstat(fd, &sbuf) || !S_ISREG(sbuf.st_mode) ||
+                               1 != sbuf.st_nlink ||
+                               0 != fchmod(fd, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH) ||
+                               0 != ftruncate(fd, 0) || NULL == (fp = fdopen(fd, "w"))) {
                         close(fd);
                         fp = NULL;
                     }
                 }
-                if (NULL == fp) {
-                    pmix_output(0, "Impossible to open the file %s in write mode\n",
-                                pmix_ptl_base.report_uri);
-                    PMIX_ERROR_LOG(PMIX_ERR_FILE_OPEN_FAILURE);
-                    rc = PMIX_ERR_FILE_OPEN_FAILURE;
-                    goto sockerror;
+                if (!notours) {
+                    if (NULL == fp) {
+                        pmix_output(0, "Impossible to open the file %s in write mode\n",
+                                    pmix_ptl_base.report_uri);
+                        PMIX_ERROR_LOG(PMIX_ERR_FILE_OPEN_FAILURE);
+                        rc = PMIX_ERR_FILE_OPEN_FAILURE;
+                        goto sockerror;
+                    }
+                    /* output my nspace and rank plus the URI */
+                    fprintf(fp, "%s\n", lt->uri);
+                    /* add a flag that indicates we accept v2.1 protocols */
+                    fprintf(fp, "v%s\n", PMIX_VERSION);
+                    fclose(fp);
+                    /* record the name of the file we actually wrote, which is
+                     * what pmix_ptl_close removes. The open took its copy from
+                     * the MCA parameter, before a PMIX_TCP_REPORT_URI directive
+                     * could replace it - so a file named by the directive was
+                     * left behind, and one named by the parameter removed
+                     * though this run never wrote it */
+                    leftover = strdup(pmix_ptl_base.report_uri);
+                    if (NULL == leftover) {
+                        rc = PMIX_ERR_NOMEM;
+                        goto sockerror;
+                    }
+                    free(pmix_ptl_base.urifile);
+                    pmix_ptl_base.urifile = leftover;
+                    pmix_ptl_base.created_urifile = true;
+                    /* and hold the directory it is in, with the file it is,
+                     * so that finalize removes this file from there */
+                    hold_report_file(&sbuf);
                 }
-                /* output my nspace and rank plus the URI */
-                fprintf(fp, "%s\n", lt->uri);
-                /* add a flag that indicates we accept v2.1 protocols */
-                fprintf(fp, "v%s\n", PMIX_VERSION);
-                fclose(fp);
-                /* record the name of the file we actually wrote, which is
-                 * what pmix_ptl_close removes. The open took its copy from
-                 * the MCA parameter, before a PMIX_TCP_REPORT_URI directive
-                 * could replace it - so a file named by the directive was
-                 * left behind, and one named by the parameter removed
-                 * though this run never wrote it */
-                leftover = strdup(pmix_ptl_base.report_uri);
-                if (NULL == leftover) {
-                    rc = PMIX_ERR_NOMEM;
-                    goto sockerror;
-                }
-                free(pmix_ptl_base.urifile);
-                pmix_ptl_base.urifile = leftover;
-                pmix_ptl_base.created_urifile = true;
-                /* and hold the directory it is in, with the file it is,
-                 * so that finalize removes this file from there */
-                hold_report_file(&sbuf);
             }
         }
     }
