@@ -220,9 +220,11 @@ Three types have no per-element minimum, and the byte check is only the
   terminator, and **packs nothing after it** - the unpacker zeroes the
   rest. So a legitimate array of any count can pack to a single byte,
   and no byte check can bound the count. The packer's habit of dropping
-  everything after an untyped element cannot change either: an older
+  everything after an untyped element cannot change either: a v6.1
   unpacker stops at that tag, and would read any elements packed after
-  it as the next item. What bounds it is the budget below: its
+  it as the next item. (That is the `v61`/`v70` encoding; the components
+  for earlier releases write a size after every tag - see "Two encodings
+  of an untyped array descriptor" below.) What bounds it is the budget below: its
   descriptors are 24 bytes each wherever they came from, and they are
   charged like any other array. That refuses a sparse array only when
   it is larger in memory than its whole message's budget - a
@@ -426,7 +428,35 @@ sake.
   never read the size. Everything after it in the message was misread.
   Reached in ordinary use: copying a value whose `darray` pointer was
   NULL produces exactly such a descriptor. The packer now emits the
-  marker the unpacker reads.
+  marker the unpacker reads - but only for `v61` and `v70`; see the
+  next section for why the earlier components differ.
+
+### Two encodings of an untyped array descriptor
+
+Every release before v6.1 writes an untyped descriptor as its type tag
+*and* its size, reads the size back, and goes on to the next
+descriptor. v6.1.0 changed the shared base functions to read the tag
+alone and stop, and the fix above made the packer match - which was
+right for a peer of this release and wrong for every earlier one,
+because the base functions are registered by every component. A peer
+of v5.0 that sent such a descriptor had its size read as whatever came
+next, and a NULL array sent to it took its size from the next field.
+
+So there are two entry points, selected by component:
+
+| Encoding | Entry points | Registered by |
+|----------|--------------|---------------|
+| tag and size, every descriptor | `pmix_bfrops_base_[un]pack_darray_sized()` | `v21`, `v3`, `v4`, `v41`, `v51` |
+| tag alone, ends the array | `pmix_bfrops_base_[un]pack_darray()` | `v61`, `v70` |
+
+The sized encoding has no way to say "no array", so a NULL array goes
+out as an empty untyped descriptor. `v61` keeps the terminated form
+because that is what a v6.1.0 peer reads. Neither reader can tell the
+other's untyped descriptor apart from the start of the next field, so
+the choice must follow the component, never the data.
+`check_untyped_descriptor_layout()` in
+[`test/unit/bfrops_darray.c`](../../../../test/unit/bfrops_darray.c)
+checks each component's bytes against values packed one at a time.
 - **`copy_darray()` freed the element block twice** for
   `PMIX_PROC_CPUSET` (`bfrop_base_tma.h`). It called
   `pmix_hwloc_release_cpuset()`, which frees the block, and then

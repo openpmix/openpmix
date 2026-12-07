@@ -1488,8 +1488,11 @@ pmix_status_t pmix_bfrops_base_unpack_pinfo(pmix_pointer_array_t *regtypes, pmix
     return PMIX_SUCCESS;
 }
 
+/* "sized" selects the encoding of the releases before v6.1, in which an
+ * untyped descriptor still carries its size; see pack_darray() in
+ * bfrop_base_pack.c for both encodings */
 static pmix_status_t unpack_darray(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
-                                   void *dest, int32_t *num_vals, pmix_data_type_t type)
+                                   void *dest, int32_t *num_vals, bool sized)
 {
     pmix_data_array_t *ptr;
     int32_t i, n, m;
@@ -1501,8 +1504,6 @@ static pmix_status_t unpack_darray(pmix_pointer_array_t *regtypes, pmix_buffer_t
     pmix_output_verbose(20, pmix_bfrops_base_framework.framework_output,
                         "pmix_bfrop_unpack: %d data arrays", *num_vals);
 
-    PMIX_HIDE_UNUSED_PARAMS(type);
-
     ptr = (pmix_data_array_t *) dest;
     n = *num_vals;
 
@@ -1512,6 +1513,17 @@ static pmix_status_t unpack_darray(pmix_pointer_array_t *regtypes, pmix_buffer_t
         m = 1;
         if (PMIX_SUCCESS != (ret = pmix_bfrop_get_data_type(regtypes, buffer, &ptr[i].type))) {
             return ret;
+        }
+        if (sized && PMIX_UNDEF == ptr[i].type) {
+            /* the sender wrote a size after the tag, and nothing else for
+             * this descriptor: consume the size so the stream stays in
+             * step, and hand back an empty descriptor whatever it said */
+            m = 1;
+            PMIX_BFROPS_UNPACK_TYPE(ret, buffer, &sm, &m, PMIX_SIZE, regtypes);
+            if (PMIX_SUCCESS != ret) {
+                return ret;
+            }
+            continue;
         }
         if (PMIX_UNDEF == ptr[i].type) {
             /* this was a NULL array pointer, or an array descriptor with
@@ -1579,8 +1591,9 @@ static pmix_status_t unpack_darray(pmix_pointer_array_t *regtypes, pmix_buffer_t
  * where the recursion is bounded. It has to be: a peer describes each
  * level in a type tag and a size, so a couple of bytes of message buy a
  * stack frame, and nothing else in the unpacker limits how many */
-pmix_status_t pmix_bfrops_base_unpack_darray(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
-                                             void *dest, int32_t *num_vals, pmix_data_type_t type)
+static pmix_status_t unpack_darray_bounded(pmix_pointer_array_t *regtypes,
+                                           pmix_buffer_t *buffer, void *dest,
+                                           int32_t *num_vals, bool sized)
 {
     pmix_status_t ret;
 
@@ -1593,10 +1606,29 @@ pmix_status_t pmix_bfrops_base_unpack_darray(pmix_pointer_array_t *regtypes, pmi
     }
 
     array_depth++;
-    ret = unpack_darray(regtypes, buffer, dest, num_vals, type);
+    ret = unpack_darray(regtypes, buffer, dest, num_vals, sized);
     array_depth--;
 
     return ret;
+}
+
+/* the terminated encoding - see pack_darray() in bfrop_base_pack.c */
+pmix_status_t pmix_bfrops_base_unpack_darray(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
+                                             void *dest, int32_t *num_vals, pmix_data_type_t type)
+{
+    PMIX_HIDE_UNUSED_PARAMS(type);
+
+    return unpack_darray_bounded(regtypes, buffer, dest, num_vals, false);
+}
+
+/* the sized encoding of the releases before v6.1 */
+pmix_status_t pmix_bfrops_base_unpack_darray_sized(pmix_pointer_array_t *regtypes,
+                                                   pmix_buffer_t *buffer, void *dest,
+                                                   int32_t *num_vals, pmix_data_type_t type)
+{
+    PMIX_HIDE_UNUSED_PARAMS(type);
+
+    return unpack_darray_bounded(regtypes, buffer, dest, num_vals, true);
 }
 
 pmix_status_t pmix_bfrops_base_unpack_rank(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
