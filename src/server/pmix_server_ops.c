@@ -4793,8 +4793,22 @@ static void _grpcbfunc(int sd, short args, void *cbdata)
                 ctxid_given = true;
             }
         } else if (PMIX_CHECK_KEY(&scd->info[n], PMIX_GROUP_ENDPT_DATA)) {
+            /* only read the value as a byte object if it is one */
+            if (PMIX_BYTE_OBJECT != scd->info[n].value.type &&
+                PMIX_COMPRESSED_BYTE_OBJECT != scd->info[n].value.type) {
+                PMIX_ERROR_LOG(PMIX_ERR_TYPE_MISMATCH);
+                continue;
+            }
             bo = &scd->info[n].value.data.bo;
         } else if (PMIX_CHECK_KEY(&scd->info[n], PMIX_GROUP_MEMBERSHIP)) {
+            /* only read the value as an array of procs if it is one */
+            if (PMIX_DATA_ARRAY != scd->info[n].value.type ||
+                NULL == scd->info[n].value.data.darray ||
+                PMIX_PROC != scd->info[n].value.data.darray->type ||
+                NULL == scd->info[n].value.data.darray->array) {
+                PMIX_ERROR_LOG(PMIX_ERR_TYPE_MISMATCH);
+                continue;
+            }
             members = (pmix_proc_t*)scd->info[n].value.data.darray->array;
             nmembers = scd->info[n].value.data.darray->size;
         }
@@ -5146,9 +5160,10 @@ static void grpcbfunc(pmix_status_t status,
     /* need to thread-shift this callback as it accesses global data */
     scd = PMIX_NEW(pmix_shift_caddy_t);
     if (NULL == scd) {
-        /* nothing we can do */
+        /* nothing we can do - but release with the host's own
+         * release data, not the tracker */
         if (NULL != relfn) {
-            relfn(cbdata);
+            relfn(relcbd);
         }
         return;
     }
@@ -5212,10 +5227,10 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
     pmix_peer_t *pr;
     int32_t cnt, m;
     pmix_status_t rc;
-    char *grpid;
-    pmix_proc_t *procs;
+    char *grpid = NULL;
+    pmix_proc_t *procs = NULL;
     pmix_info_t *info = NULL, *iptr = NULL, *grpinfoptr = NULL;
-    size_t n, ninfo, ninf, niptr, nprocs, n2, ngrpinfo = 0;
+    size_t n, ninfo = 0, ninf, niptr, nprocs = 0, n2 = 0, ngrpinfo = 0;
     pmix_server_trkr_t *trk;
     bool need_cxtid = false;
     bool match, force_local = false;
@@ -5224,9 +5239,11 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
     bool locally_complete = false;
     pmix_buffer_t bucket, bkt;
     pmix_byte_object_t bo;
-    pmix_grpinfo_t *g = NULL;
+    pmix_grpinfo_t *g = NULL, *gi;
     pmix_regattr_input_t *p;
     struct timeval tv = {0, 0};
+
+    PMIX_BYTE_OBJECT_CONSTRUCT(&bo);
 
     pmix_output_verbose(2, pmix_server_globals.group_output,
                         "recvd grpconstruct cmd from %s",
@@ -5236,6 +5253,13 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &grpid, &cnt, PMIX_STRING);
     if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        goto error;
+    }
+    /* a zero-length string unpacks as NULL, and the group ID is
+     * compared and copied below */
+    if (NULL == grpid) {
+        rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
         goto error;
     }
@@ -5263,11 +5287,13 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
     if (!pmix_bfrop_count_fits(buf, nprocs, PMIX_PROC)) {
         rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
+        nprocs = 0;
         goto error;
     }
     if (0 == nprocs) {
-        PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
-        return PMIX_ERR_BAD_PARAM;
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_ERROR_LOG(rc);
+        goto error;
     }
     PMIX_PROC_CREATE(procs, nprocs);
     if (NULL == procs) {
@@ -5278,7 +5304,6 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
     PMIX_BFROPS_UNPACK(rc, peer, buf, procs, &cnt, PMIX_PROC);
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
-        PMIX_PROC_FREE(procs, nprocs);
         goto error;
     }
     /* sort the procs */
@@ -5302,6 +5327,7 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
     PMIX_INFO_CREATE(info, ninfo);
     if (NULL == info) {
         rc = PMIX_ERR_NOMEM;
+        ninfo = 0;
         goto error;
     }
     /* store default response */
@@ -5329,11 +5355,25 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_TIMEOUT)) {
             PMIX_VALUE_GET_NUMBER(rc, &info[n].value, tv.tv_sec, uint32_t);
             if (PMIX_SUCCESS != rc) {
-                return rc;
+                goto error;
             }
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_GROUP_INFO)) {
+            /* only read the value as an array of info if it is one */
+            if (PMIX_DATA_ARRAY != info[n].value.type ||
+                NULL == info[n].value.data.darray ||
+                PMIX_INFO != info[n].value.data.darray->type ||
+                (NULL == info[n].value.data.darray->array &&
+                 0 < info[n].value.data.darray->size)) {
+                rc = PMIX_ERR_BAD_PARAM;
+                PMIX_ERROR_LOG(rc);
+                goto error;
+            }
             grpinfoptr = (pmix_info_t*)info[n].value.data.darray->array;
             ngrpinfo = info[n].value.data.darray->size;
+            /* a repeated entry replaces the one before it */
+            if (NULL != g) {
+                PMIX_RELEASE(g);
+            }
             g = PMIX_NEW(pmix_grpinfo_t);
             PMIX_LOAD_NSPACE(g->proc.nspace, peer->nptr->nspace);
             g->proc.rank = peer->info->pname.rank;
@@ -5341,21 +5381,18 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
             PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &bucket, &g->proc, 1, PMIX_PROC);
             if (PMIX_SUCCESS != rc) {
                 PMIX_ERROR_LOG(rc);
-                PMIX_RELEASE(g);
                 PMIX_DESTRUCT(&bucket);
                 goto error;
             }
             PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &bucket, &ngrpinfo, 1, PMIX_SIZE);
             if (PMIX_SUCCESS != rc) {
                 PMIX_ERROR_LOG(rc);
-                PMIX_RELEASE(g);
                 PMIX_DESTRUCT(&bucket);
                 goto error;
             }
             PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &bucket, grpinfoptr, ngrpinfo, PMIX_INFO);
             if (PMIX_SUCCESS != rc) {
                 PMIX_ERROR_LOG(rc);
-                PMIX_RELEASE(g);
                 PMIX_DESTRUCT(&bucket);
                 goto error;
             }
@@ -5386,6 +5423,7 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
         if (NULL == trk->info) {
             trk->info = info;
             trk->ninfo = ninfo;
+            info = NULL;
         } else {
             niptr = trk->ninfo + ninfo;
             PMIX_INFO_CREATE(iptr, niptr);
@@ -5398,12 +5436,14 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
             PMIX_INFO_FREE(trk->info, trk->ninfo);
             trk->info = iptr;
             trk->ninfo = niptr;
+            iptr = NULL;
             /* cleanup */
             PMIX_INFO_FREE(info, ninfo);
             info = NULL;
         }
         if (NULL != g) {
             pmix_list_append(&trk->grpinfo, &g->super);
+            g = NULL;
         }
         /* see if this constructor only references local processes and isn't
          * requesting a context ID - if both conditions are met, then we
@@ -5449,6 +5489,7 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
         if (NULL == trk->info) {
             trk->info = info;
             trk->ninfo = ninfo;
+            info = NULL;
         } else {
             niptr = trk->ninfo + ninfo;
             PMIX_INFO_CREATE(iptr, niptr);
@@ -5461,6 +5502,7 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
             PMIX_INFO_FREE(trk->info, trk->ninfo);
             trk->info = iptr;
             trk->ninfo = niptr;
+            iptr = NULL;
             /* cleanup */
             PMIX_INFO_FREE(info, ninfo);
             info = NULL;
@@ -5468,8 +5510,17 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
         /* add any grpinfo that might have been included */
         if (NULL != g) {
             pmix_list_append(&trk->grpinfo, &g->super);
+            g = NULL;
         }
     }
+
+    /* the tracker holds its own copies of the group ID and the
+     * participants, and the host is handed those - it may use them
+     * until it calls us back, which is longer than this call lasts */
+    free(grpid);
+    grpid = NULL;
+    PMIX_PROC_FREE(procs, nprocs);
+    procs = NULL;
 
     /* add this contributor to the tracker so they get
      * notified when we are done */
@@ -5537,19 +5588,15 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
                 info = NULL;
                 ninfo = 0;
             }
-            rc = pmix_host_server.group(PMIX_GROUP_CONSTRUCT, grpid, trk->pcs, trk->npcs,
+            rc = pmix_host_server.group(PMIX_GROUP_CONSTRUCT, trk->id, trk->pcs, trk->npcs,
                                         trk->info, trk->ninfo, grpcbfunc, trk);
             if (PMIX_SUCCESS != rc) {
                 if (PMIX_OPERATION_SUCCEEDED == rc) {
-                    /* let the grpcbfunc threadshift the result */
-                    grpcbfunc(PMIX_SUCCESS, NULL, 0, trk, NULL, NULL);
-                    return PMIX_SUCCESS;
+                    rc = PMIX_SUCCESS;
                 }
-                /* remove the tracker from the list */
-                pmix_list_remove_item(&trk->local_cbs, &cd->super);
-                pmix_list_remove_item(&pmix_server_globals.collectives, &trk->super);
-                PMIX_RELEASE(trk);
-                return rc;
+                /* let the grpcbfunc threadshift the result */
+                grpcbfunc(rc, NULL, 0, trk, NULL, NULL);
+                return PMIX_SUCCESS;
             }
             /* we will take care of the rest of the process when the
              * host returns our call */
@@ -5569,10 +5616,8 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
     /* check if our host supports group operations */
     if (NULL == pmix_host_server.group) {
         /* cannot support it */
-        pmix_list_remove_item(&trk->local_cbs, &cd->super);
-        pmix_list_remove_item(&pmix_server_globals.collectives, &trk->super);
-        PMIX_RELEASE(trk);
-        return PMIX_ERR_NOT_SUPPORTED;
+        rc = PMIX_ERR_NOT_SUPPORTED;
+        goto complete;
     }
 
     /* if they direct us to not embed a barrier, then we won't gather
@@ -5584,12 +5629,8 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
         PMIX_CONSTRUCT(&bucket, pmix_buffer_t);
         rc = _collect_data(trk, &bucket);
         if (PMIX_SUCCESS != rc) {
-            /* remove the tracker from the list */
-            pmix_list_remove_item(&trk->local_cbs, &cd->super);
-            pmix_list_remove_item(&pmix_server_globals.collectives, &trk->super);
-            PMIX_RELEASE(trk);
             PMIX_DESTRUCT(&bucket);
-            return rc;
+            goto complete;
         }
         /* xfer the results to a byte object */
         PMIX_UNLOAD_BUFFER(&bucket, bo.bytes, bo.size);
@@ -5611,13 +5652,13 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
                 if (PMIX_SUCCESS != rc) {
                     PMIX_ERROR_LOG(rc);
                     PMIX_DESTRUCT(&bucket);
-                    goto error;
+                    goto complete;
                 }
                 PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &bucket, &bo, 1, PMIX_BYTE_OBJECT);
                 if (PMIX_SUCCESS != rc) {
                     PMIX_ERROR_LOG(rc);
                     PMIX_DESTRUCT(&bucket);
-                    goto error;
+                    goto complete;
                 }
                 PMIX_BYTE_OBJECT_DESTRUCT(&bo);
             }
@@ -5627,16 +5668,16 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
                 if (PMIX_SUCCESS != rc) {
                     PMIX_ERROR_LOG(rc);
                     PMIX_DESTRUCT(&bucket);
-                    goto error;
+                    goto complete;
                 }
                 PMIX_CONSTRUCT(&bkt, pmix_buffer_t);
-                PMIX_LIST_FOREACH(g, &trk->grpinfo, pmix_grpinfo_t) {
-                    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &bkt, &g->blob, 1, PMIX_BYTE_OBJECT);
+                PMIX_LIST_FOREACH(gi, &trk->grpinfo, pmix_grpinfo_t) {
+                    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &bkt, &gi->blob, 1, PMIX_BYTE_OBJECT);
                     if (PMIX_SUCCESS != rc) {
                         PMIX_ERROR_LOG(rc);
                         PMIX_DESTRUCT(&bucket);
                         PMIX_DESTRUCT(&bkt);
-                        goto error;
+                        goto complete;
                     }
                 }
                 PMIX_UNLOAD_BUFFER(&bkt, bo.bytes, bo.size);
@@ -5644,7 +5685,7 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
                 if (PMIX_SUCCESS != rc) {
                     PMIX_ERROR_LOG(rc);
                     PMIX_DESTRUCT(&bucket);
-                    goto error;
+                    goto complete;
                 }
                 PMIX_BYTE_OBJECT_DESTRUCT(&bo);
             }
@@ -5658,29 +5699,43 @@ pmix_status_t pmix_server_grpconstruct(pmix_server_caddy_t *cd, pmix_buffer_t *b
             iptr = NULL;
         }
     }
-    rc = pmix_host_server.group(PMIX_GROUP_CONSTRUCT, grpid, trk->pcs, trk->npcs,
+    rc = pmix_host_server.group(PMIX_GROUP_CONSTRUCT, trk->id, trk->pcs, trk->npcs,
                                 trk->info, trk->ninfo, grpcbfunc, trk);
     if (PMIX_SUCCESS != rc) {
         if (PMIX_OPERATION_SUCCEEDED == rc) {
-            /* let the grpcbfunc threadshift the result */
-            grpcbfunc(PMIX_SUCCESS, NULL, 0, trk, NULL, NULL);
-            return PMIX_SUCCESS;
+            rc = PMIX_SUCCESS;
         }
-        /* remove the tracker from the list */
-        pmix_list_remove_item(&trk->local_cbs, &cd->super);
-        pmix_list_remove_item(&pmix_server_globals.collectives, &trk->super);
-        PMIX_RELEASE(trk);
-        return rc;
+        goto complete;
     }
 
     return PMIX_SUCCESS;
 
-error:
-    if (NULL != info) {
-        PMIX_INFO_FREE(info, ninfo);
-    }
+complete:
+    /* every local participant has joined the tracker by now, so every
+     * one of them is waiting on it for an answer - give the result to
+     * all of them, this caller included, and let grpcbfunc release
+     * the tracker */
+    PMIX_BYTE_OBJECT_DESTRUCT(&bo);
     if (NULL != iptr) {
         PMIX_INFO_FREE(iptr, n2);
+    }
+    grpcbfunc(rc, NULL, 0, trk, NULL, NULL);
+    return PMIX_SUCCESS;
+
+error:
+    /* nothing has been joined to a tracker on any path that lands
+     * here, so what we unpacked and built is still ours to free */
+    if (NULL != grpid) {
+        free(grpid);
+    }
+    if (NULL != procs) {
+        PMIX_PROC_FREE(procs, nprocs);
+    }
+    if (NULL != g) {
+        PMIX_RELEASE(g);
+    }
+    if (NULL != info) {
+        PMIX_INFO_FREE(info, ninfo);
     }
     return rc;
 }
@@ -5715,6 +5770,13 @@ pmix_status_t pmix_server_grpdestruct(pmix_server_caddy_t *cd, pmix_buffer_t *bu
         PMIX_ERROR_LOG(rc);
         goto error;
     }
+    /* a zero-length string unpacks as NULL, and the group ID is
+     * compared and copied below */
+    if (NULL == grpid) {
+        rc = PMIX_ERR_BAD_PARAM;
+        PMIX_ERROR_LOG(rc);
+        goto error;
+    }
 
     /* is this a failed group? */
     if (NULL != pmix_server_globals.failedgrps) {
@@ -5739,6 +5801,7 @@ pmix_status_t pmix_server_grpdestruct(pmix_server_caddy_t *cd, pmix_buffer_t *bu
     if (!pmix_bfrop_count_fits(buf, nmembers, PMIX_PROC)) {
         rc = PMIX_ERR_BAD_PARAM;
         PMIX_ERROR_LOG(rc);
+        nmembers = 0;
         goto error;
     }
     if (0 == nmembers) {
@@ -5752,7 +5815,6 @@ pmix_status_t pmix_server_grpdestruct(pmix_server_caddy_t *cd, pmix_buffer_t *bu
     PMIX_BFROPS_UNPACK(rc, peer, buf, members, &cnt, PMIX_PROC);
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
-        PMIX_PROC_FREE(members, nmembers);
         goto error;
     }
 
@@ -5774,6 +5836,7 @@ pmix_status_t pmix_server_grpdestruct(pmix_server_caddy_t *cd, pmix_buffer_t *bu
     PMIX_INFO_CREATE(info, ninfo);
     if (NULL == info) {
         rc = PMIX_ERR_NOMEM;
+        ninfo = 0;
         goto error;
     }
     /* store default response */
@@ -5797,7 +5860,7 @@ pmix_status_t pmix_server_grpdestruct(pmix_server_caddy_t *cd, pmix_buffer_t *bu
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_TIMEOUT)) {
             PMIX_VALUE_GET_NUMBER(rc, &info[n].value, tv.tv_sec, uint32_t);
             if (PMIX_SUCCESS != rc) {
-                return rc;
+                goto error;
             }
         }
     }
@@ -5861,6 +5924,7 @@ pmix_status_t pmix_server_grpdestruct(pmix_server_caddy_t *cd, pmix_buffer_t *bu
     if (NULL == trk->info) {
         trk->info = info;
         trk->ninfo = ninfo;
+        info = NULL;
     } else {
         niptr = trk->ninfo + ninfo;
         PMIX_INFO_CREATE(iptr, niptr);
@@ -5873,10 +5937,19 @@ pmix_status_t pmix_server_grpdestruct(pmix_server_caddy_t *cd, pmix_buffer_t *bu
         PMIX_INFO_FREE(trk->info, trk->ninfo);
         trk->info = iptr;
         trk->ninfo = niptr;
+        iptr = NULL;
         /* cleanup */
         PMIX_INFO_FREE(info, ninfo);
         info = NULL;
     }
+
+    /* the tracker holds its own copies of the group ID and the
+     * members, and the host is handed those - it may use them
+     * until it calls us back, which is longer than this call lasts */
+    free(grpid);
+    grpid = NULL;
+    PMIX_PROC_FREE(members, nmembers);
+    members = NULL;
 
     /* add this contributor to the tracker so they get
      * notified when we are done */
@@ -5942,68 +6015,47 @@ pmix_status_t pmix_server_grpdestruct(pmix_server_caddy_t *cd, pmix_buffer_t *bu
                 info = NULL;
                 ninfo = 0;
             }
-            rc = pmix_host_server.group(PMIX_GROUP_DESTRUCT, grpid,
-                                        members, nmembers,
+            rc = pmix_host_server.group(PMIX_GROUP_DESTRUCT, trk->id,
+                                        trk->pcs, trk->npcs,
                                         trk->info, trk->ninfo, grpcbfunc, trk);
             if (PMIX_SUCCESS != rc) {
                 if (PMIX_OPERATION_SUCCEEDED == rc) {
-                    /* let the grpcbfunc threadshift the result */
-                    grpcbfunc(PMIX_SUCCESS, NULL, 0, trk, NULL, NULL);
-                    PMIX_PROC_FREE(members, nmembers);
-                    free(grpid);
-                    return PMIX_SUCCESS;
+                    rc = PMIX_SUCCESS;
                 }
-                /* remove the tracker from the list */
-                pmix_list_remove_item(&pmix_server_globals.collectives, &trk->super);
-                PMIX_RELEASE(trk);
-                PMIX_PROC_FREE(members, nmembers);
-                free(grpid);
-                return rc;
+                /* let the grpcbfunc threadshift the result */
+                grpcbfunc(rc, NULL, 0, trk, NULL, NULL);
             }
-            /* we will take care of the rest of the process when the
-             * host returns our call */
-        } else {
-            /* let the grpcbfunc threadshift the result and remove
-             * the group from our list */
-            grpcbfunc(PMIX_SUCCESS, NULL, 0, trk, NULL, NULL);
-            PMIX_PROC_FREE(members, nmembers);
-            free(grpid);
+            /* otherwise, we will take care of the rest of the
+             * process when the host returns our call */
             return PMIX_SUCCESS;
         }
+        /* let the grpcbfunc threadshift the result and remove
+         * the group from our list */
+        grpcbfunc(PMIX_SUCCESS, NULL, 0, trk, NULL, NULL);
+        return PMIX_SUCCESS;
     }
 
     /* this operation requires global support, so check if our host
      * supports group operations */
     if (NULL == pmix_host_server.group) {
-        /* cannot support it */
-        pmix_list_remove_item(&pmix_server_globals.collectives, &trk->super);
-        PMIX_RELEASE(trk);
-        PMIX_PROC_FREE(members, nmembers);
-        free(grpid);
-        return PMIX_ERR_NOT_SUPPORTED;
+        /* cannot support it - every local participant has joined the
+         * tracker by now, so give the answer to all of them */
+        grpcbfunc(PMIX_ERR_NOT_SUPPORTED, NULL, 0, trk, NULL, NULL);
+        return PMIX_SUCCESS;
     }
 
-    rc = pmix_host_server.group(PMIX_GROUP_DESTRUCT, grpid,
-                                members, nmembers,
+    rc = pmix_host_server.group(PMIX_GROUP_DESTRUCT, trk->id,
+                                trk->pcs, trk->npcs,
                                 trk->info, trk->ninfo, grpcbfunc, trk);
     if (PMIX_SUCCESS != rc) {
         if (PMIX_OPERATION_SUCCEEDED == rc) {
-            /* let the grpcbfunc threadshift the result */
-            grpcbfunc(PMIX_SUCCESS, NULL, 0, trk, NULL, NULL);
-            PMIX_PROC_FREE(members, nmembers);
-            free(grpid);
-            return PMIX_SUCCESS;
+            rc = PMIX_SUCCESS;
         }
-        /* remove the tracker from the list */
-        pmix_list_remove_item(&pmix_server_globals.collectives, &trk->super);
-        PMIX_RELEASE(trk);
-        PMIX_PROC_FREE(members, nmembers);
-        free(grpid);
-        return rc;
+        /* let the grpcbfunc threadshift the result to every
+         * local participant */
+        grpcbfunc(rc, NULL, 0, trk, NULL, NULL);
     }
 
-    PMIX_PROC_FREE(members, nmembers);
-    free(grpid);
     return PMIX_SUCCESS;
 
 error:
