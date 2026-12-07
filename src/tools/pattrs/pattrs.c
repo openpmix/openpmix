@@ -328,6 +328,7 @@ int main(int argc, char **argv)
             for (n = 0; NULL != fns[n]; n++) {
                 fprintf(stderr, "%s\n", fns[n]);
             }
+            PMIx_Argv_free(fns);
         }
         goto done;
     }
@@ -441,6 +442,8 @@ int main(int argc, char **argv)
     rc = PMIx_Query_info_nb(&query, 1, querycbfunc, (void *) &mq);
     if (PMIX_SUCCESS != rc) {
         fprintf(stderr, "PMIx_Query_info failed: %d\n", rc);
+        PMIX_DESTRUCT_LOCK(&mq.lock);
+        PMIX_QUERY_DESTRUCT(&query);
         goto done;
     }
     PMIX_WAIT_THREAD(&mq.lock);
@@ -532,6 +535,11 @@ int main(int argc, char **argv)
             ans = NULL;
         }
     }
+    /* the results are ours, copied out of the library's reply */
+    if (NULL != mq.info) {
+        PMIX_INFO_FREE(mq.info, mq.ninfo);
+    }
+    PMIX_QUERY_DESTRUCT(&query);
 
 done:
     PMIx_tool_finalize();
