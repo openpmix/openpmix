@@ -298,6 +298,18 @@ static int pmix_ptl_register(pmix_mca_base_register_flag_t flags)
     (void) pmix_mca_base_var_register_synonym(idx, "pmix", "ptl", "tcp", "report_uri",
                                               PMIX_MCA_BASE_VAR_SYN_FLAG_DEPRECATED);
 
+    pmix_ptl_base.tmpdir_check = "warn";
+    (void) pmix_mca_base_var_register("pmix", "ptl", "base", "tmpdir_check",
+                                      "What a server does when another user could change its "
+                                      "tmpdirs - a directory on their path is not root's or its "
+                                      "own, or others may write it without the sticky bit: "
+                                      "\"warn\" and run on (the default), \"refuse\" to start, "
+                                      "or \"silent\": do not check - for a container's own "
+                                      "world-writable volume, such as a Kubernetes emptyDir. "
+                                      "Clients and tools check their server either way",
+                                      PMIX_MCA_BASE_VAR_TYPE_STRING,
+                                      &pmix_ptl_base.tmpdir_check);
+
     return PMIX_SUCCESS;
 }
 

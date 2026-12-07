@@ -91,6 +91,8 @@ struct pmix_ptl_base_t {
     size_t max_msg_size;
     char *session_tmpdir;
     char *system_tmpdir;
+    /* ptl_base_tmpdir_check: "warn", "refuse" or "silent" - see ptl_base_tmpdir.c */
+    char *tmpdir_check;
     char *report_uri;
     char *uri;
     char *urifile;
@@ -264,6 +266,31 @@ PMIX_EXPORT char **pmix_ptl_base_split_and_resolve(const char *orig_str,
                                                    const char *name);
 PMIX_EXPORT pmix_status_t pmix_ptl_base_set_peer(pmix_peer_t *peer, char *evar);
 PMIX_EXPORT char *pmix_ptl_base_get_cmd_line(void);
+
+/* What pmix_ptl_base_judge_dir makes of a directory on a tmpdir's path */
+typedef enum {
+    PMIX_PTL_DIR_OK,
+    PMIX_PTL_DIR_OWNER,    // a directory above the tmpdir, owned by someone else
+    PMIX_PTL_DIR_WRITABLE  // others may write it, and it is not sticky
+} pmix_ptl_dir_verdict_t;
+
+/* Judge one directory on the path of a server's tmpdir - see
+ * ptl_base_tmpdir.c. `last` says it is the tmpdir itself; `owner_unmapped`
+ * that its owner is an id from outside our user namespace; `upg` that its
+ * group's only member is its owner */
+PMIX_EXPORT pmix_ptl_dir_verdict_t pmix_ptl_base_judge_dir(uid_t owner, mode_t mode, bool last,
+                                                           uid_t euid, bool owner_unmapped,
+                                                           bool upg);
+
+/* Whether `group` is `owner`'s private group: every member it lists is the
+ * owner, who is in it */
+PMIX_EXPORT bool pmix_ptl_base_private_group(uid_t owner, gid_t group);
+
+/* Walk the server's session and system tmpdirs from "/", before anything
+ * is made in them, and report each directory another user could change.
+ * PMIX_ERR_SILENT then if ptl_base_tmpdir_check=refuse; the server runs
+ * on with "warn", the default; with "silent", nothing is checked */
+PMIX_EXPORT pmix_status_t pmix_ptl_base_check_tmpdirs(void);
 
 END_C_DECLS
 

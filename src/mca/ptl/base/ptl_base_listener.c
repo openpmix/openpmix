@@ -1040,6 +1040,14 @@ pmix_status_t pmix_ptl_base_setup_listener(pmix_info_t info[], size_t ninfo)
         return PMIX_ERR_SILENT;
     }
 
+    /* the tmpdirs are where our rendezvous files and their directories
+     * go, and tools find us by them: one another user could change is
+     * reported before anything is made in it */
+    rc = pmix_ptl_base_check_tmpdirs();
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+
     lt = &pmix_ptl_base.listener;
 
     /* if interface include was given, construct a list

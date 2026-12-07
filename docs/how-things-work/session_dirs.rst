@@ -115,3 +115,26 @@ The following rendezvous files are provided:
                 This is also (independently) true for schedulers and system controllers.
 
 
+
+
+Checking the Tmpdirs
+--------------------
+
+Before it makes anything in them, a server checks the path of its ``PMIX_SERVER_TMPDIR`` and
+``PMIX_SYSTEM_TMPDIR``, links resolved, from ``/``. Every directory above a tmpdir should be owned
+by root, the server's user, or a user from outside the server's user namespace, and should not be
+writable by anyone else unless it has the sticky bit, or its group's only member is its owner. The
+tmpdir itself may be any user's - a root server is often given a directory made for the job's
+user - provided only its owner can write it; or else it must pass the rule for the directories
+above, as ``/tmp`` does. Otherwise another user could move the server's rendezvous files aside,
+and tools would fail to find or reach the server.
+
+What the server does with a path that fails the check is set by the ``ptl_base_tmpdir_check`` MCA
+parameter:
+
+* ``warn`` (the default): report the directory, its owner and mode, and start anyway.
+
+* ``refuse``: report it, and fail ``PMIx_server_init``.
+
+* ``silent``: do not check - for a directory no other user shares that the rule misjudges, such
+  as a Kubernetes ``emptyDir`` mounted at ``/tmp``.
