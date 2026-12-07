@@ -91,6 +91,12 @@ pmix_status_t pmix20_bfrop_unpack(pmix_buffer_t *buffer, void *dst, int32_t *num
                         "pmix20_bfrop_unpack: found %d values for %d provided storage", local_num,
                         *num_vals);
 
+    /* a count is never negative; one that is did not come from a packer */
+    if (0 > local_num) {
+        *num_vals = 0;
+        return PMIX_ERR_UNPACK_FAILURE;
+    }
+
     /** if the storage provided is inadequate, set things up
      * to unpack as much as we can and to return an error code
      * indicating that everything was not unpacked - the buffer
@@ -107,9 +113,12 @@ pmix_status_t pmix20_bfrop_unpack(pmix_buffer_t *buffer, void *dst, int32_t *num
         ret = PMIX_SUCCESS;
     }
 
-    /** Unpack the value(s) */
-    if (PMIX_SUCCESS
-        != (rc = pmix20_bfrop_unpack_buffer(regtypes, buffer, dst, &local_num, type))) {
+    /** Unpack the value(s), charged to one allocation budget as the
+     * base driver charges every other component's unpack */
+    pmix_bfrop_unpack_budget_open(buffer);
+    rc = pmix20_bfrop_unpack_buffer(regtypes, buffer, dst, &local_num, type);
+    pmix_bfrop_unpack_budget_close();
+    if (PMIX_SUCCESS != rc) {
         *num_vals = 0;
         ret = rc;
     }
@@ -421,6 +430,13 @@ pmix_status_t pmix20_bfrop_unpack_string(pmix_pointer_array_t *regtypes, pmix_bu
              * where it becomes a huge size_t */
             sdest[i] = NULL;
         } else {
+            /* the length came off the wire - the buffer has to hold that
+             * many bytes, and the unpack's budget has to cover them,
+             * before we size an allocation from it */
+            if (!pmix_bfrop_bytes_fit(buffer, (size_t) len, 1, PMIX_STRING)) {
+                sdest[i] = NULL;
+                return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+            }
             sdest[i] = (char *) malloc(len);
             if (NULL == sdest[i]) {
                 return PMIX_ERR_OUT_OF_RESOURCE;
@@ -1029,10 +1045,20 @@ pmix_status_t pmix20_bfrop_unpack_buf(pmix_pointer_array_t *regtypes, pmix_buffe
             != (ret = pmix20_bfrop_unpack_sizet(regtypes, buffer, &nbytes, &m, PMIX_SIZE))) {
             return ret;
         }
-        m = nbytes;
+        ptr[i].base_ptr = NULL;
+        /* the size came off the wire: it is handed to the byte unpack as
+         * an int32_t, and the buffer must hold that many bytes */
+        if ((size_t) INT32_MAX < nbytes ||
+            (0 < nbytes && !pmix_bfrop_bytes_fit(buffer, nbytes, 1, PMIX_BUFFER))) {
+            return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+        }
+        m = (int32_t) nbytes;
         /* setup the buffer's data region */
         if (0 < nbytes) {
             ptr[i].base_ptr = (char *) malloc(nbytes);
+            if (NULL == ptr[i].base_ptr) {
+                return PMIX_ERR_NOMEM;
+            }
             /* unpack the bytes */
             if (PMIX_SUCCESS
                 != (ret = pmix20_bfrop_unpack_byte(regtypes, buffer, ptr[i].base_ptr, &m,
@@ -1184,7 +1210,16 @@ pmix_status_t pmix20_bfrop_unpack_app(pmix_pointer_array_t *regtypes, pmix_buffe
             return ret;
         }
         if (0 < ptr[i].ninfo) {
+            /* the count came off the wire */
+            if (!pmix_bfrop_count_fits(buffer, ptr[i].ninfo, PMIX_INFO)) {
+                ptr[i].ninfo = 0;
+                return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+            }
             PMIX_INFO_CREATE(ptr[i].info, ptr[i].ninfo);
+            if (NULL == ptr[i].info) {
+                ptr[i].ninfo = 0;
+                return PMIX_ERR_NOMEM;
+            }
             m = ptr[i].ninfo;
             if (PMIX_SUCCESS
                 != (ret = pmix20_bfrop_unpack_info(regtypes, buffer, ptr[i].info, &m, PMIX_INFO))) {
@@ -1220,7 +1255,10 @@ pmix_status_t pmix20_bfrop_unpack_kval(pmix_pointer_array_t *regtypes, pmix_buff
             return ret;
         }
         /* allocate the space */
-        ptr[i].value = (pmix_value_t *) malloc(sizeof(pmix_value_t));
+        ptr[i].value = (pmix_value_t *) calloc(1, sizeof(pmix_value_t));
+        if (NULL == ptr[i].value) {
+            return PMIX_ERR_NOMEM;
+        }
         /* unpack the value */
         m = 1;
         if (PMIX_SUCCESS
@@ -1256,7 +1294,18 @@ pmix_status_t pmix20_bfrop_unpack_modex(pmix_pointer_array_t *regtypes, pmix_buf
             return ret;
         }
         if (0 < ptr[i].size) {
-            ptr[i].blob = (uint8_t *) malloc(ptr[i].size * sizeof(uint8_t));
+            /* the blob is in the buffer, the unpack's budget covers it,
+             * and its length is handed on as an int32_t */
+            if ((size_t) INT32_MAX < ptr[i].size ||
+                !pmix_bfrop_bytes_fit(buffer, ptr[i].size, 1, PMIX_BYTE)) {
+                ptr[i].size = 0;
+                return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+            }
+            ptr[i].blob = (uint8_t *) calloc(ptr[i].size, sizeof(uint8_t));
+            if (NULL == ptr[i].blob) {
+                ptr[i].size = 0;
+                return PMIX_ERR_NOMEM;
+            }
             m = ptr[i].size;
             if (PMIX_SUCCESS
                 != (ret = pmix20_bfrop_unpack_byte(regtypes, buffer, ptr[i].blob, &m,
@@ -1332,7 +1381,18 @@ pmix_status_t pmix20_bfrop_unpack_bo(pmix_pointer_array_t *regtypes, pmix_buffer
             return ret;
         }
         if (0 < ptr[i].size) {
-            ptr[i].bytes = (char *) malloc(ptr[i].size * sizeof(char));
+            /* the bytes are in the buffer, the unpack's budget covers
+             * them, and their count is handed on as an int32_t */
+            if ((size_t) INT32_MAX < ptr[i].size ||
+                !pmix_bfrop_bytes_fit(buffer, ptr[i].size, 1, PMIX_BYTE_OBJECT)) {
+                ptr[i].size = 0;
+                return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+            }
+            ptr[i].bytes = (char *) calloc(ptr[i].size, sizeof(char));
+            if (NULL == ptr[i].bytes) {
+                ptr[i].size = 0;
+                return PMIX_ERR_NOMEM;
+            }
             m = ptr[i].size;
             if (PMIX_SUCCESS
                 != (ret = pmix20_bfrop_unpack_byte(regtypes, buffer, ptr[i].bytes, &m,
@@ -1454,8 +1514,15 @@ pmix_status_t pmix20_bfrop_unpack_darray(pmix_pointer_array_t *regtypes, pmix_bu
             /* nothing else to do */
             continue;
         }
+        /* the count came off the wire: it must fit the int32_t the
+         * element unpack takes, and the buffer must still hold that many
+         * elements of the array's type */
+        if (!pmix_bfrop_count_fits(buffer, ptr[i].size, ptr[i].type)) {
+            ptr[i].size = 0;
+            return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+        }
         /* allocate storage for the array and unpack the array elements */
-        m = ptr[i].size;
+        m = (int32_t) ptr[i].size;
         switch (ptr[i].type) {
         case PMIX_BOOL:
             nbytes = sizeof(bool);
@@ -1534,9 +1601,11 @@ pmix_status_t pmix20_bfrop_unpack_darray(pmix_pointer_array_t *regtypes, pmix_bu
             nbytes = sizeof(pmix_query_t);
             break;
         default:
+            ptr[i].size = 0;
             return PMIX_ERR_NOT_SUPPORTED;
         }
-        if (NULL == (ptr[i].array = malloc(m * nbytes))) {
+        if (NULL == (ptr[i].array = calloc(ptr[i].size, nbytes))) {
+            ptr[i].size = 0;
             return PMIX_ERR_NOMEM;
         }
         if (PMIX_SUCCESS
@@ -1581,6 +1650,11 @@ pmix_status_t pmix20_bfrop_unpack_query(pmix_pointer_array_t *regtypes, pmix_buf
             return ret;
         }
         if (0 < nkeys) {
+            /* each key occupies bytes of the buffer, so it must hold at
+             * least that many before an array is sized by the count */
+            if (!pmix_bfrop_bytes_fit(buffer, (size_t) nkeys, sizeof(char *), PMIX_STRING)) {
+                return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+            }
             /* unpack the keys */
             if (NULL == (ptr[i].keys = (char **) calloc(nkeys + 1, sizeof(char *)))) {
                 return PMIX_ERR_NOMEM;
@@ -1600,8 +1674,17 @@ pmix_status_t pmix20_bfrop_unpack_query(pmix_pointer_array_t *regtypes, pmix_buf
             return ret;
         }
         if (0 < ptr[i].nqual) {
+            /* the count came off the wire */
+            if (!pmix_bfrop_count_fits(buffer, ptr[i].nqual, PMIX_INFO)) {
+                ptr[i].nqual = 0;
+                return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+            }
             /* unpack the qualifiers */
             PMIX_INFO_CREATE(ptr[i].qualifiers, ptr[i].nqual);
+            if (NULL == ptr[i].qualifiers) {
+                ptr[i].nqual = 0;
+                return PMIX_ERR_NOMEM;
+            }
             m = ptr[i].nqual;
             if (PMIX_SUCCESS
                 != (ret = pmix20_bfrop_unpack_info(regtypes, buffer, ptr[i].qualifiers, &m,
@@ -1649,7 +1732,16 @@ pmix_status_t pmix20_bfrop_unpack_array(pmix_pointer_array_t *regtypes, pmix_buf
             return ret;
         }
         if (0 < ptr[i].size) {
-            ptr[i].array = (pmix_info_t *) malloc(ptr[i].size * sizeof(pmix_info_t));
+            /* the count came off the wire */
+            if (!pmix_bfrop_count_fits(buffer, ptr[i].size, PMIX_INFO)) {
+                ptr[i].size = 0;
+                return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+            }
+            PMIX_INFO_CREATE(ptr[i].array, ptr[i].size);
+            if (NULL == ptr[i].array) {
+                ptr[i].size = 0;
+                return PMIX_ERR_NOMEM;
+            }
             m = ptr[i].size;
             if (PMIX_SUCCESS
                 != (ret = pmix20_bfrop_unpack_value(regtypes, buffer, ptr[i].array, &m,
