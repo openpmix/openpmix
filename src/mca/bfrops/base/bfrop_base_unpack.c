@@ -2515,11 +2515,24 @@ pmix_status_t pmix_bfrops_base_unpack_ndstats(pmix_pointer_array_t *regtypes, pm
             return ret;
         }
         if (0 < ptr[i].ndiskstats) {
-            m = ptr[i].ndiskstats;
+            /* the count came off the wire, and the elements are
+             * unpacked into the array it sizes - not over the pointer
+             * that holds it */
+            if (!pmix_bfrop_count_fits(buffer, ptr[i].ndiskstats, PMIX_DISK_STATS)) {
+                ptr[i].ndiskstats = 0;
+                return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+            }
+            m = (int32_t) ptr[i].ndiskstats;
             PMIX_DISK_STATS_CREATE(ptr[i].diskstats, ptr[i].ndiskstats);
-            PMIX_BFROPS_UNPACK_TYPE(ret, buffer, &ptr[i].diskstats, &m, PMIX_DISK_STATS, regtypes);
+            if (NULL == ptr[i].diskstats) {
+                ptr[i].ndiskstats = 0;
+                return PMIX_ERR_NOMEM;
+            }
+            PMIX_BFROPS_UNPACK_TYPE(ret, buffer, ptr[i].diskstats, &m, PMIX_DISK_STATS, regtypes);
             if (PMIX_SUCCESS != ret) {
                 PMIX_DISK_STATS_FREE(ptr[i].diskstats, ptr[i].ndiskstats);
+                ptr[i].diskstats = NULL;
+                ptr[i].ndiskstats = 0;
                 PMIX_ERROR_LOG(ret);
                 return ret;
             }
@@ -2531,11 +2544,22 @@ pmix_status_t pmix_bfrops_base_unpack_ndstats(pmix_pointer_array_t *regtypes, pm
             return ret;
         }
         if (0 < ptr[i].nnetstats) {
-            m = ptr[i].nnetstats;
+            /* as for the disk stats above */
+            if (!pmix_bfrop_count_fits(buffer, ptr[i].nnetstats, PMIX_NET_STATS)) {
+                ptr[i].nnetstats = 0;
+                return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+            }
+            m = (int32_t) ptr[i].nnetstats;
             PMIX_NET_STATS_CREATE(ptr[i].netstats, ptr[i].nnetstats);
-            PMIX_BFROPS_UNPACK_TYPE(ret, buffer, &ptr[i].netstats, &m, PMIX_NET_STATS, regtypes);
+            if (NULL == ptr[i].netstats) {
+                ptr[i].nnetstats = 0;
+                return PMIX_ERR_NOMEM;
+            }
+            PMIX_BFROPS_UNPACK_TYPE(ret, buffer, ptr[i].netstats, &m, PMIX_NET_STATS, regtypes);
             if (PMIX_SUCCESS != ret) {
                 PMIX_NET_STATS_FREE(ptr[i].netstats, ptr[i].nnetstats);
+                ptr[i].netstats = NULL;
+                ptr[i].nnetstats = 0;
                 PMIX_ERROR_LOG(ret);
                 return ret;
             }

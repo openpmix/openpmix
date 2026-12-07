@@ -1724,7 +1724,11 @@ pmix_status_t pmix_bfrops_base_pack_ndstats(pmix_pointer_array_t *regtypes, pmix
             return ret;
         }
         if (0 < ptr[i].ndiskstats) {
-            PMIX_BFROPS_PACK_TYPE(ret, buffer, &ptr[i].diskstats, ptr[i].ndiskstats,
+            /* the elements are in the array, not at the pointer to it */
+            if (NULL == ptr[i].diskstats) {
+                return PMIX_ERR_BAD_PARAM;
+            }
+            PMIX_BFROPS_PACK_TYPE(ret, buffer, ptr[i].diskstats, ptr[i].ndiskstats,
                                   PMIX_DISK_STATS, regtypes);
             if (PMIX_SUCCESS != ret) {
                 return ret;
@@ -1735,7 +1739,10 @@ pmix_status_t pmix_bfrops_base_pack_ndstats(pmix_pointer_array_t *regtypes, pmix
             return ret;
         }
         if (0 < ptr[i].nnetstats) {
-            PMIX_BFROPS_PACK_TYPE(ret, buffer, &ptr[i].netstats, ptr[i].nnetstats, PMIX_NET_STATS,
+            if (NULL == ptr[i].netstats) {
+                return PMIX_ERR_BAD_PARAM;
+            }
+            PMIX_BFROPS_PACK_TYPE(ret, buffer, ptr[i].netstats, ptr[i].nnetstats, PMIX_NET_STATS,
                                   regtypes);
             if (PMIX_SUCCESS != ret) {
                 return ret;
