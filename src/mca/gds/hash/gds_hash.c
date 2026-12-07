@@ -1663,7 +1663,6 @@ static pmix_status_t hash_store_job_info(const char *nspace, pmix_buffer_t *buf)
                     PMIX_ERROR_LOG(rc);
                     PMIX_DESTRUCT(&kptr);
                     PMIX_VALUE_DESTRUCT(&val);
-                    PMIX_DESTRUCT(&kv);
                     PMIX_DESTRUCT(&buf2);
                     return rc;
                 }
