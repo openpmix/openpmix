@@ -113,6 +113,13 @@ static pmix_status_t parse_map(const pmix_value_t *val,
         if (NULL == val->data.string) {
             return PMIX_ERR_BAD_PARAM;
         }
+        /* a compressed map continues past the terminator after its
+         * "blob:" tag, so it cannot be carried as a string - and the
+         * compress parser, handed a string that is only the tag, would
+         * read past its end */
+        if (0 == strcmp(val->data.string, "blob:")) {
+            return PMIX_ERR_BAD_PARAM;
+        }
         return parser(val->data.string, result);
     default:
         return PMIX_ERR_TYPE_MISMATCH;

@@ -148,8 +148,16 @@ pmix_status_t pmix_preg_base_unpack(pmix_buffer_t *buffer, char **regex)
 
     PMIX_LIST_FOREACH (active, &pmix_preg_globals.actives, pmix_preg_base_active_module_t) {
         if (NULL != active->module->unpack) {
-            if (PMIX_SUCCESS == active->module->unpack(buffer, regex)) {
+            rc = active->module->unpack(buffer, regex);
+            if (PMIX_SUCCESS == rc) {
                 return PMIX_SUCCESS;
+            }
+            /* a component that recognized its own form and found it
+             * incomplete or unusable has the answer - reading the same
+             * bytes as a length-prefixed string would only misread them */
+            if (PMIX_ERR_TAKE_NEXT_OPTION != rc) {
+                *regex = NULL;
+                return rc;
             }
         }
     }

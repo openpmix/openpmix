@@ -573,20 +573,38 @@ static pmix_status_t pack(pmix_buffer_t *buffer, const char *input)
 
 static pmix_status_t unpack(pmix_buffer_t *buffer, char **regex)
 {
-    char *ptr;
+    char *ptr, *end;
+    size_t avail, slen;
 
+    /* the regex was packed as its characters and terminator, with no
+     * length in front, so every read here is bounded by the bytes that
+     * remain in the buffer rather than by where a terminator turns up */
+    if (buffer->pack_ptr <= buffer->unpack_ptr) {
+        return PMIX_ERR_TAKE_NEXT_OPTION;
+    }
     ptr = buffer->unpack_ptr;
+    avail = buffer->pack_ptr - buffer->unpack_ptr;
 
-    if (0 != strncmp(ptr, "pmix", 4)) {
+    if (avail < 4 || 0 != strncmp(ptr, "pmix", 4)) {
         return PMIX_ERR_TAKE_NEXT_OPTION;
     }
 
-    *regex = strdup(ptr);
-    buffer->unpack_ptr += strlen(ptr) + 1;
+    /* the terminator must be in the buffer */
+    end = memchr(ptr, '\0', avail);
+    if (NULL == end) {
+        return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+    }
+    slen = (size_t) (end - ptr) + 1;
+    if (!pmix_bfrop_bytes_fit(buffer, slen, 1, PMIX_REGEX)) {
+        return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+    }
 
+    *regex = (char *) malloc(slen);
     if (NULL == *regex) {
         return PMIX_ERR_NOMEM;
     }
+    memcpy(*regex, ptr, slen);
+    buffer->unpack_ptr += slen;
     return PMIX_SUCCESS;
 }
 
