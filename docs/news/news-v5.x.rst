@@ -4,9 +4,109 @@ PMIx v5.x series
 This file contains all the NEWS updates for the PMIx v5.x
 series, in reverse chronological order.
 
+5.0.12 -- xx Dec 2026
+---------------------
+.. important:: This release brings a broad set of fixes from the master
+               branch to the v5.0 series. The wire format, the connection
+               handshake, the public API and ABI, and the server module
+               interface are unchanged, so it interoperates with earlier
+               releases exactly as 5.0.11 does. Note these changes of
+               default behavior:
+
+               * a server no longer accepts tool connections from other
+                 user IDs unless the host enables it by passing
+                 ``PMIX_SERVER_ALLOW_FOREIGN_TOOLS`` to
+                 ``PMIx_server_init``
+               * ``ptl_base_handshake_wait_time`` now defaults to 60
+                 seconds, so a client or tool whose server does not
+                 answer its connection request gives up instead of
+                 waiting indefinitely
+               * a debugger release is accepted only from a user
+                 permitted to act on the job being released
+
+Changes include:
+
+ - Files and directories
+
+    - Session directories, rendezvous files and output files are
+      created, opened and removed relative to an open directory
+      descriptor, and symbolic links at those names are not followed.
+    - An existing directory has its mode changed only if it belongs
+      to the server's user and is not shared with other writers.
+    - A rendezvous file left behind by a server that is no longer
+      running is recognized by the pid it records and replaced; a file
+      at that name that belongs to another user is left alone.
+    - The new ``ptl_base_tmpdir_check`` parameter (``warn`` by default;
+      also ``refuse`` or ``silent``) reports a server temporary
+      directory that lies below a directory other users can change.
+    - Job-control cleanup requests are applied in full or not at all,
+      and the cleanup runs with the identity of the client that asked
+      for it.
+
+ - Connections
+
+    - Each step of a connection handshake is bounded in time and size:
+      a server waits ``ptl_base_connect_ack_timeout`` seconds (5 by
+      default) for the rest of a connection request, and the number of
+      connections waiting to complete their handshake is bounded
+      (``ptl_base_max_pending_connections``).
+    - A connecting peer is validated before the server does anything on
+      its behalf.
+    - Over TCP, a local peer's user ID is checked against the one the
+      kernel records for the socket where the platform provides it
+      (``ptl_base_peer_owner_check``: ``off``, ``mismatch`` (default)
+      or ``require``).
+    - A tool's search for a server skips entries that are not regular
+      files or directories and is bounded in depth
+      (``ptl_base_search_depth``), and server URIs are fully checked as
+      they are parsed.
+
+ - Messages and data
+
+    - Counts read from a message are checked against the data that
+      remains before they are used to size an allocation, and the types
+      of received values are checked before they are used.
+    - Nested arrays are limited in depth (``bfrops_base_max_array_depth``),
+      and optional limits on the memory a single unpack may allocate
+      are available (``bfrops_base_max_unpack_expansion``,
+      ``bfrops_base_max_unpack_size``; both off by default).
+    - Decompressed data is limited in size (``pcompress_base_max_size``).
+    - A data array of any type the library can unpack can now be
+      received.
+
+ - Server operations
+
+    - Publish, lookup and unpublish use the identity of the connected
+      process rather than one carried in the request.
+    - Forwarded output requested by a tool is delivered only after the
+      host approves the request, and only the requester may cancel it.
+    - Event registrations and output-forwarding requests are limited per
+      client (``pmix_server_max_event_regs_per_peer``,
+      ``pmix_server_max_iof_reqs_per_peer``), and a partial output line
+      is held only up to ``iof_max_partial_line`` bytes.
+    - A process is counted once in a collective operation however many
+      calls it makes.
+    - Group construct and destruct release what they hold on every path,
+      and a construct whose host reports no members now completes.
+    - ``PMIx_server_init`` may be called again after
+      ``PMIx_server_finalize``.
+    - ``PMIX_ANL_MAP`` is computed on request when the host did not
+      provide it, and a node with no processes is kept in a parsed
+      process map.
+
+ - General
+
+    - String, path, argument-list, key-value and parameter-file
+      handling is bounded throughout, as is the parsing of processor
+      lists (``pmix_hwloc_max_cpu_index``) and of the Open MPI default
+      parameter file (``pmdl_ompi_max_param_file_size``).
+    - Numerous memory leaks and double releases were fixed.
+    - The library builds warning-free with gcc 16.
+
+
 5.0.11 -- 23 Jun 2026
 ---------------------
-:: important:: This release contains the following important changes:
+.. important:: This release contains the following important changes:
 
                 * restoration/repair of the OmniPath support component
                 * Repair support of OMPI default MCA params
