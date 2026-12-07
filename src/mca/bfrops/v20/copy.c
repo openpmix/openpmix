@@ -482,6 +482,9 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
         break;
     case PMIX_DATA_ARRAY:
         p->data.darray = (pmix_data_array_t *) calloc(1, sizeof(pmix_data_array_t));
+        if (NULL == p->data.darray) {
+            return PMIX_ERR_NOMEM;
+        }
         p->data.darray->type = src->data.darray->type;
         p->data.darray->size = src->data.darray->size;
         if (0 == p->data.darray->size || NULL == src->data.darray->array) {
@@ -502,7 +505,7 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
             break;
         case PMIX_UINT16:
         case PMIX_INT16:
-            p->data.darray->array = (char *) malloc(src->data.darray->size * sizeof(uint16_t));
+            p->data.darray->array = (char *) calloc(src->data.darray->size, sizeof(uint16_t));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -511,7 +514,7 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
             break;
         case PMIX_UINT32:
         case PMIX_INT32:
-            p->data.darray->array = (char *) malloc(src->data.darray->size * sizeof(uint32_t));
+            p->data.darray->array = (char *) calloc(src->data.darray->size, sizeof(uint32_t));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -520,7 +523,7 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
             break;
         case PMIX_UINT64:
         case PMIX_INT64:
-            p->data.darray->array = (char *) malloc(src->data.darray->size * sizeof(uint64_t));
+            p->data.darray->array = (char *) calloc(src->data.darray->size, sizeof(uint64_t));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -528,7 +531,7 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
                    src->data.darray->size * sizeof(uint64_t));
             break;
         case PMIX_BOOL:
-            p->data.darray->array = (char *) malloc(src->data.darray->size * sizeof(bool));
+            p->data.darray->array = (char *) calloc(src->data.darray->size, sizeof(bool));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -536,7 +539,7 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
                    src->data.darray->size * sizeof(bool));
             break;
         case PMIX_SIZE:
-            p->data.darray->array = (char *) malloc(src->data.darray->size * sizeof(size_t));
+            p->data.darray->array = (char *) calloc(src->data.darray->size, sizeof(size_t));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -544,7 +547,7 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
                    src->data.darray->size * sizeof(size_t));
             break;
         case PMIX_PID:
-            p->data.darray->array = (char *) malloc(src->data.darray->size * sizeof(pid_t));
+            p->data.darray->array = (char *) calloc(src->data.darray->size, sizeof(pid_t));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -552,7 +555,7 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
                    src->data.darray->size * sizeof(pid_t));
             break;
         case PMIX_STRING:
-            p->data.darray->array = (char **) malloc(src->data.darray->size * sizeof(char *));
+            p->data.darray->array = (char **) calloc(src->data.darray->size, sizeof(char *));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -566,7 +569,7 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
             break;
         case PMIX_INT:
         case PMIX_UINT:
-            p->data.darray->array = (char *) malloc(src->data.darray->size * sizeof(int));
+            p->data.darray->array = (char *) calloc(src->data.darray->size, sizeof(int));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -574,7 +577,7 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
                    src->data.darray->size * sizeof(int));
             break;
         case PMIX_FLOAT:
-            p->data.darray->array = (char *) malloc(src->data.darray->size * sizeof(float));
+            p->data.darray->array = (char *) calloc(src->data.darray->size, sizeof(float));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -582,7 +585,7 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
                    src->data.darray->size * sizeof(float));
             break;
         case PMIX_DOUBLE:
-            p->data.darray->array = (char *) malloc(src->data.darray->size * sizeof(double));
+            p->data.darray->array = (char *) calloc(src->data.darray->size, sizeof(double));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -590,8 +593,8 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
                    src->data.darray->size * sizeof(double));
             break;
         case PMIX_TIMEVAL:
-            p->data.darray->array = (struct timeval *) malloc(src->data.darray->size
-                                                              * sizeof(struct timeval));
+            p->data.darray->array = (struct timeval *) calloc(src->data.darray->size,
+                                                              sizeof(struct timeval));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -599,7 +602,7 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
                    src->data.darray->size * sizeof(struct timeval));
             break;
         case PMIX_TIME:
-            p->data.darray->array = (time_t *) malloc(src->data.darray->size * sizeof(time_t));
+            p->data.darray->array = (time_t *) calloc(src->data.darray->size, sizeof(time_t));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -607,8 +610,8 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
                    src->data.darray->size * sizeof(time_t));
             break;
         case PMIX_STATUS:
-            p->data.darray->array = (pmix_status_t *) malloc(src->data.darray->size
-                                                             * sizeof(pmix_status_t));
+            p->data.darray->array = (pmix_status_t *) calloc(src->data.darray->size,
+                                                             sizeof(pmix_status_t));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -702,8 +705,8 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
             }
             break;
         case PMIX_BUFFER:
-            p->data.darray->array = (pmix_buffer_t *) malloc(src->data.darray->size
-                                                             * sizeof(pmix_buffer_t));
+            p->data.darray->array = (pmix_buffer_t *) calloc(src->data.darray->size,
+                                                             sizeof(pmix_buffer_t));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -716,8 +719,8 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
             break;
         case PMIX_BYTE_OBJECT:
         case PMIX_COMPRESSED_STRING:
-            p->data.darray->array = (pmix_byte_object_t *) malloc(src->data.darray->size
-                                                                  * sizeof(pmix_byte_object_t));
+            p->data.darray->array = (pmix_byte_object_t *) calloc(src->data.darray->size,
+                                                                  sizeof(pmix_byte_object_t));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -781,8 +784,8 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
             }
             break;
         case PMIX_PERSIST:
-            p->data.darray->array = (pmix_persistence_t *) malloc(src->data.darray->size
-                                                                  * sizeof(pmix_persistence_t));
+            p->data.darray->array = (pmix_persistence_t *) calloc(src->data.darray->size,
+                                                                  sizeof(pmix_persistence_t));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -790,7 +793,7 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
                    src->data.darray->size * sizeof(pmix_persistence_t));
             break;
         case PMIX_POINTER:
-            p->data.darray->array = (char **) malloc(src->data.darray->size * sizeof(char *));
+            p->data.darray->array = (char **) calloc(src->data.darray->size, sizeof(char *));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -801,8 +804,8 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
             }
             break;
         case PMIX_SCOPE:
-            p->data.darray->array = (pmix_scope_t *) malloc(src->data.darray->size
-                                                            * sizeof(pmix_scope_t));
+            p->data.darray->array = (pmix_scope_t *) calloc(src->data.darray->size,
+                                                            sizeof(pmix_scope_t));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -810,8 +813,8 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
                    src->data.darray->size * sizeof(pmix_scope_t));
             break;
         case PMIX_DATA_RANGE:
-            p->data.darray->array = (pmix_data_range_t *) malloc(src->data.darray->size
-                                                                 * sizeof(pmix_data_range_t));
+            p->data.darray->array = (pmix_data_range_t *) calloc(src->data.darray->size,
+                                                                 sizeof(pmix_data_range_t));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -819,8 +822,8 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
                    src->data.darray->size * sizeof(pmix_data_range_t));
             break;
         case PMIX_COMMAND:
-            p->data.darray->array = (pmix_cmd_t *) malloc(src->data.darray->size
-                                                          * sizeof(pmix_cmd_t));
+            p->data.darray->array = (pmix_cmd_t *) calloc(src->data.darray->size,
+                                                          sizeof(pmix_cmd_t));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -828,8 +831,9 @@ pmix_status_t pmix20_bfrop_value_xfer(pmix_value_t *p, const pmix_value_t *src)
                    src->data.darray->size * sizeof(pmix_cmd_t));
             break;
         case PMIX_INFO_DIRECTIVES:
-            p->data.darray->array = (pmix_info_directives_t *) malloc(
-                src->data.darray->size * sizeof(pmix_info_directives_t));
+            p->data.darray->array =
+                (pmix_info_directives_t *) calloc(src->data.darray->size,
+                                                  sizeof(pmix_info_directives_t));
             if (NULL == p->data.darray->array) {
                 return PMIX_ERR_NOMEM;
             }
@@ -961,7 +965,7 @@ pmix_status_t pmix20_bfrop_copy_app(pmix_app_t **dest, pmix_app_t *src, pmix_dat
     }
     (*dest)->maxprocs = src->maxprocs;
     (*dest)->ninfo = src->ninfo;
-    (*dest)->info = (pmix_info_t *) malloc(src->ninfo * sizeof(pmix_info_t));
+    (*dest)->info = (pmix_info_t *) calloc(src->ninfo, sizeof(pmix_info_t));
     for (j = 0; j < src->ninfo; j++) {
         pmix_strncpy((*dest)->info[j].key, src->info[j].key, PMIX_MAX_KEYLEN);
         pmix20_bfrop_value_xfer(&(*dest)->info[j].value, &src->info[j].value);
@@ -1013,7 +1017,7 @@ pmix_status_t pmix20_bfrop_copy_modex(pmix_modex_data_t **dest, pmix_modex_data_
     (*dest)->blob = NULL;
     (*dest)->size = 0;
     if (NULL != src->blob) {
-        (*dest)->blob = (uint8_t *) malloc(src->size * sizeof(uint8_t));
+        (*dest)->blob = (uint8_t *) calloc(src->size, sizeof(uint8_t));
         if (NULL == (*dest)->blob) {
             return PMIX_ERR_OUT_OF_RESOURCE;
         }
@@ -1130,7 +1134,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         break;
     case PMIX_UINT16:
     case PMIX_INT16:
-        p->array = (char *) malloc(src->size * sizeof(uint16_t));
+        p->array = (char *) calloc(src->size, sizeof(uint16_t));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1139,7 +1143,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         break;
     case PMIX_UINT32:
     case PMIX_INT32:
-        p->array = (char *) malloc(src->size * sizeof(uint32_t));
+        p->array = (char *) calloc(src->size, sizeof(uint32_t));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1148,7 +1152,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         break;
     case PMIX_UINT64:
     case PMIX_INT64:
-        p->array = (char *) malloc(src->size * sizeof(uint64_t));
+        p->array = (char *) calloc(src->size, sizeof(uint64_t));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1156,7 +1160,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         memcpy(p->array, src->array, src->size * sizeof(uint64_t));
         break;
     case PMIX_BOOL:
-        p->array = (char *) malloc(src->size * sizeof(bool));
+        p->array = (char *) calloc(src->size, sizeof(bool));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1164,7 +1168,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         memcpy(p->array, src->array, src->size * sizeof(bool));
         break;
     case PMIX_SIZE:
-        p->array = (char *) malloc(src->size * sizeof(size_t));
+        p->array = (char *) calloc(src->size, sizeof(size_t));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1172,7 +1176,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         memcpy(p->array, src->array, src->size * sizeof(size_t));
         break;
     case PMIX_PID:
-        p->array = (char *) malloc(src->size * sizeof(pid_t));
+        p->array = (char *) calloc(src->size, sizeof(pid_t));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1180,7 +1184,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         memcpy(p->array, src->array, src->size * sizeof(pid_t));
         break;
     case PMIX_STRING:
-        p->array = (char **) malloc(src->size * sizeof(char *));
+        p->array = (char **) calloc(src->size, sizeof(char *));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1195,7 +1199,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         break;
     case PMIX_INT:
     case PMIX_UINT:
-        p->array = (char *) malloc(src->size * sizeof(int));
+        p->array = (char *) calloc(src->size, sizeof(int));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1203,7 +1207,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         memcpy(p->array, src->array, src->size * sizeof(int));
         break;
     case PMIX_FLOAT:
-        p->array = (char *) malloc(src->size * sizeof(float));
+        p->array = (char *) calloc(src->size, sizeof(float));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1211,7 +1215,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         memcpy(p->array, src->array, src->size * sizeof(float));
         break;
     case PMIX_DOUBLE:
-        p->array = (char *) malloc(src->size * sizeof(double));
+        p->array = (char *) calloc(src->size, sizeof(double));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1219,7 +1223,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         memcpy(p->array, src->array, src->size * sizeof(double));
         break;
     case PMIX_TIMEVAL:
-        p->array = (struct timeval *) malloc(src->size * sizeof(struct timeval));
+        p->array = (struct timeval *) calloc(src->size, sizeof(struct timeval));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1227,7 +1231,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         memcpy(p->array, src->array, src->size * sizeof(struct timeval));
         break;
     case PMIX_TIME:
-        p->array = (time_t *) malloc(src->size * sizeof(time_t));
+        p->array = (time_t *) calloc(src->size, sizeof(time_t));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1235,7 +1239,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         memcpy(p->array, src->array, src->size * sizeof(time_t));
         break;
     case PMIX_STATUS:
-        p->array = (pmix_status_t *) malloc(src->size * sizeof(pmix_status_t));
+        p->array = (pmix_status_t *) calloc(src->size, sizeof(pmix_status_t));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1267,7 +1271,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         memcpy(p->array, src->array, src->size * sizeof(pmix_proc_t));
         break;
     case PMIX_PROC_RANK:
-        p->array = (char *) malloc(src->size * sizeof(pmix_rank_t));
+        p->array = (char *) calloc(src->size, sizeof(pmix_rank_t));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1335,7 +1339,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         }
         break;
     case PMIX_BUFFER:
-        p->array = (pmix_buffer_t *) malloc(src->size * sizeof(pmix_buffer_t));
+        p->array = (pmix_buffer_t *) calloc(src->size, sizeof(pmix_buffer_t));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1349,7 +1353,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         break;
     case PMIX_BYTE_OBJECT:
     case PMIX_COMPRESSED_STRING:
-        p->array = (pmix_byte_object_t *) malloc(src->size * sizeof(pmix_byte_object_t));
+        p->array = (pmix_byte_object_t *) calloc(src->size, sizeof(pmix_byte_object_t));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1424,7 +1428,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         }
         break;
     case PMIX_PERSIST:
-        p->array = (pmix_persistence_t *) malloc(src->size * sizeof(pmix_persistence_t));
+        p->array = (pmix_persistence_t *) calloc(src->size, sizeof(pmix_persistence_t));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1432,7 +1436,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         memcpy(p->array, src->array, src->size * sizeof(pmix_persistence_t));
         break;
     case PMIX_POINTER:
-        p->array = (char **) malloc(src->size * sizeof(char *));
+        p->array = (char **) calloc(src->size, sizeof(char *));
         prarray = (char **) p->array;
         strarray = (char **) src->array;
         for (n = 0; n < src->size; n++) {
@@ -1440,7 +1444,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         }
         break;
     case PMIX_SCOPE:
-        p->array = (pmix_scope_t *) malloc(src->size * sizeof(pmix_scope_t));
+        p->array = (pmix_scope_t *) calloc(src->size, sizeof(pmix_scope_t));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1448,7 +1452,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         memcpy(p->array, src->array, src->size * sizeof(pmix_scope_t));
         break;
     case PMIX_DATA_RANGE:
-        p->array = (pmix_data_range_t *) malloc(src->size * sizeof(pmix_data_range_t));
+        p->array = (pmix_data_range_t *) calloc(src->size, sizeof(pmix_data_range_t));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1456,7 +1460,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         memcpy(p->array, src->array, src->size * sizeof(pmix_data_range_t));
         break;
     case PMIX_COMMAND:
-        p->array = (pmix_cmd_t *) malloc(src->size * sizeof(pmix_cmd_t));
+        p->array = (pmix_cmd_t *) calloc(src->size, sizeof(pmix_cmd_t));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1464,7 +1468,7 @@ pmix_status_t pmix20_bfrop_copy_darray(pmix_data_array_t **dest, pmix_data_array
         memcpy(p->array, src->array, src->size * sizeof(pmix_cmd_t));
         break;
     case PMIX_INFO_DIRECTIVES:
-        p->array = (pmix_info_directives_t *) malloc(src->size * sizeof(pmix_info_directives_t));
+        p->array = (pmix_info_directives_t *) calloc(src->size, sizeof(pmix_info_directives_t));
         if (NULL == p->array) {
             free(p);
             return PMIX_ERR_NOMEM;
@@ -1568,7 +1572,7 @@ pmix_status_t pmix20_bfrop_copy_array(pmix_info_array_t **dest, pmix_info_array_
 
     *dest = (pmix_info_array_t *) malloc(sizeof(pmix_info_array_t));
     (*dest)->size = src->size;
-    (*dest)->array = (pmix_info_t *) malloc(src->size * sizeof(pmix_info_t));
+    (*dest)->array = (pmix_info_t *) calloc(src->size, sizeof(pmix_info_t));
     d1 = (pmix_info_t *) (*dest)->array;
     s1 = (pmix_info_t *) src->array;
     memcpy(d1, s1, src->size * sizeof(pmix_info_t));
