@@ -1,65 +1,92 @@
-# PMIx Reference Library (OpenPMIx)
+# Time-X EuroHPC project: Dynamic PMIx Extensions (based on OpenPMIx)
 
-## Official documentation
+This repository is based on an [openpmix](https://github.com/openpmix/openpmix) fork and provides extensions to support Dynamic Resource Management based on the *Dynamic Processes with PSets* design principles.
 
-The OpenPMIx documentation can be viewed in the following ways:
-
-1. Online at https://docs.openpmix.org/
-1. In self-contained (i.e., suitable for local viewing, without an
-   internet connection) in official distribution tarballs under
-   https://github.com/openpmix/openpmix/releases.
-
-## Building the documentation locally
-
-The source code for OpenPMIx's docs can be found in the OpenPMIx Git
-repository under the `docs` folder.
-
-Developers who clone the OpenPMIx Git repository will not have the
-HTML documentation and man pages by default; it must be built.
-Instructions for how to build the OpenPMIx documentation can be found
-here:
-https://docs.openpmix.org/en/latest/developers/prerequisites.html#sphinx-and-therefore-python.
+Documentation of the DynRes extensions (installation with DynPkgs or by hand, interface, usage example, tests run by CI): [`dynres_docs/`](dynres_docs/index.rst). It is a separate Sphinx project with its own Read the Docs config, `dynres_docs/.readthedocs.yaml` (set it as the config file path of the Read the Docs project); the upstream documentation stays in `docs/`.
 
 
-## How to contribute to the PMIx Reference Library
+This openpmix version supports the [Time-X Dynamic MPI Interface](https://gitlab.inria.fr/dynres/dyn-procs/ompi) 
 
-General information about contributing to the PMIx project can be found at the [Contributing to PMIx webpage](https://openpmix.github.io/contribute/).
-The instructions below are specifically for opening issues and pull requests against the PMIx Reference Library.
-
-#### **Did you find a bug?**
-
-* **Ensure the bug was not already reported** by searching on GitHub under [Issues](https://github.com/openpmix/openpmix/issues).
-
-* If you're unable to find an open issue addressing the problem, [open a new one](https://github.com/openpmix/openpmix/issues/new).
+This project is in no way affiliated with the official openpmix project. It is distributed under the original license (see LINCENSE file).
 
 
-#### **Did you write a patch that fixes a bug?**
+## Installation
+ 
+To setup the dynamic PMIx Extensions with the [Time-X Dynmic MPI Interface](https://gitlab.inria.fr/dynres/dyn-procs/ompi) and the [Time-X Dynamic Runtime Environment](https://gitlab.inria.fr/dynres/dyn-procs/prrte) it is strongly recommended to use the descriptions and setup scripts provided in the following repo:
 
-* Open a new GitHub pull request with the patch.
+https://gitlab.inria.fr/dynres/dyn-procs/dyn_procs_setup 
+ 
+For a manual setup, run the following commands:
 
-* Ensure the PR description clearly describes the problem and solution. If there is an existing GitHub issue open describing this bug, please include it in the description so we can close it.
+Generate the configure scripts:
+`./autogen.pl`
 
-* Before submitting, please read the [Contributing to PMIx](https://docs.openpmix.org/en/latest/contributing.html) web pages.  In particular, note that all git commits contributed to PMIx require a Signed-off-by line.
+Run the configure script:
+`./configure --prefix=/path/for/pmix/install --enable-python-bindings --disable-werror`
 
-#### **Do you intend to add a new feature or change an existing one?**
+Run make:
+`make -j all install`
 
-* Suggest your change on the [devel mail list](https://groups.google.com/forum/#!forum/pmix) and start writing code.
+Also see the HACKING.md file for more information on building and installing PMIx.
 
-* Do not open an issue on GitHub until you have collected positive feedback about the change. GitHub issues are primarily intended for bug reports and fixes.
+## DPP Extensions for PMIx
+The PMIx Interface has been extended with additional attributes to support dynamic resource management:
 
-#### **Do you have questions about the source code?**
+### PMIx_Query_info
+The following attributes were added to support queries of PSet and PSetOp related information:
 
-* We are working to provide more online info about the PMIx code. Meantime, the [devel mail list](https://groups.google.com/forum/#!forum/pmix) is a good place to post questions about the source code.
+* `PMIX_QUERY_PSET_NAMES`           `(char*)` returns a comma-delimited list of the names of the PSets defined in the specified range (defaults to session) 
+                                                SUPPORTED QUALIFIERS: PMIX_RANGE whose info is being requested
+* `PMIX_QUERY_PSET_MEMBERSHIP`      `(pmix_data_array_t*)` Return an array of pmix_proc_t containing the members of the specified process set.
+* `PMIX_QUERY_LAUNCH_PSET`          `(char*)` return the name of the PSet the specified process was launched in
+* `PMIX_QUERY_PSET_SOURCE_OP`       `(pmix_alloc_directive_t)` returns the type of the PSet operation the specified Pset was created by
+* `PMIX_QUERY_PSETOP_TYPE`          `(pmix_alloc_directive_t)` returns the type of the PSet operation
+* `PMIX_QUERY_PSETOP_INPUT`         `(pmix_data_array_t*)` returns the names of the input psets of the operation
+* `PMIX_QUERY_PSETOP_OUTPUT`        `(pmix_data_array_t*)` returns the names of the output psets of the operation
 
-Thanks
+Qualifier:
+* `PMIX_PSET_NAME`        `(char*)` Name of the PSet the query applies to
 
-The PMIx Team
+**Example:**
+An example of using the PMIx_Query_info API is given in ` examples/alloc.c`
+
+### PMIx_Allocation_request
+Allocation directives:
+* `PMIX_ALLOC_SETOP`                    (`pmix_alloc_directive_t`) Request resources in the form of set operations
+Allocation attributes:
+* `PMIX_PSETOP_ID`                      (`char*`) String ID of a PSetOp
+* `PMIX_PSETOP_TYPE`                    (`pmix_alloc_directive_t`) The type of a Pset operation
+* `PMIX_PSETOP_INPUT`                   (`char*`) Comma-seperated string of names of the input process sets.
+* `PMIX_PSETOP_OUTPUT`                  (`char*`) Comma-seperated string of names of the output process sets.
+* `PMIX_PSETOP_COL`                     (`pmix_data_array_t*`) An array of pmix_info_t containing optimization information. Valid key-vals are documented [here](https://gitlab.inria.fr/dynres/applications/dyn_psets#optimization-information)
+    
 
 
-## Security policy
+PSetOp directives (`pmix_alloc_directive_t`):
+* `PMIX_PSETOP_NULL`               Invalid PSet operation
+* `PMIX_PSETOP_ADD`                Processes are added input0 -> output0, where output0 contains the added processes
+* `PMIX_PSETOP_SUB`                Processes are removed input0 -> output0, where output0 is the empty PSet
+* `PMIX_PSETOP_REPLACE`            Processes are added and/or removed input0 ->  [output0, output1, output2], output0 = Procs to remove, output1 = Procs to add, output2 = input0 \ ouput0 ∪ ouput1 
+* `PMIX_PSETOP_GROW`               Grow number of processes of PSet, input0 ->  [output0, output1] -> output0 = Procs to add, output1 = input0 ∪ ouput0   
+* `PMIX_PSETOP_SHRINK`             Shrink number of processes of PSet, input0 ->  [output0, output1] -> output0 = Procs to remove, output1 = input0 \ ouput0  
+* `PMIX_PSETOP_UNION`              Create the union of PSets, output0 = input0 ∪ inpu1 ∪ ... inputN
+* `PMIX_PSETOP_DIFFERENCE`         Create the difference of PSets, output0 = input0 \ inpu1 \ ... inputN
+* `PMIX_PSETOP_INTERSECTION`       Create the intersection of PSets, output0 = input0 ∩ inpu1 ∩ ... inputN
+* `PMIX_PSETOP_DEFINE`             Defines PSet with given processes
+* `PMIX_PSETOP_SPLIT`              Splits input PSet in disjoint sub PSets
+* `PMIX_PSETOP_CANCEL`             Cancels not yet announced PSetOps specified for these input sets
+* `PMIX_PSETOP_UPDATE`             Updates the COL of an existing PSetOp
 
-The OpenPMIx security policy is in [SECURITY.md](SECURITY.md), and is rendered
-online at https://docs.openpmix.org/en/latest/security.html.
+**Example:**
+An example of using the PMIx_Allocation_request API is given in ` examples/alloc.c` 
 
-NOTE: any potential security issue should be reported privately, using GitHub's
-"Report a vulnerability" form: https://github.com/openpmix/openpmix/security/advisories/new
+### PMIx_Notify_event
+* `PMIX_EVENT_PSETOP_FINALIZED` 
+Attributes:
+* `PMIX_PSET_NAME`        `(char*)` Name of the input PSet of the PSetOp the finaliization applies to
+**Example:**
+An example of using the PMIx_Notify_event API is given in ` examples/pmix_client.c` 
+
+
+## Copyright
+This repository is based on a fork of the openpmix repository. For copyright information see the README and README_original.md files. 

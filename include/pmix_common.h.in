@@ -358,6 +358,10 @@ typedef uint32_t pmix_rank_t;
                                                                     //          the members of the newly defined process set.
 #define PMIX_REINCARNATION                  "pmix.reinc"            // (uint32_t) number of times this process has been instantiated - i.e.,
                                                                     //            tracks the number of times it has been restarted
+#define PMIX_PSET_INFO                      "pmix.pset.info"        // (pmix_data_array_t*) Array of pmix_info_t structures containing
+                                                                    //          attributes associated with the specified PSet.
+#define PMIX_PSET_MEMBERSHIPS               "pmix.pset.memships"    // (pmix_data_array_t*) An array of pmix_data_array_t of pmix_proc_t containing
+                                                                    //          the members of the process sets.
 
 /* model attributes */
 #define PMIX_PROGRAMMING_MODEL              "pmix.pgm.model"        // (char*) programming model being initialized (e.g., "MPI" or "OpenMP")
@@ -423,6 +427,7 @@ typedef uint32_t pmix_rank_t;
 #define PMIX_PROC_PID                       "pmix.ppid"             // (pid_t) pid of specified proc
 #define PMIX_SESSION_ID                     "pmix.session.id"       // (uint32_t) session identifier
 #define PMIX_NODE_LIST                      "pmix.nlist"            // (char*) comma-delimited list of nodes running procs for the specified nspace
+#define PMIX_NODE_LIST_SUB                  "pmix.nlist.sub"        // (char*) comma-delimited list of nodes where processes are removed
 #define PMIX_ALLOCATED_NODELIST             "pmix.alist"            // (char*) comma-delimited list of all nodes in this allocation regardless of
                                                                     //         whether or not they currently host procs.
 #define PMIX_HOSTNAME                       "pmix.hname"            // (char*) name of the host the specified proc is on
@@ -457,6 +462,8 @@ typedef uint32_t pmix_rank_t;
 #define PMIX_NUM_NODES                      "pmix.num.nodes"        // (uint32_t) #nodes currently hosting processes in the specified realm.
 #define PMIX_NUM_ALLOCATED_NODES            "pmix.num.anodes"       // (uint32_t) #nodes in the specified realm regardless of whether or
                                                                     //            not they currently host processes.
+#define PMIX_NUM_PROCS_ADD                  "pmix.num.padd"         // (uint32_t) #procs to be added in a (set) operation
+#define PMIX_NUM_PROCS_SUB                  "pmix.num.psub"         // (uint32_t) #procs to be removed in a (set) operation
 
 /* Memory info */
 #define PMIX_AVAIL_PHYS_MEMORY              "pmix.pmem"             // (uint64_t) total available physical memory on this node
@@ -614,6 +621,8 @@ typedef uint32_t pmix_rank_t;
 #define PMIX_HOSTFILE                       "pmix.hostfile"         // (char*) hostfile to use for spawned procs
 #define PMIX_ADD_HOST                       "pmix.addhost"          // (char*) comma-delimited list of hosts to add to allocation
 #define PMIX_ADD_HOSTFILE                   "pmix.addhostfile"      // (char*) hostfile to add to existing allocation
+#define PMIX_SUB_HOST                       "pmix.subhost"          // (char*) comma-delimited list of hosts to remove from allocation
+#define PMIX_SUB_HOSTFILE                   "pmix.subhostfile"      // (char*) hostfile to remove from existing allocation
 #define PMIX_PREFIX                         "pmix.prefix"           // (char*) prefix to be used by an app to look for its
                                                                     //         PMIx installation on remote nodes. A NULL
                                                                     //         value indicates that no prefix is to be given
@@ -629,6 +638,7 @@ typedef uint32_t pmix_rank_t;
 #define PMIX_DISPLAY_PARSEABLE_OUTPUT       "pmix.dispparse"        // (bool) display requested info in a format more amenable
                                                                     //        to machine parsing
 #define PMIX_PPR                            "pmix.ppr"              // (char*) #procs to spawn on each identified resource
+#define PMIX_PPR_SUB                        "pmix.ppr.sub"          // (char*) #procs to remove on each identified resource (DPP)
 #define PMIX_MAPBY                          "pmix.mapby"            // (char*) mapping policy
 #define PMIX_RANKBY                         "pmix.rankby"           // (char*) ranking policy
 #define PMIX_BINDTO                         "pmix.bindto"           // (char*) binding policy
@@ -787,6 +797,11 @@ typedef uint32_t pmix_rank_t;
                                                                     //         the specified process set.
 #define PMIX_QUERY_NUM_GROUPS               "pmix.qry.pgrpnum"      // (size_t) Return the number of process groups defined in the specified range
                                                                     //         (defaults to session). OPTIONAL QUALIFERS: PMIX_RANGE.
+#define PMIX_QUERY_LAUNCH_PSET              "pmix.qry.lpset"        // (char*) return the name of the PSet the specified process was launched in
+#define PMIX_QUERY_PSET_SOURCE_OP           "pmix.qry.psetsop"      // (pmix_alloc_directive_t) returns the type of the psetop operation the specified Pset was created by
+#define PMIX_QUERY_PSETOP_TYPE              "pmix_qry.psetop.type"  // (pmix_alloc_directive_t) returns the type of the pset operation
+#define PMIX_QUERY_PSETOP_INPUT             "pmix.qry.psetop.in"    // (pmix_data_array_t*) returns the names of the input psets of the operation
+#define PMIX_QUERY_PSETOP_OUTPUT            "pmix.qry.psetop.out"   // (pmix_data_array_t*) returns the names of the output psets of the operation
 #define PMIX_QUERY_GROUP_NAMES              "pmix.qry.pgrp"         // (pmix_data_array_t*) Return a pmix_data_array_t containing an array of string
                                                                     //         names of the process groups defined in the specified range (defaults
                                                                     //         to session). OPTIONAL QUALIFERS: PMIX_RANGE
@@ -1218,6 +1233,22 @@ typedef uint32_t pmix_rank_t;
                                                                     //         owning namespace the allocation becomes unreserved and remains
                                                                     //         available within the owning session rather than being released
                                                                     //         back to the scheduler
+#define PMIX_PSETOP_ID                      "pmix.psetop.id"        // (char*) String ID of a PSetOp
+#define PMIX_PSETOP_TYPE                    "pmix.psetop.type"      // (pmix_alloc_directive_t) The type of a Pset operation
+#define PMIX_PSETOP_INPUT                   "pmix.psetop.in"        // (pmix_data_array_t*) An array of pmix_value_t containing
+                                                                    //          the names of the input process sets.
+#define PMIX_PSETOP_OUTPUT                  "pmix.psetop.out"       // (pmix_data_array_t*) An array of pmix_value_t containing
+                                                                    //          the names of the output process sets.
+#define PMIX_PSETOP_COL                     "pmix.psetop.col"       // (pmix_data_array_t*) An array of pmix_info_t containing
+                                                                    //          psetop information as 'Collaborative Optimization Langauage'.
+#define PMIX_PSETOP_FT_POLICY               "pmix.psetop.ft.policy" // (char*) Fault-tolerance policy for PMIX_PSETOP_FT
+#define PMIX_PSETOP_FT_POLICY_IGNORE        "pmix.psetop.ft.policy.ignore"  // (char*) Report failed members without changing the input PSet
+#define PMIX_PSETOP_FT_POLICY_SHRINK        "pmix.psetop.ft.policy.shrink"  // (char*) Remove failed members from the resulting PSet
+#define PMIX_PSETOP_FT_POLICY_REPLACE       "pmix.psetop.ft.policy.replace" // (char*) Replace failed members in the resulting PSet
+#define PMIX_PSETOP_FT_FAILED_PROCS         "pmix.psetop.ft.failed_procs" // (pmix_data_array_t*) Array of pmix_proc_t identifying procs that have failed before
+                                                                          // fault-tolerance on the given PSet was called.
+#define PMIX_PSETOP_FT_FAIL_ON_DEAD         "pmix.psetop.ft.fail_on_dead" // (bool) Fail the PSet operation with PMIX_ERR_PSET_PROC_FAILED if
+                                                                          // one of its input PSets contains failed procs. Ignored by PMIX_PSETOP_FT.
 
 /* job control attributes */
 #define PMIX_JOB_CTRL_ID                    "pmix.jctrl.id"         // (char*) provide a string identifier for this request
@@ -1339,6 +1370,16 @@ typedef uint32_t pmix_rank_t;
                                                                     //            generating the event
 #define PMIX_MONITOR_HEARTBEAT_MISSED       "pmix.monitor.bmiss"    // (uint32_t) number of heartbeats missed in a row when the
                                                                     //            heartbeat monitor's alert was raised
+
+#define PMIX_MONITOR_PSET                   "pmix.monitor.mpset"    // (bool) register to have the server monitor the requestor for pset metrics
+#define PMIX_SEND_PSET_MONITOR              "pmix.monitor.pset"     // (bool) send pset metric to local server
+#define PMIX_MONITOR_UPDATE_INTERVAL        "pmix.monitor.ptime"    // (uint32_t) interval (time in seconds) for sending monitoring updates
+#define PMIX_MONITOR_SAMPLE_INTERVAL        "pmix.monitor.stime"    // (uint32_t) interval (time in seconds) for sampling monitoring data
+#define PMIX_MONITOR_PSET_DROPS             "pmix.monitor.pdrop"    // (uint32_t) number of pset metrics that can be missed before
+                                                                    //            generating the event
+#define PMIX_MONITOR_PROC_NAME              "pmix.monitor.proc"     // (pmix_proc_t*) Proc to be monitored
+#define PMIX_MONITOR_PSET_NAME              "pmix.monitor.pset"    // (char*) PSet to be monitored
+                                                                    
 #define PMIX_MONITOR_FILE                   "pmix.monitor.fmon"     // (char*) register to monitor file for signs of life
 #define PMIX_MONITOR_FILE_SIZE              "pmix.monitor.fsize"    // (bool) monitor size of given file is growing to determine app is running
 #define PMIX_MONITOR_FILE_ACCESS            "pmix.monitor.faccess"  // (char*) monitor time since last access of given file to determine app is running
@@ -1486,6 +1527,20 @@ typedef uint32_t pmix_rank_t;
                                                                     //         as mapped, as soon as a single page is mapped (MBytes)
 #define PMIX_NODE_SAMPLE_TIME               "pmix.node.samptime"    // (time_t) Time when sample was taken
 
+
+#define PMIX_PROC_OS_STATE                  "pmix.proc.osstate"     // (char*) The state of the process as reported by the \ac{OS} - for Linux, this is expressed as a single character.
+#define PMIX_PROC_TIME                      "pmix.proc.time"        // (uint32_t) Cumulative CPU time TODO: FIX TYPE
+#define PMIX_PROC_PERCENT_CPU               "pmix.proc.pcpu"        // (float) Percent cpu utilization by the process. Often, it is the CPU time used divided by the time the process has 
+                                                                    // been running (cputime/realtime ratio), expressed as a percentage.
+#define PMIX_PROC_PRIORITY                  "pmix.proc.pri"         // (int32_t) Priority of the process.  Higher number means higher priority.                  
+#define PMIX_PROC_NUM_THREADS               "pmix.proc.nthr"        // (uint16_t) Number of threads operating in the process
+#define PMIX_PROC_PSS                       "pmix.proc.pss"         // (float)  Proportional share size, the non-swapped physical memory, with shared memory
+                                                                    // proportionally accounted to all tasks mapping it (MBytes)
+#define PMIX_PROC_VSIZE                     "pmix.proc.vsize"       // (float) Virtual memory size of the process (MBytes)
+#define PMIX_PROC_RSS                       "pmix.proc.rss"         // (float) Resident set size, the non-swapped physical memory that a task has used (MBytes)
+#define PMIX_PROC_PEAK_VSIZE                "pmix.proc.pkvsize"     // (float) Peak virtual memory size of the process (MBytes)
+#define PMIX_PROC_CPU                       "pmix.proc.cpu"         // (uint16_t) Processor that process last executed on
+#define PMIX_PROC_SAMPLE_TIME               "pmix.proc.samptime"    // (uint32_t) Time when sample was taken
 
 /* security attributes */
 #define PMIX_CRED_TYPE                      "pmix.sec.ctype"        // (char*) when passed in PMIx_Get_credential, a prioritized,
@@ -1964,10 +2019,15 @@ typedef int pmix_status_t;
 #define PMIX_ERR_LOCAL_URI_REQUIRED                 -77     // the server is of this release and takes a peer of this
                                                              // release only on its local socket: the TCP address the
                                                              // peer was given is for peers of earlier releases
+#define PMIX_ERR_ALLOC_CANCELED                     -63     // The PMIx_allocation_request was canceled
 
 /* Process set */
 #define PMIX_PROCESS_SET_DEFINE                     -55
 #define PMIX_PROCESS_SET_DELETE                     -56
+
+/* Process set operation */
+#define PMIX_PSETOP_FINALIZED                       -65
+
 
 /* Debugger ops */
 #define PMIX_DEBUGGER_RELEASE                       -3      // replaced deprecated PMIX_ERR_DEBUGGER_RELEASE
@@ -1984,6 +2044,7 @@ typedef int pmix_status_t;
 #define PMIX_MONITOR_FILE_ALERT                     -110
 #define PMIX_PROC_TERMINATED                        -111
 #define PMIX_MONITOR_RESUSAGE_UPDATE                -114
+#define PMIX_MONITOR_PSET_ALERT                     -112
 
 /* operational */
 #define PMIX_ERR_EVENT_REGISTRATION                 -144
@@ -2070,6 +2131,7 @@ typedef int pmix_status_t;
 #define PMIX_ERR_PROC_ABORTED_BY_SIG                -402
 #define PMIX_ERR_PROC_SENSOR_BOUND_EXCEEDED         -403
 #define PMIX_ERR_EXIT_NONZERO_TERM                  -404
+#define PMIX_ERR_PSET_PROC_FAILED                   -405
 
 /* system failures */
 #define PMIX_EVENT_SYS_BASE                         -230
@@ -2278,6 +2340,9 @@ typedef uint8_t pmix_alloc_directive_t;
                                     // scheduler and nothing is added to the allocation, so this may be honored
                                     // where a request for new resources cannot be
 
+#define PMIX_ALLOC_SETOP       7  // request resources in the form of set operations
+
+
 /* define a value boundary beyond which implementers are free
  * to define their own directive values */
 #define PMIX_ALLOC_EXTERNAL     128
@@ -2304,6 +2369,27 @@ typedef uint8_t pmix_resource_block_directive_t;
 /* define a value boundary beyond which implementers are free
  * to define their own directive values */
 #define PMIX_RESOURCE_BLOCK_EXTERNAL     128
+
+/* define a set of directives for pset operation requests */
+#define PMIX_PSETOP_NULL            0   // Invalid pset operation
+#define PMIX_PSETOP_ADD             1   // Resources are added
+#define PMIX_PSETOP_SUB             2   // Resources are removed
+#define PMIX_PSETOP_REPLACE         3   // Resources are replaced
+#define PMIX_PSETOP_MALLEABLE       4   // Resources are added or removed depending on scheduler decision
+#define PMIX_PSETOP_GROW            5   // ADD + UNION
+#define PMIX_PSETOP_SHRINK          6   // SUB + DIFFERENCE
+#define PMIX_PSETOP_UNION           7   // The union of two psets is requested
+#define PMIX_PSETOP_DIFFERENCE      8   // The difference of two psets is requested
+#define PMIX_PSETOP_INTERSECTION    9   // The intersection of two psets is requested
+#define PMIX_PSETOP_MULTI           10  // Multiple operations specified in the info object
+#define PMIX_PSETOP_DEFINE          11  // Defines PSet with given processes
+#define PMIX_PSETOP_SPLIT           12  // Creates subsets of the input set
+#define PMIX_PSETOP_CANCEL          13  // Cancels not yet announced PSetOps specified for these input sets
+#define PMIX_PSETOP_UPDATE          14  // Updates the COL of an existing PSetOp
+#define PMIX_PSETOP_FT              15  // Fault tolerant resource change on the pset is requested
+/* define a value boundary beyond which implementers are free
+ * to define their own directive values */
+#define PMIX_PSETOP_EXTERNAL     128
 
 
 /* define a set of bit-mask flags for specifying IO

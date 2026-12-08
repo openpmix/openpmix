@@ -1,3 +1,3 @@
-[submodule "oac"]
+[submodule "config/oac"]
 	path = config/oac
-	url = ../../open-mpi/oac
+	url = https://github.com/open-mpi/oac.git

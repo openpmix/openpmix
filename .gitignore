@@ -511,3 +511,4 @@ py??
 vpath-macos-pmix/
 vpath-macos-pmix-opt/
 vpath-macos-prte/
+dynres_docs/_build/

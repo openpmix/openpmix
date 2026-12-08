@@ -215,6 +215,11 @@ PMIX_EXPORT pmix_status_t PMIx_Get_nb(const pmix_proc_t *proc, const char key[],
                                       const pmix_info_t info[], size_t ninfo,
                                       pmix_value_cbfunc_t cbfunc, void *cbdata);
 
+/* DPP: (re)fetch the job-level data of our namespace from the local server,
+ * e.g. after the job was changed by a set operation */
+PMIX_EXPORT pmix_status_t PMIx_Get_job_data(void);
+
+
 
 /* Publish the data in the info array for lookup. By default,
  * the data will be published into the PMIX_SESSION range and

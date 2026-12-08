@@ -231,6 +231,8 @@ typedef uint32_t pmix_ptl_tag_t;
  * Its own tag, for the same reason as the two above: a peer too old to
  * know about it simply never receives one. */
 #define PMIX_PTL_TAG_GDS_UPDATE 5
+/* A client or tool sending a pset monitoring update */
+#define PMIX_PTL_TAG_PSET_MONITOR 6
 
 /* define the start of dynamic tags that are
  * assigned for send/recv operations */

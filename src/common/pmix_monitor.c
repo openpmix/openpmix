@@ -38,6 +38,7 @@
 #include "src/include/pmix_globals.h"
 #include "src/server/pmix_server_ops.h"
 #include "src/common/pmix_monitor.h"
+#include "src/mca/psensor/psensor.h"
 
 static void query_cbfunc(struct pmix_peer_t *peer, pmix_ptl_hdr_t *hdr,
                          pmix_buffer_t *buf, void *cbdata);
@@ -284,6 +285,12 @@ void pmix_monitor_processing(int sd, short args, void *cbdata)
     // sensors track the requesting peer, which must be one of our local
     // clients (recovered here from the requestor's procid).
     ptr = pmix_get_peer_object(&cb->proc[0]);
+    if (NULL == ptr && PMIx_Check_key(cb->info->key, PMIX_SEND_PSET_MONITOR) &&
+        PMIX_CHECK_PROCID(&cb->proc[0], &pmix_globals.myid)) {
+        // DPP: the host delivers a PSet metric update to this server's own
+        // PSet monitors - hand it to psensor/pset_monitor as our own peer
+        ptr = pmix_globals.mypeer;
+    }
     if (NULL != ptr) {
         rc = pmix_psensor.start(ptr, error, cb->info, cb->directives, cb->ndirs);
         if (PMIX_ERR_NOT_SUPPORTED != rc) {
@@ -650,6 +657,39 @@ pmix_status_t PMIx_Process_monitor_nb(const pmix_info_t *monitor, pmix_status_t 
         }
         return PMIX_SUCCESS;
     }
+
+     /* if the monitor is PMIX_SEND_PSET_MONITOR, then send it */
+    if (PMIX_CHECK_KEY(monitor, PMIX_SEND_PSET_MONITOR)) {
+        msg = PMIX_NEW(pmix_buffer_t);
+        if (NULL == msg) {
+            return PMIX_ERR_NOMEM;
+
+        }
+        /* pack the directives */
+        PMIX_BFROPS_PACK(rc, pmix_client_globals.myserver, msg, &ndirs, 1, PMIX_SIZE);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_ERROR_LOG(rc);
+            PMIX_RELEASE(msg);
+            return rc;
+        }
+        if (0 < ndirs) {
+            PMIX_BFROPS_PACK(rc, pmix_client_globals.myserver, msg, directives, ndirs, PMIX_INFO);
+            if (PMIX_SUCCESS != rc) {
+                PMIX_ERROR_LOG(rc);
+                PMIX_RELEASE(msg);
+                return rc;
+            }
+        }
+        PMIX_PTL_SEND_ONEWAY(rc, pmix_client_globals.myserver, msg, PMIX_PTL_TAG_PSET_MONITOR);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_RELEASE(msg);
+        }
+        if(NULL != cbfunc){
+            cbfunc(rc, NULL, 0, cbdata, NULL, NULL);
+        }
+        return PMIX_SUCCESS;
+    }
+
 
     /* if we are a client, then relay this request to the server */
     msg = PMIX_NEW(pmix_buffer_t);

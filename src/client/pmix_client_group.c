@@ -2631,7 +2631,20 @@ static pmix_status_t add_group(const char *grpid,
                                size_t ctxid, bool notterm,
                                pmix_proc_t *members, size_t nmembers)
 {
-    pmix_group_t *grp;
+    pmix_group_t *grp, *nxt;
+
+    /* a group id can be reused after the group was destructed (e.g. the same
+     * communicator tag for the old and the new communicator), and a single
+     * construct can be reported through more than one path. Keep exactly one
+     * entry per id - the newest membership - otherwise a stale entry is found
+     * first by PMIx_Group_destruct and the server waits for the wrong set of
+     * participants. */
+    PMIX_LIST_FOREACH_SAFE(grp, nxt, &pmix_client_globals.groups, pmix_group_t) {
+        if (0 == strcmp(grpid, grp->grpid)) {
+            pmix_list_remove_item(&pmix_client_globals.groups, &grp->super);
+            PMIX_RELEASE(grp);
+        }
+    }
 
     /* our server holds the membership - see pmix_client_server_has_groups() */
     if (pmix_client_server_has_groups()) {

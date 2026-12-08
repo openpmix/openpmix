@@ -1357,8 +1357,11 @@ static pmix_status_t hash_register_job_info(struct pmix_peer_t *pr, pmix_buffer_
 
     /* first see if we already have processed this data
      * for another peer in this nspace so we don't waste
-     * time doing it again */
-    if (NULL != ns->jobbkt) {
+     * time doing it again.
+     * DPP: not with dynamic jobs - the host re-registers the nspace when
+     * processes are added, and a payload packed before that lacks the new
+     * ranks (their local rank etc.), so always pack a fresh one. */
+    if (false && NULL != ns->jobbkt) {
         pmix_output_verbose(2, pmix_gds_base_framework.framework_output,
                             "[%s:%d] gds:hash:register_job_info copying prepacked payload",
                             pmix_globals.myid.nspace, pmix_globals.myid.rank);
