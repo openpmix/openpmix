@@ -818,6 +818,10 @@ typedef uint32_t pmix_rank_t;
 #define PMIX_QUERY_MIN_ALLOC_UNIT           "pmix.qry.minau"        // (pmix_data_array_t*) array of pmix_resource_unit_t identifying the
                                                                     //         resources composing the minimum allocatable unit for this
                                                                     //         system - the same form as PMIX_ALLOC_MAU
+#define PMIX_QUERY_DEFAULT_ALLOC_TIME       "pmix.qry.dalloct"      // (char*) the time limit a new allocation is given when its request
+                                                                    //         names no PMIX_ALLOC_TIME, in the format of PMIX_ALLOC_TIME.
+                                                                    //         Absent or empty if there is no default, in which case such an
+                                                                    //         allocation has no limit. NO QUALIFIERS
 #define PMIX_QUERY_RES_BLOCKS               "pmix.qry.resblks"      // (pmix_data_array_t*) array of string names for currently defined
                                                                     //         resource blocks
 #define PMIX_QUERY_RES_BLOCK_DEF            "pmix.qry.resdef"       // (pmix_data_array_t*) given the name of a resource block as its qualifier,

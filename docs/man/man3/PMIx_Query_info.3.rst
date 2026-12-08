@@ -228,6 +228,10 @@ Scheduler, queues, and allocations:
   composing the minimum allocatable unit for the system, as an array of
   ``pmix_resource_unit_t`` |mdash| the same form as ``PMIX_ALLOC_MAU`` and
   ``PMIX_QUERY_RES_BLOCK_DEF``.
+* ``PMIX_QUERY_DEFAULT_ALLOC_TIME`` (char*) |mdash| return the time limit a new
+  allocation is given when its request names no ``PMIX_ALLOC_TIME``, in the format
+  of ``PMIX_ALLOC_TIME``. It is absent or empty when there is no default, in which
+  case such an allocation has no limit. Takes no qualifiers.
 * ``PMIX_QUERY_RES_BLOCKS`` (pmix_data_array_t*) |mdash| return the names of the
   currently defined resource blocks.
 * ``PMIX_QUERY_RES_BLOCK_DEF`` (pmix_data_array_t*) |mdash| given a resource block
