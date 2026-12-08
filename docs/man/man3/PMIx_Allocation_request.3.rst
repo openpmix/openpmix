@@ -176,7 +176,9 @@ support the following attributes:
   with ``PMIX_ALLOC_NEW`` it is the allocation's time limit; with
   ``PMIX_ALLOC_EXTEND`` it is added to what the limit has left; with
   ``PMIX_ALLOC_RELEASE`` it is taken off. An allocation with no limit keeps
-  none when time is added to or taken off it.
+  none when time is added to or taken off it. A new allocation whose request
+  names no time may be given a default limit by the scheduler; a query for
+  ``PMIX_QUERY_DEFAULT_ALLOC_TIME`` returns it.
 
 The following attributes are optional for host environments that support this
 operation.
