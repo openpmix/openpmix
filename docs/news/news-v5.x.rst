@@ -4,7 +4,7 @@ PMIx v5.x series
 This file contains all the NEWS updates for the PMIx v5.x
 series, in reverse chronological order.
 
-5.0.12 -- xx Dec 2026
+5.0.12 -- 09 Dec 2026
 ---------------------
 .. important:: This release brings a broad set of fixes from the master
                branch to the v5.0 series. The wire format, the connection
