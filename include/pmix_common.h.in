@@ -725,6 +725,18 @@ typedef uint32_t pmix_rank_t;
                                                                     //         instead, which is how the caller tells that outcome from a launch
                                                                     //         failure. A spawn that then fails releases the allocation it
                                                                     //         obtained before returning
+#define PMIX_SPAWN_ADD_TO_NSPACE            "pmix.spwn.addns"       // (char*) Add the processes being spawned to the specified namespace,
+                                                                    //         which must be a job that is currently executing, instead of
+                                                                    //         starting a new job. Each application in the request becomes a
+                                                                    //         new application of that job, and its processes are given the
+                                                                    //         ranks that follow the job's current highest rank. The job-level
+                                                                    //         information of the namespace (e.g., PMIX_JOB_SIZE and the process
+                                                                    //         map) is updated wherever the job has processes, so its existing
+                                                                    //         processes see the change. The namespace returned by PMIx_Spawn
+                                                                    //         is the specified one. A host that knows this attribute but cannot
+                                                                    //         add processes to a running job returns PMIX_ERR_NOT_SUPPORTED;
+                                                                    //         one that predates it may start a new job instead, which the
+                                                                    //         caller can tell by the namespace returned
 
 
 /* query keys - value type shown is the type of the value that will be RETURNED by that key  */
