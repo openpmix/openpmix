@@ -212,6 +212,27 @@ operation. Placement, mapping, and resource selection:
   spawned job's: it lasts as long as the job and ends with it, whether or
   not the process that asked for the spawn is still there. A launcher that
   detaches from its job leaves the job its allocation.
+* ``PMIX_SPAWN_ADD_TO_NSPACE`` (char\*) |mdash| add the processes being spawned
+  to the named namespace, which must be a job that is currently executing,
+  instead of starting a new job. Each application in the request becomes a new
+  application of that job |mdash| its ``PMIX_APPNUM`` follows the job's
+  existing ones |mdash| and its processes are given the ranks that follow the
+  job's current highest rank, so the ranks of the processes already running
+  are unchanged. The job-level information of the namespace, such as
+  ``PMIX_JOB_SIZE`` and the process map, is updated wherever the job has
+  processes, so a process already in the job sees the new members the next
+  time it retrieves that information. The namespace returned in ``nspace`` is
+  the one named. The request need not come from a process of the job: a
+  tool connected to the host may grow a job too |mdash| typically one started
+  by the job's owner, such as a workflow manager resizing the job from
+  outside |mdash| subject to the host's authorization of the requester. This
+  is the way to grow a running job, as opposed to starting a second one and
+  connecting the two (see
+  :ref:`PMIx_Group_construct(3) <man3-PMIx_Group_construct>`). A host that
+  knows the attribute but cannot add processes to a running job returns
+  ``PMIX_ERR_NOT_SUPPORTED``. A host that predates the attribute may not know
+  it, and start a new job instead; a caller that must not get one compares the
+  namespace returned in ``nspace`` with the one it named.
 * ``PMIX_APP_ARGV`` (char\*) |mdash| the consolidated ``argv`` passed to the spawn
   command for the given application.
 * ``PMIX_INDEX_ARGV`` (bool) |mdash| mark each process's ``argv`` with the rank of

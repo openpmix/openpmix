@@ -730,3 +730,4 @@ pmix.ssn.reduce        701   PMIX_SESSION_REDUCE
 pmix.nspace.upd        702   PMIX_NSPACE_UPDATE
 pmix.fab.coords        703   PMIX_FABRIC_COORDINATES
 pmix.qry.dalloct       704   PMIX_QUERY_DEFAULT_ALLOC_TIME
+pmix.spwn.addns        705   PMIX_SPAWN_ADD_TO_NSPACE
