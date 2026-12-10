@@ -316,6 +316,17 @@ static layout_obj_t *obj_get(pmix_list_t *objs, layout_kind_t kind,
 {
     layout_obj_t *obj;
 
+    /* A node is found by its name first: an id may be one the maps
+     * implied for a node new to the job, and matching on it ahead of the
+     * name lays one node's values over another's */
+    if (LAYOUT_NODE == kind && NULL != hostname) {
+        PMIX_LIST_FOREACH (obj, objs, layout_obj_t) {
+            if (obj->kind == kind && NULL != obj->hostname &&
+                0 == strcmp(hostname, obj->hostname)) {
+                goto found;
+            }
+        }
+    }
     PMIX_LIST_FOREACH (obj, objs, layout_obj_t) {
         if (obj->kind != kind) {
             continue;
@@ -323,11 +334,8 @@ static layout_obj_t *obj_get(pmix_list_t *objs, layout_kind_t kind,
         if (UINT32_MAX != id && id == obj->id) {
             break;
         }
-        if (LAYOUT_NODE == kind && NULL != hostname && NULL != obj->hostname &&
-            0 == strcmp(hostname, obj->hostname)) {
-            break;
-        }
     }
+found:
     if (&obj->super == pmix_list_get_end(objs)) {
         obj = PMIX_NEW(layout_obj_t);
         if (NULL == obj) {
@@ -399,9 +407,42 @@ static bool id_used(const uint32_t *used, size_t nused, uint32_t id)
     return false;
 }
 
+/* the node id the host gives a node in this update's node arrays */
+static uint32_t host_node_id(pmix_list_t *later, const char *host)
+{
+    pmix_info_caddy_t *icd;
+    pmix_info_t *iptr;
+    size_t size, j;
+    uint32_t id;
+    bool match;
+
+    PMIX_LIST_FOREACH (icd, later, pmix_info_caddy_t) {
+        if (!PMIX_CHECK_KEY(icd->info, PMIX_NODE_INFO_ARRAY) ||
+            !pmix_gds_base_info_array(&icd->info->value, &iptr, &size)) {
+            continue;
+        }
+        id = UINT32_MAX;
+        match = false;
+        for (j = 0; j < size; j++) {
+            if (PMIX_CHECK_KEY(&iptr[j], PMIX_HOSTNAME) && PMIX_STRING == iptr[j].value.type &&
+                NULL != iptr[j].value.data.string) {
+                match = (0 == strcmp(host, iptr[j].value.data.string));
+            } else if (PMIX_CHECK_KEY(&iptr[j], PMIX_NODEID)) {
+                if (PMIX_SUCCESS != PMIx_Value_get_number(&iptr[j].value, &id, PMIX_UINT32)) {
+                    id = UINT32_MAX;
+                }
+            }
+        }
+        if (match) {
+            return id;
+        }
+    }
+    return UINT32_MAX;
+}
+
 static pmix_status_t derive_from_maps(pmix_namespace_t *nptr, const pmix_value_t *nodemap,
                                       const pmix_value_t *procmap, bool numnodes_given,
-                                      pmix_list_t *objs, pmix_list_t *jobvals)
+                                      pmix_list_t *later, pmix_list_t *objs, pmix_list_t *jobvals)
 {
     char **nodes = NULL, **ppn = NULL, **oldnodes = NULL;
     char **oldranks, **newranks;
@@ -466,6 +507,9 @@ static pmix_status_t derive_from_maps(pmix_namespace_t *nptr, const pmix_value_t
     }
     for (n = 0; n < nnodes; n++) {
         nid = node_id(nptr->nspace, nodes[n]);
+        if (UINT32_MAX == nid) {
+            nid = host_node_id(later, nodes[n]);
+        }
         if (UINT32_MAX != nid && !id_used(used, nused, nid)) {
             used[nused++] = nid;
             maxid = (nid > maxid) ? nid : maxid;
@@ -481,8 +525,13 @@ static pmix_status_t derive_from_maps(pmix_namespace_t *nptr, const pmix_value_t
         }
         nid = node_id(nptr->nspace, nodes[n]);
         if (UINT32_MAX == nid) {
-            /* new to the job - its place in the map, as registration
-             * would number it, unless a node already has that */
+            /* new to the job - the id the host gives it in this update,
+             * which is the one its processes are told */
+            nid = host_node_id(later, nodes[n]);
+        }
+        if (UINT32_MAX == nid) {
+            /* else its place in the map, as registration would number
+             * it, unless a node already has that */
             nid = (uint32_t) n;
             if (id_used(used, nused, nid)) {
                 nid = maxid + 1;
@@ -666,6 +715,11 @@ static pmix_status_t merge_array(pmix_list_t *objs, layout_kind_t kind, const pm
     obj = obj_get(objs, kind, host, id);
     if (NULL == obj) {
         return PMIX_ERR_NOMEM;
+    }
+    /* the host's word on which id the node has wins over one the maps
+     * implied - the job's processes are told the same id */
+    if (LAYOUT_NODE == kind && UINT32_MAX != id) {
+        obj->id = id;
     }
     for (j = 0; j < size; j++) {
         if (j == idpos || j == hostpos || 0 == strlen(iptr[j].key)) {
@@ -1002,7 +1056,7 @@ pmix_status_t pmix_server_job_layout_update(pmix_namespace_t *nptr, pmix_info_t 
 
     /* what the maps imply, first */
     if (NULL != maps.nodemap && NULL != maps.procmap) {
-        rc = derive_from_maps(nptr, maps.nodemap, maps.procmap, maps.numnodes, &objs, out);
+        rc = derive_from_maps(nptr, maps.nodemap, maps.procmap, maps.numnodes, &later, &objs, out);
         if (PMIX_SUCCESS != rc) {
             goto done;
         }
