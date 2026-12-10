@@ -1,0 +1,11 @@
+# Bug fixes to definitions a release made.
+#
+# A definition a tagged release (vX.Y.0, from v7.0.0 on) made does not
+# change: make check (test/unit/std_abi.sh) compares the headers with
+# every such release. A change that fixes a bug is recorded here, one
+# line per fix, as make check prints it:
+#
+#     NAME HASH  # what was wrong
+#
+# HASH is that of the fixed definition, so a later change to the same
+# definition is caught again. See docs/building-apps/standard-abi.rst.

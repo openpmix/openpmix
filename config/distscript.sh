@@ -57,6 +57,17 @@ echo "*** Updated VERSION file with repo rev: $repo_rev"
 echo "*** (via dist-hook / config/distscript.sh)"
 
 #
+# Update VERSION:std_abi_provisional: a tarball has no release tags to
+# work it out from
+#
+abi_prov=$("$srcdir/config/pmix_get_version.sh" "$srcdir/VERSION" --std-abi-provisional-version)
+perl -pi -e 's/^std_abi_provisional=.*/std_abi_provisional='$abi_prov'/' -- "${distdir}/VERSION"
+touch -r "${srcdir}/VERSION" "${distdir}/VERSION"
+
+echo "*** Updated VERSION file with provisional ABI: $abi_prov"
+echo "*** (via dist-hook / config/distscript.sh)"
+
+#
 # Update pmix.spec:%{version} with the main version
 #
 PMIX_SPEC=contrib/pmix.spec

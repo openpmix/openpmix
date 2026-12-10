@@ -1,0 +1,114 @@
+# PMIx Standard ABI headers
+
+Stable ABI **@STABLE@** (PMIx Standard v@STABLE@)
+Provisional ABI **@PROVISIONAL@** (the definitions of OpenPMIx v@PROVISIONAL@)
+
+These headers let you compile a program against PMIx without a PMIx
+installation, and run it against any PMIx library that supports the
+same ABI. They are generated from the OpenPMIx v@RELEASE@ headers.
+An OpenPMIx installation carries the same files in
+`$prefix/include/pmix/abi`.
+
+## Two ABIs
+
+* The **stable ABI** is the definitions of the PMIx Standard
+  v@STABLE@ that the Standard marks neither provisional nor
+  deprecated. They do not change.
+* The **provisional ABI** is everything else the OpenPMIx v@RELEASE@
+  headers define: definitions beyond the Standard, ones the Standard
+  marks provisional, and ones the Standard or OpenPMIx has deprecated.
+  Its version is that of the release that defined them. A later
+  release adds to them, but never changes or removes them.
+
+By default the headers define both. Define `PMIX_ABI_STABLE_ONLY` to
+`1` before including them, and anything provisional becomes a compile
+error:
+
+    cc -DPMIX_ABI_STABLE_ONLY=1 -I<these headers> ...
+
+At run time, a library reports the ABIs it supports through
+`PMIx_Query_info`, which may be called before `PMIx_Init`: the keys
+`PMIX_QUERY_STABLE_ABI_VERSION` and `PMIX_QUERY_PROVISIONAL_ABI_VERSION`
+return strings such as `"@STABLE@"` and `"@PROVISIONAL@"`. A program built
+with `PMIX_ABI_STABLE_ONLY` needs a library whose stable ABI is at least
+the one it was built against; any other program needs one whose
+provisional ABI is at least the one it was built against.
+
+## Files
+
+| File | Holds |
+| ---- | ----- |
+| `pmix.h` | the client API, and everything below |
+| `pmix_server.h` | the server API |
+| `pmix_tool.h` | the tool API |
+| `pmix_common.h` | types, constants, attributes and macros |
+| `pmix_deprecated.h` | deprecated definitions; included by `pmix_common.h` |
+| `pmix_version.h` | the version of the headers; included by `pmix_common.h` |
+| `pmix_fns.h` | a function-pointer type for every `PMIx_` function |
+
+## Linking, or dlopen
+
+A program that links the PMIx library needs nothing more than the
+headers.
+
+A program that `dlopen()`s the library looks up each function with
+`dlsym()`; `pmix_fns.h` gives `PMIx_Foo_bar` the type
+`pmix_foo_bar_fn_t`. Such a program cannot use the `PMIX_` macros:
+each one calls a library function (`PMIX_INFO_FREE` calls
+`PMIx_Info_free`), which it must look up and call itself.
+`example/abi-query-dlopen.c` shows how.
+
+## Required by the stable ABI
+
+The Standard's macros call these functions, and its structures use
+these types. The Standard does not hold them as stable definitions,
+but the stable ABI includes them:
+
+@REQUIRED@
+
+## Earlier releases
+
+OpenPMIx v5.0.7 and later v5.0.x releases report stable ABI @STABLE@,
+but differ from these headers:
+
+* They do not export these stable functions: @NEWER@.
+* `PMIX_JOB_CTRL_CHECKPOINT_TIMEOUT`, `PMIX_QUERY_SUPPORTED_QUALIFIERS`
+  and `PMIX_FABRIC_COORDINATES` have other strings there:
+  `"pmix.jctrl.ckptsig"`, `"pmix.qry.quals"` and `"pmix.fab.coord"`.
+
+OpenPMIx v7.0.x reports stable ABI 5.0 and provisional ABI 7.0, and
+has every stable definition as these headers have it.
+
+## Changes from ABI 1.0
+
+ABI 1.0 was published separately, at https://github.com/pmix/pmix-abi,
+for the PMIx Standard v5.0. It did not separate stable from
+provisional definitions. These headers differ from it in that:
+
+* the macros call library functions instead of expanding to code;
+* `PMIX_JOB_CTRL_CHECKPOINT_TIMEOUT` is `"pmix.jctrl.ckpttime"`,
+  `PMIX_QUERY_SUPPORTED_QUALIFIERS` is `"pmix.qry.supqual"` and
+  `PMIX_FABRIC_COORDINATES` is `"pmix.fab.coords"` - ABI 1.0 gave each the
+  string of another attribute;
+* `pmix_fns.h` types `PMIx_server_deregister_nspace` as returning
+  `void`, as `pmix.h` declares it and the Standard says;
+* `pmix_server_module_t` has five more members at its end, and
+  `PMIx_server_init` is a macro that tells the library the size of the
+  structure the host was built with;
+* `PMIX_FABRIC_STATIC_INIT` sets `index` to `SIZE_MAX`, and
+  `PMIX_DEVICE_DIST_STATIC_INIT` sets `mindist` and `maxdist` to
+  `UINT16_MAX`, as the construct functions do. ABI 1.0 set them to `0`,
+  a real index and a real distance: a bug, since fixed;
+* they define what the Standard v@STABLE@ defines and ABI 1.0 left out,
+  including the two ABI query keys;
+* in stable-only mode they leave out what the Standard marks
+  provisional or deprecated, or does not define. ABI 1.0 included, among
+  others, the `PMIX_*_STATIC_INIT` macros, the storage definitions,
+  `PMIx_Data_load` and the other provisional functions,
+  `PMIX_PROC_TERMINATED`, `pmix_evhdlr_reg_cbfunc_t`, `PMIX_DATA_BUFFER`,
+  `PMIX_QUERY_PARTIAL_SUCCESS` and the `PMIX_*_STATS` types;
+* `pmix.h` and `pmix_fns.h` can be included together.
+
+## License
+
+See `LICENSE`.
