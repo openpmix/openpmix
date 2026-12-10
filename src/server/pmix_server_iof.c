@@ -1081,6 +1081,12 @@ pmix_status_t pmix_server_process_iof(pmix_setup_caddy_t *cd,
     pmix_iof_req_t *req;
     int idx;
 
+    /* guard against a host reporting success without a namespace, as
+     * the rest of the spawn reply path does */
+    if (NULL == nspace || '\0' == nspace[0]) {
+        return PMIX_SUCCESS;
+    }
+
     /* A spawn from a process of a job takes its parent's forwarding: on
      * every channel when the request named none, and on those it named
      * true when it named any. If the parent has nobody watching it, there
