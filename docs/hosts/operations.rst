@@ -411,10 +411,14 @@ Up-call: :ref:`notify_event <man5-pmix_server_module_t-notify_event>`.
 Services :ref:`PMIx_Notify_event(3) <man3-PMIx_Notify_event>`.
 
 **PMIx:** sets the event's source to the process that raised it, checks
-the few events a client may not raise, delivers the event on this node,
-and calls the host only if the event's range extends beyond the node.
+the few events a client may not raise, and stamps the event with the
+raiser's ``PMIX_USERID`` and ``PMIX_GRPID``. It delivers the event on
+this node to the processes whose jobs the raiser may access, and calls
+the host only if the event's range extends beyond the node.
 
-**The host:** delivers the event to every server where its targets run.
+**The host:** delivers the event to every server where its targets run,
+with its ``PMIX_USERID`` and ``PMIX_GRPID`` unchanged, so each server
+can apply the same rule (see :doc:`/how-things-work/event_notification`).
 
 **If NULL:** the event is delivered on this node only.
 

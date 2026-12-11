@@ -1204,6 +1204,14 @@ typedef struct {
     /* the final callback to be executed upon completion of the event */
     pmix_op_cbfunc_t cbfunc;
     void *cbdata;
+    /* The groups of the client or tool on this node that raised the event,
+     * as the access rule reads them for a connected peer - see
+     * pmix_server_event_may_reach(). NULL for any other event, which is
+     * judged by the PMIX_USERID and PMIX_GRPID it carries. Kept as ids
+     * rather than as the connection, so a cached event does not hold on to
+     * a peer that has gone */
+    gid_t *raiser_gids;
+    size_t raiser_ngids;
 } pmix_notify_caddy_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_notify_caddy_t);
 

@@ -132,6 +132,34 @@ event notification:
 * ``PMIX_RANGE_UNDEF`` |mdash| no range was specified; ``PMIX_RANGE_INVALID``
   denotes an invalid value.
 
+The range is an upper bound. A PMIx server sends an event to one of its
+clients or tools only if the user who raised the event may access that
+process's job, or the process is in the same job as the event's
+``source``. "May access" is the rule described in the host documentation
+on access control: the job's owner, a user or group on the job's access
+list, root, or the server's own user.
+
+The server learns who raised an event from where it came from:
+
+* from one of its own clients or tools, the user of that connection. The
+  server adds ``PMIX_USERID`` and ``PMIX_GRPID`` for it, replacing any
+  the caller supplied;
+* from its host, the ``PMIX_USERID`` (and ``PMIX_GRPID``) the event
+  carries. A host relaying an event from another node passes these along
+  unchanged;
+* from its host or itself, with no ``PMIX_USERID``: the server's own
+  user. The server adds ``PMIX_USERID``, and ``PMIX_GRPID`` if there is
+  none, naming its own user and group. That user may access every job.
+
+Every event a server delivers therefore carries the ``PMIX_USERID`` (and
+``PMIX_GRPID``) of whoever raised it, and handlers see them among the
+event's info.
+
+A process the check excludes is simply not sent the event; the call
+itself still succeeds. ``PMIX_DEBUGGER_RELEASE`` is the exception: it is
+refused with ``PMIX_ERR_NO_PERMISSIONS`` unless the raiser may access
+every job it could reach.
+
 
 DIRECTIVES
 ----------
@@ -202,6 +230,10 @@ returned status reflects the result of the local operation.
 * ``PMIX_ERR_INIT`` |mdash| the PMIx library has not been initialized.
 * ``PMIX_ERR_NOMEM`` |mdash| the library was unable to allocate memory to process
   the request.
+* ``PMIX_ERR_NO_PERMISSIONS`` |mdash| a ``PMIX_DEBUGGER_RELEASE`` could reach a job
+  the caller's user may not access.
+* ``PMIX_ERR_BAD_PARAM`` |mdash| an event handed to a server by its host carries a
+  ``PMIX_USERID`` or ``PMIX_GRPID`` that is not a number, or carries one twice.
 
 Note that a successful return does **not** reflect the success or failure of
 delivering the event to any recipient. Any other negative value indicates an

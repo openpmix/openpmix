@@ -520,6 +520,119 @@ bool pmix_server_peer_may_access(const pmix_peer_t *peer, const pmix_namespace_t
 }
 
 /* ------------------------------------------------------------------ */
+/* events                                                              */
+/* ------------------------------------------------------------------ */
+
+pmix_status_t pmix_server_event_raiser(const pmix_info_t *info, size_t ninfo, bool *found,
+                                       uid_t *uid, gid_t *gid)
+{
+    uint32_t u = 0, g = 0;
+    bool have_uid = false, have_gid = false;
+    size_t n;
+
+    *found = false;
+    for (n = 0; NULL != info && n < ninfo; n++) {
+        if (PMIx_Check_key(info[n].key, PMIX_USERID)) {
+            if (have_uid ||
+                PMIX_SUCCESS != PMIx_Value_get_number(&info[n].value, &u, PMIX_UINT32)) {
+                return PMIX_ERR_BAD_PARAM;
+            }
+            have_uid = true;
+        } else if (PMIx_Check_key(info[n].key, PMIX_GRPID)) {
+            if (have_gid ||
+                PMIX_SUCCESS != PMIx_Value_get_number(&info[n].value, &g, PMIX_UINT32)) {
+                return PMIX_ERR_BAD_PARAM;
+            }
+            have_gid = true;
+        }
+    }
+    *gid = have_gid ? (gid_t) g : (gid_t) -1;
+    if (have_uid) {
+        *found = true;
+        *uid = (uid_t) u;
+    }
+    return PMIX_SUCCESS;
+}
+
+bool pmix_server_event_may_reach(const pmix_notify_caddy_t *cd, const pmix_peer_t *recipient)
+{
+    pmix_user_t user;
+    bool found, ok;
+    uid_t uid = 0;
+    gid_t gid = (gid_t) -1;
+
+    if (NULL == cd) {
+        return false;
+    }
+    /* a stamp that cannot be read names nobody we could admit - the
+     * entry point refuses such an event, so this is only a backstop */
+    if (PMIX_SUCCESS != pmix_server_event_raiser(cd->info, cd->ninfo, &found, &uid, &gid)) {
+        return false;
+    }
+    /* every event a server delivers was stamped when it was raised
+     * (notify_event in src/event), so one without a raiser is not ours to
+     * deliver */
+    if (!found) {
+        return false;
+    }
+    if (0 == uid || geteuid() == uid) {
+        return true;
+    }
+    if (NULL == recipient || NULL == recipient->info || NULL == recipient->nptr ||
+        NULL == recipient->nptr->nspace) {
+        return false;
+    }
+    /* a job's own processes always reach each other */
+    if (0 == strncmp(cd->source.nspace, recipient->nptr->nspace, PMIX_MAX_NSLEN)) {
+        return true;
+    }
+    if (NULL != cd->raiser_gids) {
+        /* raised on this node: the groups its process was found to have
+         * when it connected, as for any other access by that process */
+        PMIX_CONSTRUCT(&user, pmix_user_t);
+        user.uid = uid;
+        user.gids = cd->raiser_gids;
+        user.ngids = (uint16_t) ((UINT16_MAX < cd->raiser_ngids) ? UINT16_MAX
+                                                                 : cd->raiser_ngids);
+        ok = (PMIX_SUCCESS == pmix_server_access_check(&user, &recipient->nptr->access));
+        /* the groups were borrowed */
+        user.gids = NULL;
+        user.ngids = 0;
+        PMIX_DESTRUCT(&user);
+        return ok;
+    }
+    /* relayed from another node: the groups the host registered for the
+     * user, else the one group the stamp names */
+    return pmix_server_access_permitted(uid, gid, recipient->nptr);
+}
+
+pmix_status_t pmix_server_event_raiser_groups(const pmix_peer_t *raiser, gid_t **gids,
+                                              size_t *ngids)
+{
+    const gid_t *pg;
+    size_t npg;
+    gid_t egid;
+
+    *gids = NULL;
+    *ngids = 0;
+    if (NULL == raiser || NULL == raiser->info) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    egid = raiser->info->gid;
+    pmix_server_process_groups(&raiser->kgroups, raiser->info->uid, &egid, &pg, &npg);
+    if (0 == npg) {
+        return PMIX_SUCCESS;
+    }
+    *gids = (gid_t *) malloc(npg * sizeof(gid_t));
+    if (NULL == *gids) {
+        return PMIX_ERR_NOMEM;
+    }
+    memcpy(*gids, pg, npg * sizeof(gid_t));
+    *ngids = npg;
+    return PMIX_SUCCESS;
+}
+
+/* ------------------------------------------------------------------ */
 /* acting on local processes                                           */
 /* ------------------------------------------------------------------ */
 
