@@ -13,7 +13,7 @@
  * Copyright (c) 2015      Los Alamos National Security, LLC. All rights
  *                         reserved.
  * Copyright (c) 2016-2020 Intel, Inc.  All rights reserved.
- * Copyright (c) 2022-2025 Nanook Consulting  All rights reserved.
+ * Copyright (c) 2022-2026 Nanook Consulting  All rights reserved.
  * Copyright (c) 2022-2023 Triad National Security, LLC. All rights reserved.
  * Copyright (c) 2026      Jeff Squyres  All rights reserved.
  * $COPYRIGHT$
@@ -91,13 +91,16 @@ bool pmix_gds_shmem3_force_update_attach_failure = false;
  * way. */
 size_t pmix_gds_shmem3_arena_slot_size = 1024UL * 1024UL * 1024UL;
 
-/* Four generations in the arena. Every collecting fence publishes one,
- * and every one is kept for the life of the job - a contribution carries
- * only what its participant set has not been sent, so the generations
- * behind it are still the only copy of the rest. A job that fences a
- * handful of times fits; past the fourth, a generation is placed outside
- * the arena. Costs nothing but address space. */
-size_t pmix_gds_shmem3_arena_modex_slots = 4;
+/* Four generations on a chain before it is folded into a whole one. A
+ * read walks at most this many; a fold costs one build of everything
+ * the chain answers for, and so is paid once every this-many fences. */
+size_t pmix_gds_shmem3_max_generations = 4;
+
+/* Set from max_generations at registration, unless the user sets it: a
+ * chain's generations and the one being built behind them must all be
+ * mapped at once, and each wants a slot. Costs nothing but address
+ * space. */
+size_t pmix_gds_shmem3_arena_modex_slots = 0;
 
 /* Room in the static region for the job's own segment plus seven more.
  *
@@ -212,12 +215,35 @@ gds_shmem3_component_register(void)
 
     varidx = pmix_mca_base_component_var_register(
         &pmix_mca_gds_shmem3_component.super,
+        "max_generations",
+        "The most generations a job's modex data, or its node-local data, "
+        "is kept in. Every fence that brings new data adds a generation "
+        "holding only what changed, and a read looks through them newest "
+        "first. The generation that would be one more than this is "
+        "instead built to hold everything, and the ones before it are "
+        "given back. 1 builds every generation whole.",
+        PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
+        &pmix_gds_shmem3_max_generations
+    );
+    if (varidx < 0) {
+        return PMIX_ERROR;
+    }
+    if (0 == pmix_gds_shmem3_max_generations) {
+        pmix_gds_shmem3_max_generations = 1;
+    }
+
+    /* The default follows max_generations; registering after it is set
+     * lets a user's own value still override it. */
+    pmix_gds_shmem3_arena_modex_slots = pmix_gds_shmem3_max_generations + 1;
+    varidx = pmix_mca_base_component_var_register(
+        &pmix_mca_gds_shmem3_component.super,
         "arena_modex_slots",
-        "How many modex generations a job's arena can hold at once. More "
-        "than one is live whenever a fence contributed only what changed, "
-        "since the generations before such a one are still the only copy "
-        "of what it did not repeat. A generation that arrives with every "
-        "slot taken is placed outside the arena. Capped at 32.",
+        "How many generations of each of a job's modex and node-local "
+        "data its arena can hold at once. Defaults to one more than "
+        "max_generations: a full chain, and the generation being built "
+        "behind it. A generation that arrives with every slot taken is "
+        "placed outside the arena. 0 reserves no slots. This many are "
+        "reserved for each of the two, and the total is capped at 32.",
         PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
         &pmix_gds_shmem3_arena_modex_slots
     );

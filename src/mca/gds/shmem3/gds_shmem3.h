@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2015-2020 Intel, Inc.  All rights reserved.
- * Copyright (c) 2022      Nanook Consulting.  All rights reserved.
+ * Copyright (c) 2022-2026 Nanook Consulting.  All rights reserved.
  * Copyright (c) 2022-2023 Triad National Security, LLC. All rights reserved.
  * Copyright (c) 2026      Jeff Squyres  All rights reserved.
  * $COPYRIGHT$
@@ -127,13 +127,22 @@ PMIX_EXPORT extern bool pmix_gds_shmem3_force_client_attach_failure;
 PMIX_EXPORT extern size_t pmix_gds_shmem3_arena_slot_size;
 
 /**
- * How many modex slots a job's arena holds - that is, how many modex
- * generations can be live at once and still be placed in it. More than
- * one is live whenever a fence contributed only what changed, since the
- * generations before such a one remain the only copy of what it did not
- * repeat. Capped at 32 by the occupancy bitmap.
+ * How many slots a job's arena holds for each of its modex and local
+ * chains - that is, how many generations of each can be mapped at once
+ * and still be placed in it. A chain holds up to max_generations, and
+ * one more is being built while they are all still mapped, so the
+ * default is max_generations + 1. The total, twice this, is capped at 32
+ * by the occupancy bitmap.
  */
 PMIX_EXPORT extern size_t pmix_gds_shmem3_arena_modex_slots;
+
+/**
+ * The most generations a modex or local chain holds. A read walks at
+ * most this many; the generation that would be one more is built whole -
+ * everything the chain answers for, plus what has just arrived - and the
+ * generations behind it are given back. 1 makes every generation whole.
+ */
+PMIX_EXPORT extern size_t pmix_gds_shmem3_max_generations;
 
 /**
  * How many job segments a job's arena reserves room for. The job's own
@@ -200,25 +209,32 @@ typedef enum {
     PMIX_GDS_SHMEM3_READY_FOR_USE = 0x04
 } pmix_gds_shmem3_status_flag_t;
 
+struct pmix_gds_shmem3_jobdir_t;
+
 typedef struct {
     pmix_gds_base_component_t super;
-    /** List of jobs that I'm supporting. */
+    /** List of jobs that I'm supporting. Progress thread only - a reader
+     *  on another thread finds a job through jobdir below. */
     pmix_list_t jobs;
-    /** Guards the spine of the list above.
+    /** The jobs above, as a reader on any thread finds them.
      *
-     * Everything else in this component runs on the progress thread and
-     * needs no lock. This one exists because a job tracker owns the
-     * mapping of its shared segments - releasing one detaches them - so
-     * a reader that is *not* on the progress thread can have the memory
-     * it is walking unmapped underneath it by del_nspace().
-     *
-     * The lock covers finding a tracker and taking a reference to it,
-     * not reading its contents. Once a reference is held the object
-     * cannot be destructed (the count is a C11 atomic, so this works
-     * across threads), which means the segments stay mapped and the
-     * read itself proceeds without any lock at all.
-     */
-    pmix_mutex_t joblock;
+     * A job tracker owns the mappings of its segments, so a reader that
+     * is not on the progress thread must not have the tracker destructed
+     * under it by del_nspace(). This used to be a mutex around a search
+     * of the list and a retain, taken on every PMIx_Get. Now the list is
+     * republished as an immutable array whenever it changes, a reader
+     * finds its job there without a lock, and what the progress thread
+     * takes away - an old array, a removed job, a retired generation - is
+     * given back only once every read that could still see it has
+     * finished. See pmix_gds_shmem3_read_begin(). */
+    _Atomic(struct pmix_gds_shmem3_jobdir_t *) jobdir;
+    /** The reader registry: which epoch it is, and how many reads are in
+     *  progress that began in an even and in an odd one. */
+    _Atomic uint64_t epoch;
+    _Atomic uint64_t readers[2];
+    /** What the progress thread has taken out of readers' reach and not
+     *  yet given back, oldest first. Progress thread only. */
+    pmix_list_t retired;
     /** List of sessions that I'm supporting. */
     pmix_list_t sessions;
 } pmix_gds_shmem3_component_t;
@@ -278,10 +294,12 @@ typedef struct {
  * linked through a sentinel and carries a length counter, so a prepend
  * is several stores and a walker can catch any of them. This chain can
  * be extended under a reader, because a node is filled in completely
- * BEFORE it is published, is never written again, and is never removed
- * - so publishing is one release-store of the head, and a reader that
- * has acquire-loaded the head walks a chain that cannot change beneath
- * it.
+ * BEFORE it is published and is never written again - so publishing is
+ * one release-store of the head, and a reader that has acquire-loaded
+ * the head walks nodes that cannot change beneath it. A chain is only
+ * ever shortened by replacing it whole (pmix_gds_shmem3_chain_replace),
+ * and the nodes it replaces are retired, not released: they are given
+ * back once no read that could have entered them is still running.
  *
  * None of the list operations are wanted here. It is only ever
  * prepended to and walked in one direction, which is why this carries a
@@ -303,6 +321,10 @@ typedef struct pmix_gds_shmem3_seg_t {
     /** which generation this was, so a tombstone recorded later can be
      * told from one recorded before it - see pmix_gds_shmem3_tombstone_t */
     uint32_t generation;
+    /** This generation holds everything its chain answers for, so it was
+     *  published with no ->prior and the generations it replaced were
+     *  retired. Modex and local chains only. */
+    bool whole;
 } pmix_gds_shmem3_seg_t;
 
 /** The head of a chain.
@@ -581,12 +603,16 @@ typedef struct {
      *
      *   - what is IN a segment is written once, before any client can
      *     see it, and never again;
-     *   - a segment is never unmapped, so a mapping cannot be taken away
+     *   - a segment, a chain node and the tracker itself are given back
+     *     only once every read that could reach them has finished (see
+     *     pmix_gds_shmem3_read_begin()), so nothing is taken away
      *     mid-read;
      *   - modex generations and tombstones are chains whose nodes are
-     *     complete before they are published, never rewritten, and never
-     *     removed - so entering one is a single acquire-load and the
-     *     rest of the walk needs nothing.
+     *     complete before they are published and never rewritten - so
+     *     entering one is a single acquire-load and the rest of the walk
+     *     needs nothing. A chain is shortened only by publishing a whole
+     *     generation with no ->prior, which leaves the nodes behind it
+     *     intact for any read already among them.
      *
      * A lock used to stand here because none of those three were true.
      * If you add state that a read consults, make it one of the three
@@ -645,8 +671,29 @@ typedef struct {
      * being BUILT, which no reader may see. That is what removes the
      * last mapping-related use of the lock - there is no window in which
      * a reader could catch a generation half-built or half-retired,
-     * because a reader cannot see it until it is whole. */
+     * because a reader cannot see it until it is whole.
+     *
+     * It holds at most pmix_gds_shmem3_max_generations: the generation
+     * that would be one more is built whole and replaces the chain - see
+     * modex_build_whole. */
     pmix_gds_shmem3_chain_t modex_chain;
+    /** The generation in the build slot holds everything the modex chain
+     *  answers for, and replaces it when published. The server decides it
+     *  when the build starts; a client is told it in the seg blob. */
+    bool modex_build_whole;
+    /** Server only: what the generations a whole build replays hold - the
+     *  bytes their allocators handed out and the keys their indices
+     *  registered - so the build's segment is sized for them too. */
+    size_t modex_merge_bytes;
+    size_t modex_merge_keys;
+    /** Client only: the modex chain does not hold the whole history. A
+     *  generation was missed - it could not be mapped, or there was no
+     *  room to map it - so the chain was given back, and what is on it
+     *  now is only what arrived since. That still answers a keyed read
+     *  rightly (what it lacks misses and goes to the server); a NULL-key
+     *  read declines. Cleared when a whole generation is attached. Set
+     *  and cleared on the progress thread, read on any. */
+    _Atomic bool modex_incomplete;
     /** The local chain - what the server's own clients put at PMIX_LOCAL
      *  and PMIX_GLOBAL scope - and its build slot. Same discipline as the
      *  modex fields above; see "Local data" in shmem3.rst. A same-node
@@ -658,6 +705,12 @@ typedef struct {
      *  does for the modex - both ends advance it. */
     pmix_atomic_uint32_t local_generation;
     pmix_gds_shmem3_chain_t local_chain;
+    /** As modex_build_whole, for the local chain. It has no counterpart
+     *  to modex_incomplete: a local generation a client misses costs it
+     *  only speed, since a key one replaced was tombstoned when it was
+     *  committed (see server_local_committed()), so the older generations
+     *  never answer wrongly. */
+    bool local_build_whole;
     /** Server only: the ranks with PMIX_LOCAL or PMIX_GLOBAL data
      *  committed since the last local generation was built, and the keys
      *  each committed, as "rank:key" strings. The next fence's generation
@@ -714,22 +767,28 @@ typedef struct {
 } pmix_gds_shmem3_app_t;
 PMIX_CLASS_DECLARATION(pmix_gds_shmem3_app_t);
 
+/** The jobs a reader can find - see pmix_mca_gds_shmem3_component.jobdir.
+ *  Immutable once published. */
+typedef struct pmix_gds_shmem3_jobdir_t {
+    size_t njobs;
+    pmix_gds_shmem3_job_t *jobs[];
+} pmix_gds_shmem3_jobdir_t;
+
 /**
- * Find the job tracker for an nspace and take a reference to it, safely
- * from a thread other than the progress thread.
+ * Find the job tracker for an nspace from any thread.
  *
- * On success the caller owns a reference and MUST PMIX_RELEASE it when
- * finished. Holding it is what guarantees the tracker's shared-memory
- * segments stay mapped for the duration of the read, even if the
- * progress thread deregisters the nspace meanwhile.
+ * Only inside a read - between pmix_gds_shmem3_read_begin() and
+ * pmix_gds_shmem3_read_end() - and the answer is good only until the
+ * read ends. No reference is taken: the tracker cannot be destructed
+ * while the read is in progress, because a removed tracker is released
+ * only once every read that could have found it has finished.
  *
- * Never creates. Returns PMIX_ERR_INVALID_NAMESPACE if there is no such
- * tracker, which for a reader simply means "nothing to read here".
+ * Never creates. NULL if there is no such tracker, which for a reader
+ * simply means "nothing to read here".
  */
-PMIX_EXPORT pmix_status_t
-pmix_gds_shmem3_acquire_job_tracker(
-    const pmix_nspace_t nspace,
-    pmix_gds_shmem3_job_t **job
+PMIX_EXPORT pmix_gds_shmem3_job_t *
+pmix_gds_shmem3_find_job_reading(
+    const pmix_nspace_t nspace
 );
 
 END_C_DECLS

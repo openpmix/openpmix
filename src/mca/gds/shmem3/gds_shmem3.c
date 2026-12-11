@@ -53,9 +53,6 @@
 #define SHMEM3_SEG_PATH_KEY "PMIX_GDS_SHMEM3_SEG_PATH"
 #define SHMEM3_SEG_SIZE_KEY "PMIX_GDS_SHMEM3_SEG_SIZE"
 #define SHMEM3_SEG_HADR_KEY "PMIX_GDS_SHMEM3_SEG_HADR"
-/* "1" when this modex generation holds only what changed, so the client
- * must keep the generations before it; "0" when it stands on its own and
- * supersedes them. Only ever packed for the modex segment. */
 /* Session id, on a SESSION blob only. A client needs it to decide which
  * session tracker a segment belongs to, and it cannot read that out of
  * the segment: the answer is what says whether to map the segment at
@@ -69,6 +66,14 @@
 #define SHMEM3_TOMBSTONE_KEY "PMIX_GDS_SHMEM3_TOMBSTONE"
 #define SHMEM3_SEG_ARBS_KEY "PMIX_GDS_SHMEM3_SEG_ARBS"
 #define SHMEM3_SEG_ARSZ_KEY "PMIX_GDS_SHMEM3_SEG_ARSZ"
+/* On a modex or local generation: "1" when it holds everything its
+ * chain answers for, so a client makes it the only generation on that
+ * chain and gives back the ones it replaces, as the server did; "0" when
+ * it carries only what changed. Absent from an older server, which never
+ * gives a generation back - so a client hearing nothing keeps every
+ * generation, as it always did. Appended, so an older client skips it
+ * and does the same. */
+#define SHMEM3_SEG_WHOLE_KEY "PMIX_GDS_SHMEM3_SEG_WHOLE"
 
 
 #define EMSG_SHMEM3_IS_BROKEN "\n***\nAn unrecoverable error occurred in the " \
@@ -149,6 +154,11 @@ typedef struct {
      *  reserved it learns of it from whichever blob reaches it first. */
     size_t arena_base;
     size_t arena_size;
+    /** A modex or local generation that stands alone - see
+     *  pmix_gds_shmem3_seg_t.whole - and whether the server said either
+     *  way, which an older one does not. */
+    bool whole;
+    bool says_whole;
 } pmix_gds_shmem3_unpacked_seg_blob_t;
 PMIX_CLASS_DECLARATION(pmix_gds_shmem3_unpacked_seg_blob_t);
 
@@ -165,6 +175,8 @@ unpacked_seg_blob_construct(
     ub->generation = UINT32_MAX;
     ub->arena_base = 0;
     ub->arena_size = 0;
+    ub->whole = false;
+    ub->says_whole = false;
 }
 
 static void
@@ -638,12 +650,17 @@ job_construct(
     job->modex_scale = 1;
     job->modex_shmem3 = PMIX_NEW(pmix_shmem_t);
     job->smmodex = NULL;
+    job->modex_build_whole = false;
+    job->modex_merge_bytes = 0;
+    job->modex_merge_keys = 0;
+    atomic_init(&job->modex_incomplete, false);
     // Local chain
     job->local_shmem3_status = 0;
     job->local_shmem3 = PMIX_NEW(pmix_shmem_t);
     job->smlocal = NULL;
     job->local_generation = 0;
     atomic_init(&job->local_chain, NULL);
+    job->local_build_whole = false;
     job->local_pending = NULL;
     job->job_generation = 0;
     atomic_init(&job->job_chain, NULL);
@@ -733,6 +750,7 @@ release_modex_build(
     job->modex_shmem3 = NULL;
     job->smmodex = NULL;
     job->modex_shmem3_status = 0;
+    job->modex_build_whole = false;
 }
 
 /* The local chain's build slot - see release_modex_build(). */
@@ -755,6 +773,7 @@ release_local_build(
     job->local_shmem3 = NULL;
     job->smlocal = NULL;
     job->local_shmem3_status = 0;
+    job->local_build_whole = false;
 }
 
 static void
@@ -774,9 +793,9 @@ job_destruct(
         PMIX_RELEASE(job->conni);
     }
 
-    /* Retired modex generations. Each holds its own segment handle, and
-     * the class destructor gives it back the same way the block below
-     * does for the current one. */
+    /* The published generations. Each holds its own segment handle.
+     * Nothing can be reading them: this runs only once the job has left
+     * the job directory and its retirement has been reclaimed. */
     pmix_gds_shmem3_chain_destruct(&job->job_chain);
     pmix_gds_shmem3_chain_destruct(&job->modex_chain);
     pmix_gds_shmem3_chain_destruct(&job->local_chain);
@@ -784,8 +803,8 @@ job_destruct(
         PMIx_Argv_free(job->local_pending);
         job->local_pending = NULL;
     }
-    /* Nothing can still be reading these - we are the destructor, and a
-     * reader holds a reference on this tracker. */
+    /* Nothing can still be reading these - we are the destructor, which
+     * runs only once no read that could find this tracker is left. */
     {
         pmix_gds_shmem3_tombstone_t *t =
             atomic_load_explicit(&job->tombstones, memory_order_acquire);
@@ -922,9 +941,13 @@ pmix_gds_shmem3_chain_destruct(
  * is no window in which a reader sees anything partial.
  *
  * The node takes ownership of the segment handle and the build slot gets
- * a fresh one, so the two never both own it. The backing file is
- * reference counted, so a client that has this generation mapped is
- * undisturbed by anything that happens here.
+ * a fresh one, so the two never both own it.
+ *
+ * A whole generation - see job->modex_build_whole - is published with no
+ * ->prior and the chain it replaces is retired: given back once no read
+ * can still be walking it. On the server, giving one back unlinks its
+ * backing file and frees its arena slot; a client that has it mapped
+ * keeps its mapping until it gives back its own copy.
  */
 static pmix_status_t
 publish_modex_generation(
@@ -945,8 +968,22 @@ publish_modex_generation(
     seg->shmem3 = job->modex_shmem3;
     seg->smdata = job->smmodex;
     seg->generation = job->modex_generation;
+    seg->whole = job->modex_build_whole;
 
-    pmix_gds_shmem3_chain_publish(&job->modex_chain, seg);
+    if (seg->whole) {
+        /* Everything the chain answered for is in this one, so it
+         * replaces the chain. A read already walking the old generations
+         * keeps them until it ends; they are given back after that. */
+        pmix_gds_shmem3_retire_segs(
+            job, pmix_gds_shmem3_chain_replace(&job->modex_chain, seg)
+        );
+        atomic_store_explicit(&job->modex_incomplete, false,
+                              memory_order_release);
+    }
+    else {
+        pmix_gds_shmem3_chain_publish(&job->modex_chain, seg);
+    }
+    job->modex_build_whole = false;
 
     /* The build slot starts empty again. Nothing reads these, so there
      * is no ordering requirement against the store above. */
@@ -978,8 +1015,18 @@ publish_local_generation(
     seg->shmem3 = job->local_shmem3;
     seg->smdata = job->smlocal;
     seg->generation = job->local_generation;
+    seg->whole = job->local_build_whole;
 
-    pmix_gds_shmem3_chain_publish(&job->local_chain, seg);
+    if (seg->whole) {
+        // See publish_modex_generation().
+        pmix_gds_shmem3_retire_segs(
+            job, pmix_gds_shmem3_chain_replace(&job->local_chain, seg)
+        );
+    }
+    else {
+        pmix_gds_shmem3_chain_publish(&job->local_chain, seg);
+    }
+    job->local_build_whole = false;
 
     job->local_shmem3 = PMIX_NEW(pmix_shmem_t);
     job->smlocal = NULL;
@@ -1570,6 +1617,30 @@ segment_hole_kind(void)
         : VMEM_HOLE_BIGGEST;
 }
 
+/* How many segments a chain holds.
+ *
+ * Only ever asked of a chain this process publishes to, and only from
+ * the progress thread, so the walk cannot race a publisher. It starts
+ * from the same acquire-load a reader uses regardless - the head is
+ * atomic and the nodes behind it are immutable.
+ */
+static size_t
+chain_length(
+    pmix_gds_shmem3_chain_t *chain
+) {
+    size_t n = 0;
+    for (pmix_gds_shmem3_seg_t *seg = pmix_gds_shmem3_chain_head(chain);
+         NULL != seg; seg = seg->prior) {
+        n++;
+    }
+    return n;
+}
+
+static void
+client_modex_give_up(
+    pmix_gds_shmem3_job_t *job
+);
+
 /**
  * A value that differs between jobs and is the same everywhere within
  * one, used to keep concurrent jobs' segments from being placed on top
@@ -1659,36 +1730,54 @@ typedef enum {
     PMIX_GDS_SHMEM3_ATTACH_UPDATE
 } pmix_gds_shmem3_attach_ctx_t;
 
+/* Give up the list's reference to a job tracker that readers can no
+ * longer find - once no read that could have found it is in progress,
+ * since its destructor detaches the segments such a read is walking. */
+static void
+release_job_tracker(
+    void *arg
+) {
+    pmix_gds_shmem3_job_t *job = (pmix_gds_shmem3_job_t *)arg;
+    PMIX_RELEASE(job);
+}
+
+/* Take a job off the list and out of readers' reach, and retire the
+ * list's reference to it. */
+static void
+unlist_job_tracker(
+    pmix_gds_shmem3_job_t *job
+) {
+    pmix_gds_shmem3_component_t *const component = &pmix_mca_gds_shmem3_component;
+
+    pmix_list_remove_item(&component->jobs, &job->super);
+    if (PMIX_SUCCESS != pmix_gds_shmem3_publish_jobdir()) {
+        /* The directory still names it, so it must outlive any reader:
+         * keep the reference, and the job's mappings, for good. */
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        return;
+    }
+    pmix_gds_shmem3_retire(release_job_tracker, job);
+}
+
 /**
  * Take a job tracker off the component list and give up our reference.
  *
- * The removal has to be under joblock for the same reason del_nspace()
- * does it that way: a reader on another thread can be walking this
- * spine at any moment (pmix_gds_shmem3_acquire_job_tracker(), reached
- * from a fetch on the application's thread), and pmix_list_remove_item()
- * is several stores it could catch part way through.
- *
- * The release stays OUTSIDE the lock, and that is not a detail. If a
- * reader already holds a reference, this is not the last one, and the
- * destructor - which detaches the segments the reader is walking - does
- * not run until that reader is done with it.
+ * A reader on another thread may be inside the tracker right now, having
+ * found it through the job directory - so the reference is retired, not
+ * released, and the destructor that detaches its segments runs only
+ * once no such read is in progress.
  */
 static void
 drop_job_tracker(
     pmix_gds_shmem3_job_t *job
 ) {
-    pmix_gds_shmem3_component_t *const component = &pmix_mca_gds_shmem3_component;
-
-    pmix_mutex_lock(&component->joblock);
-    pmix_list_remove_item(&component->jobs, &job->super);
-    pmix_mutex_unlock(&component->joblock);
     /* The job has left its session: a user's copy goes with the last of
      * that user's jobs. This is said here, on the progress thread, and
-     * not in the job's destructor, which can run on whichever thread lets
-     * go of the job last - and leaving takes the copy off the component's
-     * session list, which the progress thread walks. */
+     * not in the job's destructor, which runs whenever the retired
+     * reference is finally given back - and leaving takes the copy off
+     * the component's session list, which the progress thread walks. */
     pmix_gds_shmem3_session_leave(job->session);
-    PMIX_RELEASE(job);
+    unlist_job_tracker(job);
 }
 
 /**
@@ -1838,7 +1927,24 @@ out:
                 if (NULL != job->session) {
                     job->session->chain_incomplete = true;
                 }
-            } else {
+            }
+            else if (PMIX_GDS_SHMEM3_MODEX_ID == shmem3_id) {
+                /* The modex has a flag of its own. Setting the job's
+                 * here, as this used to, made every NULL-key read of the
+                 * job's own data go to the server for the rest of the
+                 * run - nothing but a job or session delivery clears
+                 * it - while modex reads went on answering from a chain
+                 * missing this generation. */
+                client_modex_give_up(job);
+                job->modex_build_whole = false;
+            }
+            else if (PMIX_GDS_SHMEM3_LOCAL_ID == shmem3_id) {
+                /* A missed local generation costs only speed - see
+                 * pmix_gds_shmem3_job_t.local_build_whole - so there is
+                 * nothing to decline. */
+                job->local_build_whole = false;
+            }
+            else {
                 job->chain_incomplete = true;
             }
             pmix_gds_shmem3_clearall_status(job, shmem3_id);
@@ -2084,11 +2190,9 @@ arena_reserve(
         slot = one_static;
     }
 
-    /* One slot per modex generation that can be live at once. More than
-     * one is live whenever a contribution carried only what changed -
-     * the generations before it are still the only copy of what it did
-     * not repeat - so this is a depth, not the two an alternation would
-     * need. The bitmap in arena_alloc_modex() is what caps it at 32. */
+    /* One slot per modex generation that can be mapped at once: the
+     * chain's max_generations and the one being built behind them. The
+     * bitmap in arena_alloc_modex() is what caps it at 32. */
     size_t slots = pmix_gds_shmem3_arena_modex_slots;
     if (0 == slots) {
         return;
@@ -2189,6 +2293,16 @@ note_slot_in_use(
     *inuse |= (uint32_t)1 << ((addr - mbase) / job->arena_slot_bytes);
 }
 
+/* note_slot_in_use() as a pmix_gds_shmem3_retired_visit() callback */
+static void
+note_retired_slot(
+    pmix_gds_shmem3_job_t *job,
+    pmix_shmem_t *shmem3,
+    void *ctx
+) {
+    note_slot_in_use(job, shmem3, (uint32_t *)ctx);
+}
+
 /**
  * Hand out an arena slot for a new modex generation.
  *
@@ -2200,11 +2314,12 @@ note_slot_in_use(
  * so the slot each of those sits in is still in use, and writing over
  * one would take away data nothing else holds a copy of.
  *
- * So read the occupancy off the segments themselves - the current
- * generation and every retired one - rather than keeping a count.
- * Deriving it means there is no allocation tally to be left stale by a
- * path that releases a generation without telling us, and the whole
- * thing is a walk of a list that is empty in the common case.
+ * So read the occupancy off the segments themselves - the build slots,
+ * every generation on the two chains, and every generation a whole one
+ * replaced that a read may still be walking - rather than keeping a
+ * count. Deriving it means there is no allocation tally to be left stale
+ * by a path that releases a generation without telling us. A chain
+ * holds at most pmix_gds_shmem3_max_generations, so the walk is short.
  *
  * Returns false when every slot is taken, which is not an error: the
  * caller places the generation outside the arena exactly as it would
@@ -2225,6 +2340,10 @@ arena_alloc_modex(
         return false;
     }
 
+    /* Give back whatever retired generation no read is still walking,
+     * so its slot is free - without waiting for one that is. */
+    (void)pmix_gds_shmem3_reclaim();
+
     /* The local chain draws on the same slots - see "Local data" in
      * shmem3.rst - so both chains and both build slots are occupancy. */
     note_slot_in_use(job, job->modex_shmem3, &inuse);
@@ -2239,6 +2358,7 @@ arena_alloc_modex(
          NULL != seg; seg = seg->prior) {
         note_slot_in_use(job, seg->shmem3, &inuse);
     }
+    pmix_gds_shmem3_retired_visit(job, note_retired_slot, &inuse);
 
     for (size_t slot = 0; slot < job->arena_slots; ++slot) {
         if (0 == (inuse & ((uint32_t)1 << slot))) {
@@ -2481,7 +2601,11 @@ module_init(
     PMIX_GDS_SHMEM3_VVOUT_HERE();
 
     PMIX_CONSTRUCT(&pmix_mca_gds_shmem3_component.jobs, pmix_list_t);
-    PMIX_CONSTRUCT(&pmix_mca_gds_shmem3_component.joblock, pmix_mutex_t);
+    PMIX_CONSTRUCT(&pmix_mca_gds_shmem3_component.retired, pmix_list_t);
+    atomic_init(&pmix_mca_gds_shmem3_component.jobdir, NULL);
+    atomic_init(&pmix_mca_gds_shmem3_component.epoch, 0);
+    atomic_init(&pmix_mca_gds_shmem3_component.readers[0], 0);
+    atomic_init(&pmix_mca_gds_shmem3_component.readers[1], 0);
     PMIX_CONSTRUCT(&pmix_mca_gds_shmem3_component.sessions, pmix_list_t);
     return PMIX_SUCCESS;
 }
@@ -2490,6 +2614,12 @@ static void
 module_finalize(void)
 {
     PMIX_GDS_SHMEM3_VVOUT_HERE();
+    /* No read can be in progress once the library is finalizing, so what
+     * is retired can all go now - and has to go before the jobs, since
+     * some of it holds a reference on one. */
+    pmix_gds_shmem3_reclaim_wait();
+    free(atomic_exchange(&pmix_mca_gds_shmem3_component.jobdir, NULL));
+    PMIX_DESTRUCT(&pmix_mca_gds_shmem3_component.retired);
     /* Jobs first: each holds a reference on its session, so this is what
      * lets the session list's own references be the last ones out. */
     PMIX_LIST_DESTRUCT(&pmix_mca_gds_shmem3_component.jobs);
@@ -2730,6 +2860,7 @@ pack_shmem3_connection_info(
     /* The modex is described from the newest published generation, not
      * from the build slot - see pack_shmem3_seg_blob(). */
     pmix_shmem_t *shmem3;
+    const pmix_gds_shmem3_seg_t *described = which;
     if (NULL != which) {
         /* a named segment on a chain - see pack_shmem3_seg_blob() */
         shmem3 = which->shmem3;
@@ -2744,6 +2875,7 @@ pack_shmem3_connection_info(
             return rc;
         }
         shmem3 = head->shmem3;
+        described = head;
     }
     else {
         rc = pmix_gds_shmem3_get_job_shmem3_by_id(
@@ -2969,8 +3101,30 @@ pack_shmem3_connection_info(
         }
         kv.value->type = PMIX_STRING;
         if (PMIX_UNLIKELY(-1 == pmix_asprintf(&kv.value->data.string, "%zu",
-                                              (size_t)(NULL == which ? 0
-                                                       : which->generation)))) {
+                                              (size_t)(NULL == described ? 0
+                                                       : described->generation)))) {
+            rc = PMIX_ERR_NOMEM;
+            PMIX_ERROR_LOG(rc);
+            break;
+        }
+        PMIX_BFROPS_PACK(rc, peer, buffer, &kv, 1, PMIX_KVAL);
+        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+            PMIX_ERROR_LOG(rc);
+            break;
+        }
+        PMIX_DESTRUCT(&kv);
+        PMIX_CONSTRUCT(&kv, pmix_kval_t);
+        kv.key = strdup(SHMEM3_SEG_WHOLE_KEY);
+        kv.value = (pmix_value_t *)pmix_calloc(1, sizeof(pmix_value_t));
+        if (PMIX_UNLIKELY(NULL == kv.key || NULL == kv.value)) {
+            rc = PMIX_ERR_NOMEM;
+            PMIX_ERROR_LOG(rc);
+            break;
+        }
+        kv.value->type = PMIX_STRING;
+        kv.value->data.string =
+            strdup((NULL != described && described->whole) ? "1" : "0");
+        if (PMIX_UNLIKELY(NULL == kv.value->data.string)) {
             rc = PMIX_ERR_NOMEM;
             PMIX_ERROR_LOG(rc);
             break;
@@ -3117,12 +3271,16 @@ unpack_shmem3_connection_info(
         }
         else if (PMIX_CHECK_KEY(&kv, SHMEM3_SEG_GEN_KEY)) {
             size_t st_gen = 0;
-            if (PMIX_SUCCESS != (rc = strtost(kv.value->data.string, 10, &st_gen))) {
+            /* kv is destructed once the loop is left - not here too */
+            if (PMIX_SUCCESS != (rc = strtost(val, 10, &st_gen))) {
                 PMIX_ERROR_LOG(rc);
-                PMIX_DESTRUCT(&kv);
                 break;
             }
             usb->generation = (uint32_t)st_gen;
+        }
+        else if (PMIX_CHECK_KEY(&kv, SHMEM3_SEG_WHOLE_KEY)) {
+            usb->whole = (0 == strcmp(val, "1"));
+            usb->says_whole = true;
         }
         else if (PMIX_CHECK_KEY(&kv, SHMEM3_SEG_SSID_KEY)) {
             /* Decimal, as SMID is; only a session blob carries it, and
@@ -3660,6 +3818,172 @@ server_register_job_info(
  * client_connect_to_shmem3_from_buffi(), which resets it. */
 static bool shmem3_delivery_refused = false;
 
+/* Client: stop answering from the modex chain as if it held everything.
+ *
+ * A generation is about to be missed - it could not be mapped, or there
+ * is nowhere to map it - so what the chain holds stops being the whole
+ * history: a key the missed generation changed would be answered from
+ * an older one. Give the chain back. Whatever arrives after this is a
+ * run of the newest generations, which answers a keyed read rightly - a
+ * key it holds is at its newest, one it lacks misses and goes to the
+ * server - but not a NULL-key one, which modex_incomplete declines until
+ * a whole generation arrives. */
+static void
+client_modex_give_up(
+    pmix_gds_shmem3_job_t *job
+) {
+    atomic_store_explicit(&job->modex_incomplete, true, memory_order_release);
+    pmix_gds_shmem3_retire_segs(
+        job, pmix_gds_shmem3_chain_take(&job->modex_chain)
+    );
+}
+
+/* Does any segment on this chain occupy part of [addr, addr + len)? */
+static bool
+chain_overlaps(
+    pmix_gds_shmem3_chain_t *chain,
+    uintptr_t addr,
+    size_t len
+) {
+    for (pmix_gds_shmem3_seg_t *seg = pmix_gds_shmem3_chain_head(chain);
+         NULL != seg; seg = seg->prior) {
+        const pmix_shmem_t *const shm = seg->shmem3;
+        if (NULL == shm || !shm->attached || NULL == shm->hdr_address) {
+            continue;
+        }
+        const uintptr_t base = (uintptr_t)shm->hdr_address;
+        const size_t blen = pmix_shmem_utils_segment_footprint(shm->size);
+        if (addr < base + blen && base < addr + len) {
+            return true;
+        }
+    }
+    return false;
+}
+
+typedef struct {
+    uintptr_t addr;
+    size_t len;
+    bool hit;
+} overlap_ctx_t;
+
+/* chain_overlaps() for a segment retired and not yet given back - a
+ * pmix_gds_shmem3_retired_visit() callback */
+static void
+note_retired_overlap(
+    pmix_gds_shmem3_job_t *job,
+    pmix_shmem_t *shm,
+    void *arg
+) {
+    overlap_ctx_t *const ctx = (overlap_ctx_t *)arg;
+
+    PMIX_HIDE_UNUSED_PARAMS(job);
+    if (NULL == shm || !shm->attached || NULL == shm->hdr_address) {
+        return;
+    }
+    const uintptr_t base = (uintptr_t)shm->hdr_address;
+    const size_t blen = pmix_shmem_utils_segment_footprint(shm->size);
+    if (ctx->addr < base + blen && base < ctx->addr + ctx->len) {
+        ctx->hit = true;
+    }
+}
+
+/**
+ * Client: decide whether to map a modex or local generation, and make
+ * room for it. True to map it.
+ *
+ * In the arena, a segment is mapped MAP_FIXED over ground this process
+ * already holds, so mapping onto a segment it still has mapped would
+ * not fail - it would silently replace it under whoever is reading it.
+ * The server placed this generation in a slot that is free by ITS
+ * reckoning, which this client's can differ from: it may still hold a
+ * generation the server has given back (one it has retired but a read
+ * is still walking, or a chain it never saw replaced, having been
+ * absent from the fence that built the whole generation). So:
+ *
+ *  - a slot one of this chain's generations holds is given back first:
+ *    a whole generation replaces the chain anyway, and for one that
+ *    carries only what changed, the chain is given up (see
+ *    client_modex_give_up());
+ *  - a slot the other chain holds is not ours to give back, and this
+ *    generation is not mapped - see below;
+ *  - a slot a retired generation holds is waited for: the reads still
+ *    walking it are short, and never wait on anything.
+ *
+ * A chain is also kept to max_generations here, as the server keeps
+ * its own: a client that missed the fence building a whole generation
+ * goes on receiving what changed since, and would otherwise grow its
+ * chain without end. The chain is given up and this one starts it
+ * again.
+ *
+ * Not mapping a local generation costs only speed (see
+ * pmix_gds_shmem3_job_t.local_build_whole); not mapping a modex one
+ * gives up the modex chain.
+ *
+ * An older server says nothing about whole generations, and never gives
+ * one back: keep everything it sends, as before.
+ */
+static bool
+client_admit_generation(
+    pmix_gds_shmem3_job_t *job,
+    const pmix_gds_shmem3_unpacked_seg_blob_t *usb
+) {
+    const bool modex = (PMIX_GDS_SHMEM3_MODEX_ID == usb->smid);
+    pmix_gds_shmem3_chain_t *const mine =
+        modex ? &job->modex_chain : &job->local_chain;
+    pmix_gds_shmem3_chain_t *const other =
+        modex ? &job->local_chain : &job->modex_chain;
+    const uintptr_t addr = (uintptr_t)usb->seg_hadr;
+    const size_t len = pmix_shmem_utils_segment_footprint(usb->seg_size);
+    const bool in_arena = addr_in_arena(job, addr, len);
+    bool take = false;
+
+    if (!usb->says_whole) {
+        return true;
+    }
+    if (in_arena && chain_overlaps(other, addr, len)) {
+        PMIX_GDS_SHMEM3_VOUT(
+            "%s: %s generation %u for namespace=%s would be mapped over one "
+            "of the %s chain's; not mapping it", __func__,
+            get_shmem3_id_name(usb->smid), (unsigned)usb->generation,
+            usb->nsid, modex ? "local" : "modex"
+        );
+        if (modex) {
+            client_modex_give_up(job);
+        }
+        return false;
+    }
+    if (in_arena && chain_overlaps(mine, addr, len)) {
+        take = true;
+    }
+    if (!usb->whole && chain_length(mine) >= pmix_gds_shmem3_max_generations) {
+        take = true;
+    }
+    if (take) {
+        PMIX_GDS_SHMEM3_VOUT(
+            "%s: giving back the %s chain for namespace=%s to take "
+            "generation %u", __func__, get_shmem3_id_name(usb->smid),
+            usb->nsid, (unsigned)usb->generation
+        );
+        /* Given up rather than just taken, even for a whole one: until
+         * it is published, a NULL-key read must not take the empty
+         * chain for the whole story. Publishing it clears the flag. */
+        if (modex) {
+            client_modex_give_up(job);
+        }
+        else {
+            pmix_gds_shmem3_retire_segs(job, pmix_gds_shmem3_chain_take(mine));
+        }
+    }
+    if (in_arena) {
+        overlap_ctx_t ctx = {.addr = addr, .len = len, .hit = false};
+        pmix_gds_shmem3_retired_visit(job, note_retired_overlap, &ctx);
+        if (ctx.hit) {
+            pmix_gds_shmem3_reclaim_wait();
+        }
+    }
+    return true;
+}
+
 static pmix_status_t
 unpack_shmem3_seg_blob_and_attach_if_necessary(
     pmix_kval_t *kvbo,
@@ -3838,8 +4162,11 @@ unpack_shmem3_seg_blob_and_attach_if_necessary(
                  * before, which is the same step the server counts on
                  * its side. Both have to count it: the number is what
                  * dates a tombstone, and one that never moves makes
-                 * every tombstone shadow every generation. */
-                advance_modex_generation(job);
+                 * every tombstone shadow every generation. A server
+                 * that sends its number has it taken below instead. */
+                if (UINT32_MAX == usb.generation) {
+                    advance_modex_generation(job);
+                }
             }
             /* Every kind grows a chain now, so there is no arm here
                that has to refuse one. */
@@ -3923,6 +4250,38 @@ unpack_shmem3_seg_blob_and_attach_if_necessary(
             } else {
                 advance_local_generation(job);
             }
+        }
+        /* The modex likewise, when the server says: a client that gave
+         * up its chain, or missed a fence, keeps the server's numbering
+         * rather than its own count of what it happened to map. */
+        if (PMIX_GDS_SHMEM3_MODEX_ID == usb.smid &&
+            UINT32_MAX != usb.generation) {
+            atomic_store_explicit(&job->modex_generation, usb.generation,
+                                  memory_order_relaxed);
+        }
+        if ((PMIX_GDS_SHMEM3_MODEX_ID == usb.smid ||
+             PMIX_GDS_SHMEM3_LOCAL_ID == usb.smid) &&
+            !client_admit_generation(job, &usb)) {
+            rc = PMIX_SUCCESS;
+            break;
+        }
+        /* A modex generation that carries only what changed, arriving
+         * at a chain that holds nothing - a client attaching after its
+         * job has fenced, which is told only the newest - is the newest
+         * of the history and not the whole of it. */
+        if (PMIX_GDS_SHMEM3_MODEX_ID == usb.smid && usb.says_whole &&
+            !usb.whole &&
+            NULL == pmix_gds_shmem3_chain_head(&job->modex_chain)) {
+            atomic_store_explicit(&job->modex_incomplete, true,
+                                  memory_order_release);
+        }
+        /* A whole one carries the server's flag to the build fields
+         * publish_modex_generation() reads. */
+        if (PMIX_GDS_SHMEM3_MODEX_ID == usb.smid) {
+            job->modex_build_whole = usb.whole;
+        }
+        else if (PMIX_GDS_SHMEM3_LOCAL_ID == usb.smid) {
+            job->local_build_whole = usb.whole;
         }
         // Looks like we have to attach and initialize it.
         rc = shmem3_segment_attach_and_init(job, &usb, ctx);
@@ -4185,6 +4544,14 @@ get_modex_sizing_data(
     // Three copies of every key string, against a payload already scaled
     // by the compression factor above.
     segment_size += 3 * (buff->bytes_used * 5);
+    /* A whole generation holds what the chain behind it holds as well,
+     * and that is measured rather than estimated: what those segments'
+     * allocators handed out. Its keys go into this segment's index too,
+     * which is sized once. */
+    segment_size += job->modex_merge_bytes;
+    const size_t nkeys = nkvals + job->modex_merge_keys;
+    segment_size += pmix_keyindex_sizeof_storage(nkeys)
+                  - pmix_keyindex_sizeof_storage(nkvals);
     // Include some extra fluff that empirically seems reasonable.
     segment_size *= fluff;
     // Adjust (increase or decrease) segment size by the given parameter size.
@@ -4201,7 +4568,7 @@ get_modex_sizing_data(
     pmix_gds_shmem3_modex_info_t result = {
         .size = segment_size,
         .num_ht_elements = nhtelems,
-        .nkvals = nkvals
+        .nkvals = nkeys
     };
     return result;
 }
@@ -4283,6 +4650,106 @@ del_key(
         job->conni = NULL;
     }
     return PMIX_SUCCESS;
+}
+
+static inline bool
+modex_build_exhausted(
+    pmix_gds_shmem3_job_t *job
+);
+
+/* What the generations on a chain hold, for sizing a whole generation
+ * that will hold it too: the bytes their allocators handed out, and the
+ * keys their indices registered beyond the dictionary's. Server only -
+ * it built them. */
+static void
+measure_chain(
+    pmix_gds_shmem3_chain_t *chain,
+    size_t *bytes,
+    size_t *keys
+) {
+    *bytes = 0;
+    *keys = 0;
+    for (pmix_gds_shmem3_seg_t *seg = pmix_gds_shmem3_chain_head(chain);
+         NULL != seg; seg = seg->prior) {
+        const pmix_gds_shmem3_shared_modex_data_t *const sm = seg->smdata;
+        if (NULL == sm || NULL == seg->shmem3) {
+            continue;
+        }
+        *bytes += (size_t)((uintptr_t)sm->current_addr
+                           - (uintptr_t)seg->shmem3->data_address);
+        if (NULL != sm->keyindex &&
+            sm->keyindex->next_id > sm->keyindex->boundary) {
+            *keys += sm->keyindex->next_id - sm->keyindex->boundary;
+        }
+    }
+}
+
+/* Is the generation about to be built on this chain to be whole? Every
+ * generation that does not have to stand alone holds only what changed,
+ * so the chain grows by one per fence; the one that would take it past
+ * max_generations holds everything instead, and replaces it. The first
+ * stands alone because there is nothing behind it, and saying so costs
+ * nothing. */
+static inline bool
+build_whole(
+    pmix_gds_shmem3_chain_t *chain
+) {
+    const size_t held = chain_length(chain);
+    return (0 == held || held >= pmix_gds_shmem3_max_generations);
+}
+
+/**
+ * Store into the whole modex generation being built everything the chain
+ * it replaces answers for, oldest generation first, so a newer value
+ * replaces an older one exactly as the walk would have preferred it -
+ * and the contribution, stored after, replaces both.
+ *
+ * What a tombstone withdrew from a generation is left out of it. A
+ * PMIX_UNDEF entry - a process's deletion - is carried as it is: the
+ * store keeps it under its key, so it replaces the value it deleted, and
+ * the read path steps over it as it always has.
+ */
+static pmix_status_t
+modex_replay_chain(
+    pmix_gds_shmem3_job_t *job
+) {
+    const size_t n = chain_length(&job->modex_chain);
+    pmix_gds_shmem3_seg_t **segs, *seg;
+    pmix_status_t rc = PMIX_SUCCESS;
+    size_t i = n;
+
+    if (0 == n) {
+        return PMIX_SUCCESS;
+    }
+    segs = (pmix_gds_shmem3_seg_t **)malloc(n * sizeof(*segs));
+    if (PMIX_UNLIKELY(NULL == segs)) {
+        return PMIX_ERR_NOMEM;
+    }
+    // The chain runs newest first; the replay has to run oldest first.
+    for (seg = pmix_gds_shmem3_chain_head(&job->modex_chain);
+         NULL != seg && 0 < i; seg = seg->prior) {
+        segs[--i] = seg;
+    }
+    for (i = 0; i < n; i++) {
+        const pmix_gds_shmem3_shared_modex_data_t *const sm = segs[i]->smdata;
+        rc = pmix_gds_shmem3_modex_replay(job, segs[i], job->smmodex->hashtab,
+                                          job->smmodex->keyindex);
+        if (PMIX_UNLIKELY(modex_build_exhausted(job))) {
+            rc = PMIX_ERR_SILENT;
+            break;
+        }
+        if (PMIX_SUCCESS != rc) {
+            PMIX_ERROR_LOG(rc);
+            break;
+        }
+        /* what one of them left out, this one leaves out too - the
+         * values were kept in our own datastore, not here */
+        if (NULL != sm && sm->incomplete) {
+            job->smmodex->incomplete = true;
+        }
+    }
+    free(segs);
+    return rc;
 }
 
 /**
@@ -4369,6 +4836,15 @@ server_store_modex_cb(pmix_proc_t *proc,
          * name. */
         char segname[PMIX_PATH_MAX];
         snprintf(segname, sizeof(segname), "modexdata.%u", job->modex_generation);
+        /* Whole or not is settled here, before anything is sized: a
+         * whole generation has room for the chain it replays. */
+        job->modex_build_whole = build_whole(&job->modex_chain);
+        job->modex_merge_bytes = 0;
+        job->modex_merge_keys = 0;
+        if (job->modex_build_whole) {
+            measure_chain(&job->modex_chain, &job->modex_merge_bytes,
+                          &job->modex_merge_keys);
+        }
         // Get the global packed buffer size from ctx.
         pmix_gds_shmem3_modex_info_t minfo = get_modex_sizing_data(job, pbkt);
         // Create and attach to the shared-memory
@@ -4391,6 +4867,15 @@ server_store_modex_cb(pmix_proc_t *proc,
         if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
             return rc;
+        }
+        /* Before the contribution, so what it carries replaces what the
+         * chain held. Nothing reads this generation until it is
+         * published, so the chain is still answering meanwhile. */
+        if (job->modex_build_whole) {
+            rc = modex_replay_chain(job);
+            if (PMIX_SUCCESS != rc) {
+                return rc;
+            }
         }
     }
 
@@ -4782,52 +5267,90 @@ static void lrkdes(local_rank_kvs_t *p)
 }
 static PMIX_CLASS_INSTANCE(local_rank_kvs_t, pmix_list_item_t, lrkcon, lrkdes);
 
-/* Gather what the pending record names: each rank's PMIX_LOCAL-scope
- * data in our store - which, PMIX_GLOBAL data being stored at both
- * scopes, includes its PMIX_GLOBAL data - kept to the keys it committed
- * since the last generation. A key deleted since it was committed is
- * simply not there any more. */
+/* The entry for a rank, added if it is not there yet. */
+static local_rank_kvs_t *
+local_rank_entry(
+    pmix_list_t *ranks,
+    pmix_rank_t rank
+) {
+    local_rank_kvs_t *lrk;
+
+    PMIX_LIST_FOREACH (lrk, ranks, local_rank_kvs_t) {
+        if (lrk->rank == rank) {
+            return lrk;
+        }
+    }
+    lrk = PMIX_NEW(local_rank_kvs_t);
+    if (NULL != lrk) {
+        lrk->rank = rank;
+        pmix_list_append(ranks, &lrk->super);
+    }
+    return lrk;
+}
+
+/* Gather what the next local generation holds: each rank's
+ * PMIX_LOCAL-scope data in our store - which, PMIX_GLOBAL data being
+ * stored at both scopes, includes its PMIX_GLOBAL data.
+ *
+ * Ordinarily kept to the ranks and keys the pending record names: what
+ * was committed since the last generation. A key deleted since it was
+ * committed is simply not there any more.
+ *
+ * A whole generation holds everything instead - every rank the chain it
+ * replaces has data for, as well as the pending ones, and every key
+ * each holds. Our store is what the chain was built from and is
+ * current, so a key the chain holds stale, or that was deleted, comes
+ * out right without consulting the chain for anything but its ranks. */
 static pmix_status_t
 local_gather(
     pmix_gds_shmem3_job_t *job,
+    bool whole,
     pmix_list_t *ranks,
     size_t *nkeys,
     size_t *nbytes
 ) {
     pmix_buffer_t sizer;
     pmix_status_t rc = PMIX_SUCCESS;
+    local_rank_kvs_t *lrk;
 
     *nkeys = 0;
     *nbytes = 0;
-    PMIX_CONSTRUCT(&sizer, pmix_buffer_t);
-    for (size_t n = 0; NULL != job->local_pending[n]; n++) {
+    for (size_t n = 0; NULL != job->local_pending && NULL != job->local_pending[n]; n++) {
         char *end = NULL;
         const unsigned long r = strtoul(job->local_pending[n], &end, 10);
-        local_rank_kvs_t *lrk;
-        bool seen = false;
-        pmix_proc_t proc;
-        pmix_cb_t cb;
-        pmix_kval_t *kv;
 
         if (NULL == end || ':' != *end || r >= PMIX_RANK_VALID) {
             continue;
         }
-        PMIX_LIST_FOREACH (lrk, ranks, local_rank_kvs_t) {
-            if (lrk->rank == (pmix_rank_t) r) {
-                seen = true;
-                break;
+        if (NULL == local_rank_entry(ranks, (pmix_rank_t) r)) {
+            return PMIX_ERR_NOMEM;
+        }
+    }
+    if (whole) {
+        for (pmix_gds_shmem3_seg_t *seg = pmix_gds_shmem3_chain_head(&job->local_chain);
+             NULL != seg; seg = seg->prior) {
+            pmix_gds_shmem3_shared_modex_data_t *const sm = seg->smdata;
+            uint32_t rank;
+            void *pd, *node;
+
+            if (NULL == sm || NULL == sm->hashtab) {
+                continue;
+            }
+            for (int r = pmix_hash_table_get_first_key_uint32(sm->hashtab, &rank, &pd, &node);
+                 PMIX_SUCCESS == r;
+                 r = pmix_hash_table_get_next_key_uint32(sm->hashtab, &rank, &pd, node, &node)) {
+                if (NULL == local_rank_entry(ranks, (pmix_rank_t) rank)) {
+                    return PMIX_ERR_NOMEM;
+                }
             }
         }
-        if (seen) {
-            continue;
-        }
-        lrk = PMIX_NEW(local_rank_kvs_t);
-        if (NULL == lrk) {
-            rc = PMIX_ERR_NOMEM;
-            break;
-        }
-        lrk->rank = (pmix_rank_t) r;
-        pmix_list_append(ranks, &lrk->super);
+    }
+
+    PMIX_CONSTRUCT(&sizer, pmix_buffer_t);
+    PMIX_LIST_FOREACH (lrk, ranks, local_rank_kvs_t) {
+        pmix_proc_t proc;
+        pmix_cb_t cb;
+        pmix_kval_t *kv;
 
         PMIX_LOAD_PROCID(&proc, job->nspace_id, lrk->rank);
         PMIX_CONSTRUCT(&cb, pmix_cb_t);
@@ -4838,7 +5361,7 @@ local_gather(
         PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
         rc = PMIX_SUCCESS;
         while (NULL != (kv = (pmix_kval_t *) pmix_list_remove_first(&cb.kvs))) {
-            if (!local_is_pending(job->local_pending, lrk->rank, kv->key)) {
+            if (!whole && !local_is_pending(job->local_pending, lrk->rank, kv->key)) {
                 PMIX_RELEASE(kv);
                 continue;
             }
@@ -4973,8 +5496,11 @@ server_build_local(
         return PMIX_SUCCESS;
     }
 
+    /* Whole or not is settled before gathering, since a whole generation
+     * gathers more - see local_gather(). */
+    const bool whole = build_whole(&job->local_chain);
     PMIX_CONSTRUCT(&ranks, pmix_list_t);
-    rc = local_gather(job, &ranks, &nkeys, &nbytes);
+    rc = local_gather(job, whole, &ranks, &nkeys, &nbytes);
     if (PMIX_SUCCESS != rc || 0 == nkeys) {
         /* every pending key has been deleted since: nothing to publish */
         PMIX_LIST_DESTRUCT(&ranks);
@@ -5005,6 +5531,7 @@ server_build_local(
     }
     PMIX_LIST_DESTRUCT(&ranks);
     if (PMIX_SUCCESS == rc) {
+        job->local_build_whole = whole;
         rc = publish_local_generation(job);
     }
     if (PMIX_SUCCESS != rc) {
@@ -5030,8 +5557,9 @@ server_build_local(
         PMIX_RELEASE(job->conni);
         job->conni = NULL;
     }
-    PMIX_GDS_SHMEM3_VOUT("%s: published local generation %u (%zu keys) for namespace=%s",
-                         __func__, job->local_generation, nkeys, job->nspace_id);
+    PMIX_GDS_SHMEM3_VOUT("%s: published %s local generation %u (%zu keys) for namespace=%s",
+                         __func__, whole ? "whole" : "delta", job->local_generation,
+                         nkeys, job->nspace_id);
     return PMIX_SUCCESS;
 }
 
@@ -5122,24 +5650,15 @@ del_nspace(
 
     pmix_gds_shmem3_job_t *ji, *found = NULL;
     pmix_gds_shmem3_component_t *const component = &pmix_mca_gds_shmem3_component;
-    /* Take the tracker off the list under the lock so a reader on
-     * another thread cannot be walking the spine while it moves. The
-     * release is deliberately outside: if a reader holds a reference,
-     * this is not the last one and the destructor - which detaches the
-     * segments - does not run until that reader is done. */
-    pmix_mutex_lock(&component->joblock);
     PMIX_LIST_FOREACH (ji, &component->jobs, pmix_gds_shmem3_job_t) {
         if (0 == strcmp(nspace, ji->nspace_id)) {
-            pmix_list_remove_item(&component->jobs, &ji->super);
             found = ji;
             break;
         }
     }
-    pmix_mutex_unlock(&component->joblock);
     if (NULL != found) {
-        /* The job has left its session - see drop_job_tracker() */
-        pmix_gds_shmem3_session_leave(found->session);
-        PMIX_RELEASE(found);
+        /* A reader may be inside it - see drop_job_tracker() */
+        drop_job_tracker(found);
     }
     return PMIX_SUCCESS;
 }
@@ -5616,25 +6135,6 @@ server_del_session(
  * Nothing is packed when the peer's job has no session segments, which
  * is the ordinary case for a job whose host never described a session.
  */
-/* How many segments a chain holds.
- *
- * Only ever asked of a chain this process publishes to, and only from
- * the progress thread, so the walk cannot race a publisher. It starts
- * from the same acquire-load a reader uses regardless - the head is
- * atomic and the nodes behind it are immutable.
- */
-static size_t
-chain_length(
-    pmix_gds_shmem3_chain_t *chain
-) {
-    size_t n = 0;
-    for (pmix_gds_shmem3_seg_t *seg = pmix_gds_shmem3_chain_head(chain);
-         NULL != seg; seg = seg->prior) {
-        n++;
-    }
-    return n;
-}
-
 static pmix_status_t
 server_pack_update(
     struct pmix_peer_t *pr,

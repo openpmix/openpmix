@@ -52,15 +52,19 @@
 #include "src/include/pmix_globals.h"
 
 #include "src/class/pmix_list.h"
+#include "src/mca/base/pmix_mca_base_var.h"
 #include "src/mca/bfrops/bfrops.h"
 #include "src/mca/gds/base/base.h"
 #include "src/mca/gds/gds.h"
 #include "src/server/pmix_server_ops.h"
 
+#include <dirent.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int npass = 0;
 static int nfail = 0;
@@ -255,24 +259,22 @@ static pmix_status_t build_modex(pmix_buffer_t *out, const char *nspace,
     return rc;
 }
 
-/* Same envelope as build_modex(), but each proc blob carries one
- * key/value pair after the proc - which is what a real contribution
+/* Same envelope as build_modex(), but each proc blob carries the given
+ * key/value pairs after the proc - which is what a real contribution
  * looks like, and what a fetch needs in order to have anything to find.
  * The blob format after the proc is pmix_kval_t until end of buffer;
  * see server_store_modex_cb() in gds/shmem3. */
-static pmix_status_t build_modex_kv(pmix_buffer_t *out, const char *nspace,
-                                    pmix_rank_t *ranks, size_t nranks,
-                                    const char *key, uint32_t value,
-                                    uint8_t collect)
+static pmix_status_t build_modex_kvs(pmix_buffer_t *out, const char *nspace,
+                                     pmix_rank_t *ranks, size_t nranks,
+                                     pmix_kval_t *kvs, size_t nkvs,
+                                     uint8_t collect)
 {
     pmix_buffer_t ranklevel, serverlevel, pbkt;
     pmix_byte_object_t bo;
     pmix_status_t rc;
     pmix_proc_t proc;
-    pmix_kval_t kv;
-    pmix_value_t val;
     bool compressed = false;
-    size_t n;
+    size_t n, m;
 
     PMIX_CONSTRUCT(&ranklevel, pmix_buffer_t);
     PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &ranklevel, &collect, 1, PMIX_BYTE);
@@ -284,12 +286,8 @@ static pmix_status_t build_modex_kv(pmix_buffer_t *out, const char *nspace,
         PMIX_LOAD_PROCID(&proc, nspace, ranks[n]);
         PMIX_CONSTRUCT(&pbkt, pmix_buffer_t);
         PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &pbkt, &proc, 1, PMIX_PROC);
-        if (PMIX_SUCCESS == rc) {
-            PMIX_VALUE_LOAD(&val, &value, PMIX_UINT32);
-            kv.key = (char *) key;
-            kv.value = &val;
-            PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &pbkt, &kv, 1, PMIX_KVAL);
-            PMIX_VALUE_DESTRUCT(&val);
+        for (m = 0; PMIX_SUCCESS == rc && m < nkvs; m++) {
+            PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &pbkt, &kvs[m], 1, PMIX_KVAL);
         }
         if (PMIX_SUCCESS != rc) {
             PMIX_DESTRUCT(&pbkt);
@@ -326,6 +324,24 @@ static pmix_status_t build_modex_kv(pmix_buffer_t *out, const char *nspace,
     PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, out, &bo, 1, PMIX_BYTE_OBJECT);
     PMIX_BYTE_OBJECT_DESTRUCT(&bo);
     PMIX_DESTRUCT(&serverlevel);
+    return rc;
+}
+
+/* build_modex_kvs() with one uint32 key/value pair per proc. */
+static pmix_status_t build_modex_kv(pmix_buffer_t *out, const char *nspace,
+                                    pmix_rank_t *ranks, size_t nranks,
+                                    const char *key, uint32_t value,
+                                    uint8_t collect)
+{
+    pmix_kval_t kv;
+    pmix_value_t val;
+    pmix_status_t rc;
+
+    PMIX_VALUE_LOAD(&val, &value, PMIX_UINT32);
+    kv.key = (char *) key;
+    kv.value = &val;
+    rc = build_modex_kvs(out, nspace, ranks, nranks, &kv, 1, collect);
+    PMIX_VALUE_DESTRUCT(&val);
     return rc;
 }
 
@@ -2705,6 +2721,320 @@ static void test_shmem3_modex_generations(void)
     PMIX_RELEASE(peer);
 }
 
+/* Fetch one key of rank 2's, as uint32. True if found, the value in *out. */
+static bool fold_read(pmix_peer_t *peer, const char *key, uint32_t *out)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+    bool ok = false;
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, "gds-modexfold", 2);
+    cb.proc = &proc;
+    cb.key = (char *) key;
+    cb.copy = true;
+    cb.scope = PMIX_SCOPE_UNDEF;
+    PMIX_GDS_FETCH_KV(rc, peer, &cb);
+    if (PMIX_SUCCESS == rc && 1 == pmix_list_get_size(&cb.kvs)) {
+        kv = (pmix_kval_t *) pmix_list_get_first(&cb.kvs);
+        if (NULL != kv->value && PMIX_UINT32 == kv->value->type) {
+            *out = kv->value->data.uint32;
+            ok = true;
+        }
+    }
+    cb.key = NULL;
+    cb.proc = NULL;
+    PMIX_DESTRUCT(&cb);
+    return ok;
+}
+
+/* Everything rank 2 published, counted: how many times "gds.fold.same"
+ * comes back, and how many qualified values. */
+static void fold_read_all(pmix_peer_t *peer, size_t *nsame, size_t *nqual)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+
+    *nsame = 0;
+    *nqual = 0;
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, "gds-modexfold", 2);
+    cb.proc = &proc;
+    cb.key = NULL;
+    cb.copy = true;
+    cb.scope = PMIX_REMOTE;
+    PMIX_GDS_FETCH_KV(rc, peer, &cb);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_LIST_FOREACH (kv, &cb.kvs, pmix_kval_t) {
+            if (PMIX_CHECK_KEY(kv, "gds.fold.same")) {
+                ++*nsame;
+            }
+            if (PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE)) {
+                ++*nqual;
+            }
+        }
+    }
+    cb.proc = NULL;
+    PMIX_DESTRUCT(&cb);
+}
+
+/* How many of this process's modex backing files exist for the job -
+ * one per generation the server still holds. See
+ * get_shmem3_backing_path() in gds_shmem3.c for the name, and
+ * pmix_tmp_directory() for where it goes when the host names no
+ * directory. */
+static size_t fold_count_segments(void)
+{
+    const char *dir = getenv("TMPDIR");
+    char want[256], tail[32];
+    struct dirent *de;
+    size_t n = 0;
+    DIR *d;
+
+    if (NULL == dir) {
+        dir = getenv("TEMP");
+    }
+    if (NULL == dir) {
+        dir = getenv("TMP");
+    }
+    if (NULL == dir) {
+        dir = "/tmp";
+    }
+    snprintf(want, sizeof(want), "-gds-modexfold.modexdata.");
+    snprintf(tail, sizeof(tail), ".%d", (int) getpid());
+    d = opendir(dir);
+    if (NULL == d) {
+        return SIZE_MAX;
+    }
+    while (NULL != (de = readdir(d))) {
+        const size_t len = strlen(de->d_name);
+        const size_t tlen = strlen(tail);
+        if (NULL != strstr(de->d_name, want) && len > tlen &&
+            0 == strcmp(de->d_name + len - tlen, tail)) {
+            ++n;
+        }
+    }
+    closedir(d);
+    return n;
+}
+
+/* shmem3 holds at most max_generations modex generations.
+ *
+ * Every collecting fence used to add a generation, and every one was kept
+ * mapped for the life of the job - a read walked all of them, and the
+ * address space and backing files grew with the number of fences. Now
+ * the generation that would be one too many is built whole: everything
+ * the chain answers for, replayed oldest first, with the contribution on
+ * top. It replaces the chain, which is given back.
+ *
+ * So after 2K+1 generations the server must hold no more than K backing
+ * files (it holds one: the last generation was a whole one), and the
+ * fold must lose nothing and duplicate nothing:
+ *
+ *   - a key published only in the first generation still reads back;
+ *   - a key every generation replaced reads back at its newest value,
+ *     and a NULL-key read returns it once;
+ *   - a key a later generation deleted (a PMIX_UNDEF entry) stays gone;
+ *   - two values with one key and different qualifiers, published in
+ *     different generations, both come back from a NULL-key read. Before
+ *     drop_shadowed() compared qualifiers, the newer one hid the older -
+ *     that half is checked before the fold as well as after.
+ */
+static void test_shmem3_modex_fold(void)
+{
+    pmix_gds_base_module_t *mod;
+    pmix_info_t *info, dir, *qarr;
+    pmix_nspace_t ns;
+    pmix_peer_t *peer;
+    pmix_buffer_t *reply, buf;
+    pmix_server_trkr_t trk;
+    pmix_status_t rc = PMIX_SUCCESS;
+    pmix_rank_t remote[2] = {2, 3};
+    uint32_t nprocs = 4, got = 0, n, ngens;
+    char *nodemap, *procmap, key[64];
+    pmix_list_t nslist;
+    pmix_nspace_caddy_t *nsc;
+    pmix_namespace_t *nsptr;
+    size_t K = 4, nsame, nqual, nfiles;
+    const size_t *kp = NULL;
+    int idx;
+    bool ok;
+
+    fprintf(stdout, "\n-- shmem3 modex generations are bounded --\n");
+
+    PMIX_INFO_LOAD(&dir, PMIX_GDS_MODULE, "shmem3", PMIX_STRING);
+    mod = pmix_gds_base_assign_module(&dir, 1);
+    PMIX_INFO_DESTRUCT(&dir);
+    if (NULL == mod || 0 != strcmp(mod->name, "shmem3")) {
+        fprintf(stdout, "    SKIP  shmem3 is not available in this build\n");
+        return;
+    }
+    idx = pmix_mca_base_var_find("pmix", "gds", "shmem3", "max_generations");
+    if (0 <= idx && PMIX_SUCCESS == pmix_mca_base_var_get_value(idx, &kp, NULL, NULL) &&
+        NULL != kp && 0 < *kp) {
+        K = *kp;
+    }
+    ngens = (uint32_t) (2 * K + 1);
+
+    if (0 > asprintf(&nodemap, "%s,gds-modexfold-node1", pmix_globals.hostname)) {
+        return;
+    }
+    procmap = strdup("0-1;2-3");
+    PMIX_INFO_CREATE(info, 3);
+    PMIX_INFO_LOAD(&info[0], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_NODE_MAP, nodemap, PMIX_STRING);
+    PMIX_INFO_LOAD(&info[2], PMIX_PROC_MAP, procmap, PMIX_STRING);
+    PMIX_LOAD_NSPACE(ns, "gds-modexfold");
+    rc = PMIx_server_register_nspace(ns, 2, info, 3, NULL, NULL);
+    PMIX_INFO_FREE(info, 3);
+    free(nodemap);
+    free(procmap);
+    if (!registered(rc)) {
+        report("fold: a two-node job registers", false);
+        return;
+    }
+    peer = mkgdspeer("gds-modexfold", nprocs, mod);
+    reply = PMIX_NEW(pmix_buffer_t);
+    PMIX_GDS_REGISTER_JOB_INFO(rc, peer, reply);
+    PMIX_RELEASE(reply);
+    if (PMIX_SUCCESS != rc) {
+        report("fold: its job segment builds", false);
+        PMIX_RELEASE(peer);
+        return;
+    }
+
+    memset(&trk, 0, sizeof(trk));
+    trk.collect_type = PMIX_COLLECT_YES;
+    PMIX_CONSTRUCT(&nslist, pmix_list_t);
+    nsc = PMIX_NEW(pmix_nspace_caddy_t);
+    PMIX_LIST_FOREACH (nsptr, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (0 == strcmp(nsptr->nspace, "gds-modexfold")) {
+            PMIX_RETAIN(nsptr);
+            nsc->ns = nsptr;
+            break;
+        }
+    }
+    pmix_list_append(&nslist, &nsc->super);
+
+    /* Generation n carries gds.fold.gen<n> = n and gds.fold.same = n.
+     * The first also carries gds.fold.q = 10 qualified by qual=1, the
+     * second gds.fold.q = 20 qualified by qual=2, and the third deletes
+     * gds.fold.gen2. */
+    for (n = 1; n <= ngens && PMIX_SUCCESS == rc; n++) {
+        pmix_kval_t kvs[3];
+        pmix_value_t vals[3];
+        pmix_data_array_t darray;
+        uint32_t q = 0, qv = 0;
+        size_t nkvs = 2;
+
+        snprintf(key, sizeof(key), "gds.fold.gen%u", (unsigned) n);
+        PMIX_VALUE_LOAD(&vals[0], &n, PMIX_UINT32);
+        kvs[0].key = key;
+        kvs[0].value = &vals[0];
+        PMIX_VALUE_LOAD(&vals[1], &n, PMIX_UINT32);
+        kvs[1].key = "gds.fold.same";
+        kvs[1].value = &vals[1];
+        qarr = NULL;
+        if (1 == n || 2 == n) {
+            q = n;
+            qv = 10 * n;
+            PMIX_INFO_CREATE(qarr, 2);
+            PMIX_INFO_LOAD(&qarr[0], "gds.fold.q", &qv, PMIX_UINT32);
+            PMIX_INFO_LOAD(&qarr[1], "gds.fold.qual", &q, PMIX_UINT32);
+            // marked as make_copy() in pmix_hash.c marks it, which is
+            // what a client's contribution carries on the wire
+            PMIX_INFO_SET_QUALIFIER(&qarr[1]);
+            darray.type = PMIX_INFO;
+            darray.size = 2;
+            darray.array = qarr;
+            vals[2].type = PMIX_DATA_ARRAY;
+            vals[2].data.darray = &darray;
+            kvs[2].key = PMIX_QUALIFIED_VALUE;
+            kvs[2].value = &vals[2];
+            nkvs = 3;
+        } else if (3 == n) {
+            vals[2].type = PMIX_UNDEF;
+            kvs[2].key = "gds.fold.gen2";
+            kvs[2].value = &vals[2];
+            nkvs = 3;
+        }
+        PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+        rc = build_modex_kvs(&buf, "gds-modexfold", remote, 2, kvs, nkvs,
+                             PMIX_COLLECT_YES);
+        if (NULL != qarr) {
+            PMIX_INFO_FREE(qarr, 2);
+        }
+        if (PMIX_SUCCESS == rc) {
+            PMIX_GDS_STORE_MODEX(rc, peer, "gds-modexfold", &buf, &trk);
+        }
+        PMIX_DESTRUCT(&buf);
+        if (PMIX_SUCCESS == rc) {
+            PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+            PMIX_GDS_MARK_MODEX_COMPLETE(rc, peer, &nslist, &buf);
+            PMIX_DESTRUCT(&buf);
+        }
+        if (2 == n && 2 <= K) {
+            /* both qualified values are on the chain, in two generations */
+            fold_read_all(peer, &nsame, &nqual);
+            report("fold: a NULL-key read returns a qualified value from each "
+                   "generation", 2 == nqual);
+            if (2 != nqual) {
+                fprintf(stdout, "        (%zu qualified values)\n", nqual);
+            }
+        }
+    }
+    snprintf(key, sizeof(key), "%u generations store", (unsigned) ngens);
+    report(key, PMIX_SUCCESS == rc);
+    if (PMIX_SUCCESS != rc) {
+        fprintf(stdout, "        (%s)\n", PMIx_Error_string(rc));
+        PMIX_LIST_DESTRUCT(&nslist);
+        PMIX_GDS_DEL_NSPACE(rc, "gds-modexfold");
+        PMIX_RELEASE(peer);
+        return;
+    }
+
+    nfiles = fold_count_segments();
+    report("fold: no more than max_generations generations are kept", nfiles <= K);
+    if (nfiles > K) {
+        fprintf(stdout, "        (%zu backing files, max_generations %zu)\n", nfiles, K);
+    }
+
+    ok = fold_read(peer, "gds.fold.gen1", &got) && 1 == got;
+    report("fold: a key only the first generation carried reads back", ok);
+    ok = true;
+    for (n = 3; n <= ngens; n++) {
+        snprintf(key, sizeof(key), "gds.fold.gen%u", (unsigned) n);
+        if (!fold_read(peer, key, &got) || n != got) {
+            ok = false;
+            fprintf(stdout, "        (%s did not read back as %u)\n", key, (unsigned) n);
+        }
+    }
+    report("fold: every generation's own key reads back", ok);
+    ok = fold_read(peer, "gds.fold.same", &got) && ngens == got;
+    report("fold: a key every generation replaced reads back at its newest", ok);
+    if (!ok) {
+        fprintf(stdout, "        (read back as %u)\n", (unsigned) got);
+    }
+    report("fold: a key a later generation deleted stays deleted",
+           !fold_read(peer, "gds.fold.gen2", &got));
+    fold_read_all(peer, &nsame, &nqual);
+    report("fold: a NULL-key read returns the replaced key once", 1 == nsame);
+    report("fold: both qualified values survive the fold", 2 == nqual);
+    if (1 != nsame || 2 != nqual) {
+        fprintf(stdout, "        (%zu copies, %zu qualified values)\n", nsame, nqual);
+    }
+
+    PMIX_LIST_DESTRUCT(&nslist);
+    PMIX_GDS_DEL_NSPACE(rc, "gds-modexfold");
+    report("fold: deregistering releases every generation",
+           PMIX_SUCCESS == rc && 0 == fold_count_segments());
+    PMIX_RELEASE(peer);
+}
+
 /* Fetch one modex key for a rank and say whether it holds the value
  * build_modex_nkv() gave it. */
 static bool modex_key_reads_back(pmix_peer_t *peer, const char *nspace,
@@ -3735,6 +4065,7 @@ int main(int argc, char **argv)
     test_shmem3_shared_session();
     test_shmem3_modex_generations();
     test_shmem3_modex_outgrows_estimate();
+    test_shmem3_modex_fold();
     test_session_registration();
     test_session_registration_from_progress_thread();
     test_session_update();

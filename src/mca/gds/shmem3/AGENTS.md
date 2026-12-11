@@ -188,26 +188,51 @@ walks is one of three things:
 | what a read walks | why it needs nothing |
 |---|---|
 | the contents of a segment | written once, before any client can see it, and never again |
-| the segment itself | never unmapped — a mapping cannot be withdrawn mid-read |
-| the modex generations, the tombstones | chains: a node is complete before it is published, never rewritten, never removed |
+| the segment itself | not unmapped while a read that could reach it is in progress |
+| the job directory, the modex and local generations, the tombstones | published whole: a node or array is complete before it is published and never rewritten |
 
 Entering a chain is a single acquire-load paired with the release-store
 that published its head; the `->prior` pointers are immutable, so the
 rest of the walk is ordinary pointer chasing.
 
-The reference a reader holds on the job tracker is the one piece of
-synchronization left, and it does exactly one job: it keeps the tracker —
-and therefore the mappings it owns — alive while `del_nspace()` may be
-running on the progress thread. It says nothing about the contents,
-because nothing about the contents changes.
+**Things are taken away, and the reads are not told.** A job is
+deregistered, and a whole modex or local generation replaces the chain
+behind it (see "Bounding the chains" below). The progress thread does
+both by making the thing unreachable first - the job leaves the job
+directory, the chain's head is exchanged for the new generation - and
+handing it to the component's `retired` list instead of releasing it.
+`pmix_gds_shmem3_reclaim()` gives it back once no read that could have
+reached it is still running. That is an epoch scheme, in
+`gds_shmem3_utils.c`:
 
-**A `job->datalock` used to stand here.** It was needed because none of
-the three rows above were true: a retired generation could be unmapped
-under a reader, the current generation was moved between two fields in
-several stores, and the tombstone list was an ordinary `pmix_list_t`
-being appended to. Each of those was fixed in turn rather than locked
-around. If you add state that a read consults, make it immutable or make
-it a chain — do not reach for a mutex.
+- a read is `pmix_gds_shmem3_read_begin()` ... `read_end()`: it counts
+  itself into the counter for the current epoch's parity and re-reads
+  the epoch, backing out and retrying if it moved. That is an increment
+  and a decrement, and a read never waits;
+- a retired thing is stamped with the epoch at which it became
+  unreachable, E, and the progress thread moves the epoch on only past a
+  parity with no read counted in it. A thing stamped E is released once
+  the epoch reaches E + 2.
+
+Only the progress thread waits, and only in `reclaim_wait()` at
+finalize. **Every read of shared state has to be inside a
+`read_begin`/`read_end` pair**, and has to find its job through
+`pmix_gds_shmem3_find_job_reading()`, which searches the immutable
+`jobdir` array rather than the `jobs` list. A read outside a pair can
+have its segments unmapped under it.
+
+**A `joblock` mutex used to stand here** (2026-08 to 2026-12). Every
+read took it to find the job on `jobs` and retain it, so that
+`del_nspace()` could not release the job mid-read. It was the one lock
+on the `PMIx_Get` path, and the epoch scheme replaced it when chains
+started losing nodes. **A `job->datalock` stood here before that.** It
+was needed because none of the three rows above were true: a retired
+generation could be unmapped under a reader, the current generation was
+moved between two fields in several stores, and the tombstone list was
+an ordinary `pmix_list_t` being appended to. Each of those was fixed in
+turn rather than locked around. If you add state that a read consults,
+make it immutable and publish it whole, and retire what it replaces - do
+not reach for a mutex.
 
 ## The shared-segment model
 
@@ -605,10 +630,15 @@ Four things about it are load-bearing:
   stays mapped and answerable on `job->modex_chain`, and reusing the
   slot from two generations ago would erase data nothing else holds.
   `arena_alloc_modex()` therefore reads occupancy off the live segments
-  — the build slot plus every published generation — and takes the
-  lowest free slot. Deriving it rather than keeping a tally means no path that
-  releases a generation can leave the accounting stale. A generation
+  — the build slots, every published generation of both chains, and
+  every retired generation not yet given back (a reader may still be
+  in it) — and takes the lowest free slot. Deriving it rather than
+  keeping a tally means no path that releases a generation can leave
+  the accounting stale. It calls `pmix_gds_shmem3_reclaim()` first, so
+  slots whose readers have finished are free again. A generation
   arriving when all slots are taken places itself outside the arena.
+  With the chains bounded at `max_generations`, the default of one slot
+  more than that holds a full chain plus the generation being built.
 - **The session segment is deliberately outside the arena**, and
   `shmem3_segment_create_and_attach()` says so rather than leaving it to
   fall out. A session's segment is held by jobs other than the one that
@@ -673,7 +703,8 @@ terabytes of empty space.
 |-----------|------|---------|
 | `gds_shmem3_segment_size_multiplier` | double (default `1.0`) | scales the computed segment sizes; raise it if a job overflows a job or session segment (which aborts). A modex segment that overflows is rebuilt larger instead. |
 | `gds_shmem3_arena_slot_size` | size_t (default 1 GiB) | address space reserved per modex slot. `0` disables the arena and restores independent placement. Virtual address space only — nothing is committed. |
-| `gds_shmem3_arena_modex_slots` | size_t (default `4`, capped at 32) | how many modex generations the arena can hold at once. Every collecting fence publishes one and all are kept, so past the last slot a generation is placed outside the arena. |
+| `gds_shmem3_max_generations` | size_t (default `4`; `0` is taken as `1`) | the most generations a job's modex chain, and separately its local chain, holds. A generation built while the chain is at this length, or onto an empty one, is whole: it carries everything the chain answers and replaces it. See "Bounding the chains". |
+| `gds_shmem3_arena_modex_slots` | size_t (default `max_generations + 1`) | how many generations of each of a job's modex and local data the arena can hold at once. This many are reserved for each of the two, and the total is capped at 32. `0` reserves no slots. Past the last slot a generation is placed outside the arena. |
 | `gds_shmem3_offset_placement` | bool (default `true`) | place segments a quarter of the way into the biggest hole instead of at its midpoint. |
 | `gds_shmem3_force_client_attach_failure` | bool (default `false`) | **testing only** — force *every* client attach to fail, so the init-time GDS fallback can be exercised. |
 | `gds_shmem3_force_modex_attach_failure` | bool (default `false`) | **testing only** — force only the *modex* attach to fail. This is the one `force_client_attach_failure` cannot reach: that one fails the init attach too, so the client leaves `PMIx_Init` on `hash` and never reaches a fence on `shmem3`. Drives `examples/modex_attach_fail.c`. |
@@ -739,9 +770,9 @@ own clients put at `PMIX_LOCAL` and `PMIX_GLOBAL` scope. The design is in
   delete sends (which also drops the key from their caches). The
   committing client is skipped: its own data is read from its own store
   (see below), and the notice would delete the value it just put there.
-- **A tombstone is dated per chain.** `local_generation` is the count of
-  local generations held when it was made (`pmix_gds_shmem3_local_count()`)
-  and shadows only those below it, so the next generation, which carries
+- **A tombstone is dated per chain.** `local_generation` is one past the
+  number of the newest local generation held when it was made
+  (`pmix_gds_shmem3_local_count()`) and shadows only those below it, so the next generation, which carries
   the new value, is not shadowed - and a tombstone made before any local
   generation shadows none. The modex keeps its own `generation`.
 - **A client numbers local generations as the server does.** The seg blob
@@ -751,7 +782,8 @@ own clients put at `PMIX_LOCAL` and `PMIX_GLOBAL` scope. The design is in
   whole, oldest first, in every fence reply and in the cached job-info
   reply (ahead of the tombstones, which date against it), and a client
   declines one not newer than its head - harmless here, since a missed
-  key misses and goes to the server.
+  key misses and goes to the server. How a client keeps its copy of the
+  chain bounded is in "Bounding the chains".
 - **Our own data is never read from a shared chain.** A process's own
   rank is answered from the job chain only (host data); its puts come
   from its own store, which is current.
@@ -845,40 +877,109 @@ second modex overran it and **aborted the server** — taking the daemon,
 and the job, with it. `examples/modex_twice.c` reproduces that from four
 nodes up.
 
-**A finished generation stays needed.** A contribution carries, per
-process, only what the fence's participant set has not been sent - each
-key's newest value and a tombstone for each key deleted, read from the
-sending server's per-process modex log (see "A contribution can be a
-delta" in [`src/server/AGENTS.md`](../../../server/AGENTS.md) and
+**A finished generation stays needed - until a whole one replaces
+it.** A contribution carries, per process, only what the fence's
+participant set has not been sent - each key's newest value and a
+tombstone for each key deleted, read from the sending server's
+per-process modex log (see "A contribution can be a delta" in
+[`src/server/AGENTS.md`](../../../server/AGENTS.md) and
 `docs/how-things-work/modex.rst`). So the generations before it are
 still the only copy of everything it left out, and must stay mapped and
 answerable. Nothing on the wire says how much a contribution carries:
 the flag byte in the envelope says only whether the server collected.
 
 Within a generation a process carries each key at most once, because the
-sending log keeps one entry per key. The number of generations is not
-bounded the same way: every collecting fence publishes one.
+sending log keeps one entry per key. Every collecting fence publishes a
+generation, so it is `max_generations` that keeps the chain bounded -
+see "Bounding the chains" below.
 
-Every generation is published onto `job->modex_chain`, and
-nothing is ever taken off it - see "The segment chain" below for why
-that is what makes the walk lock-free. `modex_fetch()` in
-`gds_shmem3_fetch.c` walks it newest-first: a keyed lookup stops at the
-newest generation holding the key, a NULL-key lookup consults every
-generation and drops a copy of a key a newer one already supplied, or
-the caller sees it twice with the stale value second.
+Every generation is published onto `job->modex_chain`. `modex_fetch()`
+in `gds_shmem3_fetch.c` walks it newest-first: a keyed lookup stops at
+the newest generation holding the key, a NULL-key lookup consults every
+generation and drops a copy of a key a newer one already supplied
+(`drop_shadowed()`, which compares a `PMIX_QUALIFIED_VALUE` by its inner
+key and qualifiers), or the caller sees it twice with the stale value
+second.
 
 The chain holds only one generation until a second fence arrives, so
 a job that fences once does the single lookup it always has.
-
-Every generation is kept and the chain is walked newest-first, so
-nothing has to be told whether a given one stands on its own. The
-segment blob carried a field saying so for a while, and the envelope a
-cumulative/delta marker; nothing ever read either, and both are gone.
 
 `examples/modex_twice.c` is the canary, and
 `contrib/dockerswarm/run-gds-tests.sh` drives it. It tests the chain
 because its `gen1` keys are published before the first fence and never
 again, so they exist *only* in the earlier generation.
+
+### Bounding the chains
+
+Both the modex chain and the local chain are held to
+`gds_shmem3_max_generations` (K, default 4) generations.
+
+**The server builds a whole generation when the chain is empty or at
+K** (`build_whole()`). A whole generation answers everything the chain
+does, so it replaces the chain instead of joining it: it is published
+with `pmix_gds_shmem3_chain_replace()`, and the chain it replaces is
+retired (see the `is_tsafe` section) rather than released.
+
+- **Modex.** The server holds no copy of the modex outside the chain,
+  so the whole generation is built from it. `modex_replay_chain()`
+  replays every published generation into the new segment, oldest
+  first, through `pmix_gds_shmem3_modex_replay()`. That copies each
+  rank's values from the generation's own table, leaving out keys a
+  tombstone shadows there, and storing a qualified value with its
+  qualifiers (`pmix_gds_shmem3_store_qualified()`). The contribution is
+  then stored on top. `get_modex_sizing_data()` adds what the chain
+  holds (`measure_chain()`) to the contribution's estimate, so the
+  replay is in the segment's size. Leaving tombstoned keys out is
+  load-bearing: a tombstone shadows generations up to the one it was
+  made at, and the whole generation's number is newer than that.
+- **Local.** The server's own `hash` store holds the current value of
+  every local key, so `local_gather()` gathers every rank the chain
+  holds, and every rank pending, from there - not only what changed.
+
+The seg blob says which kind it describes (`SHMEM3_SEG_WHOLE_KEY`, "1"
+or "0", sent for every modex and local blob). A blob without the key is
+from an older server, which never replaces a chain, and the client keeps
+everything it sends, as before.
+
+**A client keeps its chain to K too** (`client_admit_generation()`).
+It does not see every generation the server builds: a client that was
+not in a fence does not get that fence's reply, and so can miss the
+whole generation that compacted the server's chain. It then goes on
+receiving deltas onto a chain the server no longer has. So:
+
+- a whole generation replaces the client's chain, as on the server;
+- a delta arriving when the client's chain is at K, or one the server
+  placed in an arena slot one of the chain's generations still holds,
+  makes the client give the chain up and start again from this
+  generation;
+- a generation placed over a slot the *other* chain holds is not mapped
+  (not ours to give back);
+- one placed over a retired generation not yet given back waits for
+  the reads still walking it (`pmix_gds_shmem3_reclaim_wait()`).
+
+Giving up the local chain costs only speed: a key the chain no longer
+has misses and goes to the server, and the server tombstones a key it
+replaces, so nothing stale answers. That is why there is no
+`local_incomplete`. Giving up the modex chain sets
+`job->modex_incomplete` (`client_modex_give_up()`), and so does a delta
+arriving onto an empty chain. A chain that is a suffix of the server's
+still answers a keyed read correctly: its newest copy of a key is the
+newest there is, and a key it lacks misses and goes to the server. A
+NULL-key read cannot tell what is missing, so `modex_fetch()` declines
+it, and `job_incomplete()` counts the flag. The next whole generation
+clears it.
+
+A client numbers its modex generations by the server's number
+(`SHMEM3_SEG_GEN_KEY`), as it does its local ones, so a generation it
+skipped does not put it behind.
+
+`test/unit/gds_datastore`'s `test_shmem3_modex_fold()` stores 2K + 1
+generations into one job: it checks that no more than K backing files
+exist, that a key only the first generation carried, a key a later one
+deleted, a key every generation replaced, and a qualified value from
+two generations all read back right, and that deregistering removes
+every file. Breaking the replay fails three of its cases, and never
+building a whole generation fails the file count.
 
 ## Sessions: one object, one segment, N jobs
 
@@ -975,17 +1076,20 @@ private tracker, which is the behavior it had before.
 
 ## The segment chain
 
-Retired modex generations are held on a `pmix_gds_shmem3_chain_t` —
+Published generations are held on a `pmix_gds_shmem3_chain_t` —
 newest first, entered at the head and followed through `->prior`. It is
 deliberately **not** a `pmix_list_t`, and the reason is the reader:
 
-- a node is filled in completely *before* it is published, is never
-  written again, and is never removed;
+- a node is filled in completely *before* it is published and is never
+  written again;
 - publishing is therefore one release-store of the head
-  (`pmix_gds_shmem3_chain_publish()`), and entering it is one
-  acquire-load (`pmix_gds_shmem3_chain_head()`);
-- so a reader that has the head walks a chain that cannot change beneath
-  it, on any thread, with no lock.
+  (`pmix_gds_shmem3_chain_publish()`), replacing the chain one atomic
+  exchange of it (`pmix_gds_shmem3_chain_replace()`), and entering it is
+  one acquire-load (`pmix_gds_shmem3_chain_head()`);
+- so a reader that has the head walks nodes that cannot change beneath
+  it, on any thread, with no lock - and a replaced chain stays mapped
+  until the reads that could have entered it have finished (see the
+  `is_tsafe` section).
 
 A `pmix_list_t` cannot do that: it is doubly linked through a sentinel
 and carries a length counter, so a prepend is several stores and a
@@ -999,9 +1103,10 @@ would suggest it can be released from more than one place, which is
 precisely what a lock-free chain must not permit: `->prior` pointers are
 followed without synchronization, so a node must outlive every walk.
 `pmix_gds_shmem3_seg_release()` and `pmix_gds_shmem3_chain_destruct()`
-are for the one caller that knows no reader can be walking — a job
-tracker's destructor, which runs when the last reference to the tracker
-has gone.
+are for the callers that know no reader can be walking: the retired
+list's reclaim, once the epoch has moved past every read that could
+have entered the chain, and a job tracker's destructor, which runs only
+after the job left the job directory and was itself reclaimed.
 
 **The head of the chain is the current generation.** There is no
 separate "current" for a reader to consult first: a generation is
@@ -1032,20 +1137,18 @@ makes it readable; a read walks newest-first and stops at the first
 segment that answers. A keyed read stops at the first hit; a whole-realm
 read merges and drops what a newer segment already supplied.
 
-**Nothing removes from a chain, which is what makes walking it
-lock-free.** A generation is retired onto the chain and kept; the only
-thing that ever takes nodes away is `pmix_gds_shmem3_chain_destruct()`
-in the job tracker's destructor, which runs when the last reference to
-the tracker has gone and therefore has no reader to race.
+**Nothing is ever taken out of the middle of a chain.** A chain is
+prepended to, or replaced whole - and only the modex and local chains
+are replaced (see "Bounding the chains"). The job and session chains
+grow only when the host changes the data, and are released with the job
+or session.
 
-That is why the delta/cumulative distinction is gone from the store
-path. It used to decide whether the previous generation could be
-dropped — a cumulative contribution repeats everything, so the
-generations behind it were released and unmapped. They are now kept:
-redundant rather than wrong, since the walk stops at the newest segment
-holding the key and a deleted key is shadowed by the `PMIX_UNDEF` entry
-the newer generation carries. Redundant costs address space; unmapping
-under a reader costs correctness.
+The decision to replace is the server's and is made at build time, by
+chain length, not by what the contribution says: nothing on the wire
+says whether a contribution repeats everything. An earlier version did
+unmap the generations behind a cumulative contribution, under readers
+still walking them; the epoch scheme is what makes giving them back
+safe now.
 
 ## Deletion: a tombstone, and why it is not in the segment (yet)
 
@@ -1100,8 +1203,14 @@ local table to miss for the rank, or an explicit `PMIX_REMOTE` scope -
 an unqualified NULL-key get of a rank the job data describes is answered
 out of the job segment and never consults the modex. So: a real
 inconsistency with a narrow blast radius, not a common wrong answer.
-`advance_modex_generation()` is called from both sides now. The two counters are never compared with each other — each only has
-to advance whenever *its* process takes on a new generation.
+`advance_modex_generation()` is called from both sides now. A client
+also adopts the server's number when the seg blob carries it
+(`SHMEM3_SEG_GEN_KEY`), so a generation it never received - one built
+for a fence it was not in - does not leave its count behind; it falls
+back to advancing its own only for a server that does not send it. The
+counters still only have to advance whenever their process takes on a
+new generation: a tombstone is compared with the generations of the
+process that made it.
 
 Two shapes of read, two filters. A keyed lookup that finds only
 tombstoned entries in a generation keeps walking rather than reporting a
@@ -1290,6 +1399,11 @@ above.
 blob holds one key and whose second holds thousands, so the segment sized
 from them is too small. It checks that the rebuild stores every key and
 that the next generation still builds behind it.
+
+`test_shmem3_modex_fold()` stores 2K + 1 generations and checks the
+chain stays at K and still answers as the whole history would; see
+"Bounding the chains". The client half - admission, giving up a chain -
+needs a client, and is not covered in one process.
 
 That is as far as one process goes: a fence, a client attach at a fixed
 address, and every cross-node path still belong to `run-gds-tests.sh`. But the segment build itself, and the malformed
