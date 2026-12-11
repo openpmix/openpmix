@@ -39,6 +39,11 @@
  *     does not start; a tool finds the one whose session it names, the only
  *     one when it names none, and none when there are several
  *   - two servers whose host names no namespace start side by side
+ *   - two servers of one namespace and session on one node: without
+ *     PMIX_SERVER_RNDZ_DEFER the second does not start; with it, the one
+ *     told to defer writes only its file by pid, and a tool naming the
+ *     session, the namespace, or nothing reaches the other - while one
+ *     naming the deferring server's pid reaches that one
  *   - a session-level server asked to connect to a scheduler, where there
  *     is none, does not take its own session file for the server to find
  *   - a scheduler and a system controller write their role's file and the
@@ -161,6 +166,12 @@ static bool next_connect = false;
 /* the next server started also holds this role (PMIX_SERVER_SCHEDULER or
  * PMIX_SERVER_SYS_CONTROLLER), or none when NULL */
 static const char *next_role = NULL;
+/* the next server started is of this namespace, at this rank (when not
+ * NULL), and is told to leave the names it shares with another server of
+ * its namespace to that one (PMIX_SERVER_RNDZ_DEFER) */
+static const char *next_nspace = NULL;
+static pmix_rank_t next_rank = 0;
+static bool next_defer = false;
 
 static pid_t start_server(const char *sys, bool name_sys, const char *sess, bool system,
                           int *readyfd, int *gofd)
@@ -174,7 +185,7 @@ static pid_t start_server(const char *sys, bool name_sys, const char *sess, bool
     }
     pid = fork();
     if (0 == pid) {
-        pmix_info_t info[12];
+        pmix_info_t info[15];
         bool flag = true;
         size_t n = 0;
         uint32_t sessid, schedid;
@@ -208,6 +219,13 @@ static pid_t start_server(const char *sys, bool name_sys, const char *sess, bool
         }
         if (NULL != next_role) {
             PMIX_INFO_LOAD(&info[n++], next_role, &flag, PMIX_BOOL);
+        }
+        if (NULL != next_nspace) {
+            PMIX_INFO_LOAD(&info[n++], PMIX_SERVER_NSPACE, next_nspace, PMIX_STRING);
+            PMIX_INFO_LOAD(&info[n++], PMIX_SERVER_RANK, &next_rank, PMIX_PROC_RANK);
+        }
+        if (next_defer) {
+            PMIX_INFO_LOAD(&info[n++], PMIX_SERVER_RNDZ_DEFER, &flag, PMIX_BOOL);
         }
         rc = PMIx_server_init(&mymodule, info, n);
         c = (PMIX_SUCCESS == rc) ? 'y' : 'n';
@@ -529,6 +547,161 @@ static void test_sessions(void)
     if (0 < a) {
         stop_server(a, ra, ga);
     }
+}
+
+/* a tool in a child that asks for a server by session (sessid >= 0), by
+ * namespace (nspace not NULL), by pid (spid > 0), or - none of those - for
+ * none: returns its init status, and in *rank the rank of the server it
+ * reached */
+static pmix_status_t tool_reach(const char *sys, long sessid, const char *nspace, pid_t spid,
+                                pmix_rank_t *rank)
+{
+    int fds[2], status;
+    pmix_status_t rc = PMIX_ERROR;
+    pmix_rank_t got = PMIX_RANK_INVALID;
+    pid_t pid;
+
+    if (0 != pipe(fds)) {
+        return rc;
+    }
+    pid = fork();
+    if (0 == pid) {
+        pmix_info_t info[1];
+        pmix_proc_t me, *servers = NULL;
+        size_t n = 0, nservers = 0;
+        uint32_t id = (uint32_t) sessid;
+
+        close(fds[0]);
+        setenv("TMPDIR", sys, 1);
+        setenv("PMIX_MCA_ptl_base_legacy_servers", "0", 1);
+        if (0 <= sessid) {
+            PMIX_INFO_LOAD(&info[n++], PMIX_SESSION_RNDZ_ID, &id, PMIX_UINT32);
+        } else if (NULL != nspace) {
+            PMIX_INFO_LOAD(&info[n++], PMIX_SERVER_NSPACE, nspace, PMIX_STRING);
+        } else if (0 < spid) {
+            PMIX_INFO_LOAD(&info[n++], PMIX_SERVER_PIDINFO, &spid, PMIX_PID);
+        }
+        rc = PMIx_tool_init(&me, (0 < n) ? info : NULL, n);
+        if (PMIX_SUCCESS == rc &&
+            PMIX_SUCCESS == PMIx_tool_get_servers(&servers, &nservers) && 1 == nservers) {
+            got = servers[0].rank;
+        }
+        if (NULL != servers) {
+            PMIX_PROC_FREE(servers, nservers);
+        }
+        if ((ssize_t) sizeof(rc) != write(fds[1], &rc, sizeof(rc)) ||
+            (ssize_t) sizeof(got) != write(fds[1], &got, sizeof(got))) {
+            _exit(1);
+        }
+        if (PMIX_SUCCESS == rc) {
+            PMIx_tool_finalize();
+        }
+        _exit(0);
+    }
+    close(fds[1]);
+    if ((ssize_t) sizeof(rc) != read(fds[0], &rc, sizeof(rc)) ||
+        (ssize_t) sizeof(got) != read(fds[0], &got, sizeof(got))) {
+        rc = PMIX_ERROR;
+    }
+    close(fds[0]);
+    waitpid(pid, &status, 0);
+    *rank = got;
+    return rc;
+}
+
+/* Two servers of one namespace - a DVM's controller and the daemon placed
+ * beside it - on one node, both session-level servers of one session.
+ * The namespace and session files are the namespace's on the node, so
+ * only one may hold them; the host says which by telling the other
+ * PMIX_SERVER_RNDZ_DEFER */
+static void test_shared_names(void)
+{
+    char sys[700], s1[700], s2[700], udir[800], path[1024], name[256];
+    const char *ns = "rndz-dvm@0";
+    pid_t a, b;
+    int ra, ga, rb, gb;
+    bool aup, bup;
+    pmix_rank_t got;
+    pmix_status_t rc;
+
+    scratch(sys, sizeof(sys), "sysshare");
+    scratch(s1, sizeof(s1), "sessharea");
+    scratch(s2, sizeof(s2), "sessshareb");
+    snprintf(udir, sizeof(udir), "%s/pmix-user.%lu", sys, (unsigned long) geteuid());
+    snprintf(name, sizeof(name), ".tool.%s", ns);
+
+    /* neither told to defer: the second finds the names held */
+    next_session = 31;
+    next_nspace = ns;
+    next_rank = 0;
+    a = start_server(sys, false, s1, false, &ra, &ga);
+    aup = (0 < a && server_up(ra));
+    report("a server of a namespace and session starts", aup, "init failed");
+    next_rank = 1;
+    b = start_server(sys, false, s2, false, &rb, &gb);
+    bup = (0 < b && server_up(rb));
+    report("...and a second of both, beside it and not told to defer, does not", !bup,
+           "it started");
+    if (0 < b) {
+        stop_server(b, rb, gb);
+    }
+    if (0 < a) {
+        stop_server(a, ra, ga);
+    }
+
+    /* the first told to defer */
+    next_rank = 0;
+    next_defer = true;
+    a = start_server(sys, false, s1, false, &ra, &ga);
+    aup = (0 < a && server_up(ra));
+    next_defer = false;
+    report("a server told to defer starts", aup, "init failed");
+    if (!aup) {
+        if (0 < a) {
+            stop_server(a, ra, ga);
+        }
+        next_session = NOT_SESSION;
+        next_nspace = NULL;
+        return;
+    }
+    report("...writes no session file and no file by namespace",
+           !find_file(udir, "pmix.", ".session.31", path, sizeof(path)) &&
+               !find_file(udir, "pmix.", name, path, sizeof(path)),
+           path);
+    rc = tool_reach(sys, -1, NULL, a, &got);
+    report("...and a tool naming its pid reaches it", PMIX_SUCCESS == rc && 0 == got,
+           PMIx_Error_string(rc));
+
+    next_rank = 1;
+    b = start_server(sys, false, s2, false, &rb, &gb);
+    bup = (0 < b && server_up(rb));
+    report("the other server of its namespace and session starts beside it", bup,
+           "init failed");
+    if (bup) {
+        report("...and holds the session file and the file by namespace",
+               find_file(udir, "pmix.", ".session.31", path, sizeof(path)) &&
+                   find_file(udir, "pmix.", name, path, sizeof(path)),
+               "a file is missing");
+        rc = tool_reach(sys, 31, NULL, 0, &got);
+        report("a tool naming the session reaches the other", PMIX_SUCCESS == rc && 1 == got,
+               PMIx_Error_string(rc));
+        rc = tool_reach(sys, -1, ns, 0, &got);
+        report("...as does one naming the namespace", PMIX_SUCCESS == rc && 1 == got,
+               PMIx_Error_string(rc));
+        rc = tool_reach(sys, -1, NULL, 0, &got);
+        report("...and one naming nothing - one session server, not two",
+               PMIX_SUCCESS == rc && 1 == got, PMIx_Error_string(rc));
+        rc = tool_reach(sys, -1, NULL, a, &got);
+        report("...while one naming the deferring server's pid still reaches it",
+               PMIX_SUCCESS == rc && 0 == got, PMIx_Error_string(rc));
+    }
+    if (0 < b) {
+        stop_server(b, rb, gb);
+    }
+    stop_server(a, ra, ga);
+    next_session = NOT_SESSION;
+    next_nspace = NULL;
+    next_rank = 0;
 }
 
 /* A session-level server that is to connect to a scheduler if there is
@@ -1121,6 +1294,7 @@ int main(void)
 
     test_tool_files();
     test_sessions();
+    test_shared_names();
     test_session_connect();
     test_not_ours();
     test_elsewhere();

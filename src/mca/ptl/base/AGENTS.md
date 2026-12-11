@@ -1039,6 +1039,19 @@ Things to keep straight:
   when the host names none, is `pmix-server-<host>-<pid>`, so the file
   by namespace is one per server.
 
+- **The session and namespace files belong to a namespace on a node, not
+  to a server.** Every server of a namespace - a DVM's daemons - shares
+  the namespace and the session's rendezvous ID, so two of them on one
+  node (a daemon placed beside the DVM's controller) would both claim
+  `pmix.<host>.session.<id>` and `pmix.<host>.tool.<nspace>`, and the
+  second to start would fail on the held lock. The host picks which one
+  tools are to find there and tells the other `PMIX_SERVER_RNDZ_DEFER`
+  (`pmix_ptl_base.rndz_defer`): `write_tool_files` then writes only its
+  file by pid, so its namespace and session lead a tool to the other.
+  Nothing is detected - which server holds the names is the host's call,
+  and a server not told to defer still fails on a held name as in any
+  other role. `PMIX_CAP_RNDZ_DEFER` says the attribute is understood.
+
 - **Where files are looked for is `pmix_ptl_base_rndz_dirs()`'s.** A
   search (`trysearch`) looks in each `pmix-user.<uid>` directory - our
   own, then our `$XDG_RUNTIME_DIR/pmix` (`pmix_ptl_base_runtime_dir()`),
