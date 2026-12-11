@@ -5,7 +5,7 @@
  *                         and Technology (RIST).  All rights reserved.
  * Copyright (c) 2018-2020 Mellanox Technologies, Inc.
  *                         All rights reserved.
- * Copyright (c) 2021-2024 Nanook Consulting  All rights reserved.
+ * Copyright (c) 2021-2026 Nanook Consulting  All rights reserved.
  * Copyright (c) 2022-2024 Triad National Security, LLC. All rights reserved.
  * $COPYRIGHT$
  *
@@ -104,10 +104,108 @@ pmix_gds_shmem3_chain_head(
 }
 
 /**
+ * Make a whole segment the only one on a chain.
+ *
+ * The node is published with no ->prior, so a read that enters the chain
+ * from now on sees it alone. A read already walking the old nodes goes
+ * on walking them - they are not changed - so they are handed back to
+ * the caller to retire (pmix_gds_shmem3_retire_segs()), not to release.
+ *
+ * Progress thread only, like pmix_gds_shmem3_chain_publish().
+ */
+static inline pmix_gds_shmem3_seg_t *
+pmix_gds_shmem3_chain_replace(
+    pmix_gds_shmem3_chain_t *chain,
+    pmix_gds_shmem3_seg_t *seg
+) {
+    seg->prior = NULL;
+    return atomic_exchange_explicit(chain, seg, memory_order_acq_rel);
+}
+
+/**
+ * Empty a chain, handing back what was on it to retire - for a client
+ * that has to give its generations back before it can map the next one
+ * where they are. Same discipline as pmix_gds_shmem3_chain_replace().
+ */
+static inline pmix_gds_shmem3_seg_t *
+pmix_gds_shmem3_chain_take(
+    pmix_gds_shmem3_chain_t *chain
+) {
+    return atomic_exchange_explicit(chain, NULL, memory_order_acq_rel);
+}
+
+/**
+ * Begin a read of anything this component shares with other threads -
+ * a job tracker found through the job directory, a chain, a segment.
+ *
+ * Returns a ticket to hand to pmix_gds_shmem3_read_end(). Between the
+ * two, nothing the read can reach is given back: what the progress
+ * thread takes out of reach is retired, and released only once every
+ * read that began before that has ended. One atomic increment here and
+ * one decrement at the end - no lock, and nothing that waits.
+ *
+ * Reads may nest. Safe from any thread.
+ */
+PMIX_EXPORT uint64_t
+pmix_gds_shmem3_read_begin(void);
+
+PMIX_EXPORT void
+pmix_gds_shmem3_read_end(
+    uint64_t ticket
+);
+
+/** Retire a chain of segments of this job - nodes reached by following
+ *  ->prior from seg, which nothing can reach any more. They are released,
+ *  and their arena slots freed, once no read can still be among them.
+ *  Holds a reference on the job until then. Progress thread only. */
+PMIX_EXPORT void
+pmix_gds_shmem3_retire_segs(
+    pmix_gds_shmem3_job_t *job,
+    pmix_gds_shmem3_seg_t *seg
+);
+
+/** Retire anything else: call fn(arg) once no read can still reach arg.
+ *  Progress thread only. */
+PMIX_EXPORT void
+pmix_gds_shmem3_retire(
+    void (*fn)(void *),
+    void *arg
+);
+
+/** Release what has been retired and can no longer be reached. Never
+ *  waits. True if nothing retired is left. Progress thread only. */
+PMIX_EXPORT bool
+pmix_gds_shmem3_reclaim(void);
+
+/** Release everything retired, waiting for the reads that could still
+ *  reach it to end. For a client that has to have an arena slot back
+ *  before it can map there; reads never wait on the progress thread, so
+ *  this cannot deadlock against one. Progress thread only - and never
+ *  from inside a read. */
+PMIX_EXPORT void
+pmix_gds_shmem3_reclaim_wait(void);
+
+/** Call fn for each segment of this job that is retired and not yet
+ *  released - still mapped, so still occupying wherever it was placed. */
+PMIX_EXPORT void
+pmix_gds_shmem3_retired_visit(
+    pmix_gds_shmem3_job_t *job,
+    void (*fn)(pmix_gds_shmem3_job_t *, pmix_shmem_t *, void *),
+    void *ctx
+);
+
+/** Republish the job directory from the job list - after the list has
+ *  changed. The directory it replaces is retired. Progress thread only. */
+PMIX_EXPORT pmix_status_t
+pmix_gds_shmem3_publish_jobdir(void);
+
+/**
  * Tear a whole chain down, newest first.
  *
  * Only safe where no reader can be walking it - a job tracker's
- * destructor, which runs when the last reference to it has gone.
+ * destructor, which runs only after the job has left the job directory
+ * and been reclaimed. A chain readers may still be in is retired
+ * instead (pmix_gds_shmem3_retire_segs).
  */
 PMIX_EXPORT void
 pmix_gds_shmem3_chain_destruct(
@@ -115,7 +213,8 @@ pmix_gds_shmem3_chain_destruct(
 );
 
 /** Give one chain node and its segment back. Same restriction as
- *  pmix_gds_shmem3_chain_destruct(): no reader may be walking it. */
+ *  pmix_gds_shmem3_chain_destruct(): no reader may be walking it - the
+ *  retired list's reclaim and a job tracker's destructor. */
 PMIX_EXPORT void
 pmix_gds_shmem3_seg_release(
     pmix_gds_shmem3_seg_t *seg
@@ -233,11 +332,13 @@ pmix_gds_shmem3_has_status(
     pmix_gds_shmem3_status_flag_t flag
 );
 
-/* How many local-chain generations this process holds: a tombstone
- * recorded now shadows exactly those (local generations below this
- * number), and none published after it. Counted rather than taken from
- * a running number so that a tombstone recorded before the first local
- * generation shadows nothing in it. */
+/* One past the number of the newest local generation this process
+ * holds, or 0 if it holds none: a tombstone recorded now shadows the
+ * local generations below this number, and none published after it.
+ * Taken from the head rather than from the running counter so that a
+ * tombstone recorded before the first local generation shadows nothing
+ * in it. It is a number, not a length: a whole generation that replaces
+ * the chain behind it still carries the next number. */
 static inline uint32_t
 pmix_gds_shmem3_local_count(
     pmix_gds_shmem3_job_t *job
