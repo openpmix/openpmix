@@ -295,7 +295,7 @@ static void one_case(const char *name, const case_t *c, bool attach, pmix_status
         fputs(body, fp);
         fclose(fp);
         chmod(file, c->mode);
-        lname = pmix_ptl_base_lock_name(file);
+        lname = pmix_ptl_base_lock_name(file, false);
         if (c->held && NULL != lname) {
             /* as the server that wrote the file holds it while it runs */
             lfd = open(lname, O_RDWR | O_CREAT, 0600);

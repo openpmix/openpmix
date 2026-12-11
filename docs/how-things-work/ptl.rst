@@ -165,16 +165,16 @@ socket - the first two steps below are the ``tcp`` transport's, in
         - a system controller
       * - ``pmix.sys.<host>``
         - a server offering *system*-level tool support
-      * - ``pmix.<host>.session.<id>``
+      * - ``<host>/session/<id>``
         - a server offering *session*-level tool support, for session ``<id>``
-      * - ``pmix.<host>.tool.<pid>``
+      * - ``<host>/pid/<pid>``
         - any tool-supporting server (keyed by PID)
-      * - ``pmix.<host>.tool.<nspace>``
+      * - ``<host>/ns/<nspace>``
         - any tool-supporting server (keyed by nspace)
 
-   **Where they go.** The tool files - ``pmix.<host>.session.<id>``, by PID, by
-   namespace - go in ``<system tmpdir>/pmix-user.<uid>``, a directory of
-   the server's user's own, whatever its session tmpdir is. So only that
+   **Where they go.** The tool files - by session, by PID, by namespace -
+   go in ``<system tmpdir>/pmix-user.<uid>``, a directory of the server's
+   user's own, whatever its session tmpdir is. So only that
    user (or root) can put a file at those names, and a tool has one
    place to look. The server makes it mode 0700 - 0711 when it takes
    tools of other users, which can then open the files at their names
@@ -210,6 +210,8 @@ socket - the first two steps below are the ``tcp`` transport's, in
    long as it runs on a file of its own beside this one,
    ``.<name>.lock``, mode 0600, which no search for ``pmix.*`` files
    matches; the kernel lets go of the lock however the server exits.
+   ``lock:flock-dir`` says the same of ``.lock/<name>``, in the file's
+   directory - the form of the rendezvous tree's files, above.
    Readers find every tagged line by its tag; older readers stop before
    them. A server that takes no legacy clients has no TCP listener, so its
    first line is already the local socket's URI: it writes no
@@ -227,7 +229,101 @@ socket - the first two steps below are the ``tcp`` transport's, in
    anything else in it is another process's, and another server may
    share it. A system tmpdir the server made holds its ``pmix-user``
    directory when it wrote its tool files there; that directory is
-   removed first, on the same terms, so the tmpdir can go too.
+   removed first, on the same terms, so the tmpdir can go too - and the
+   empty directories of the rendezvous tree in it before that.
+
+   **The rendezvous tree.** Within the ``pmix-user`` directory (or
+   ``$XDG_RUNTIME_DIR/pmix``) the tool files are
+   ``<host>/session/<id>``, ``<host>/pid/<pid>`` and
+   ``<host>/ns/<nspace>``. For a session server of namespace ``prte-n1-4242``,
+   session rendezvous ID ``7``, pid ``4242``, on host ``n1``::
+
+       <system tmpdir>/pmix-user.<uid>/          mode 0700 (0711: foreign tools)
+           n1/                                   one per host
+               session/
+                   7                             by session rendezvous ID
+                   .lock/7                       its lock (flock)
+               pid/
+                   4242                          by pid - one per server
+                   .lock/4242
+               ns/
+                   prte-n1-4242                  by namespace
+                   .lock/prte-n1-4242
+           pmix.n1.tool.4242                     legacy clients only, see below
+           pmix.n1.tool.prte-n1-4242             legacy clients only
+
+   A system role's file, ``pmix.sys.<host>``, ``pmix.sched.<host>`` or
+   ``pmix.sysctrlr.<host>``, is not part of the tree; where it goes is
+   described above. Each directory on the path names one thing, and
+   no file's name repeats what the directories above it say - a name of
+   ``pmix.<host>.tool.<nspace>`` in one directory could be a host name and
+   a namespace long (each up to 255 characters), past the longest name
+   most file systems take for one file. In the tree every component is
+   held to its own limit: a host name, and a namespace of at most
+   ``PMIX_MAX_NSLEN``, which is exactly that longest name; the whole path
+   stays far inside ``PATH_MAX``. The host keeps the servers of several
+   nodes apart where the system tmpdir is shared between them. Each
+   directory is made and checked as the ``pmix-user`` directory is - a
+   directory of the server's user, not a link, that no other user can
+   write, made with the same mode - and they are left in place at
+   finalize, as the ``pmix-user`` directory is. A namespace that cannot
+   be a name in a directory (one containing ``/``, or beginning with
+   ``.``) gets no file by namespace: its server is found by its PID or
+   session. Each file's lock is in a ``.lock`` directory beside it, under
+   the file's own name, and its lock line says ``lock:flock-dir`` - there
+   is no room for anything around a 255-character namespace in a name.
+
+   **Names for tools of earlier releases.** A tool of a release before
+   v7.0 knows nothing of the tree: it searches below the system tmpdir
+   for ``pmix.<host>.tool.<pid>`` or ``pmix.<host>.tool.<nspace>``, and
+   with no server named, for any name beginning ``pmix.<host>.tool``. So
+   a server that takes legacy clients (``ptl_base_legacy_clients``,
+   ``PMIX_SERVER_LEGACY_PEERS``) also writes those two names, flat in
+   the ``pmix-user`` directory beside the tree, with the same contents
+   and their locks beside them (``lock:flock``). They are written only
+   where they fit: one longer than a name can be, or held by another
+   server, is passed over and the server starts all the same - such a
+   tool then reaches it only by its URI. A server that defers its shared
+   names (``PMIX_SERVER_RNDZ_DEFER``) leaves out the one by namespace
+   too. A server that takes no legacy clients writes neither, since no
+   tool that would look for them could connect to it.
+
+   **Two servers of one namespace on a node.** The files by session and
+   by namespace name a namespace on a node, not a process, so only one
+   server can hold them there; a second server of the namespace on the
+   node fails ``PMIx_server_init`` on them (``rndz-name-held``). A host
+   that runs two such servers - a runtime placing a daemon beside its
+   controller - chooses which one a tool naming only the namespace or the
+   session is to find, and gives the other ``PMIX_SERVER_RNDZ_DEFER``.
+   That changes which files the deferring server writes, and nothing
+   else: it still listens, takes tools, and is reached by everything that
+   names it rather than its namespace.
+
+   .. list-table::
+      :header-rows: 1
+      :widths: 50 50
+
+      * - A tool on that node naming
+        - reaches
+      * - nothing (its user's session server)
+        - the other server
+      * - the namespace (``PMIX_SERVER_NSPACE``)
+        - the other server
+      * - the session (``PMIX_SESSION_RNDZ_ID``)
+        - the other server
+      * - the deferring server's PID (``PMIX_SERVER_PIDINFO``)
+        - the deferring server
+      * - the other server's PID
+        - the other server
+      * - a URI (``PMIX_SERVER_URI``, a ``file:`` URI)
+        - the server the URI names
+      * - a system role (``PMIX_CONNECT_TO_SYSTEM`` and the like)
+        - the server holding that role, whichever it is
+
+   The deferring server writes its file by PID, and the file of any
+   system role it holds. Until the other server has started, nothing on
+   the node answers to the namespace or the session; a tool naming the
+   deferring server by its PID or URI reaches it all along.
 
 The tmpdirs
 ~~~~~~~~~~~
@@ -358,12 +454,13 @@ most specific to least:
   rendezvous filename;
 * a specific server PID, nspace or session-level server
   (``PMIX_SESSION_RNDZ_ID``), whose
-  file is looked for in the ``pmix-user`` directories of the users whose
+  file - ``<host>/pid/<pid>``, ``<host>/ns/<nspace>`` or
+  ``<host>/session/<id>`` - is looked for in the ``pmix-user`` directories of the users whose
   servers the tool may talk to - its own, root's, and those
   ``ptl_base_server_access`` names - and its own
   ``$XDG_RUNTIME_DIR/pmix``, each looked in, not below; or
 * told none of those, the session-level servers of the tool's own user on
-  the node - ``pmix.<host>.session.*`` in its own ``pmix-user``
+  the node - every file in ``<host>/session`` of its own ``pmix-user``
   directory, a file whose server is gone passed over. The only one is
   taken; with several the tool is told which there are and fails
   (``too-many-sessions``), as it cannot know which was meant. A session
@@ -382,7 +479,8 @@ most specific to least:
   PMIx configured ``--enable-legacy-servers``) does a
   tool also walk the whole system tmpdir, ``ptl_base_search_depth``
   levels deep, and look at the system tmpdir itself for a system role -
-  where a server of an earlier release writes its files. The same goes
+  where a server of an earlier release writes its files, under the names
+  it gives them (``pmix.<host>.tool.<pid>``, ``pmix.<host>.tool.<nspace>``). The same goes
   for a ``PMIX_QUERY_AVAIL_SERVERS`` query. A file found this way, or at
   a fixed name, is believed only of the server that wrote it: it must be
   the file at the name, with one name, that only its owner can write

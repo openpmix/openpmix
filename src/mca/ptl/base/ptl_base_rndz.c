@@ -9,10 +9,13 @@
  * Where rendezvous files are written and looked for - see
  * docs/how-things-work/ptl.rst, "Rendezvous files".
  *
- * A server writes the files tools find it by - "<host>.session.<id>" for
- * a session-level server, by pid, by namespace - in a directory of its user's own beneath the system tmpdir,
- * pmix-user.<uid>, whatever its session tmpdir is: so only that user can
- * put a file at those names, and a tool has one place to look. A root
+ * A server writes the files tools find it by - <host>/session/<id> for a
+ * session-level server, <host>/pid/<pid>, <host>/ns/<namespace> - in a
+ * directory of its user's own beneath the system tmpdir, pmix-user.<uid>,
+ * whatever its session tmpdir is: so only that user can put a file at
+ * those names, and a tool has one place to look. Each directory says one
+ * thing once, so no name repeats what the path above it says (see
+ * PMIX_PTL_RNDZ_SESSION_DIR in base.h). A root
  * system server, scheduler or system controller writes its file in
  * /run/pmix (/var/run/pmix where there is no /run), which only root can
  * write; a non-root one in its own pmix-user directory. A host that names
@@ -56,6 +59,23 @@ char *pmix_ptl_base_user_dir(uid_t uid)
     if (NULL == pmix_ptl_base.system_tmpdir ||
         0 > pmix_asprintf(&path, "%s/%s%lu", pmix_ptl_base.system_tmpdir,
                           PMIX_PTL_USER_DIR_PREFIX, (unsigned long) uid)) {
+        return NULL;
+    }
+    return path;
+}
+
+bool pmix_ptl_base_rndz_name_ok(const char *name)
+{
+    return NULL != name && '\0' != name[0] && '.' != name[0] &&
+           NULL == strchr(name, PMIX_PATH_SEP[0]);
+}
+
+char *pmix_ptl_base_rndz_kind_path(const char *dir, const char *kind)
+{
+    char *path = NULL;
+
+    if (NULL == dir || !pmix_ptl_base_rndz_name_ok(pmix_globals.hostname) ||
+        0 > pmix_asprintf(&path, "%s/%s/%s", dir, pmix_globals.hostname, kind)) {
         return NULL;
     }
     return path;
@@ -187,6 +207,66 @@ static int instead(char **path, const struct stat *found)
     return fd;
 }
 
+/* the mode of the directories tools find our files in: a tool of another
+ * user we take must be able to open our files at their names - not list
+ * them */
+static mode_t user_dir_mode(void)
+{
+    mode_t mode = S_IRWXU;
+
+    if (pmix_ptl_base.allow_foreign_tools) {
+        mode |= S_IXGRP | S_IXOTH;
+    }
+    return mode;
+}
+
+int pmix_ptl_base_open_kind_dir(int dirfd, const char *dir, const char *kind, char **path)
+{
+    struct stat found;
+    mode_t mode = user_dir_mode();
+    int hfd, kfd, lfd;
+    char *where = NULL;
+
+    *path = pmix_ptl_base_rndz_kind_path(dir, kind);
+    if (NULL == *path) {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base: host name %s cannot name a directory - no %s files",
+                            pmix_globals.hostname, kind);
+        return -1;
+    }
+    /* each held to the rule the pmix-user directory is: one nobody else
+     * could have put there, though nobody else can write the directory it
+     * is in */
+    hfd = own_dir(dirfd, pmix_globals.hostname, geteuid(), mode, &found);
+    if (0 > hfd) {
+        (void) pmix_asprintf(&where, "%s/%s", dir, pmix_globals.hostname);
+        goto bad;
+    }
+    kfd = own_dir(hfd, kind, geteuid(), mode, &found);
+    close(hfd);
+    if (0 > kfd) {
+        goto bad;
+    }
+    /* the locks are ours alone to open */
+    lfd = own_dir(kfd, PMIX_PTL_LOCK_DIR, geteuid(), S_IRWXU, &found);
+    if (0 > lfd) {
+        close(kfd);
+        (void) pmix_asprintf(&where, "%s/%s", *path, PMIX_PTL_LOCK_DIR);
+        goto bad;
+    }
+    close(lfd);
+    return kfd;
+
+bad:
+    /* the directory that failed: the host's, the kind's, or its locks' */
+    not_ours((NULL == where) ? *path : where, &found,
+             "tools cannot find this server by the files that go there");
+    free(where);
+    free(*path);
+    *path = NULL;
+    return -1;
+}
+
 int pmix_ptl_base_open_user_dir(char **path)
 {
     struct stat found;
@@ -198,12 +278,7 @@ int pmix_ptl_base_open_user_dir(char **path)
     if (NULL == *path) {
         return -1;
     }
-    /* a tool of another user we take must be able to open our files at
-     * their names - not list them */
-    mode = S_IRWXU;
-    if (pmix_ptl_base.allow_foreign_tools) {
-        mode |= S_IXGRP | S_IXOTH;
-    }
+    mode = user_dir_mode();
     snprintf(name, sizeof(name), "%s%lu", PMIX_PTL_USER_DIR_PREFIX, (unsigned long) geteuid());
     memset(&found, 0, sizeof(found));
     pfd = pmix_os_dirpath_open_dir(pmix_ptl_base.system_tmpdir);

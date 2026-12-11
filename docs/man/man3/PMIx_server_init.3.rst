@@ -209,15 +209,17 @@ Role and support attributes
   when this is not given.
 * ``PMIX_SERVER_RNDZ_DEFER`` (bool) |mdash| another server of this
   server's namespace runs on the same node, and holds the rendezvous files
-  the two would otherwise share: ``pmix.<hostname>.tool.<nspace>`` and,
-  for a session server, ``pmix.<hostname>.session.<rendezvous ID>``. This
-  server writes neither - only ``pmix.<hostname>.tool.<pid>`` and any file
-  of a system role - so a tool naming the namespace or the session on this
+  the two would otherwise share: ``<hostname>/ns/<nspace>`` and, for a
+  session server, ``<hostname>/session/<rendezvous ID>``. This server
+  writes neither - only ``<hostname>/pid/<pid>`` and any file of a system
+  role - so a tool naming the namespace or the session on this
   node reaches the other server (see `Rendezvous files`_). For a host that
   runs two servers of one namespace on a node, as a runtime may to place a
   daemon beside its controller: the host decides which of them tools are
   to find there, and tells the other. Without it, the second of the two to
-  start fails ``PMIx_server_init`` on the names the first holds.
+  start fails ``PMIx_server_init`` on the names the first holds. It
+  changes nothing but those files: this server still listens and takes
+  tools, which reach it by its PID, by a URI, or by a system role it holds.
 * ``PMIX_SERVER_GATEWAY`` (bool) |mdash| the server is acting as a gateway that
   can relay operations (e.g., logging) requiring routing to other nodes.
 * ``PMIX_SERVER_SCHEDULER`` (bool) |mdash| the server is hosting the system
@@ -446,10 +448,10 @@ directives:
      - ``pmix.sys.<hostname>``
      - the system directory
    * - ``PMIX_SERVER_TOOL_SUPPORT`` with ``PMIX_SERVER_SESSION_SUPPORT``
-     - ``pmix.<hostname>.session.<rendezvous ID>``
+     - ``<hostname>/session/<rendezvous ID>``
      - ``<PMIX_SYSTEM_TMPDIR>/pmix-user.<uid>``
    * - ``PMIX_SERVER_TOOL_SUPPORT``
-     - ``pmix.<hostname>.tool.<pid>`` and ``pmix.<hostname>.tool.<nspace>``
+     - ``<hostname>/pid/<pid>`` and ``<hostname>/ns/<nspace>``
      - ``<PMIX_SYSTEM_TMPDIR>/pmix-user.<uid>``
 
 The files are additive: a server writes every one its directives call for.
@@ -464,7 +466,25 @@ server makes it mode 0700 - 0711 with ``PMIX_SERVER_ALLOW_FOREIGN_TOOLS``, so
 other users' tools can open the files at their names but not list them. One
 already there is used only if it is a directory of the server's user, not a
 link, that no other user can write; anything else is reported, and the server
-runs on without writing its tool files. The system directory is
+runs on without writing its tool files.
+
+Within it the tool files form a tree, in which each directory names one
+thing and no file repeats it: ``<hostname>/session``, ``<hostname>/pid`` and
+``<hostname>/ns``, made and checked as ``pmix-user.<uid>`` is and left in
+place when the server finalizes. A file's name is the rendezvous ID, the
+PID or the namespace alone, so no name is longer than a host name or a
+namespace (at most ``PMIX_MAX_NSLEN``, 255 characters) - each within what
+a file system takes for one name. The host name keeps the servers of
+several nodes apart where the system tmpdir is shared. A namespace that
+cannot be a file's name - one containing a ``/``, or beginning with a
+``.`` - gets no file by namespace; such a server is found by its PID or
+session. A server that takes clients and tools of releases before v7.0
+(``PMIX_SERVER_LEGACY_PEERS``, or the ``ptl_base_legacy_clients``
+parameter) also writes the two names such a tool searches for, flat in
+``pmix-user.<uid>`` beside the tree: ``pmix.<hostname>.tool.<pid>`` and,
+unless it defers its shared names, ``pmix.<hostname>.tool.<namespace>``.
+Either is left out where it is too long to be a file's name or another
+server holds it, and the server starts regardless. The system directory is
 ``PMIX_SYSTEM_TMPDIR`` when the host names one; otherwise ``/run/pmix`` for a
 root server (``/var/run/pmix`` where there is no ``/run``), and the server's
 ``pmix-user`` directory for any other.
@@ -483,8 +503,9 @@ The namespace and session files name a namespace on a node rather than a
 process, so two servers of one namespace on a node would both claim them.
 The one given ``PMIX_SERVER_RNDZ_DEFER`` leaves them to the other and
 writes only the file named by its PID; a tool naming the namespace or the
-session there finds the other server, and one naming this server's PID
-finds this one.
+session there finds the other server, and one naming this server's PID,
+or giving its URI, finds this one. Both take tools; until the other server
+has started, nothing on the node answers to the namespace or the session.
 
 A file named by ``PMIX_TCP_REPORT_URI`` is not a rendezvous file and none of
 the above applies to it. A file already at that name is reused only if the

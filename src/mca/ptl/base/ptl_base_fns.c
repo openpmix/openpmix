@@ -434,19 +434,23 @@ char *pmix_ptl_base_getline(FILE *fp, size_t *budget)
     return line;
 }
 
-char *pmix_ptl_base_lock_name(const char *name)
+char *pmix_ptl_base_lock_name(const char *name, bool in_dir)
 {
     const char *base = strrchr(name, PMIX_PATH_SEP[0]);
     char *lname = NULL;
-    int dlen;
+    int dlen, rc;
 
-    /* a '.' before the file's own name, in the same directory */
     base = (NULL == base) ? name : base + 1;
     dlen = (int) (base - name);
-    if (0 > pmix_asprintf(&lname, "%.*s.%s%s", dlen, name, base, PMIX_PTL_LOCK_SUFFIX)) {
-        return NULL;
+    if (in_dir) {
+        /* the file's own name, in the lock directory beside it */
+        rc = pmix_asprintf(&lname, "%.*s%s%s%s", dlen, name, PMIX_PTL_LOCK_DIR, PMIX_PATH_SEP,
+                           base);
+    } else {
+        /* a '.' before the file's own name, in the same directory */
+        rc = pmix_asprintf(&lname, "%.*s.%s%s", dlen, name, base, PMIX_PTL_LOCK_SUFFIX);
     }
-    return lname;
+    return (0 > rc) ? NULL : lname;
 }
 
 #ifdef O_CLOEXEC
@@ -455,7 +459,7 @@ char *pmix_ptl_base_lock_name(const char *name)
 #    define PTL_O_CLOEXEC 0
 #endif
 
-int pmix_ptl_base_take_lock(int dirfd, const char *name)
+int pmix_ptl_base_take_lock(int dirfd, const char *name, bool in_dir)
 {
     struct stat st, now;
     struct timespec wait = {0, 10000000};
@@ -463,7 +467,7 @@ int pmix_ptl_base_take_lock(int dirfd, const char *name)
     int fd, rc, tries, busy = 0;
     bool created;
 
-    if (NULL == (lname = pmix_ptl_base_lock_name(name))) {
+    if (NULL == (lname = pmix_ptl_base_lock_name(name, in_dir))) {
         return -1;
     }
     for (tries = 0; tries < 2; tries++) {
@@ -585,8 +589,10 @@ pmix_ptl_lock_state_t pmix_ptl_base_lock_state(int dirfd, const char *name, uid_
     size_t n;
     int fd;
 
-    if (NULL == lock || 0 != strcmp(lock, PMIX_PTL_LOCK_FLOCK) ||
-        NULL == (lname = pmix_ptl_base_lock_name(name))) {
+    if (NULL == lock ||
+        (0 != strcmp(lock, PMIX_PTL_LOCK_FLOCK) && 0 != strcmp(lock, PMIX_PTL_LOCK_FLOCK_DIR)) ||
+        NULL == (lname = pmix_ptl_base_lock_name(name, 0 == strcmp(lock,
+                                                                    PMIX_PTL_LOCK_FLOCK_DIR)))) {
         return PMIX_PTL_LOCK_UNKNOWN;
     }
     /* the server's own: one name, that only its owner can open - no
@@ -3918,8 +3924,10 @@ nomem:
     PMIX_LIST_DESTRUCT(&mylist);
 }
 
-/* depth: as for df_search() above */
-static void query_servers(char *dirname, pmix_list_t *servers, int depth)
+/* depth: as for df_search() above. The files read are those whose name
+ * begins with `prefix` - every file, with NULL, as in a directory of the
+ * rendezvous tree */
+static void query_servers(char *dirname, const char *prefix, pmix_list_t *servers, int depth)
 {
     char *newdir, *dname;
     DIR *cur_dirp;
@@ -3966,7 +3974,7 @@ static void query_servers(char *dirname, pmix_list_t *servers, int depth)
         /* if it is a directory, down search - as far as we may */
         if (isdir) {
             if (0 < depth) {
-                query_servers(newdir, servers, depth - 1);
+                query_servers(newdir, prefix, servers, depth - 1);
             }
             free(newdir);
             continue;
@@ -3975,7 +3983,7 @@ static void query_servers(char *dirname, pmix_list_t *servers, int depth)
                             "pmix:tcp: checking %s",
                             dir_entry->d_name);
         /* see if it starts with our prefix */
-        if (0 == strncmp(dir_entry->d_name, "pmix.", strlen("pmix."))) {
+        if (NULL == prefix || 0 == strncmp(dir_entry->d_name, prefix, strlen(prefix))) {
             /* try to read this file */
             pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                                 "pmix:tcp: reading file %s", newdir);
@@ -4003,7 +4011,10 @@ void pmix_ptl_base_query_servers(int sd, short args, void *cbdata)
     size_t n, len;
     pmix_infolist_t *iptr;
     pmix_status_t rc;
-    char **dirs, **more;
+    char **dirs, **more, *kpath;
+    const char *kinds[] = {PMIX_PTL_RNDZ_SESSION_DIR, PMIX_PTL_RNDZ_PID_DIR,
+                           PMIX_PTL_RNDZ_NSPACE_DIR, NULL};
+    size_t k;
     bool legacy;
 
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
@@ -4023,15 +4034,25 @@ void pmix_ptl_base_query_servers(int sd, short args, void *cbdata)
     PMIx_Argv_free(more);
     legacy = pmix_ptl_base_legacy_walk();
     if (legacy) {
-        query_servers(NULL, &servers, pmix_ptl_base.search_depth);
+        query_servers(NULL, "pmix.", &servers, pmix_ptl_base.search_depth);
     }
     len = strlen(pmix_ptl_base.system_tmpdir);
     for (n = 0; NULL != dirs && NULL != dirs[n]; n++) {
+        /* the rendezvous tree's files, wherever they are - a server is
+         * listed once however many of its files are found */
+        for (k = 0; NULL != kinds[k]; k++) {
+            kpath = pmix_ptl_base_rndz_kind_path(dirs[n], kinds[k]);
+            if (NULL != kpath) {
+                query_servers(kpath, NULL, &servers, 0);
+                free(kpath);
+            }
+        }
         if (legacy && 0 == strncmp(dirs[n], pmix_ptl_base.system_tmpdir, len) &&
             ('/' == dirs[n][len] || '\0' == dirs[n][len])) {
             continue;
         }
-        query_servers(dirs[n], &servers, 0);
+        /* and the system roles' files, by their fixed names */
+        query_servers(dirs[n], "pmix.", &servers, 0);
     }
     PMIx_Argv_free(dirs);
 

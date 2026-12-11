@@ -210,6 +210,50 @@ static char *leftovers(const char *dir, const char *const keep[])
     return list;
 }
 
+/* every entry below dir that is not a directory, by its path from dir -
+ * NULL when there is none. The rendezvous tree's directories
+ * (<host>/<kind>/.lock) are kept when the server finalizes, as the
+ * pmix-user directory they are in is; what must go is every file */
+static char *files_below(const char *dir, const char *rel)
+{
+    DIR *dp;
+    struct dirent *entry;
+    struct stat st;
+    char path[PMIX_PATH_MAX * 2], sub[PMIX_PATH_MAX];
+    char *list = NULL, *more, *tmp;
+
+    snprintf(path, sizeof(path), "%s%s%s", dir, ('\0' == rel[0]) ? "" : "/", rel);
+    dp = opendir(path);
+    if (NULL == dp) {
+        return NULL;
+    }
+    while (NULL != (entry = readdir(dp))) {
+        if (0 == strcmp(entry->d_name, ".") || 0 == strcmp(entry->d_name, "..")) {
+            continue;
+        }
+        snprintf(sub, sizeof(sub), "%s%s%s", rel, ('\0' == rel[0]) ? "" : "/", entry->d_name);
+        snprintf(path, sizeof(path), "%s/%s", dir, sub);
+        if (0 == lstat(path, &st) && S_ISDIR(st.st_mode)) {
+            more = files_below(dir, sub);
+        } else {
+            more = strdup(sub);
+        }
+        if (NULL == more) {
+            continue;
+        }
+        if (0 > asprintf(&tmp, "%s%s%s", (NULL == list) ? "" : list,
+                         (NULL == list) ? "" : " ", more)) {
+            free(more);
+            break;
+        }
+        free(more);
+        free(list);
+        list = tmp;
+    }
+    closedir(dp);
+    return list;
+}
+
 /* whether a directory holds an entry whose name starts with prefix */
 static bool has_entry(const char *dir, const char *prefix)
 {
@@ -718,10 +762,9 @@ int main(void)
                    (NULL == left) ? "" : left);
             free(left);
             snprintf(upath, sizeof(upath), "%s/%s", moveddir, udir);
-            left = leftovers(upath, NULL);
+            left = files_below(upath, "");
             report("...its tool files removed from its pmix-user directory there",
-                   NULL == left || 0 == strcmp(left, "(the directory is gone)"),
-                   (NULL == left) ? "" : left);
+                   NULL == left, (NULL == left) ? "" : left);
             free(left);
         }
         snprintf(moved, sizeof(moved), "rm -rf '%s'", moveddir);
