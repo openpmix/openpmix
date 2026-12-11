@@ -622,9 +622,9 @@ Nothing on the wire says how much was sent
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 A contribution does not announce whether it is short or complete, and no
-receiver needs to be told. Every generation is kept and read back through
-the chain, so a generation that repeats what an earlier one carried and
-one that does not are stored the same way; and a fence whose participant
+receiver needs to be told. Generations are read back through the chain,
+so a generation that repeats what an earlier one carried and one that
+does not are stored the same way; and a fence whose participant
 set has no mark yet sends everything, which is a delta against nothing
 rather than a different kind of thing.
 
@@ -646,11 +646,13 @@ ordinary contribution. Regression coverage is
 
    A marker distinguishing the two kinds was carried here for a while,
    on the theory that ``shmem3`` could drop the previous generation for a
-   complete contribution. Nothing ever acted on it - the chain keeps
-   every generation either way, and the field the segment blob carried to
-   the client was never read - so it is gone. If a datastore ever does
-   want to retire a superseded generation, that is when the wire needs to
-   say so again.
+   complete contribution. Nothing ever acted on it, so it is gone.
+   ``shmem3`` does now replace its chain, but it decides that itself,
+   by the chain's length, and builds the generation that replaces it out
+   of the chain - so the wire between servers still does not need to
+   say. What does say is the segment blob a server sends its own
+   clients, which marks a generation that replaces the chain (see
+   :doc:`shmem3`).
 
 Generations in shared memory
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -660,16 +662,24 @@ repeat what an earlier one carried, so generation N+1 does not stand alone.
 The segments are therefore a **newest-to-oldest chain** and a lookup walks
 it until it finds the key. This is implemented.
 
-Every generation is kept. A segment local clients have mapped is never
-written again and never unmapped while the job lives, which is what lets a
-client walk the chain with no lock; a generation that repeats what an older
-one carried makes the older copy redundant rather than wrong, since the walk
-stops at the newest segment holding the key, and a deleted key is shadowed
-by the tombstone the newer generation carries. So the chain grows by one
-generation for every collecting fence, and nothing collapses it. What the
-server-side log bounds is the *size* of each one: a contribution carries
-each key at most once per process, and a participant set sees only what
-changed since it was last sent the process's data.
+A segment local clients have mapped is never written again, which is what
+lets a client walk the chain with no lock. A generation that repeats what
+an older one carried makes the older copy redundant rather than wrong,
+since the walk stops at the newest segment holding the key, and a deleted
+key is shadowed by the tombstone the newer generation carries.
+
+The chain grows by one generation for every collecting fence, up to
+``gds_shmem3_max_generations`` (default 4). The generation built onto a
+chain that long is built *whole*: the server replays the chain into it,
+oldest first and leaving out deleted keys, stores the contribution on top,
+and publishes it in place of the chain. The generations it replaces stay
+mapped until no client read that could have entered them is still
+running, and are then given back; a client that missed the fence that
+compacted the chain gives up its own copy rather than grow it. See
+"Bounding the chains" in :doc:`shmem3`. What the server-side log bounds
+is the *size* of each generation: a contribution carries each key at most
+once per process, and a participant set sees only what changed since it
+was last sent the process's data.
 
 The walk has two shapes. A keyed lookup stops at the newest generation
 that has the key. A ``NULL``-key lookup — "everything this process

@@ -5,7 +5,7 @@
  *                         and Technology (RIST).  All rights reserved.
  * Copyright (c) 2018-2020 Mellanox Technologies, Inc.
  *                         All rights reserved.
- * Copyright (c) 2021-2025 Nanook Consulting  All rights reserved.
+ * Copyright (c) 2021-2026 Nanook Consulting  All rights reserved.
  * Copyright (c) 2022-2024 Triad National Security, LLC. All rights reserved.
  * $COPYRIGHT$
  *
@@ -16,6 +16,7 @@
 
 #include "gds_shmem3_fetch.h"
 #include "gds_shmem3_utils.h"
+#include "gds_shmem3_store.h"
 
 #include "src/util/pmix_hash.h"
 #include "src/mca/gds/base/base.h"
@@ -776,9 +777,55 @@ static void drop_tombstoned(
     }
 }
 
-/* Drop entries added at or after "mark" whose key an earlier entry
- * already supplied. The list is filled newest generation first, so the
- * earlier copy is the current one and the later copy is stale. */
+/* Do these two entries name the same value?
+ *
+ * By key - except a qualified value, which every one is stored and
+ * returned under PMIX_QUALIFIED_VALUE: two of those are the same value
+ * only if their real keys and their qualifiers match, which is the rule
+ * a store replaces one by. Comparing them by the outer key made any
+ * qualified value in a newer generation hide every qualified value in
+ * the older ones, whatever key or qualifiers they had. */
+static bool
+same_value_identity(
+    const pmix_kval_t *a,
+    const pmix_kval_t *b
+) {
+    pmix_info_t *ia, *ib;
+    size_t na, nb;
+
+    if (NULL == a->key || NULL == b->key || 0 != strcmp(a->key, b->key)) {
+        return false;
+    }
+    if (!PMIX_CHECK_KEY(a, PMIX_QUALIFIED_VALUE)) {
+        return true;
+    }
+    if (!pmix_gds_base_info_array(a->value, &ia, &na) || 0 == na ||
+        !pmix_gds_base_info_array(b->value, &ib, &nb) || 0 == nb) {
+        return false;
+    }
+    /* element 0 is the value itself; the rest are its qualifiers */
+    if (na != nb || !PMIX_CHECK_KEY(&ia[0], ib[0].key)) {
+        return false;
+    }
+    for (size_t m = 1; m < na; m++) {
+        bool found = false;
+        for (size_t n = 1; n < nb; n++) {
+            if (PMIX_CHECK_KEY(&ia[m], ib[n].key) &&
+                PMIX_EQUAL == PMIx_Value_compare(&ia[m].value, &ib[n].value)) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Drop entries added at or after "mark" that an earlier entry already
+ * supplied. The list is filled newest generation first, so the earlier
+ * copy is the current one and the later copy is stale. */
 static void
 drop_shadowed(
     pmix_list_t *kvs,
@@ -797,8 +844,7 @@ drop_shadowed(
             if (m++ >= mark) {
                 break;
             }
-            if (NULL != earlier->key && NULL != later->key
-                && 0 == strcmp(earlier->key, later->key)) {
+            if (same_value_identity(earlier, later)) {
                 pmix_list_remove_item(kvs, &later->super);
                 PMIX_RELEASE(later);
                 break;
@@ -1111,6 +1157,59 @@ static bool strip_undef(
     return found;
 }
 
+pmix_status_t
+pmix_gds_shmem3_modex_replay(
+    pmix_gds_shmem3_job_t *job,
+    pmix_gds_shmem3_seg_t *seg,
+    pmix_hash_table_t *ht,
+    pmix_keyindex_t *keyindex
+) {
+    pmix_gds_shmem3_shared_modex_data_t *const sm = seg->smdata;
+    void *pd;
+    pmix_status_t rc = PMIX_SUCCESS;
+    pmix_kval_t *kv;
+    uint32_t rank;
+    void *node;
+
+    if (NULL == sm || NULL == sm->hashtab) {
+        return PMIX_SUCCESS;
+    }
+    for (int r = pmix_hash_table_get_first_key_uint32(sm->hashtab, &rank,
+                                                      &pd, &node);
+         PMIX_SUCCESS == r;
+         r = pmix_hash_table_get_next_key_uint32(sm->hashtab, &rank,
+                                                 &pd, node, &node)) {
+        pmix_list_t kvs;
+
+        PMIX_CONSTRUCT(&kvs, pmix_list_t);
+        rc = pmix_hash_fetch(sm->hashtab, rank, NULL, NULL, 0, &kvs, sm->keyindex);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_LIST_DESTRUCT(&kvs);
+            if (PMIX_ERR_NOT_FOUND == rc) {
+                rc = PMIX_SUCCESS;
+                continue;
+            }
+            return rc;
+        }
+        drop_tombstoned(job, rank, &kvs, seg->generation, TS_MODEX, 0);
+        PMIX_LIST_FOREACH (kv, &kvs, pmix_kval_t) {
+            if (PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE)) {
+                rc = pmix_gds_shmem3_store_qualified(ht, rank, kv->value, keyindex);
+            } else {
+                rc = pmix_hash_store(ht, rank, kv, NULL, 0, keyindex);
+            }
+            if (PMIX_SUCCESS != rc) {
+                break;
+            }
+        }
+        PMIX_LIST_DESTRUCT(&kvs);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+    }
+    return PMIX_SUCCESS;
+}
+
 /* Read the modex, newest generation first.
  *
  * A generation built from a delta contribution holds only what changed,
@@ -1121,8 +1220,10 @@ static bool strip_undef(
  * dropped, or the caller gets that key twice with the stale value
  * second.
  *
- * job->modex_chain is empty unless a delta has been stored, so in the
- * ordinary case this is the single lookup it has always been. */
+ * The chain holds at most pmix_gds_shmem3_max_generations, ending at a
+ * whole one, so that is the most this walks. A job that has fenced once
+ * holds a single generation, and this is the single lookup it has
+ * always been. */
 static pmix_status_t
 modex_fetch(
     pmix_gds_shmem3_job_t *job,
@@ -1137,11 +1238,22 @@ modex_fetch(
     pmix_status_t r2;
     size_t mark;
 
+    /* This client's chain is not the whole history - it gave the chain
+     * up when it missed a generation, and holds only what arrived since.
+     * A keyed read is still answered rightly: a key it holds is at its
+     * newest, and one it does not misses and goes to the server. But
+     * "everything this process published" would come back short, so a
+     * NULL-key read declines, and the server answers it. */
+    if (NULL == key &&
+        atomic_load_explicit(&job->modex_incomplete, memory_order_acquire)) {
+        return PMIX_ERR_NOT_FOUND;
+    }
     /* Enter the chain once and follow ->prior. The head is the current
      * generation - there is no separate "current" to consult first, and
      * that is what makes this one uniform walk. The head load is the
      * only synchronization it needs: nodes are complete before they are
-     * published and never written again. */
+     * published and never written again, and a whole generation is
+     * published with no ->prior, so the walk ends there. */
     for (seg = pmix_gds_shmem3_chain_head(&job->modex_chain);
          NULL != seg; seg = seg->prior) {
         pmix_gds_shmem3_shared_modex_data_t *const smmodex = seg->smdata;
@@ -1234,6 +1346,9 @@ job_incomplete(
 ) {
     pmix_gds_shmem3_seg_t *seg;
 
+    if (atomic_load_explicit(&job->modex_incomplete, memory_order_acquire)) {
+        return true;
+    }
     for (seg = pmix_gds_shmem3_chain_head(&job->job_chain); NULL != seg; seg = seg->prior) {
         if (NULL != seg->smdata &&
             ((pmix_gds_shmem3_shared_job_data_t *) seg->smdata)->incomplete) {
@@ -1866,25 +1981,26 @@ shmem3_fetch_from_job(
 /**
  * Retrieve data from this job's shared segments.
  *
- * The reference taken here is what makes the module thread-safe to read
- * from. A job tracker owns the mappings of its segments, so releasing
- * the last one detaches them; holding one for the duration of the read
- * means the progress thread can deregister the nspace underneath us and
- * the memory we are walking still stays put until we are done.
+ * The read registered here is what makes the module thread-safe to read
+ * from. A job tracker owns the mappings of its segments, and the
+ * progress thread may deregister the nspace, or replace a chain with a
+ * whole generation, while we are walking them. What it takes away it
+ * retires rather than releases, and gives back only once every read
+ * registered before that has ended - see pmix_gds_shmem3_read_begin().
  *
  * Nothing below takes a lock, and nothing below needs one. What is IN a
  * segment is written once, before any client can see it, and never
- * again; no segment is ever unmapped, so a mapping cannot be withdrawn
- * mid-read; and the two things this walks alongside them - the modex
+ * again; nothing this read can reach is unmapped until it has ended; and
+ * the two things this walks alongside the segments - the modex
  * generations and the tombstones - are chains whose nodes are complete
- * before they are published, never rewritten, and never removed. So
- * entering either is one acquire-load and the walk that follows needs
- * no synchronization at all.
+ * before they are published and never rewritten. So entering either is
+ * one acquire-load and the walk that follows needs no synchronization.
  *
  * That is the property this component exists for: a library pulling
  * thousands of values through PMIx_Get during its init pays no lock on
- * any of them. If you add state that a read consults, make it immutable
- * or make it a chain - see the note on pmix_gds_shmem3_job_t.
+ * any of them - an atomic increment at the start of each and a
+ * decrement at the end. If you add state that a read consults, make it
+ * immutable or make it a chain - see the note on pmix_gds_shmem3_job_t.
  */
 pmix_status_t
 pmix_gds_shmem3_fetch(
@@ -1899,16 +2015,19 @@ pmix_gds_shmem3_fetch(
     bool visibility,
     pmix_list_t *kvs
 ) {
-    pmix_gds_shmem3_job_t *job = NULL;
+    pmix_gds_shmem3_job_t *job;
     pmix_status_t rc;
 
-    rc = pmix_gds_shmem3_acquire_job_tracker(proc->nspace, &job);
-    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-        return rc;
+    const uint64_t ticket = pmix_gds_shmem3_read_begin();
+    job = pmix_gds_shmem3_find_job_reading(proc->nspace);
+    if (PMIX_UNLIKELY(NULL == job)) {
+        rc = PMIX_ERR_INVALID_NAMESPACE;
     }
-    rc = shmem3_fetch_from_job(job, pr, proc, scope, copy, key,
-                               qualifiers, nqual, realm, visibility, kvs);
-    PMIX_RELEASE(job);
+    else {
+        rc = shmem3_fetch_from_job(job, pr, proc, scope, copy, key,
+                                   qualifiers, nqual, realm, visibility, kvs);
+    }
+    pmix_gds_shmem3_read_end(ticket);
     return rc;
 }
 

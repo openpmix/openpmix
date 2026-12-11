@@ -5,7 +5,7 @@
  *                         and Technology (RIST).  All rights reserved.
  * Copyright (c) 2018-2020 Mellanox Technologies, Inc.
  *                         All rights reserved.
- * Copyright (c) 2021-2025 Nanook Consulting  All rights reserved.
+ * Copyright (c) 2021-2026 Nanook Consulting  All rights reserved.
  * Copyright (c) 2022-2023 Triad National Security, LLC. All rights reserved.
  * $COPYRIGHT$
  *
@@ -16,38 +16,271 @@
 
 #include "gds_shmem3_utils.h"
 
-/**
- * Find a job tracker and take a reference to it, for a caller that is
- * not on the progress thread.
- *
- * The lock is held only across the search and the retain. What it
- * protects is the list spine - del_nspace() can splice a tracker out at
- * any moment - and the window between finding an entry and claiming it.
- * After that the reference does the work: the tracker owns the mappings
- * of its shared segments and cannot be destructed while anyone holds
- * one, so the caller can read those segments with no lock at all.
- */
-pmix_status_t
-pmix_gds_shmem3_acquire_job_tracker(
-    const pmix_nspace_t nspace,
-    pmix_gds_shmem3_job_t **job
-) {
-    pmix_status_t rc = PMIX_ERR_INVALID_NAMESPACE;
-    pmix_gds_shmem3_job_t *ti = NULL;
-    pmix_gds_shmem3_component_t *const component = &pmix_mca_gds_shmem3_component;
+#include <sched.h>
 
-    *job = NULL;
-    pmix_mutex_lock(&component->joblock);
-    PMIX_LIST_FOREACH (ti, &component->jobs, pmix_gds_shmem3_job_t) {
-        if (0 == strcmp(nspace, ti->nspace_id)) {
-            PMIX_RETAIN(ti);
-            *job = ti;
-            rc = PMIX_SUCCESS;
-            break;
+/* ------------------------------------------------------------------
+ * Reads, and giving back what they could still reach.
+ *
+ * A read on the application's thread (this module is is_tsafe) walks a
+ * job tracker, its chains and the segments they map, while the progress
+ * thread may be taking any of those away: a job is deregistered, a whole
+ * generation replaces the chain behind it. Nothing it takes away is
+ * given back while a read that could still reach it is in progress.
+ *
+ * The scheme is epoch-based and has two parts.
+ *
+ * A read registers in the current epoch by counting itself into the
+ * counter for that epoch's parity, and re-reads the epoch: if it moved
+ * in between, the count may have come too late to be seen, so the read
+ * backs out and tries again. That re-read is the whole trick - with
+ * sequentially consistent operations on both sides, either the progress
+ * thread sees the count, or the read sees the new epoch and therefore
+ * (since the epoch moves after the unlink) the state that no longer
+ * leads to what was taken away.
+ *
+ * The progress thread, having made something unreachable, stamps it
+ * with the current epoch E. It moves the epoch on only when no read is
+ * counted in the parity it is moving to - the one two epochs back - and
+ * a thing stamped E is released once the epoch has reached E + 2. By
+ * then the move to E + 2 has seen no read of epoch E or earlier, and any
+ * read of a later epoch began after the thing was unreachable.
+ *
+ * A read costs an increment and a decrement, and never waits. Only the
+ * progress thread waits, and only in pmix_gds_shmem3_reclaim_wait(),
+ * for reads that are already running to finish.
+ * ------------------------------------------------------------------ */
+
+uint64_t
+pmix_gds_shmem3_read_begin(void)
+{
+    pmix_gds_shmem3_component_t *const c = &pmix_mca_gds_shmem3_component;
+
+    for (;;) {
+        const uint64_t e = atomic_load(&c->epoch);
+        atomic_fetch_add(&c->readers[e & 1], 1);
+        if (e == atomic_load(&c->epoch)) {
+            return e;
+        }
+        /* the epoch moved before our count could be relied on to be
+         * seen - count ourselves into the new one instead */
+        atomic_fetch_sub(&c->readers[e & 1], 1);
+    }
+}
+
+void
+pmix_gds_shmem3_read_end(
+    uint64_t ticket
+) {
+    atomic_fetch_sub_explicit(
+        &pmix_mca_gds_shmem3_component.readers[ticket & 1], 1,
+        memory_order_release
+    );
+}
+
+/* Something taken out of every read's reach and not yet given back. */
+typedef struct {
+    pmix_list_item_t super;
+    /** The epoch when it became unreachable. */
+    uint64_t epoch;
+    /** A chain of retired segments, and the job they belong to (which
+     *  this holds a reference on), or NULL. */
+    pmix_gds_shmem3_job_t *job;
+    pmix_gds_shmem3_seg_t *segs;
+    /** Or anything else. */
+    void (*fn)(void *);
+    void *arg;
+} retired_t;
+
+static void
+retired_construct(
+    retired_t *r
+) {
+    r->epoch = 0;
+    r->job = NULL;
+    r->segs = NULL;
+    r->fn = NULL;
+    r->arg = NULL;
+}
+
+static PMIX_CLASS_INSTANCE(retired_t, pmix_list_item_t, retired_construct, NULL);
+
+/* Give one retired thing back. */
+static void
+retired_release(
+    retired_t *r
+) {
+    pmix_gds_shmem3_seg_t *seg = r->segs;
+
+    while (NULL != seg) {
+        pmix_gds_shmem3_seg_t *const prior = seg->prior;
+        pmix_gds_shmem3_seg_release(seg);
+        seg = prior;
+    }
+    if (NULL != r->fn) {
+        r->fn(r->arg);
+    }
+    /* last: the job's destructor unmaps the arena these were in */
+    if (NULL != r->job) {
+        PMIX_RELEASE(r->job);
+    }
+    PMIX_RELEASE(r);
+}
+
+static void
+retire_item(
+    retired_t *r
+) {
+    pmix_gds_shmem3_component_t *const c = &pmix_mca_gds_shmem3_component;
+
+    /* Stamped after the unlink the caller has already done: a read that
+     * sees this epoch or a later one began after that unlink. */
+    r->epoch = atomic_load(&c->epoch);
+    pmix_list_append(&c->retired, &r->super);
+    (void)pmix_gds_shmem3_reclaim();
+}
+
+void
+pmix_gds_shmem3_retire_segs(
+    pmix_gds_shmem3_job_t *job,
+    pmix_gds_shmem3_seg_t *seg
+) {
+    if (NULL == seg) {
+        return;
+    }
+    retired_t *const r = PMIX_NEW(retired_t);
+    if (PMIX_UNLIKELY(NULL == r)) {
+        /* Better to keep them mapped for the life of the job than to
+         * release them under a reader. */
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        return;
+    }
+    PMIX_RETAIN(job);
+    r->job = job;
+    r->segs = seg;
+    retire_item(r);
+}
+
+void
+pmix_gds_shmem3_retire(
+    void (*fn)(void *),
+    void *arg
+) {
+    retired_t *const r = PMIX_NEW(retired_t);
+    if (PMIX_UNLIKELY(NULL == r)) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        return;
+    }
+    r->fn = fn;
+    r->arg = arg;
+    retire_item(r);
+}
+
+/* Move the epoch on, if no read is counted in the parity it moves to. */
+static void
+try_advance(void)
+{
+    pmix_gds_shmem3_component_t *const c = &pmix_mca_gds_shmem3_component;
+    const uint64_t e = atomic_load(&c->epoch);
+
+    if (0 == atomic_load(&c->readers[(e + 1) & 1])) {
+        atomic_store(&c->epoch, e + 1);
+    }
+}
+
+bool
+pmix_gds_shmem3_reclaim(void)
+{
+    pmix_gds_shmem3_component_t *const c = &pmix_mca_gds_shmem3_component;
+    retired_t *r;
+
+    if (0 == pmix_list_get_size(&c->retired)) {
+        return true;
+    }
+    /* Twice: with no read in progress, that is enough to release
+     * everything retired up to now. */
+    try_advance();
+    try_advance();
+    const uint64_t e = atomic_load(&c->epoch);
+    /* The list is in stamp order, so stop at the first that must wait. */
+    while (NULL != (r = (retired_t *)pmix_list_get_first(&c->retired)) &&
+           (pmix_list_item_t *)r != pmix_list_get_end(&c->retired) &&
+           r->epoch + 2 <= e) {
+        pmix_list_remove_item(&c->retired, &r->super);
+        retired_release(r);
+    }
+    return 0 == pmix_list_get_size(&c->retired);
+}
+
+void
+pmix_gds_shmem3_reclaim_wait(void)
+{
+    while (!pmix_gds_shmem3_reclaim()) {
+        /* A read is a walk of memory that never waits on anything, so
+         * the ones in progress finish; let them. */
+        sched_yield();
+    }
+}
+
+void
+pmix_gds_shmem3_retired_visit(
+    pmix_gds_shmem3_job_t *job,
+    void (*fn)(pmix_gds_shmem3_job_t *, pmix_shmem_t *, void *),
+    void *ctx
+) {
+    retired_t *r;
+
+    PMIX_LIST_FOREACH (r, &pmix_mca_gds_shmem3_component.retired, retired_t) {
+        if (r->job != job) {
+            continue;
+        }
+        for (pmix_gds_shmem3_seg_t *seg = r->segs; NULL != seg; seg = seg->prior) {
+            fn(job, seg->shmem3, ctx);
         }
     }
-    pmix_mutex_unlock(&component->joblock);
-    return rc;
+}
+
+pmix_status_t
+pmix_gds_shmem3_publish_jobdir(void)
+{
+    pmix_gds_shmem3_component_t *const c = &pmix_mca_gds_shmem3_component;
+    const size_t n = pmix_list_get_size(&c->jobs);
+    pmix_gds_shmem3_jobdir_t *dir, *old;
+    pmix_gds_shmem3_job_t *ji;
+    size_t i = 0;
+
+    dir = (pmix_gds_shmem3_jobdir_t *)
+        malloc(sizeof(*dir) + n * sizeof(dir->jobs[0]));
+    if (PMIX_UNLIKELY(NULL == dir)) {
+        return PMIX_ERR_NOMEM;
+    }
+    PMIX_LIST_FOREACH (ji, &c->jobs, pmix_gds_shmem3_job_t) {
+        dir->jobs[i++] = ji;
+    }
+    dir->njobs = i;
+    old = atomic_exchange_explicit(&c->jobdir, dir, memory_order_acq_rel);
+    if (NULL != old) {
+        pmix_gds_shmem3_retire(free, old);
+    }
+    return PMIX_SUCCESS;
+}
+
+pmix_gds_shmem3_job_t *
+pmix_gds_shmem3_find_job_reading(
+    const pmix_nspace_t nspace
+) {
+    const pmix_gds_shmem3_jobdir_t *const dir = atomic_load_explicit(
+        &pmix_mca_gds_shmem3_component.jobdir, memory_order_acquire
+    );
+
+    if (NULL == dir) {
+        return NULL;
+    }
+    for (size_t i = 0; i < dir->njobs; i++) {
+        if (0 == strcmp(nspace, dir->jobs[i]->nspace_id)) {
+            return dir->jobs[i];
+        }
+    }
+    return NULL;
 }
 
 pmix_status_t
@@ -61,18 +294,14 @@ pmix_gds_shmem3_get_job_tracker(
     // Try to find the tracker for this job.
     pmix_gds_shmem3_job_t *ti = NULL, *ijob = NULL;
     pmix_gds_shmem3_component_t *const component = &pmix_mca_gds_shmem3_component;
-    /* This runs on the progress thread, which is the only writer, so the
-     * lock is not here to order it against del_nspace(). It is here to
-     * keep the spine still while a reader on another thread may be
-     * walking it - see the note on joblock. */
-    pmix_mutex_lock(&component->joblock);
+    /* Progress thread only, and the only writer of this list - a reader
+     * on another thread finds jobs through the directory instead. */
     PMIX_LIST_FOREACH (ti, &component->jobs, pmix_gds_shmem3_job_t) {
         if (0 == strcmp(nspace, ti->nspace_id)) {
             ijob = ti;
             break;
         }
     }
-    pmix_mutex_unlock(&component->joblock);
     // If we didn't find the requested target and we aren't asked
     // to create a new one, then the request cannot be fulfilled.
     if (!ijob && !create) {
@@ -119,10 +348,13 @@ pmix_gds_shmem3_get_job_tracker(
         }
         PMIX_RETAIN(inspace);
         ijob->nspace = inspace;
-        // Add it to the list of jobs I'm supporting.
-        pmix_mutex_lock(&component->joblock);
+        // Add it to the list of jobs I'm supporting, and let readers find it.
         pmix_list_append(&component->jobs, &ijob->super);
-        pmix_mutex_unlock(&component->joblock);
+        rc = pmix_gds_shmem3_publish_jobdir();
+        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+            pmix_list_remove_item(&component->jobs, &ijob->super);
+            goto out;
+        }
     }
 out:
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
@@ -137,10 +369,10 @@ out:
 
 /* Note what is NOT here: a lock on the sessions list.
  *
- * The jobs list needs one because a reader can walk it from the
- * application's thread (see the note on joblock). This list is walked
- * from the progress thread only, and that is what stands in for the
- * lock.
+ * A reader on the application's thread finds a job through the job
+ * directory, which is republished whenever the jobs list changes (see
+ * the note on jobdir). This list has no such counterpart: it is walked
+ * from the progress thread only, and that is what stands in for one.
  *
  * Not because a session-realm get is served somewhere else - it is
  * served right here, out of the session segments, by fetch_sessioninfo()
@@ -176,7 +408,7 @@ out:
  * torn read of the list spine.
  *
  * If that gating is ever relaxed to let a session lookup run on the
- * caller's thread, this list needs the same treatment joblock gives the
+ * caller's thread, this list needs the same treatment jobdir gives the
  * other one, and job->session needs a reference held across the read.
  */
 pmix_gds_shmem3_session_t *
