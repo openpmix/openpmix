@@ -354,6 +354,12 @@
  * Without it, the library reads its own definition's size */
 #define PMIX_CAP_SERVER_MODULE_SIZE 61
 
+/* PMIX_SERVER_RNDZ_DEFER: a server told it shares its node with another
+ * server of its namespace leaves the rendezvous files they would both
+ * claim - by namespace, and by session rendezvous ID - to that other
+ * server, instead of failing to start on a name the other holds */
+#define PMIX_CAP_RNDZ_DEFER 62
+
 /* Defined when PMIx was configured with --enable-legacy-clients (or
  * --enable-legacy-peers): a server can take clients and tools of
  * releases before v7.0, which it then does only when

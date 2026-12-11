@@ -207,6 +207,17 @@ Role and support attributes
   not change ``PMIX_SESSION_ID``, the session's ID as the scheduler
   assigned it, to name the file - which is named by ``PMIX_SESSION_ID``
   when this is not given.
+* ``PMIX_SERVER_RNDZ_DEFER`` (bool) |mdash| another server of this
+  server's namespace runs on the same node, and holds the rendezvous files
+  the two would otherwise share: ``pmix.<hostname>.tool.<nspace>`` and,
+  for a session server, ``pmix.<hostname>.session.<rendezvous ID>``. This
+  server writes neither - only ``pmix.<hostname>.tool.<pid>`` and any file
+  of a system role - so a tool naming the namespace or the session on this
+  node reaches the other server (see `Rendezvous files`_). For a host that
+  runs two servers of one namespace on a node, as a runtime may to place a
+  daemon beside its controller: the host decides which of them tools are
+  to find there, and tells the other. Without it, the second of the two to
+  start fails ``PMIx_server_init`` on the names the first holds.
 * ``PMIX_SERVER_GATEWAY`` (bool) |mdash| the server is acting as a gateway that
   can relay operations (e.g., logging) requiring routing to other nodes.
 * ``PMIX_SERVER_SCHEDULER`` (bool) |mdash| the server is hosting the system
@@ -467,6 +478,13 @@ fails rather than take it over: one system server, scheduler or system
 controller per node, one session server per session on a node, and one server
 per namespace. A server whose host names no namespace takes
 ``pmix-server-<hostname>-<pid>``.
+
+The namespace and session files name a namespace on a node rather than a
+process, so two servers of one namespace on a node would both claim them.
+The one given ``PMIX_SERVER_RNDZ_DEFER`` leaves them to the other and
+writes only the file named by its PID; a tool naming the namespace or the
+session there finds the other server, and one naming this server's PID
+finds this one.
 
 A file named by ``PMIX_TCP_REPORT_URI`` is not a rendezvous file and none of
 the above applies to it. A file already at that name is reused only if the
