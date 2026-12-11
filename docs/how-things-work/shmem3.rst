@@ -792,7 +792,6 @@ The chain
        pmix_shmem_t *shmem3;
        void *smdata;                          /* the shared_*_data_t root */
        uint32_t generation;
-       bool is_delta;
    } pmix_gds_shmem3_seg_t;
 
    typedef _Atomic(pmix_gds_shmem3_seg_t *) pmix_gds_shmem3_chain_t;
@@ -876,13 +875,19 @@ What clients are told
 Delta modex generations
 ^^^^^^^^^^^^^^^^^^^^^^^
 
-The flag byte in the modex envelope says whether a contribution is
-**cumulative** (it repeats everything its processes have published) or
-**delta** (it repeats nothing). A delta generation is not self-contained:
-the generations before it are still the only copy of everything it did
-not repeat, so they must stay mapped and answerable. That is why the
-modex is a chain and not a single current segment, and why the arena
-allocates slots rather than alternating between two.
+A contribution carries, for each process, only what that fence's
+participant set has not been sent yet — each key's newest value, and a
+tombstone for each key deleted — read from the contributing server's
+per-process modex log (see :ref:`modex-delta`). A generation is therefore
+not self-contained: the generations before it are still the only copy of
+everything it did not repeat, so they must stay mapped and answerable.
+That is why the modex is a chain and not a single current segment, and why
+the arena allocates slots rather than alternating between two.
+
+Nothing tells this component how much a contribution carries, and nothing
+needs to. The flag byte in the modex envelope says only whether the
+contributing server collected; every generation is published onto the
+chain and kept, whatever it holds.
 
 ``modex_fetch()`` accordingly walks newest-first. A keyed lookup stops
 at the newest generation holding the key. A ``NULL``-key lookup —
@@ -890,10 +895,17 @@ at the newest generation holding the key. A ``NULL``-key lookup —
 drops a copy of a key a newer one already supplied, or the caller sees
 that key twice with the stale value second.
 
-The chain is empty of prior generations unless a delta has been stored,
-so the ordinary case is the single lookup it has always been.
-``examples/modex_twice.c`` is the canary, and
-``contrib/dockerswarm/run-gds-tests.sh`` drives it.
+Within one generation a process carries a key at most once: the sending
+server's log keeps one entry per key, so a key committed several times
+between two fences arrives as its newest value alone. (It used to arrive
+as every intervening value, in commit order, and the store kept the last.)
+What the log does not bound is the number of generations: each collecting
+fence publishes one, and nothing removes from the chain while the job
+lives.
+
+A job that has fenced once holds a single generation, so the ordinary case
+is the single lookup it has always been. ``examples/modex_twice.c`` is the
+canary, and ``contrib/dockerswarm/run-gds-tests.sh`` drives it.
 
 Deletion: tombstones
 ^^^^^^^^^^^^^^^^^^^^
@@ -1502,8 +1514,9 @@ MCA Parameters
    * - ``gds_shmem3_arena_modex_slots``
      - ``4``
      - How many modex generations the arena can hold at once, capped at
-       32. More than one is live only where deltas are in play; past the
-       last slot a generation is placed outside the arena.
+       32. Every collecting fence publishes a generation and all are
+       kept, so a job that fences more often than this places the rest
+       outside the arena.
    * - ``gds_shmem3_arena_job_slots``
      - ``8``
      - How many job segments the arena reserves room for. The job's own

@@ -1621,21 +1621,22 @@ not be drained.
 
 ### A contribution can be a delta
 
-A server contributes only what its local processes have committed
-**since they last took part in a collecting fence**, rather than each
-one's whole published set. Three things make that sound, and each is easy
-to undo:
+A server contributes, for each local participant, only what that set of
+participants has not been sent yet, rather than the process's whole
+published set. The source is the rank's **modex log**
+(`pmix_rank_info_t::modex_log`), never the datastore. Four things make
+that sound, and each is easy to undo:
 
-- **The participant set has to match.** A delta is only correct for a
-  fence over the same participants: contributing one to a fence over some
-  *other* set leaves every server holding only that set's procs never
-  learning the keys it left out - two sub-communicators fencing
-  independently is enough to reach it. Each `pmix_rank_info_t` carries a
-  digest of the set it last contributed to (`participant_signature`), and
-  anything but an exact match falls back to the full set. Equality rather
-  than containment is deliberate: it can only cost an unnecessary
-  cumulative contribution, never a short one.
-- **The watermark moves only once the fence has completed successfully.**
+- **Each participant set has its own mark.** `modex_marks` holds one
+  `pmix_modex_mark_t` per set the rank has contributed to, keyed by the
+  set's digest (`participant_signature`), each remembering the highest
+  log id that set has been sent. A contribution carries every entry above
+  the mark; a set with no mark yet gets the whole log. A single mark per
+  rank is not sound: a rank that contributed to a fence over one set
+  would send nothing to a later fence over another, and the servers
+  holding only the second set's processes would never learn its keys -
+  two sub-communicators fencing independently is enough to reach it.
+- **The mark moves only once the fence has completed successfully.**
   `pmix_server_modex_contributed` is called from `_mdxcbfunc` when the
   collective's status is `PMIX_SUCCESS`, never from
   `pmix_server_collect_data` (its caller has arms that discard the bucket)
@@ -1648,13 +1649,35 @@ to undo:
   participant was packed rides on its caddy (`modex_upto`) until the
   completion, because one rank can be in two fences over different sets
   at once.
-- **A deleted key has to leave the pending list.** A `PMIX_DEL_REMOTE` or
-  `PMIX_DEL_GLOBAL` commit removes the key from the datastore, but the
-  pending list may still hold the value an earlier `PMIx_Put` staged, and
-  sending that again would re-publish what was just removed. The commit
-  therefore takes any entry for that key off `pending_modex`. The removal
-  is still *announced* - that is what `pending_deletes` carries - so the
-  other servers are told, rather than merely not reminded.
+- **A deletion is an entry, not an absence.** A `PMIX_DEL_REMOTE` or
+  `PMIX_DEL_GLOBAL` commit puts a *tombstone* on the log - the key with a
+  `PMIX_UNDEF` value - because the exchange is additive and a
+  contribution that merely stops naming a key removes nothing at the far
+  end. The receiving `gds/hash` removes the key on reading one, and
+  ignores one for a key it does not hold.
+- **The log holds one entry per key.** `modex_log_append()` - called only
+  from `pmix_server_commit` - takes a key's existing entry off the log
+  when the key is committed again or deleted, and appends the new one
+  under a fresh id; `modex_keys` indexes the log by key so that costs a
+  hash lookup. This is sound for every set at once because the new
+  entry's id is above the old one's: a set whose mark is below the old
+  entry is below the new one too, so it is still sent the key, and the
+  receiver keeps the last value it is sent for a key, so it never needed
+  the superseded one. It is what bounds the log. Every commit used to
+  append and nothing was reclaimed, so a client re-committing one key -
+  a progress counter, a status word - grew this server without limit,
+  and a set that had been sent the old values was sent every one of the
+  intervening ones on its next fence.
+
+  **A qualified value is not identified by its key.** Every one travels
+  under `PMIX_QUALIFIED_VALUE` with its own key and qualifiers inside, and
+  the receiver keeps one value per key-and-qualifiers, so replacing by the
+  outer key would drop values nobody superseded. `modex_log_index()`
+  indexes such an entry by its packed value instead - two replace one
+  another only when byte-identical. That is stricter than the receiver
+  may be, which can only cost an entry the log could have dropped. A
+  deleted key's tombstone stays until the key is committed again, so the
+  log is bounded by the distinct keys the rank has ever committed.
 
 Only what a client has **committed** belongs in a modex, and
 `pmix_server_commit` is the log's only writer, so that is all it can
@@ -1666,25 +1689,25 @@ not on the log and must not be pulled into a contribution: the host has
 put it where it is needed, and circulating it is the exchange those
 paths exist to avoid.
 
-How much a server had to send is not stated on the wire: the envelope's
-per-server flag byte says only whether that server collected, which is a
-job-wide directive every server in one fence must agree on. The whole
-bucket is one kind or the other, so the short form is used only when
-*every* local participant qualifies - but that is a local decision, and
-two servers in one fence may legitimately reach different answers.
+How much a server sent is not stated on the wire, and no receiver needs
+to be told: the envelope's per-server flag byte says only whether that
+server collected, which is a job-wide directive every server in one fence
+must agree on. A receiver applies what it is given in order, so a short
+contribution and a whole one are stored the same way.
 
 ### Connect and group take the same log, collapsed
 
 `pmix_server_build_proc_info()` builds a process's contribution to a
-connect or group operation from the same `modex_log` a fence reads, but
-**collapsed rather than replayed**: only the newest entry per key, and
-nothing at all for a key whose newest entry is a tombstone. A fence sends
-the log as a sequence because the far side is applying increments; the
-peers being joined by a connect or a group have seen none of it and want
-the process's data as it now stands. Replaying instead would hand them a
-superseded value or resurrect a deleted key, and the receiving parsers -
-`pmix_server_process_grpinfo()` and the client's `store_endpts()` - store
-what they are given without interpreting either.
+connect or group operation from the same `modex_log` a fence reads, as
+the process's data **as it now stands**: every entry except the
+tombstones. The peers being joined by a connect or a group have seen none
+of the log and are not applying increments, so a deleted key is simply
+left out - passing its tombstone on would not do, since the receiving
+parsers (`pmix_server_process_grpinfo()` and the client's
+`store_endpts()`) store what they are given and would store it as a
+value. Because the log keeps only each key's newest entry, this is one
+pass. It used to scan every later entry for each entry, quadratic in a
+log that only grew.
 
 The two paths differ in one element and deliberately so: a group array
 leads with `PMIX_PROCID` **and** `PMIX_DATA_SCOPE`, which is the shape
@@ -1729,23 +1752,22 @@ correct: a client does not know what it has committed.
 
 The modex is additive, so a contribution that merely stops carrying a
 key removes nothing at the far end — a deletion has to be *stated*, as
-an entry whose value is `PMIX_UNDEF`. That is what
-`pmix_rank_info_t::pending_deletes` is for, and
-`pack_pending_deletes()` appends it to the rank's blob.
+an entry whose value is `PMIX_UNDEF`. That is the tombstone
+`pmix_server_commit` puts on the rank's modex log, and it reaches a
+participant set exactly as a value does: whenever the set's mark is
+behind it.
 
 **The trap is that the rank with a deletion to announce is exactly the
-rank the collection is most likely to skip.** `pmix_server_collect_data`
-builds a rank's blob around a `PMIX_REMOTE` fetch from the datastore,
-and that fetch answers `PMIX_ERR_NOT_FOUND` once the last remote key the
-rank published has been deleted — indistinguishable from a rank that
-never published anything. Building the blob only on a successful fetch
-therefore dropped the deletion, and dropped it permanently:
-`pmix_server_modex_contributed` drains `pending_deletes` as soon as the
-bucket reaches the host, so nothing re-announces it and every other
-server goes on serving the key for the life of the job. The blob is now
-built when there is **either** data or a pending deletion. Note this is
-the cumulative fallback arm; the delta arm has always packed the deletes
-unconditionally. Covered by `test/unit/server_fence.c`.
+rank a collection built from the datastore would skip.** A `PMIX_REMOTE`
+fetch for the rank answers `PMIX_ERR_NOT_FOUND` once the last remote key
+it published has been deleted — indistinguishable from a rank that never
+published anything. A collection that built a rank's blob only on a
+successful fetch therefore dropped the deletion, and dropped it
+permanently: nothing re-announced it, and every other server went on
+serving the key for the life of the job. Reading the log rather than the
+datastore is what closes that - a tombstone is an entry like any other,
+and `pmix_server_collect_data` packs every entry above the mark whether
+or not the rank has any data left. Covered by `test/unit/server_fence.c`.
 
 ### Telling the clients a key is gone
 
@@ -1795,8 +1817,9 @@ Four things about it are deliberate:
 ### Data collection
 
 `pmix_server_collect_data` bundles the modex: for `PMIX_COLLECT_YES` it
-fetches each local proc's `PMIX_REMOTE`-scope kvs from GDS, packs per-rank
-blobs, prepends a collect-type byte (so a receiver can detect a mismatched
+takes each local proc's entries above its mark for the participant set
+from the proc's modex log (see "A contribution can be a delta"), packs
+per-rank blobs, prepends a collect-type byte (so a receiver can detect a mismatched
 `PMIX_COLLECT` flag across participants — see the `collection-mismatch`
 help message), optionally compresses, and packs the whole thing as one
 byte object. `pmix_server_commit` is the reverse ingest and then wakes
