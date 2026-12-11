@@ -558,6 +558,34 @@ int main(int argc, char **argv)
         drain(efd);
     }
 
+    /* ---- we cannot add procs to a running job ---- */
+    /* Every job we fork/exec gets a namespace of our own, so a request
+     * to grow a running one is refused rather than quietly started as a
+     * new job - what PMIX_SPAWN_ADD_TO_NSPACE asks of a host that knows
+     * the attribute and cannot do it. The settle on stdout is what
+     * shows nothing was started: a talker would have written there */
+    {
+        pmix_info_t grow;
+        pmix_app_t app;
+
+        PMIX_INFO_LOAD(&grow, PMIX_SPAWN_ADD_TO_NSPACE, myproc.nspace, PMIX_STRING);
+        PMIX_APP_CONSTRUCT(&app);
+        app.cmd = strdup("/bin/sh");
+        PMIx_Argv_append_nosize(&app.argv, "/bin/sh");
+        PMIx_Argv_append_nosize(&app.argv, "-c");
+        PMIx_Argv_append_nosize(&app.argv, "echo " OUT_MARK);
+        app.maxprocs = 1;
+        rc = PMIx_Spawn(&grow, 1, &app, 1, nspace);
+        PMIX_APP_DESTRUCT(&app);
+        PMIX_INFO_DESTRUCT(&grow);
+        report("PMIX_SPAWN_ADD_TO_NSPACE is refused as not supported",
+               PMIX_ERR_NOT_SUPPORTED == rc);
+        report("PMIX_SPAWN_ADD_TO_NSPACE: nothing was started",
+               0 == settle(rfd, buf, sizeof(buf)));
+        drain(rfd);
+        drain(efd);
+    }
+
     /* ---- a peer of another user cannot have us fork/exec for it ---- */
     test_foreign_spawn();
     drain(rfd);
