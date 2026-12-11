@@ -585,8 +585,8 @@ Three later groups of case need more than one participant, and two things
 about them are load-bearing.
 
 **Each array goes out in one pack call.** Packing element by element
-writes N separate one-element arrays, which the handler's short-array
-screen correctly rejects — so a harness that did that would be testing
+writes N separate one-element arrays, which the unpack's exact-count
+rule correctly rejects — so a harness that did that would be testing
 itself rather than the handler. (This is the same defect
 `test/unit/server_connect.c`'s bad-trailer case had.) The malformed-count
 cases still work, because the wire count and the number of elements

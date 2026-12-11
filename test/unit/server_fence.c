@@ -1320,6 +1320,21 @@ int main(int argc, char **argv)
     rc = drive_fence(0, 0, 0, 0);
     report("fence rejects a zero proc count", PMIX_ERR_BAD_PARAM == rc);
 
+    /* --- arrays shorter than the counts that introduced them --- *
+     * The unpack refuses a count that differs from the one packed, so a
+     * trailing proc left as PMIX_PROC_CREATE made it - an empty nspace,
+     * which PMIX_CHECK_NSPACE reads as a wildcard - never reaches the
+     * tracker. The handler used to read the count back to catch this. */
+    fence_fired = false;
+    rc = drive_fence(3, 1, 0, 0);
+    progress_barrier();
+    report("fence rejects a proc array shorter than its count",
+           PMIX_ERR_UNPACK_FAILURE == rc && !fence_fired);
+    rc = drive_fence(1, 1, 3, 1);
+    progress_barrier();
+    report("fence rejects an info array shorter than its count",
+           PMIX_ERR_UNPACK_FAILURE == rc && !fence_fired);
+
     progress_barrier();
 
     /* --- a well-formed fence still reaches the host --- *

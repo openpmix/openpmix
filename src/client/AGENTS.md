@@ -1939,8 +1939,9 @@ them to the `_nb` callback, which copies what it wants to keep.
   array, so destructing a group whose membership had drained put bytes on
   the wire that the server never consumed. Its next unpack read that stray
   count as the directive count and *succeeded* having unpacked nothing
-  (`pmix_bfrops_base_unpack` reports `PMIX_SUCCESS` with `*num_vals = 0`
-  when the stored count is zero), leaving the server's `ninf` uninitialized
+  (`pmix_bfrops_base_unpack` then reported `PMIX_SUCCESS` with
+  `*num_vals = 0` when the stored count was zero - it now refuses that as
+  a short count), leaving the server's `ninf` uninitialized
   to size an allocation and then index it. Both halves are closed: the
   client guards the pack, and `ninf` is initialized.
 
@@ -2105,12 +2106,14 @@ alone:
   wrong-answer bug, not a double free, which is why it would not show up
   under valgrind.
 - **Report what actually arrived, not what the peer said it was
-  sending.** `pmix_bfrops_base_unpack()` reports `PMIX_SUCCESS` having
-  filled *fewer* entries when the wire count exceeds the payload, writing
-  the real number back through `num_vals`. Same defect and same fix as
-  `_lookup_cbfunc()` in `pmix_client_pub.c`; and the wire-sized
-  `PMIX_PROC_CREATE` needs its NULL check for the same reason that one
-  does.
+  sending.** `pmix_bfrops_base_unpack()` used to report `PMIX_SUCCESS`
+  having filled *fewer* entries when the wire count exceeded the payload,
+  writing the real number back through `num_vals`, and this handler read
+  that number back, as `_lookup_cbfunc()` in `pmix_client_pub.c` did.
+  The unpack now refuses a short array outright (see
+  [`../mca/bfrops/base/AGENTS.md`](../mca/bfrops/base/AGENTS.md)), so a
+  success has filled every entry and the read-backs are gone. The
+  wire-sized `PMIX_PROC_CREATE` still needs its NULL check.
 
 *Correctness, lesser:*
 
@@ -2372,16 +2375,16 @@ sweep's rule about `procs`/`nprocs` meeting a different payload type.
   can mean an oversized count as well as a short heap, and both are now
   an error return.
 - **`direcv()` reported the count the peer promised, not the one that
-  arrived.** `pmix_bfrops_base_unpack()` writes the number it actually
-  filled back through `num_vals` and returns `PMIX_SUCCESS` when the
-  payload is shorter than the declared element count, so the application
-  was handed `ndist` entries of which only some were written — the rest
-  zeroed, so a caller printing `uuid` gets a NULL into `%s`. Third
-  occurrence of this exact defect in this directory, after
+  arrived.** `pmix_bfrops_base_unpack()` used to write the number it
+  actually filled back through `num_vals` and return `PMIX_SUCCESS` when
+  the payload was shorter than the declared element count, so the
+  application was handed `ndist` entries of which only some were written.
+  This was the third occurrence in this directory, after
   `_lookup_cbfunc()` (`pmix_client_pub.c`) and `wait_peers_cbfunc()`
-  (`pmix_client_resolve.c`). **Assume any `PMIX_BFROPS_UNPACK` of an
-  array in this directory has it until you have checked.**
-  Its failure arm now frees against the *allocated* count before zeroing
+  (`pmix_client_resolve.c`), and it was closed once for all of them by
+  making the unpack refuse a short array: the count it is asked for must
+  equal the count packed, so none of these reads the count back any
+  more. Its failure arm now frees against the *allocated* count before zeroing
   the pair, because a failed element unpack may already have `strdup`'d
   into some entries.
 

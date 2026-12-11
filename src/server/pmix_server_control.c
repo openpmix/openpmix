@@ -683,26 +683,6 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
             PMIX_ERROR_LOG(rc);
             goto exit;
         }
-        /* the unpack fills min(packed, provided) and reports success, so
-         * a peer that declares more targets than it sends leaves the tail
-         * of the array default-constructed - an empty nspace at
-         * PMIX_RANK_UNDEF. The walk below creates a pmix_namespace_t for
-         * any target nspace it does not already know, so those phantoms
-         * would each append an entry named "" to pmix_globals.nspaces for
-         * the life of the server - and PMIX_CHECK_NSPACE reports an empty
-         * name as matching *every* namespace, so every later list walk
-         * that stops at the first match could stop there. Trust the count
-         * the unpack came back with, not the one the peer declared; it is
-         * also what the host is entitled to be handed below */
-        if (0 == cnt) {
-            /* nothing actually arrived, so give the storage back with the
-             * count it was allocated with and let the "no targets" arm
-             * below put the epilog on the requestor's own namespace -
-             * which is what a request naming nobody means */
-            PMIX_PROC_FREE(cd->targets, cd->ntargets);
-            cd->targets = NULL;
-        }
-        cd->ntargets = (size_t) cnt;
     }
 
     /* check targets to find proper place to put any epilog requests */

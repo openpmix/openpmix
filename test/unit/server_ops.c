@@ -329,13 +329,14 @@ typedef struct {
     bool claim_uid;     /* publish: include a PMIX_USERID of our own */
     const char *access_user; /* spawn: a job directive allowing this user, by name */
     int nested_id;      /* spawn: an identity key below the top level - see pack_nested_id */
+    bool ninfo_absent;  /* publish: put a zero count where the info count belongs */
     pmix_status_t status;
 } opsut_req_t;
 
 static pmix_status_t pack_abort(pmix_buffer_t *buf, opsut_req_t *r)
 {
     pmix_status_t rc, abstat = PMIX_ERR_JOB_ABORTED;
-    pmix_proc_t proc;
+    pmix_proc_t *procs;
     char *msg = (char *) OPSUT_ABORT_MSG;
     size_t n;
 
@@ -348,12 +349,23 @@ static pmix_status_t pack_abort(pmix_buffer_t *buf, opsut_req_t *r)
         return rc;
     }
     /* the proc count and the procs may disagree on purpose - that is the
-     * whole point of the malformed-count cases */
+     * whole point of the malformed-count cases. The procs go out in one
+     * pack call, as the client sends them: packing them one at a time
+     * writes a run of one-element arrays, which the server rightly
+     * refuses, and a harness that did that would be testing itself */
     PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &r->nprocs, 1, PMIX_SIZE);
-    for (n = 0; PMIX_SUCCESS == rc && n < r->nprocs_real; n++) {
-        PMIX_LOAD_PROCID(&proc, pmix_globals.myid.nspace, (pmix_rank_t) n);
-        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &proc, 1, PMIX_PROC);
+    if (PMIX_SUCCESS != rc || 0 == r->nprocs_real) {
+        return rc;
     }
+    PMIX_PROC_CREATE(procs, r->nprocs_real);
+    if (NULL == procs) {
+        return PMIX_ERR_NOMEM;
+    }
+    for (n = 0; n < r->nprocs_real; n++) {
+        PMIX_LOAD_PROCID(&procs[n], pmix_globals.myid.nspace, (pmix_rank_t) n);
+    }
+    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, procs, r->nprocs_real, PMIX_PROC);
+    PMIX_PROC_FREE(procs, r->nprocs_real);
     return rc;
 }
 
@@ -372,24 +384,35 @@ static pmix_status_t pack_uid(pmix_buffer_t *buf)
 static pmix_status_t pack_publish(pmix_buffer_t *buf, opsut_req_t *r)
 {
     pmix_status_t rc;
-    pmix_info_t info;
+    pmix_info_t *info;
+    uint32_t claimed = OPSUT_CLAIMED_UID;
     size_t n;
 
     rc = pack_uid(buf);
     if (PMIX_SUCCESS != rc) {
         return rc;
     }
-    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &r->ninfo, 1, PMIX_SIZE);
-    for (n = 0; PMIX_SUCCESS == rc && n < r->ninfo_real; n++) {
-        if (r->claim_uid && 0 == n) {
-            uint32_t claimed = OPSUT_CLAIMED_UID;
-            PMIX_INFO_LOAD(&info, PMIX_USERID, &claimed, PMIX_UINT32);
-        } else {
-            PMIX_INFO_LOAD(&info, "server-ops-ut.key", "value", PMIX_STRING);
-        }
-        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &info, 1, PMIX_INFO);
-        PMIX_INFO_DESTRUCT(&info);
+    /* a zero count where the server expects the one info count leaves
+     * it nothing to read - see the exact-count cases in main() */
+    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &r->ninfo,
+                     r->ninfo_absent ? 0 : 1, PMIX_SIZE);
+    if (PMIX_SUCCESS != rc || 0 == r->ninfo_real) {
+        return rc;
     }
+    /* one pack call for the array, as in pack_abort */
+    PMIX_INFO_CREATE(info, r->ninfo_real);
+    if (NULL == info) {
+        return PMIX_ERR_NOMEM;
+    }
+    for (n = 0; n < r->ninfo_real; n++) {
+        if (r->claim_uid && 0 == n) {
+            PMIX_INFO_LOAD(&info[n], PMIX_USERID, &claimed, PMIX_UINT32);
+        } else {
+            PMIX_INFO_LOAD(&info[n], "server-ops-ut.key", "value", PMIX_STRING);
+        }
+    }
+    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, info, r->ninfo_real, PMIX_INFO);
+    PMIX_INFO_FREE(info, r->ninfo_real);
     return rc;
 }
 
@@ -652,6 +675,23 @@ static pmix_status_t drive(opsut_cmd_t cmd, size_t nprocs, size_t nprocs_real,
     return drive_claim(cmd, nprocs, nprocs_real, ninfo, ninfo_real, as_tool, false);
 }
 
+/* a publish whose info count is packed with a zero element count */
+static pmix_status_t drive_publish_no_count(void)
+{
+    opsut_req_t req;
+    pmix_status_t rc;
+
+    memset(&req, 0, sizeof(req));
+    PMIX_CONSTRUCT_LOCK(&req.lock);
+    req.cmd = OPSUT_PUBLISH;
+    req.ninfo_absent = true;
+    PMIX_THREADSHIFT(&req, do_cmd);
+    PMIX_WAIT_THREAD(&req.lock);
+    rc = req.status;
+    PMIX_DESTRUCT_LOCK(&req.lock);
+    return rc;
+}
+
 /* The spawn completion thread-shifts, so let anything queued behind us
  * run before we look at the IOF request table. PMIx_Store_internal
  * blocks on the progress thread, so anything queued ahead of it has run
@@ -722,6 +762,34 @@ int main(int argc, char **argv)
     rc = drive(OPSUT_ABORT, (size_t) 0x80000000ULL, 0, 0, 0, false);
     report("abort rejects a proc count that truncates negative",
            PMIX_ERR_BAD_PARAM == rc);
+
+    /* --- an abort whose procs fall short of its count --- *
+     * The count says three and the array on the wire holds one. The
+     * unpack used to fill one, report success and lower its count, and
+     * the handler - which never read the count back - handed the host
+     * three targets, two of them an empty namespace that
+     * PMIX_CHECK_NSPACE reads as a wildcard. */
+    abort_fired = false;
+    rc = drive(OPSUT_ABORT, 3, 1, 0, 0, false);
+    report("abort refuses a proc array shorter than its count",
+           PMIX_ERR_UNPACK_FAILURE == rc);
+    report("the short proc array never reached the host", !abort_fired);
+
+    /* --- a publish with no info count, and one whose array is short --- *
+     * The info count is a scalar the handler never initializes; with a
+     * zero element count on the wire the unpack used to succeed without
+     * writing it, and the stack's garbage sized the info array. */
+    publish_fired = false;
+    rc = drive_publish_no_count();
+    report("publish refuses a zero count where its info count belongs",
+           PMIX_ERR_UNPACK_FAILURE == rc);
+    report("publish with no info count never reached the host", !publish_fired);
+
+    publish_fired = false;
+    rc = drive(OPSUT_PUBLISH, 0, 0, 3, 1, false);
+    report("publish refuses an info array shorter than its count",
+           PMIX_ERR_UNPACK_FAILURE == rc);
+    report("the short info array never reached the host", !publish_fired);
 
     /* --- a well-formed abort --- */
     abort_fired = false;
@@ -795,11 +863,11 @@ int main(int argc, char **argv)
     report("the lookup did reach the host", lookup_fired);
 
     /* --- a lookup whose second key arrives with a count of zero --- *
-     * the unpack succeeds and writes nothing, so the key must be seen as
-     * missing rather than read from whatever the variable last held */
+     * the unpack refuses a zero count where one value is expected, so
+     * the key is never read from whatever the variable last held */
     lookup_fired = false;
     rc = drive(OPSUT_LOOKUP_EMPTY_KEY, 0, 0, 0, 0, false);
-    report("lookup refuses a key sent with a count of zero", PMIX_ERR_BAD_PARAM == rc);
+    report("lookup refuses a key sent with a count of zero", PMIX_ERR_UNPACK_FAILURE == rc);
     report("the malformed lookup did not reach the host", !lookup_fired);
 
     /* --- a spawn carrying no job-level directives --- *

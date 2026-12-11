@@ -153,6 +153,14 @@ Data access
   default.
 * ``PMIx_Get`` **qualified by** ``PMIX_SESSION_ID`` answers about the
   session named.
+* ``PMIx_Data_unpack`` **requires the count that was packed.** Its
+  ``max_num_values`` argument must equal the ``num_vals`` given to the
+  matching ``PMIx_Data_pack``. If the buffer holds fewer values, or
+  none, nothing is unpacked, ``*max_num_values`` is set to zero, and
+  ``PMIX_ERR_UNPACK_FAILURE`` is returned. Earlier releases unpacked
+  what was there and reported success with the count lowered. Values
+  packed one call at a time must be unpacked one call at a time. See
+  :ref:`PMIx_Data_unpack(3) <man3-PMIx_Data_unpack>`.
 
 
 Callbacks and threads

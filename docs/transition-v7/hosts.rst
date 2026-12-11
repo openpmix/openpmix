@@ -220,6 +220,14 @@ Data, output, and shared memory
   ``PMIX_QUALIFIED_VALUE``) is dropped; the rest of the commit is
   stored.
 * ``PMIx_server_deregister_resources`` honors its qualifiers.
+* ``PMIx_Data_unpack`` **requires the count that was packed.** Its
+  ``max_num_values`` argument must equal the ``num_vals`` given to the
+  matching ``PMIx_Data_pack``. If the buffer holds fewer values, or
+  none, nothing is unpacked, ``*max_num_values`` is set to zero, and
+  ``PMIX_ERR_UNPACK_FAILURE`` is returned. Earlier releases unpacked
+  what was there and reported success with the count lowered. Values
+  packed one call at a time must be unpacked one call at a time. See
+  :ref:`PMIx_Data_unpack(3) <man3-PMIx_Data_unpack>`.
 
 See :doc:`/hosts/access-control`.
 

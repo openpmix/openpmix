@@ -1344,13 +1344,16 @@ PMIX_EXPORT pmix_status_t PMIx_Data_pack(const pmix_proc_t *target,
  * not removed from the buffer. It is therefore possible for the caller
  * to re-unpack a value from the same buffer by resetting the unpack_ptr.
  *
- * Warning: The caller is responsible for providing adequate memory
- * storage for the requested data. As noted below, the user
- * must provide a parameter indicating the maximum number of values that
- * can be unpacked into the allocated memory. If more values exist in the
- * buffer than can fit into the memory storage, then the function will unpack
- * what it can fit into that location and return an error code indicating
- * that the buffer was only partially unpacked.
+ * The caller passes the number of values to unpack, which must equal
+ * the number given to the PMIx_Data_pack call that packed them, and
+ * provides storage for that many. Despite the parameter's name it is
+ * not a capacity, and PMIx has never supported unpacking a different
+ * number: if the buffer holds fewer values (or none), nothing is
+ * unpacked and PMIX_ERR_UNPACK_FAILURE is returned; if it holds more,
+ * the requested number are unpacked and PMIX_ERR_UNPACK_INADEQUATE_SPACE
+ * is returned, leaving the buffer unusable. Releases before v7.0 did not
+ * detect the first case - they unpacked what was there and reported
+ * success with the count lowered.
  *
  * Note that any data that was not hard type cast (i.e., not type cast
  * to a specific size) when packed may lose precision when unpacked by
@@ -1385,22 +1388,16 @@ PMIX_EXPORT pmix_status_t PMIx_Data_pack(const pmix_proc_t *target,
  * @param type The type of the data to be unpacked - must be one of
  * the BFROP defined data types.
  *
- * @retval *max_num_values The number of values actually unpacked. In
- * most cases, this should match the maximum number provided in the
- * parameters - but in no case will it exceed the value of this
- * parameter.  Note that if you unpack fewer values than are actually
- * available, the buffer will be in an unpackable state - the function will
- * return an error code to warn of this condition.
- *
- * @note The unpack function will return the actual number of values
- * unpacked in this location.
+ * @param *max_num_values On input, the number of values to unpack -
+ * exactly the number that were packed. Unchanged on success and on
+ * PMIX_ERR_UNPACK_INADEQUATE_SPACE; set to zero on any other error.
  *
  * @retval PMIX_SUCCESS The next item in the buffer was successfully
  * unpacked.
  *
  * @retval PMIX_ERROR(s) The unpack function returns an error code
  * under one of several conditions: (a) the number of values in the
- * item exceeds the max num provided by the caller; (b) the type of
+ * item differs from the number the caller asked for; (b) the type of
  * the next item in the buffer does not match the type specified by
  * the caller; or (c) the unpack failed due to either an error in the
  * buffer or an attempt to read past the end of the buffer.
