@@ -98,6 +98,8 @@ pmix_ptl_base_t pmix_ptl_base = {
     .session_filename = NULL,
     .nspace_filename = NULL,
     .pid_filename = NULL,
+    .legacy_pid_filename = NULL,
+    .legacy_nspace_filename = NULL,
     .rendezvous_filename = NULL,
     .rendezvous_dir = PMIX_PTL_MADE_DIR_STATIC_INIT,
     .system_dir = PMIX_PTL_MADE_DIR_STATIC_INIT,
@@ -108,6 +110,8 @@ pmix_ptl_base_t pmix_ptl_base = {
     .created_session_filename = false,
     .created_nspace_filename = false,
     .created_pid_filename = false,
+    .created_legacy_pid_filename = false,
+    .created_legacy_nspace_filename = false,
     .created_urifile = false,
     .rendezvous_dirfd = -1,
     .sysctrlr_dirfd = -1,
@@ -116,6 +120,8 @@ pmix_ptl_base_t pmix_ptl_base = {
     .session_dirfd = -1,
     .nspace_dirfd = -1,
     .pid_dirfd = -1,
+    .legacy_pid_dirfd = -1,
+    .legacy_nspace_dirfd = -1,
     .urifile_dirfd = -1,
     .urifile_fd = -1,
     .legacy_clients_param = false,
@@ -454,17 +460,47 @@ static void remove_made_dir(pmix_ptl_made_dir_t *made)
     made->created = false;
 }
 
+/* The directories of our rendezvous tree in the pmix-user directory open
+ * on ufd - <host>/<kind>/.lock, <host>/<kind>, <host> - each removed only
+ * when it is empty: one that holds another server's files is left, and
+ * the directories above it with it */
+static void prune_rndz_tree(int ufd)
+{
+    const char *kinds[] = {PMIX_PTL_RNDZ_SESSION_DIR, PMIX_PTL_RNDZ_PID_DIR,
+                           PMIX_PTL_RNDZ_NSPACE_DIR, NULL};
+    int hfd, kfd, k;
+
+    if (!pmix_ptl_base_rndz_name_ok(pmix_globals.hostname)) {
+        return;
+    }
+    hfd = openat(ufd, pmix_globals.hostname, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (0 > hfd) {
+        return;
+    }
+    for (k = 0; NULL != kinds[k]; k++) {
+        kfd = openat(hfd, kinds[k], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (0 <= kfd) {
+            (void) unlinkat(kfd, PMIX_PTL_LOCK_DIR, AT_REMOVEDIR);
+            close(kfd);
+        }
+        (void) unlinkat(hfd, kinds[k], AT_REMOVEDIR);
+    }
+    close(hfd);
+    (void) unlinkat(ufd, pmix_globals.hostname, AT_REMOVEDIR);
+}
+
 /* A system tmpdir we made holds our pmix-user directory when we wrote our
  * tool files there. That directory is never removed where it is shared -
  * see ptl_base_rndz.c - but in a tmpdir we made it is ours, and the
- * tmpdir cannot go while it is there. So it goes first: through the
- * descriptor on the tmpdir, and only while it is an empty directory of
- * our own. One that holds another server's files is left, and the tmpdir
- * with it */
+ * tmpdir cannot go while it is there. So it goes first, with the empty
+ * directories of the rendezvous tree in it: through the descriptor on
+ * the tmpdir, and only while it is an empty directory of our own. One
+ * that holds another server's files is left, and the tmpdir with it */
 static void remove_made_user_dir(pmix_ptl_made_dir_t *made)
 {
     char name[64];
     struct stat there;
+    int ufd;
 
     if (0 > made->parentfd || 0 > made->fd) {
         return;
@@ -472,6 +508,11 @@ static void remove_made_user_dir(pmix_ptl_made_dir_t *made)
     snprintf(name, sizeof(name), "%s%lu", PMIX_PTL_USER_DIR_PREFIX, (unsigned long) geteuid());
     if (0 == fstatat(made->fd, name, &there, AT_SYMLINK_NOFOLLOW) && S_ISDIR(there.st_mode) &&
         geteuid() == there.st_uid) {
+        ufd = openat(made->fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (0 <= ufd) {
+            prune_rndz_tree(ufd);
+            close(ufd);
+        }
         /* fails, and leaves it, when it is not empty */
         (void) unlinkat(made->fd, name, AT_REMOVEDIR);
     }
@@ -514,7 +555,7 @@ static void remove_rndz_file(char **filename, bool *created, int *dirfd)
             /* and the lock file, if it is the one we hold, before we let
              * go of the lock */
             if (0 <= pmix_ptl_base.rndz_lockfd[slot]) {
-                lname = pmix_ptl_base_lock_name(base);
+                lname = pmix_ptl_base_lock_name(base, pmix_ptl_base.rndz_lockdir[slot]);
                 if (NULL != lname && 0 == fstat(pmix_ptl_base.rndz_lockfd[slot], &ours) &&
                     0 == fstatat(*dirfd, lname, &there, AT_SYMLINK_NOFOLLOW) &&
                     ours.st_dev == there.st_dev && ours.st_ino == there.st_ino) {
@@ -649,6 +690,12 @@ static pmix_status_t pmix_ptl_close(void)
     remove_rndz_file(&pmix_ptl_base.pid_filename,
                      &pmix_ptl_base.created_pid_filename,
                      &pmix_ptl_base.pid_dirfd);
+    remove_rndz_file(&pmix_ptl_base.legacy_nspace_filename,
+                     &pmix_ptl_base.created_legacy_nspace_filename,
+                     &pmix_ptl_base.legacy_nspace_dirfd);
+    remove_rndz_file(&pmix_ptl_base.legacy_pid_filename,
+                     &pmix_ptl_base.created_legacy_pid_filename,
+                     &pmix_ptl_base.legacy_pid_dirfd);
     remove_rndz_file(&pmix_ptl_base.rendezvous_filename,
                      &pmix_ptl_base.created_rendezvous_file,
                      &pmix_ptl_base.rendezvous_dirfd);
@@ -662,6 +709,7 @@ static pmix_status_t pmix_ptl_close(void)
         }
         free(pmix_ptl_base.rndz_lockname[pmix_ptl_base.nrndz_lockfd]);
         pmix_ptl_base.rndz_lockname[pmix_ptl_base.nrndz_lockfd] = NULL;
+        pmix_ptl_base.rndz_lockdir[pmix_ptl_base.nrndz_lockfd] = false;
     }
     if (NULL != pmix_ptl_base.uri) {
         free(pmix_ptl_base.uri);

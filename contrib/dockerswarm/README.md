@@ -1028,9 +1028,9 @@ it therefore cannot reach:
   every address it can name is its own.
 
 * **Discovery is node-local, and nothing proves it.** The rendezvous
-  files a server drops (`pmix.<host>.tool`, `pmix.<host>.tool.<pid>`,
-  `pmix.<host>.tool.<nspace>`) live in that node's tmpdir and name that
-  node's host. On one host "search the tmpdir" always succeeds, so the
+  files a server drops (`<host>/session/<id>`, `<host>/pid/<pid>`,
+  `<host>/ns/<nspace>`, in the user's `pmix-user` directory) live in that
+  node's tmpdir and name that node's host. On one host "search the tmpdir" always succeeds, so the
   failure path is never entered — and that path used to dereference a
   URI it had not obtained whenever the caller passed
   `PMIX_TOOL_CONNECT_OPTIONAL`.
