@@ -617,6 +617,16 @@ wider range |mdash| and otherwise refuse it (``PMIX_ERR_NO_PERMISSIONS``)
 through the callback. The library applies that rule itself to the jobs
 registered with this server, and passes the rest up for the host to decide.
 
+A host that relays such an event to other servers passes its
+``PMIX_USERID`` and ``PMIX_GRPID`` along unchanged, in the info array it
+hands :ref:`PMIx_Notify_event(3) <man3-PMIx_Notify_event>` there. Each
+receiving server sends the event only to the processes whose jobs that
+user may access, or that are in the source's job. An event that arrives
+without ``PMIX_USERID`` is stamped with the receiving server's own user
+and group, as an event the host raised itself, and reaches every process
+its range names. An event a server raises itself reaches ``notify_event``
+already stamped with that server's user and group.
+
 .. _man5-pmix_server_module_t-query:
 
 query

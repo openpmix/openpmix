@@ -70,6 +70,12 @@ Each appears at most once. A few up-calls differ:
   ``PMIX_RANGE_NAMESPACE``; and for any wider range, every job you
   would deliver it to. PMIx applies that rule itself to the jobs
   registered with this server; for any other, the decision is yours.
+  When you relay any event to other servers, pass its ``PMIX_USERID``
+  and ``PMIX_GRPID`` along unchanged: each receiving server sends the
+  event only to the processes whose jobs that user may access (see
+  :doc:`/how-things-work/event_notification`). An event the server raised
+  itself reaches ``notify_event`` carrying the server's own user and
+  group.
 * The deprecated ``abort`` has no info array; use ``abort2``, which
   carries the identity.
 

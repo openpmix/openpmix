@@ -3141,6 +3141,21 @@ static void _check_cached_events(pmix_peer_t *peer)
             }
         }
 
+        /* an event a user raised reaches only the jobs that user may
+         * access. A target refused here is done with, as in the live
+         * dispatch: it counts toward the targets left to notify */
+        if (!pmix_server_event_may_reach(cd, peer)) {
+            if (!pmix_notify_mark_notified(cd, &proc) && NULL != cd->targets &&
+                0 < cd->nleft) {
+                --cd->nleft;
+                if (0 == cd->nleft) {
+                    pmix_hotel_checkout(&pmix_globals.notifications, cd->room);
+                    PMIX_RELEASE(cd);
+                }
+            }
+            continue;
+        }
+
         /* a peer can reach a replay of the same cached event more than
          * once - this one, and again from the registration replay in
          * pmix_server_events.c every time it registers another handler -
