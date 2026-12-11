@@ -204,7 +204,7 @@ static int heldfd = -1;
 
 static int hold(const char *path)
 {
-    char *lname = pmix_ptl_base_lock_name(path);
+    char *lname = pmix_ptl_base_lock_name(path, false);
     int fd;
 
     if (NULL == lname) {
@@ -321,7 +321,7 @@ static void test_df_search_kept(void)
         }
         if (0 == n) {
             fd = hold(path);
-        } else if (3 != n && 6 != n && NULL != (lname = pmix_ptl_base_lock_name(path))) {
+        } else if (3 != n && 6 != n && NULL != (lname = pmix_ptl_base_lock_name(path, false))) {
             if (NULL != (fp = fopen(lname, "w"))) {
                 fclose(fp);
                 chmod(lname, (4 == n) ? 0644 : 0600);
@@ -365,6 +365,75 @@ static void test_df_search_kept(void)
 
 /* A search for a particular server takes only a file of exactly that
  * name: one whose name merely begins with it belongs to another server. */
+/* A file of the rendezvous tree says its lock is in the lock directory
+ * beside it ("lock:flock-dir"), under the file's own name: a file whose
+ * server holds that lock is kept, and one whose lock there nothing holds
+ * is passed over - as the beside form is judged. A search of such a
+ * directory takes every file in it, and the lock directory is passed
+ * over as a directory */
+static void test_df_search_lock_dir(void)
+{
+    char dir[PMIX_PATH_MAX + 16], path[PMIX_PATH_MAX + 160], buf[512];
+    const char *names[2] = {"held", "gone"};
+    char *lname;
+    pmix_list_t connections;
+    pmix_status_t rc;
+    pid_t pid;
+    FILE *fp;
+    int n, fd = -1;
+
+    snprintf(dir, sizeof(dir), "%s.lockdir", searchdir);
+    snprintf(path, sizeof(path), "%s/%s", dir, PMIX_PTL_LOCK_DIR);
+    if (0 != mkdir(dir, 0700) || 0 != mkdir(path, 0700) || 0 > (pid = gone_pid())) {
+        report("df_search lock dir: setup", 0, "mkdir or fork failed");
+        return;
+    }
+    for (n = 0; n < 2; n++) {
+        snprintf(buf, sizeof(buf), "nsd%d.0;tcp4://127.0.0.1:%d\n7.0.0\n%lu\n0:0\nnow\n%s\n", n,
+                 4270 + n, (unsigned long) pid,
+                 PMIX_PTL_LOCK_TAG PMIX_PTL_LOCK_FLOCK_DIR);
+        snprintf(path, sizeof(path), "%s/%s", dir, names[n]);
+        if (NULL != (fp = fopen(path, "w"))) {
+            fputs(buf, fp);
+            fclose(fp);
+        }
+        lname = pmix_ptl_base_lock_name(path, true);
+        if (0 == n) {
+            if (NULL != lname) {
+                fd = open(lname, O_RDWR | O_CREAT, 0600);
+                if (0 <= fd && 0 != flock(fd, LOCK_EX | LOCK_NB)) {
+                    close(fd);
+                    fd = -1;
+                }
+            }
+        } else if (NULL != lname && NULL != (fp = fopen(lname, "w"))) {
+            fclose(fp);
+            chmod(lname, 0600);
+        }
+        free(lname);
+    }
+    PMIX_CONSTRUCT(&connections, pmix_list_t);
+    rc = pmix_ptl_base_df_search_depth(dir, "", false, NULL, 0, true, &connections, 0);
+    report("df_search lock dir: the file whose server holds its lock in the lock directory is "
+           "kept, the one whose lock there nothing holds is passed over",
+           0 <= fd && PMIX_SUCCESS == rc && 1 == pmix_list_get_size(&connections) &&
+               found_ns(&connections, "nsd0"),
+           "the wrong files were kept");
+    PMIX_LIST_DESTRUCT(&connections);
+    if (0 <= fd) {
+        close(fd);
+    }
+    for (n = 0; n < 2; n++) {
+        snprintf(path, sizeof(path), "%s/%s/%s", dir, PMIX_PTL_LOCK_DIR, names[n]);
+        unlink(path);
+        snprintf(path, sizeof(path), "%s/%s", dir, names[n]);
+        unlink(path);
+    }
+    snprintf(path, sizeof(path), "%s/%s", dir, PMIX_PTL_LOCK_DIR);
+    rmdir(path);
+    rmdir(dir);
+}
+
 static void test_df_search_exact(void)
 {
     char dir[PMIX_PATH_MAX + 16], path[PMIX_PATH_MAX + 160];
@@ -814,7 +883,7 @@ static bool vouched_by(const char *version, const char *tail, mode_t mode, bool 
     if (0 <= fd) {
         close(fd);
     }
-    if (NULL != (lname = pmix_ptl_base_lock_name(path))) {
+    if (NULL != (lname = pmix_ptl_base_lock_name(path, false))) {
         unlink(lname);
         free(lname);
     }
@@ -1135,6 +1204,7 @@ int main(int argc, char **argv)
     test_df_search();
     test_df_search_exact();
     test_df_search_kept();
+    test_df_search_lock_dir();
     test_df_search_depth();
     test_search_owner();
     test_query_servers();

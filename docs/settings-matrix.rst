@@ -315,8 +315,8 @@ depends only on the attributes its host passes.
      - none
      - All refused, ``PMIX_ERR_NOT_SUPPORTED``.
    * - ``PMIX_SERVER_TOOL_SUPPORT``
-     - ``pmix.<host>.tool.<pid>`` and ``pmix.<host>.tool.<nspace>``, in
-       the server's user directory
+     - ``<host>/pid/<pid>`` and ``<host>/ns/<nspace>``, in the server's
+       user directory
      - Accepted from the server's user, root, and the user named as
        ``PMIX_USERID`` - subject to the host's own decision.
    * - ``PMIX_SERVER_TOOL_SUPPORT`` and ``PMIX_SERVER_SYSTEM_SUPPORT``
@@ -328,12 +328,12 @@ depends only on the attributes its host passes.
      - All refused.
    * - ``PMIX_SERVER_TOOL_SUPPORT``, ``PMIX_SERVER_SESSION_SUPPORT`` and
        ``PMIX_SESSION_RNDZ_ID`` (or ``PMIX_SESSION_ID``)
-     - also ``pmix.<host>.session.<id>``, in the server's user directory
+     - also ``<host>/session/<id>``, in the server's user directory
      - As above. A second server given the same ID on the node fails to
        initialize.
    * - ``PMIX_SERVER_TOOL_SUPPORT`` and ``PMIX_SERVER_RNDZ_DEFER``
        (with or without ``PMIX_SERVER_SESSION_SUPPORT``)
-     - ``pmix.<host>.tool.<pid>`` only; the namespace and session files
+     - ``<host>/pid/<pid>`` only; the namespace and session files
        are left to the other server of the namespace on the node
      - As for ``PMIX_SERVER_TOOL_SUPPORT``, from a tool that names this
        server's PID; a tool naming the namespace or the session reaches

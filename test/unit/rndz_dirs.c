@@ -142,6 +142,48 @@ static bool find_file(const char *dir, const char *prefix, const char *suffix, c
     return found;
 }
 
+/* The host directory of the rendezvous tree in `dir` - its one entry
+ * not beginning with '.' that is a directory - into host */
+static bool host_dir(const char *dir, char *host, size_t len)
+{
+    struct dirent *ep;
+    struct stat st;
+    char path[2048];
+    DIR *dp = opendir(dir);
+    bool found = false;
+
+    host[0] = '\0';
+    if (NULL == dp) {
+        return false;
+    }
+    while (!found && NULL != (ep = readdir(dp))) {
+        if ('.' == ep->d_name[0]) {
+            continue;
+        }
+        snprintf(path, sizeof(path), "%s/%s", dir, ep->d_name);
+        if (0 == lstat(path, &st) && S_ISDIR(st.st_mode)) {
+            snprintf(host, len, "%s", ep->d_name);
+            found = true;
+        }
+    }
+    closedir(dp);
+    return found;
+}
+
+/* `dir`/<host>/<kind>/<name>, in path, if it is a file there */
+static bool tree_file(const char *dir, const char *kind, const char *name, char *path,
+                      size_t len)
+{
+    char host[512];
+
+    path[0] = '\0';
+    if (!host_dir(dir, host, sizeof(host))) {
+        return false;
+    }
+    snprintf(path, len, "%s/%s/%s/%s", dir, host, kind, name);
+    return is_file(path);
+}
+
 static mode_t mode_of(const char *path)
 {
     struct stat st;
@@ -405,7 +447,8 @@ static void scratch(char *path, size_t len, const char *name)
 
 static void test_tool_files(void)
 {
-    char sys[700], sess[700], udir[800], pidfile[1024], detail[1200], suffix[64];
+    char sys[700], sess[700], udir[800], pidfile[1024], detail[1200], suffix[64], host[512];
+    char hdir[1400], kdir[1408], ldir[1440];
     pid_t spid;
     int ready, go;
     bool found;
@@ -418,19 +461,97 @@ static void test_tool_files(void)
         report("tool files: the server starts", 0, "init failed");
         return;
     }
-    snprintf(suffix, sizeof(suffix), ".tool.%lu", (unsigned long) spid);
-    found = find_file(udir, "pmix.", suffix, pidfile, sizeof(pidfile));
+    snprintf(suffix, sizeof(suffix), "%lu", (unsigned long) spid);
+    found = tree_file(udir, "pid", suffix, pidfile, sizeof(pidfile));
     snprintf(detail, sizeof(detail), "%s: file %s, directory mode %04o", udir,
              found ? "there" : "missing", (unsigned) mode_of(udir));
     report("a server's tool files go in its pmix-user directory, made 0700",
            found && 0700 == mode_of(udir), detail);
     report("...and none in its session tmpdir",
-           !find_file(sess, "pmix.", suffix, pidfile, sizeof(pidfile)), "one is there");
+           !tree_file(sess, "pid", suffix, pidfile, sizeof(pidfile)), "one is there");
+    /* <host>/pid/<pid>, and its lock in pid/.lock - each directory 0700 */
+    (void) host_dir(udir, host, sizeof(host));
+    snprintf(hdir, sizeof(hdir), "%s/%s", udir, host);
+    snprintf(kdir, sizeof(kdir), "%s/pid", hdir);
+    snprintf(ldir, sizeof(ldir), "%s/.lock/%lu", kdir, (unsigned long) spid);
+    snprintf(detail, sizeof(detail), "host %s %04o, pid %04o, lock %s", host,
+             (unsigned) mode_of(hdir), (unsigned) mode_of(kdir), is_file(ldir) ? "there" : "missing");
+    report("...in <host>/pid, each directory made 0700, with its lock in the lock directory "
+           "there",
+           found && 0700 == mode_of(hdir) && 0700 == mode_of(kdir) && is_file(ldir), detail);
 
     /* a tool finds it there by its pid */
     report("a tool finds a server by its pid in that directory",
            PMIX_SUCCESS == tool_by_pid(sys, spid, false), "not found");
     stop_server(spid, ready, go);
+}
+
+/* With legacy clients on, a server also writes the two flat names a tool
+ * of a release before v7.0 searches for - pmix.<host>.tool.<pid> and
+ * pmix.<host>.tool.<nspace> - beside the tree; one too long to be a name
+ * is passed over, and the server still starts. Without them, none */
+static void legacy_case(const char *tag, const char *nspace, bool legacy, bool defer,
+                        bool want_pid, bool want_ns)
+{
+    char sys[700], sess[700], udir[800], host[512], pidname[1400], nsname[1400];
+    char name[80], detail[3400];
+    pid_t spid;
+    int ready, go;
+    bool pid_there, ns_there, tree_there;
+
+    snprintf(name, sizeof(name), "lsys-%s", tag);
+    scratch(sys, sizeof(sys), name);
+    snprintf(name, sizeof(name), "lsess-%s", tag);
+    scratch(sess, sizeof(sess), name);
+    snprintf(udir, sizeof(udir), "%s/pmix-user.%lu", sys, (unsigned long) geteuid());
+    if (legacy) {
+        setenv("PMIX_MCA_ptl_base_legacy_clients", "1", 1);
+    }
+    next_nspace = nspace;
+    next_defer = defer;
+    spid = start_server(sys, false, sess, false, &ready, &go);
+    next_nspace = NULL;
+    next_defer = false;
+    unsetenv("PMIX_MCA_ptl_base_legacy_clients");
+    snprintf(detail, sizeof(detail), "legacy names (%s): the server starts", tag);
+    if (0 > spid || !server_up(ready)) {
+        report(detail, 0, "init failed");
+        if (0 < spid) {
+            stop_server(spid, ready, go);
+        }
+        return;
+    }
+    report(detail, 1, "");
+    (void) host_dir(udir, host, sizeof(host));
+    snprintf(pidname, sizeof(pidname), "%s/pmix.%s.tool.%lu", udir, host, (unsigned long) spid);
+    snprintf(nsname, sizeof(nsname), "%s/pmix.%s.tool.%s", udir, host, nspace);
+    pid_there = is_file(pidname);
+    ns_there = is_file(nsname);
+    tree_there = tree_file(udir, "pid", strrchr(pidname, '.') + 1, detail, sizeof(detail));
+    snprintf(detail, sizeof(detail), "by pid %s, by namespace %s, tree pid file %s",
+             pid_there ? "there" : "missing", ns_there ? "there" : "missing",
+             tree_there ? "there" : "missing");
+    snprintf(name, sizeof(name), "legacy names (%s): the flat names are as expected", tag);
+    report(name, want_pid == pid_there && want_ns == ns_there && tree_there, detail);
+    stop_server(spid, ready, go);
+    snprintf(name, sizeof(name), "legacy names (%s): ...and gone at finalize", tag);
+    report(name, !is_file(pidname) && !is_file(nsname), "one is left");
+}
+
+static void test_legacy_names(void)
+{
+    char longns[PMIX_MAX_NSLEN + 1];
+
+    memset(longns, 'n', PMIX_MAX_NSLEN);
+    longns[PMIX_MAX_NSLEN] = '\0';
+    legacy_case("off", "lgcy-off", false, false, false, false);
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    legacy_case("on", "lgcy-on", true, false, true, true);
+    legacy_case("long", longns, true, false, true, false);
+    legacy_case("defer", "lgcy-defer", true, true, true, false);
+#else
+    fprintf(stdout, "  SKIP: legacy names with legacy clients - no legacy client support built\n");
+#endif
 }
 
 static void test_sessions(void)
@@ -463,7 +584,7 @@ static void test_sessions(void)
     report("...but given the session's ID instead, it starts", aup, "init failed");
     if (aup) {
         report("...and its file is named by the session's ID",
-               find_file(udir, "pmix.", ".session.21", path, sizeof(path)), "no such file");
+               tree_file(udir, "session", "21", path, sizeof(path)), "no such file");
         rc = tool_to_session(sys, 21, &got);
         report("...by which a tool reaches it", PMIX_SUCCESS == rc && got == a,
                PMIx_Error_string(rc));
@@ -478,8 +599,8 @@ static void test_sessions(void)
     report("a session-level server given both IDs starts", aup, "init failed");
     if (aup) {
         report("...and its file is named by the rendezvous ID, not the session's",
-               find_file(udir, "pmix.", ".session.22", path, sizeof(path)) &&
-                   !find_file(udir, "pmix.", ".session.21", path, sizeof(path)),
+               tree_file(udir, "session", "22", path, sizeof(path)) &&
+                   !tree_file(udir, "session", "21", path, sizeof(path)),
                "named otherwise");
     }
     if (0 < a) {
@@ -497,7 +618,7 @@ static void test_sessions(void)
         return;
     }
     report("...and its file is named by its session",
-           find_file(udir, "pmix.", ".session.11", path, sizeof(path)), "no such file");
+           tree_file(udir, "session", "11", path, sizeof(path)), "no such file");
     rc = tool_to_session(sys, -1, &got);
     report("a tool that names no server reaches the only session-level one",
            PMIX_SUCCESS == rc && got == a, PMIx_Error_string(rc));
@@ -628,7 +749,7 @@ static void test_shared_names(void)
     scratch(s1, sizeof(s1), "sessharea");
     scratch(s2, sizeof(s2), "sessshareb");
     snprintf(udir, sizeof(udir), "%s/pmix-user.%lu", sys, (unsigned long) geteuid());
-    snprintf(name, sizeof(name), ".tool.%s", ns);
+    snprintf(name, sizeof(name), "%s", ns);
 
     /* neither told to defer: the second finds the names held */
     next_session = 31;
@@ -665,8 +786,8 @@ static void test_shared_names(void)
         return;
     }
     report("...writes no session file and no file by namespace",
-           !find_file(udir, "pmix.", ".session.31", path, sizeof(path)) &&
-               !find_file(udir, "pmix.", name, path, sizeof(path)),
+           !tree_file(udir, "session", "31", path, sizeof(path)) &&
+               !tree_file(udir, "ns", name, path, sizeof(path)),
            path);
     rc = tool_reach(sys, -1, NULL, a, &got);
     report("...and a tool naming its pid reaches it", PMIX_SUCCESS == rc && 0 == got,
@@ -679,8 +800,8 @@ static void test_shared_names(void)
            "init failed");
     if (bup) {
         report("...and holds the session file and the file by namespace",
-               find_file(udir, "pmix.", ".session.31", path, sizeof(path)) &&
-                   find_file(udir, "pmix.", name, path, sizeof(path)),
+               tree_file(udir, "session", "31", path, sizeof(path)) &&
+                   tree_file(udir, "ns", name, path, sizeof(path)),
                "a file is missing");
         rc = tool_reach(sys, 31, NULL, 0, &got);
         report("a tool naming the session reaches the other", PMIX_SUCCESS == rc && 1 == got,
@@ -751,9 +872,9 @@ static void test_not_ours(void)
     }
     spid = start_server(sys, false, sess, false, &ready, &go);
     up = (0 < spid && server_up(ready));
-    snprintf(suffix, sizeof(suffix), ".tool.%lu", (unsigned long) spid);
+    snprintf(suffix, sizeof(suffix), "%lu", (unsigned long) spid);
     report("a link at the pmix-user name: the server starts, writing no tool files through it",
-           up && !find_file(elsewhere, "pmix.", suffix, pidfile, sizeof(pidfile)),
+           up && !tree_file(elsewhere, "pid", suffix, pidfile, sizeof(pidfile)),
            up ? "a file went through the link" : "init failed");
     stop_server(spid, ready, go);
     unlink(udir);
@@ -765,10 +886,10 @@ static void test_not_ours(void)
     }
     spid = start_server(sys, false, sess, false, &ready, &go);
     up = (0 < spid && server_up(ready));
-    snprintf(suffix, sizeof(suffix), ".tool.%lu", (unsigned long) spid);
+    snprintf(suffix, sizeof(suffix), "%lu", (unsigned long) spid);
     report("a pmix-user directory others may write: the server starts, writing no tool files "
            "in it",
-           up && !find_file(udir, "pmix.", suffix, pidfile, sizeof(pidfile)),
+           up && !tree_file(udir, "pid", suffix, pidfile, sizeof(pidfile)),
            up ? "a file was written there" : "init failed");
     stop_server(spid, ready, go);
     rmdir(udir);
@@ -799,12 +920,12 @@ static void elsewhere_case(const char *tag, mode_t mode, bool taken)
     setenv("XDG_RUNTIME_DIR", run, 1);
     spid = start_server(sys, false, sess, false, &ready, &go);
     up = (0 < spid && server_up(ready));
-    snprintf(suffix, sizeof(suffix), ".tool.%lu", (unsigned long) spid);
-    found = find_file(rdir, "pmix.", suffix, pidfile, sizeof(pidfile));
+    snprintf(suffix, sizeof(suffix), "%lu", (unsigned long) spid);
+    found = tree_file(rdir, "pid", suffix, pidfile, sizeof(pidfile));
     if (taken) {
         report("a pmix-user directory not the server's: its tool files go in "
                "$XDG_RUNTIME_DIR/pmix",
-               up && found && !find_file(udir, "pmix.", suffix, pidfile, sizeof(pidfile)),
+               up && found && !tree_file(udir, "pid", suffix, pidfile, sizeof(pidfile)),
                !up ? "init failed" : found ? "a file was written in the pmix-user directory"
                                            : "no file in $XDG_RUNTIME_DIR/pmix");
         report("...where a tool of the user finds the server by its pid",
@@ -1016,7 +1137,7 @@ static void test_system_files(void)
     snprintf(dir, sizeof(dir), "%s/pmix-user.%lu", sys, (unsigned long) geteuid());
     report("a named system tmpdir that is not there is made, with the tool files in it",
            find_file(sys, "pmix.sys.", "", path, sizeof(path)) &&
-               find_file(dir, "pmix.", "", path, sizeof(path)),
+               host_dir(dir, path, sizeof(path)),
            sys);
     stop_server(spid, ready, go);
     report("...and removed at finalize, its pmix-user directory included",
@@ -1032,6 +1153,7 @@ static void role_case(const char *dtag, const char *tag, const char *role, const
                       bool system)
 {
     char sys[700], sess[700], udir[800], path[1024], name[64], suffix[64], detail[1200];
+    char hostname[512], nsdir[1400];
     pid_t spid;
     int ready, go;
 
@@ -1055,13 +1177,15 @@ static void role_case(const char *dtag, const char *tag, const char *role, const
         snprintf(detail, sizeof(detail), "...and, as the system server too, pmix.sys");
         report(detail, find_file(sys, "pmix.sys.", "", path, sizeof(path)), sys);
     }
-    snprintf(suffix, sizeof(suffix), ".tool.%lu", (unsigned long) spid);
+    snprintf(suffix, sizeof(suffix), "%lu", (unsigned long) spid);
     snprintf(detail, sizeof(detail), "...and its file by pid in its pmix-user directory");
-    report(detail, find_file(udir, "pmix.", suffix, path, sizeof(path)), udir);
+    report(detail, tree_file(udir, "pid", suffix, path, sizeof(path)), udir);
     /* its namespace, pmix-server-<host>-<pid>, ends in its pid */
     snprintf(suffix, sizeof(suffix), "-%lu", (unsigned long) spid);
     snprintf(detail, sizeof(detail), "...and its file by namespace there");
-    report(detail, find_file(udir, "pmix.", suffix, path, sizeof(path)), udir);
+    (void) host_dir(udir, hostname, sizeof(hostname));
+    snprintf(nsdir, sizeof(nsdir), "%s/%s/ns", udir, hostname);
+    report(detail, find_file(nsdir, "pmix-server-", suffix, path, sizeof(path)), udir);
     snprintf(detail, sizeof(detail), "a tool finds a %s by its pid", tag);
     report(detail, PMIX_SUCCESS == tool_by_pid(sys, spid, false), "not found");
     stop_server(spid, ready, go);
@@ -1077,7 +1201,7 @@ static void test_role_files(void)
 
 static void test_legacy_walk(void)
 {
-    char sys[700], sess[700], old[800], from[1100], to[1100], dir[800], suffix[64];
+    char sys[700], sess[700], old[800], from[1100], to[1100], dir[800], suffix[64], host[256];
     pid_t spid;
     int ready, go;
 
@@ -1093,13 +1217,15 @@ static void test_legacy_walk(void)
     snprintf(old, sizeof(old), "%s/olddir", sys);
     mkdir(old, 0700);
     snprintf(dir, sizeof(dir), "%s/pmix-user.%lu", sys, (unsigned long) geteuid());
-    snprintf(suffix, sizeof(suffix), ".tool.%lu", (unsigned long) spid);
-    if (!find_file(dir, "pmix.", suffix, from, sizeof(from))) {
+    snprintf(suffix, sizeof(suffix), "%lu", (unsigned long) spid);
+    if (!tree_file(dir, "pid", suffix, from, sizeof(from)) ||
+        !host_dir(dir, host, sizeof(host))) {
         report("legacy walk: fixture", 0, "the server wrote no file by pid");
         stop_server(spid, ready, go);
         return;
     }
-    snprintf(to, sizeof(to), "%s/%s", old, strrchr(from, '/') + 1);
+    /* under the name an earlier release gives it */
+    snprintf(to, sizeof(to), "%s/pmix.%s.tool.%lu", old, host, (unsigned long) spid);
     if (0 != rename(from, to)) {
         report("legacy walk: fixture", 0, strerror(errno));
         stop_server(spid, ready, go);
@@ -1123,17 +1249,15 @@ static void test_legacy_walk(void)
 static bool move_pidfile(const char *sys, pid_t spid, pid_t newpid, mode_t mode, uid_t owner,
                          char *to, size_t len)
 {
-    char dir[800], from[1100], suffix[64], *host, *end;
+    char dir[800], from[1100], suffix[64];
 
     snprintf(dir, sizeof(dir), "%s/pmix-user.%lu", sys, (unsigned long) geteuid());
-    snprintf(suffix, sizeof(suffix), ".tool.%lu", (unsigned long) spid);
-    if (!find_file(dir, "pmix.", suffix, from, sizeof(from))) {
+    snprintf(suffix, sizeof(suffix), "%lu", (unsigned long) spid);
+    if (!tree_file(dir, "pid", suffix, from, sizeof(from))) {
         return false;
     }
-    /* pmix.<host>.tool.<pid> - keep the host */
-    host = strstr(from, "/pmix.") + strlen("/pmix.");
-    end = strstr(host, ".tool.");
-    snprintf(to, len, "%s/pmix.%.*s.tool.%lu", dir, (int) (end - host), host,
+    /* <host>/pid/<pid> - in the same directory */
+    snprintf(to, len, "%.*s%lu", (int) (strrchr(from, '/') + 1 - from), from,
              (unsigned long) newpid);
     if (0 != rename(from, to) || 0 != chmod(to, mode)) {
         return false;
@@ -1144,13 +1268,10 @@ static bool move_pidfile(const char *sys, pid_t spid, pid_t newpid, mode_t mode,
 /* the file at `from` back at the name for `spid`, with `mode` */
 static bool move_pidfile_back(const char *from, const char *sys, pid_t spid, mode_t mode)
 {
-    char dir[800], to[1100];
-    const char *host, *end;
+    char to[1100];
 
-    snprintf(dir, sizeof(dir), "%s/pmix-user.%lu", sys, (unsigned long) geteuid());
-    host = strstr(from, "/pmix.") + strlen("/pmix.");
-    end = strstr(host, ".tool.");
-    snprintf(to, sizeof(to), "%s/pmix.%.*s.tool.%lu", dir, (int) (end - host), host,
+    (void) sys;
+    snprintf(to, sizeof(to), "%.*s%lu", (int) (strrchr(from, '/') + 1 - from), from,
              (unsigned long) spid);
     return 0 == rename(from, to) && 0 == chmod(to, mode);
 }
@@ -1301,6 +1422,7 @@ int main(void)
     test_system_files();
     test_role_files();
     test_legacy_walk();
+    test_legacy_names();
     test_claims();
     test_singleton_system();
     test_foreign();

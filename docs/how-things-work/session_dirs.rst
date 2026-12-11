@@ -77,9 +77,12 @@ The following rendezvous files are provided:
   something else is at that name, in ``$XDG_RUNTIME_DIR/pmix`` where that is a directory of the
   user's that no other user can write):
 
-    * a PID file: "pmix.<hostname>.tool.<pid>"
+    * a PID file: "<hostname>/pid/<pid>"
 
-    * a namespace file using the nspace of the server: "pmix.<hostname>.tool.<nspace>"
+    * a namespace file using the nspace of the server: "<hostname>/ns/<nspace>"
+
+  each path naming one thing once, so that no file's name is longer than a host name or a
+  namespace.
 
 * if the server supports tool connections and is also designated as a "system" server (i.e., the
   ``PMIX_SERVER_SYSTEM_SUPPORT`` attribute was provided as well), then a rendezvous file named
@@ -87,9 +90,19 @@ The following rendezvous files are provided:
 
 * if the server supports tool connections and is also designated as a "session" server (i.e., the
   ``PMIX_SERVER_SESSION_SUPPORT`` attribute was provided as well, with a ``PMIX_SESSION_RNDZ_ID`` or,
-  failing that, a ``PMIX_SESSION_ID``, without which it fails to start), then a rendezvous file named
-  "pmix.<hostname>.session.<rendezvous ID>" will be created in the same directory. A second server of
+  failing that, a ``PMIX_SESSION_ID``, without which it fails to start), then a rendezvous file
+  "<hostname>/session/<rendezvous ID>" will be created in the same directory. A second server of
   the same session on the node fails to start.
+
+* a server given ``PMIX_SERVER_RNDZ_DEFER`` - one of two servers of a namespace on a node, the host
+  having chosen the other - writes neither the namespace file nor the session file, leaving both to
+  the other server, and writes its PID file as before. It still takes tools: a tool naming the
+  namespace or the session, or nothing, reaches the other server, and one naming this server's PID
+  or URI reaches this one. See :doc:`ptl`, "Two servers of one namespace on a node".
+
+* a server that takes clients and tools of releases before v7.0 (``ptl_base_legacy_clients``)
+  also writes "pmix.<hostname>.tool.<pid>" and "pmix.<hostname>.tool.<nspace>" in the same
+  directory, the names such a tool searches for - each only where it fits as a name.
 
 * if the server is designated as a "scheduler" (i.e., the ``PMIX_SERVER_SCHEDULER`` attribute
   was provided to ``PMIx_server_init``), then a rendezvous file named "pmix.sched.<hostname>" will be
