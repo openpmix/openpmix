@@ -313,9 +313,22 @@ static pmix_status_t setup_path(pmix_app_t *app)
 
 pmix_status_t pmix_pfexec_base_spawn_job(pmix_setup_caddy_t *fcd)
 {
+    size_t n;
+
     pmix_output_verbose(5, pmix_client_globals.spawn_output,
                         "%s pfexec spawning child job",
                         PMIX_NAME_PRINT(&pmix_globals.myid));
+
+    /* We always start a new job under a namespace of our own, so we
+     * cannot add procs to a running one. PMIX_SPAWN_ADD_TO_NSPACE says a
+     * host that knows the attribute and cannot do that answers
+     * PMIX_ERR_NOT_SUPPORTED rather than starting a new job, and here we
+     * are the host. Like the hosts, read it from the job-level directives */
+    for (n = 0; n < fcd->ninfo; n++) {
+        if (PMIX_CHECK_KEY(&fcd->info[n], PMIX_SPAWN_ADD_TO_NSPACE)) {
+            return PMIX_ERR_NOT_SUPPORTED;
+        }
+    }
 
     /* The exit-status poll is armed once we actually have a child - see
      * the note on poll_ev in pmix_pfexec.h for why this is a poll and

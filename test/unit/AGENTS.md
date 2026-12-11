@@ -168,6 +168,14 @@ surviving stream is the sentinel saying the job ran and was drained, so
 the silence is a real absence rather than an answer we were too early to
 see. Keep that pairing if you add a case.
 
+One case covers `PMIX_SPAWN_ADD_TO_NSPACE`. Every job pfexec starts gets
+a namespace of its own, so it cannot grow a running one, and the
+attribute's definition asks a host that knows it and cannot do that to
+answer `PMIX_ERR_NOT_SUPPORTED` rather than start a new job. The case
+asserts both the status and that nothing ran (a settle on stdout, where
+the app would have written); against a library without the refusal the
+spawn succeeds and both fail.
+
 `spawn_inheriting()` is the one case that does **not** go through
 `PMIx_Spawn`. It builds a caddy and calls `pmix_pfexec_base_spawn_job()`
 directly, which is all `pmix_server_spawn()`'s pfexec fallback does — the
