@@ -3721,6 +3721,23 @@ misbehave by design).
     the directives the requester's own server stamped, and the rule is
     applied to that user. A `PMIX_MONITOR_PROXY` request with no
     `PMIX_USERID` is refused rather than run as the host's own.
+  - **An event reaches only the jobs its raiser may access.**
+    `pmix_server_event_may_reach()` decides each recipient, one way: the
+    raiser must be allowed into the recipient's job, and a recipient in
+    the source's job always passes. The raiser is the event's
+    `PMIX_USERID` - stamped from the connection for a local client or
+    tool, carried by a relayed event, and stamped with the server's own
+    user by `notify_event` (src/event) for one the host or this server
+    raised. An event with none is refused. A local raiser is judged by the groups
+    its process connected with, copied onto the cached event
+    (`raiser_gids`); a relayed one as `pmix_server_access_permitted`
+    judges it. The live fan-out, the registration replay in
+    `pmix_server_events.c` and the tool-connect replay all call it, and
+    count a refused recipient as served. `PMIX_DEBUGGER_RELEASE` keeps its
+    whole-event refusal (`release_permitted()`). See "An event reaches only
+    the jobs its raiser may access" in
+    [`../event/AGENTS.md`](../event/AGENTS.md) and
+    `docs/how-things-work/event_notification.rst`.
   - **Data held on another node is decided by the server holding it.**
     A dmodex tracker (`pmix_dmdx_local_t`) belongs to one requester
     identity - uid, gid and requester namespace - and `create_local_tracker`

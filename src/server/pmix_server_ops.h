@@ -587,6 +587,37 @@ PMIX_EXPORT bool pmix_server_peer_may_access(const pmix_peer_t *peer,
  * it names no job this server holds */
 PMIX_EXPORT bool pmix_server_peer_may_access_nspace(const pmix_peer_t *peer, const char *nspace);
 
+/* Events - see docs/how-things-work/event_notification.rst. An event reaches a
+ * process only if the user who raised it may access that process's job.
+ *
+ * Who raised it is what its PMIX_USERID says. The server stamps a local
+ * client's or tool's event with the user its connection gives, and that
+ * stamp travels with the event when the host relays it to other nodes.
+ * An event that reaches the server with no PMIX_USERID - one the host or
+ * this server raised - is stamped with the server's own user and group
+ * when it is accepted, so every event the server delivers names its
+ * raiser. pmix_server_event_raiser() reads the stamp: *found is false
+ * when there is no PMIX_USERID, and *gid is (gid_t) -1 when there is no
+ * PMIX_GRPID. A PMIX_USERID or PMIX_GRPID that is not a number, or given
+ * twice, is PMIX_ERR_BAD_PARAM. */
+PMIX_EXPORT pmix_status_t pmix_server_event_raiser(const pmix_info_t *info, size_t ninfo,
+                                                   bool *found, uid_t *uid, gid_t *gid);
+
+/* May the event cd reach recipient? Never for one that names no raiser;
+ * always for one our own user, root or the recipient's own job raised;
+ * otherwise the rule
+ * (pmix_server_access_check) for the recipient's job - with the raiser's
+ * groups from cd->raiser_gids when it was raised on this node, else as
+ * pmix_server_access_permitted with the stamped PMIX_GRPID */
+PMIX_EXPORT bool pmix_server_event_may_reach(const pmix_notify_caddy_t *cd,
+                                             const pmix_peer_t *recipient);
+
+/* A copy of the groups of a connected raiser, as
+ * pmix_server_process_groups gives them, for cd->raiser_gids. *gids is
+ * allocated; the caller frees it */
+PMIX_EXPORT pmix_status_t pmix_server_event_raiser_groups(const pmix_peer_t *raiser,
+                                                          gid_t **gids, size_t *ngids);
+
 /* Record the owner and access list a host registration gives for nptr -
  * PMIX_USERID, PMIX_GRPID and PMIX_ACCESS_PERMISSIONS (or its
  * PMIX_ACCESS_USERIDS / PMIX_ACCESS_GRPIDS), at the top level or inside a

@@ -142,6 +142,14 @@ event, and any ``results`` aggregated from handlers that ran earlier in the
 chain for this event. Different resource managers provide differing levels of
 detail, so the ``info`` array may be ``NULL``.
 
+An event delivered by the process's PMIx server carries ``PMIX_USERID`` and
+``PMIX_GRPID`` in its ``info``, naming the user who raised it |mdash| the
+server's own user for an event the server or its host raised. The server
+delivers an event raised by another user only if that user may access this
+process's job (see :ref:`PMIx_Notify_event(3) <man3-PMIx_Notify_event>`), so
+registering a handler does not by itself admit events from other users'
+jobs.
+
 Each handler **must**, upon completing its work and before returning, call the
 event-notification completion function ``cbfunc`` that was passed to it (along
 with a status code and any information to be passed to later handlers) so that
