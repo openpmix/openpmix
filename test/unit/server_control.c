@@ -787,13 +787,14 @@ static pmix_status_t do_query_nokeys(void)
     return rc;
 }
 
-/* Build a JOB_CONTROL request that declares more targets than it packs.
- * The unpack fills min(packed, provided) and reports success, so the tail
- * of the array is left default-constructed - an empty nspace at
- * PMIX_RANK_UNDEF - and the handler's walk creates a pmix_namespace_t for
- * every target nspace it does not recognize. An empty name is one
- * PMIX_CHECK_NSPACE reports as matching every namespace, so each phantom
- * is a permanent trap on a list every lookup in src/server walks. */
+/* Build a JOB_CONTROL request declaring one number of targets and packing
+ * another. The unpack used to fill min(packed, provided) and report
+ * success, leaving the tail of the array default-constructed - an empty
+ * nspace at PMIX_RANK_UNDEF - and the handler's walk creates a
+ * pmix_namespace_t for every target nspace it does not recognize. An
+ * empty name is one PMIX_CHECK_NSPACE reports as matching every
+ * namespace, so each phantom was a permanent trap on a list every lookup
+ * in src/server walks. A short array is now refused by the unpack. */
 static pmix_status_t do_job_ctrl_targets(size_t declared, size_t packed)
 {
     pmix_buffer_t *buf;
@@ -2176,15 +2177,20 @@ int main(int argc, char **argv)
         size_t before, after;
 
         before = count_empty_nspaces();
-        rc = do_job_ctrl_targets(4, 1);
-        /* the host is entitled to the count that actually arrived, not
-         * the one the peer declared - the tail of that array is
-         * default-constructed, not sent */
-        report("over-declared request still reached the host", jobctrl_fired);
+
+        /* the well-formed form first, so the refusal below is known to
+         * be about the count and nothing else */
+        rc = do_job_ctrl_targets(1, 1);
+        report("a request packing every target it declares reaches the host",
+               jobctrl_fired && 1 == jobctrl_ntargets);
         report("job control carried the requester's uid and gid",
                ident_is_requester(&jobctrl_ident));
-        report("host was handed the count that actually arrived",
-               1 == jobctrl_ntargets);
+
+        /* the count to unpack must equal the count packed */
+        rc = do_job_ctrl_targets(4, 1);
+        report("job control refuses more targets declared than packed",
+               PMIX_ERR_UNPACK_FAILURE == rc);
+        report("over-declared request never reached the host", !jobctrl_fired);
         after = count_empty_nspaces();
         report("over-declared targets created no phantom namespace",
                before == after);

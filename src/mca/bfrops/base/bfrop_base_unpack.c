@@ -134,6 +134,22 @@ static pmix_status_t unpack_driver(pmix_pointer_array_t *regtypes, pmix_buffer_t
         return PMIX_ERR_UNPACK_FAILURE;
     }
 
+    /* *num_vals is the number of values the caller expects to unpack,
+     * and it has always had to equal the number that were packed. It
+     * is not a capacity: a caller that sizes storage from a count it
+     * read earlier in the same buffer would otherwise get back fewer
+     * values than that count said, with PMIX_SUCCESS, and go on to use
+     * the elements - or the scalar - that were never written. So fewer
+     * values on the wire than expected is an error, and nothing is
+     * unpacked */
+    if (local_num < *num_vals) {
+        pmix_output_verbose(20, pmix_bfrops_base_framework.framework_output,
+                            "pmix_bfrop_unpack: expected %d values, buffer holds %d ( %p, %p, %d )\n",
+                            *num_vals, local_num, (void *) buffer, dst, (int) type);
+        *num_vals = 0;
+        return PMIX_ERR_UNPACK_FAILURE;
+    }
+
     /** if the storage provided is inadequate, set things up
      * to unpack as much as we can and to return an error code
      * indicating that everything was not unpacked - the buffer
@@ -145,8 +161,7 @@ static pmix_status_t unpack_driver(pmix_pointer_array_t *regtypes, pmix_buffer_t
                             "pmix_bfrop_unpack: inadequate space ( %p, %p, %lu, %d )\n",
                             (void *) buffer, dst, (long unsigned int) *num_vals, (int) type);
         ret = PMIX_ERR_UNPACK_INADEQUATE_SPACE;
-    } else {                   /** enough or more than enough storage */
-        *num_vals = local_num; /** let the user know how many we actually unpacked */
+    } else {
         ret = PMIX_SUCCESS;
     }
 

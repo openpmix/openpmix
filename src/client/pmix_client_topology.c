@@ -295,12 +295,6 @@ static void direcv(struct pmix_peer_t *peer, pmix_ptl_hdr_t *hdr, pmix_buffer_t 
             cb->nvals = 0;
             goto complete;
         }
-        /* the unpack writes back what it actually filled, which is fewer
-         * than the peer's count promised when the payload was short of it.
-         * Report that, not the promise: the count travels to the caller
-         * with the array, and the entries past the real end were never
-         * written. */
-        cb->nvals = cnt;
     }
 
 complete:

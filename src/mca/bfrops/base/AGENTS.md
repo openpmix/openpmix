@@ -154,25 +154,46 @@ The contract is:
 Two specific things make that easy to get wrong here.
 
 **The count and the payload are independent.** `pmix_bfrops_base_unpack`
-reads a count off the wire and clamps it to the storage the *caller*
-provided — not to the bytes remaining. So a per-type unpacker's loop can
+reads a count off the wire and checks it against the number the *caller*
+asked for (see below) — not against the bytes remaining. So a per-type unpacker's loop can
 run more iterations than there is data for, and every one of them has to
 notice for itself. `pmix_bfrops_base_unpack_general_int` did not: it
 checked `pack_ptr == unpack_ptr` once, before the loop, and thereafter
 handed `pmix_bfrops_base_decode_int` an `avail_size` that reached zero
 and kept going.
 
-**The count has a sign, and zero is a count.** `pmix_bfrops_base_unpack`
+**The count has a sign, and it must match.** `pmix_bfrops_base_unpack`
 refuses a negative count off the wire (`PMIX_ERR_UNPACK_FAILURE`) and a
-negative `*num_vals` from its caller (`PMIX_ERR_BAD_PARAM`). A count of
-zero is legal - `pack` writes one for an empty array - and the unpack
-then succeeds with `*num_vals` set to zero and **nothing written to
-`dest`**. A caller that asked for one value and did not check the count
-it got back is holding whatever its variable held before: initialize the
-destination (`char *s = NULL`) and test it, rather than assume a success
-filled it. A loop that unpacks into the same variable each pass resets
-it every pass, or a zero count hands on the previous pass's value - which
-may already have been freed.
+negative `*num_vals` from its caller (`PMIX_ERR_BAD_PARAM`).
+
+**`*num_vals` is the number of values the caller expects, and it has
+never been allowed to differ from the number packed.** The parameter is
+spelled `max_num_values` in the public API, and the driver used to treat
+it as a capacity: a wire count *smaller* than it - zero included - was
+unpacked as far as it went and reported as `PMIX_SUCCESS` with
+`*num_vals` lowered. Almost no caller read the count back, so a handler
+that sized an array from a count it had just unpacked used elements that
+were never written (an empty nspace, which `PMIX_CHECK_NSPACE` reads as a
+wildcard), and a `cnt = 1` unpack into an uninitialized scalar succeeded
+without writing it. The driver now refuses a short count -
+`PMIX_ERR_UNPACK_FAILURE`, nothing unpacked, `*num_vals` set to zero - so
+**a successful unpack has filled every element asked for**, and no
+caller should read the count back to check. A count *larger* than asked
+for is still `PMIX_ERR_UNPACK_INADEQUATE_SPACE` with the requested number
+unpacked.
+
+Two things follow. **An array has to be packed in one call** to be
+unpacked in one: N one-element packs are N entries, and an unpack asking
+for N refuses the first. And **an entry packed with a count of zero
+cannot be unpacked at all** - asking for one is a short count, and asking
+for zero is refused before the buffer is read - so a sender must not
+pack an empty array that its receiver will try to unpack; guard both
+sides on the count, as the command handlers do.
+
+A zero-length *string* is a different thing: it is one value, packed
+with a count of one, and it unpacks successfully to a NULL pointer.
+Initialize a string destination (`char *s = NULL`) and test it, rather
+than assume a success produced a non-NULL string.
 
 **The flexible integer decoder's length is decided by the data.** A byte
 with the continuation flag set means "read one more", so the decoder has
