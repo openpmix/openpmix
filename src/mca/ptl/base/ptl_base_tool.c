@@ -70,6 +70,9 @@ pmix_status_t pmix_ptl_base_tool_setup_listener(pmix_info_t info[], size_t ninfo
         if (NULL != pmix_ptl_base.session_filename) {
             PMIx_Argv_append_nosize(&clnup, pmix_ptl_base.session_filename);
         }
+        if (NULL != pmix_ptl_base.legacy_nspace_filename) {
+            PMIx_Argv_append_nosize(&clnup, pmix_ptl_base.legacy_nspace_filename);
+        }
         if (NULL != clnup) {
             cptr = PMIx_Argv_join(clnup, ',');
             PMIx_Argv_free(clnup);

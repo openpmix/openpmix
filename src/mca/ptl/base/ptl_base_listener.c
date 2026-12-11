@@ -911,14 +911,14 @@ static void hold_report_file(const struct stat *wrote)
 
 /* Let go of the lock beside a rendezvous file we did not write after all,
  * and remove it */
-static void release_lock(int dirfd, const char *base, int lockfd)
+static void release_lock(int dirfd, const char *base, int lockfd, bool in_dir)
 {
     char *lname;
 
     if (0 > lockfd) {
         return;
     }
-    if (NULL != (lname = pmix_ptl_base_lock_name(base))) {
+    if (NULL != (lname = pmix_ptl_base_lock_name(base, in_dir))) {
         (void) unlinkat(dirfd, lname, 0);
         free(lname);
     }
@@ -928,10 +928,12 @@ static void release_lock(int dirfd, const char *base, int lockfd)
 /* Write a rendezvous file at filename. `given_dirfd`, when not -1, is a
  * descriptor on the directory it goes in, already opened and checked by
  * the caller - the file is made there, whatever the directory's name now
- * leads to - and `made` is then unused */
+ * leads to - and `made` is then unused. `lock_in_dir`: the file is one of
+ * the rendezvous tree's, whose lock goes in the lock directory beside it
+ * (PMIX_PTL_LOCK_FLOCK_DIR) */
 static pmix_status_t write_rndz_file(char *filename, char *uri, const char *role, bool optional,
                                      pmix_ptl_made_dir_t *made, bool *file_created,
-                                     int *dirfd_out, int given_dirfd)
+                                     int *dirfd_out, int given_dirfd, bool lock_in_dir)
 {
     char tbuf[64];
     int fd, dirfd;
@@ -997,7 +999,7 @@ static pmix_status_t write_rndz_file(char *filename, char *uri, const char *role
      * pid namespace it is in. The kernel lets go of it however we exit */
     lockfd = -1;
     if (PMIX_PTL_NLOCKS > pmix_ptl_base.nrndz_lockfd) {
-        lockfd = pmix_ptl_base_take_lock(dirfd, base);
+        lockfd = pmix_ptl_base_take_lock(dirfd, base, lock_in_dir);
     }
     if (PMIX_PTL_LOCK_BUSY == lockfd) {
         /* another server of this name runs. A name with our pid in it
@@ -1027,7 +1029,7 @@ static pmix_status_t write_rndz_file(char *filename, char *uri, const char *role
     fd = pmix_os_dirpath_create_file_at(dirfd, base, O_RDWR, mode, rndz_reclaim, &reclaim);
     if (0 > fd) {
         *file_created = false;
-        release_lock(dirfd, base, lockfd);
+        release_lock(dirfd, base, lockfd, lock_in_dir);
         close(dirfd);
         if (reclaim.foreign) {
             /* reported - and not ours to stop over */
@@ -1072,14 +1074,16 @@ static pmix_status_t write_rndz_file(char *filename, char *uri, const char *role
                           (NULL == local) ? "" : local,
                           (NULL == local) ? "" : "\n",
                           (NULL == compat) ? "" : compat,
-                          locked ? PMIX_PTL_LOCK_TAG : "", locked ? PMIX_PTL_LOCK_FLOCK : "",
+                          locked ? PMIX_PTL_LOCK_TAG : "",
+                          !locked ? "" : (lock_in_dir ? PMIX_PTL_LOCK_FLOCK_DIR
+                                                      : PMIX_PTL_LOCK_FLOCK),
                           locked ? "\n" : "")) {
         free(compat);
         /* nothing has been written, so do not leave an empty file behind
          * for a peer to read as a server that died partway thru */
         close(fd);
         unlinkat(dirfd, base, 0);
-        release_lock(dirfd, base, lockfd);
+        release_lock(dirfd, base, lockfd, lock_in_dir);
         close(dirfd);
         *file_created = false;
         return PMIX_ERR_NOMEM;
@@ -1095,7 +1099,7 @@ static pmix_status_t write_rndz_file(char *filename, char *uri, const char *role
         pmix_free(tmp);
         close(fd);
         unlinkat(dirfd, base, 0);
-        release_lock(dirfd, base, lockfd);
+        release_lock(dirfd, base, lockfd, lock_in_dir);
         close(dirfd);
         return PMIX_ERR_FILE_WRITE_FAILURE;
     }
@@ -1107,12 +1111,13 @@ static pmix_status_t write_rndz_file(char *filename, char *uri, const char *role
         NULL != (pmix_ptl_base.rndz_lockname[n] = strdup(filename))) {
         pmix_ptl_base.rndz_dev[n] = buf.st_dev;
         pmix_ptl_base.rndz_ino[n] = buf.st_ino;
+        pmix_ptl_base.rndz_lockdir[n] = lock_in_dir;
         pmix_ptl_base.rndz_lockfd[n] = lockfd;
         ++pmix_ptl_base.nrndz_lockfd;
     } else {
         /* with no name to remove it by at finalize, let go of it now:
          * the file is then judged by its pid */
-        release_lock(dirfd, base, lockfd);
+        release_lock(dirfd, base, lockfd, lock_in_dir);
     }
     close(fd);
     if (0 <= *dirfd_out) {
@@ -1315,7 +1320,7 @@ static pmix_status_t write_system_files(const char *dir, int dirfd, char *uri)
         }
         rc = write_rndz_file(pmix_ptl_base.scheduler_filename, uri, "scheduler", false, made,
                              &pmix_ptl_base.created_scheduler_filename,
-                             &pmix_ptl_base.scheduler_dirfd, dirfd);
+                             &pmix_ptl_base.scheduler_dirfd, dirfd, false);
         if (PMIX_SUCCESS != rc) {
             return rc;
         }
@@ -1327,7 +1332,7 @@ static pmix_status_t write_system_files(const char *dir, int dirfd, char *uri)
         }
         rc = write_rndz_file(pmix_ptl_base.sysctrlr_filename, uri, "system controller", false,
                              made, &pmix_ptl_base.created_sysctrlr_filename,
-                             &pmix_ptl_base.sysctrlr_dirfd, dirfd);
+                             &pmix_ptl_base.sysctrlr_dirfd, dirfd, false);
         if (PMIX_SUCCESS != rc) {
             return rc;
         }
@@ -1339,7 +1344,7 @@ static pmix_status_t write_system_files(const char *dir, int dirfd, char *uri)
         }
         rc = write_rndz_file(pmix_ptl_base.system_filename, uri, "system tool", false, made,
                              &pmix_ptl_base.created_system_filename,
-                             &pmix_ptl_base.system_dirfd, dirfd);
+                             &pmix_ptl_base.system_dirfd, dirfd, false);
         if (PMIX_SUCCESS != rc) {
             return rc;
         }
@@ -1347,8 +1352,94 @@ static pmix_status_t write_system_files(const char *dir, int dirfd, char *uri)
     return PMIX_SUCCESS;
 }
 
-/* the files a tool finds a server of its user by - "<host>.session.<id>", by pid
- * and by namespace - in `dir` (open on dirfd).
+/* One file of the rendezvous tree: <dir>/<host>/<kind>/<name>, its path
+ * left in *filename and a descriptor on its directory in *dirfd_out - see
+ * write_rndz_file */
+static pmix_status_t write_tree_file(const char *dir, int dirfd, const char *kind,
+                                     const char *name, char *uri, const char *role,
+                                     bool optional, char **filename, bool *created,
+                                     int *dirfd_out)
+{
+    pmix_status_t rc;
+    char *kpath;
+    int kfd;
+
+    /* the directory is ours, so one we cannot use has been reported: the
+     * server runs on, found by the URI its clients are given */
+    kfd = pmix_ptl_base_open_kind_dir(dirfd, dir, kind, &kpath);
+    if (0 > kfd) {
+        return PMIX_SUCCESS;
+    }
+    rc = (0 > pmix_asprintf(filename, "%s/%s", kpath, name)) ? PMIX_ERR_NOMEM : PMIX_SUCCESS;
+    free(kpath);
+    if (PMIX_SUCCESS == rc) {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "WRITING %s FILE %s", role, *filename);
+        rc = write_rndz_file(*filename, uri, role, optional, NULL, created, dirfd_out, kfd,
+                             true);
+    }
+    close(kfd);
+    return rc;
+}
+
+/* One of the flat names a tool of a release before v7.0 looks for,
+ * pmix.<host>.tool.<what>, in the pmix-user directory `dir` (open on
+ * dirfd). Written only for legacy clients, and only where it fits: a name
+ * the file system cannot hold, or one another server holds, is passed
+ * over and the server runs on - found by such a tool by its URI, and by
+ * every other tool in the tree */
+static pmix_status_t write_legacy_file(const char *dir, int dirfd, const char *what,
+                                       char *uri, const char *role, char **filename,
+                                       bool *created, int *dirfd_out)
+{
+    char *name = NULL;
+    long max;
+    pmix_status_t rc;
+
+    if (NULL != strchr(pmix_globals.hostname, PMIX_PATH_SEP[0]) ||
+        NULL != strchr(what, PMIX_PATH_SEP[0])) {
+        return PMIX_SUCCESS;
+    }
+    if (0 > pmix_asprintf(&name, "pmix.%s.tool.%s", pmix_globals.hostname, what)) {
+        return PMIX_ERR_NOMEM;
+    }
+    errno = 0;
+    max = fpathconf(dirfd, _PC_NAME_MAX);
+    if (0 > max && 0 == errno) {
+        max = -1;   // no limit
+    } else if (0 > max) {
+        max = 255;
+    }
+    if (0 <= max && strlen(name) > (size_t) max) {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base: legacy %s file %s is longer than a name can be - "
+                            "not writing it", role, name);
+        free(name);
+        return PMIX_SUCCESS;
+    }
+    rc = (0 > pmix_asprintf(filename, "%s/%s", dir, name)) ? PMIX_ERR_NOMEM : PMIX_SUCCESS;
+    free(name);
+    if (PMIX_SUCCESS != rc) {
+        *filename = NULL;
+        return rc;
+    }
+    pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                        "WRITING LEGACY %s FILE %s", role, *filename);
+    rc = write_rndz_file(*filename, uri, role, true, NULL, created, dirfd_out, dirfd, false);
+    if (PMIX_ERR_NOMEM == rc) {
+        return rc;
+    }
+    if (PMIX_SUCCESS != rc) {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base: legacy %s file %s not written: %s", role, *filename,
+                            PMIx_Error_string(rc));
+    }
+    return PMIX_SUCCESS;
+}
+
+/* the files a tool finds a server of its user by, in the rendezvous tree
+ * beneath `dir` (open on dirfd): <host>/session/<id>, <host>/pid/<pid> and
+ * <host>/ns/<namespace>.
  *
  * The session and namespace names belong to a namespace on a node, not to
  * a process: every server of a namespace (a DVM's daemons) shares the
@@ -1360,37 +1451,41 @@ static pmix_status_t write_system_files(const char *dir, int dirfd, char *uri)
 static pmix_status_t write_tool_files(const char *dir, int dirfd, char *uri)
 {
     pmix_status_t rc;
+    char name[32];
 
     if (pmix_ptl_base.session_tool && !pmix_ptl_base.rndz_defer) {
         /* one per rendezvous ID on a node: a second server given the ID
          * finds the name held and fails to start - see write_rndz_file */
-        if (0 > pmix_asprintf(&pmix_ptl_base.session_filename, "%s/pmix.%s.session.%lu", dir,
-                              pmix_globals.hostname,
-                              (unsigned long) pmix_ptl_base.session_rndz_id)) {
-            return PMIX_ERR_NOMEM;
-        }
-        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                            "WRITING SESSION TOOL FILE %s", pmix_ptl_base.session_filename);
-        rc = write_rndz_file(pmix_ptl_base.session_filename, uri, "session tool", false, NULL,
+        snprintf(name, sizeof(name), "%lu", (unsigned long) pmix_ptl_base.session_rndz_id);
+        rc = write_tree_file(dir, dirfd, PMIX_PTL_RNDZ_SESSION_DIR, name, uri, "session tool",
+                             false, &pmix_ptl_base.session_filename,
                              &pmix_ptl_base.created_session_filename,
-                             &pmix_ptl_base.session_dirfd, dirfd);
+                             &pmix_ptl_base.session_dirfd);
         if (PMIX_SUCCESS != rc) {
             return rc;
         }
     }
 
-    if (0 > pmix_asprintf(&pmix_ptl_base.pid_filename, "%s/pmix.%s.tool.%d", dir,
-                          pmix_globals.hostname, (int) getpid())) {
-        return PMIX_ERR_NOMEM;
-    }
-    pmix_output_verbose(2, pmix_ptl_base_framework.framework_output, "WRITING PID TOOL FILE %s",
-                        pmix_ptl_base.pid_filename);
-    rc = write_rndz_file(pmix_ptl_base.pid_filename, uri, "tool (by pid)", true, NULL,
-                         &pmix_ptl_base.created_pid_filename, &pmix_ptl_base.pid_dirfd, dirfd);
+    snprintf(name, sizeof(name), "%d", (int) getpid());
+    rc = write_tree_file(dir, dirfd, PMIX_PTL_RNDZ_PID_DIR, name, uri, "tool (by pid)", true,
+                         &pmix_ptl_base.pid_filename, &pmix_ptl_base.created_pid_filename,
+                         &pmix_ptl_base.pid_dirfd);
     if (PMIX_ERR_EXISTS == rc) {
         rc = PMIX_SUCCESS;
     } else if (PMIX_SUCCESS != rc) {
         return rc;
+    }
+    /* a tool of an earlier release looks for neither the tree nor a
+     * session file: it searches below the system tmpdir for these two
+     * names, and with no server named, for any name they begin */
+    if (pmix_ptl_base.legacy_clients) {
+        rc = write_legacy_file(dir, dirfd, name, uri, "tool (by pid)",
+                               &pmix_ptl_base.legacy_pid_filename,
+                               &pmix_ptl_base.created_legacy_pid_filename,
+                               &pmix_ptl_base.legacy_pid_dirfd);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
     }
 
     if (pmix_ptl_base.rndz_defer) {
@@ -1401,15 +1496,25 @@ static pmix_status_t write_tool_files(const char *dir, int dirfd, char *uri)
         return PMIX_SUCCESS;
     }
 
-    if (0 > pmix_asprintf(&pmix_ptl_base.nspace_filename, "%s/pmix.%s.tool.%s", dir,
-                          pmix_globals.hostname, pmix_globals.myid.nspace)) {
-        return PMIX_ERR_NOMEM;
+    /* a namespace that cannot be a name in a directory - one with a
+     * separator in it, or one beginning with '.' - has no file by
+     * namespace: such a server is found by its pid or session */
+    if (!pmix_ptl_base_rndz_name_ok(pmix_globals.myid.nspace)) {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base: namespace %s cannot name a file - no file by namespace",
+                            pmix_globals.myid.nspace);
+        return PMIX_SUCCESS;
     }
-    pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                        "WRITING NSPACE TOOL FILE %s", pmix_ptl_base.nspace_filename);
-    return write_rndz_file(pmix_ptl_base.nspace_filename, uri, "tool (by namespace)", false,
-                           NULL, &pmix_ptl_base.created_nspace_filename,
-                           &pmix_ptl_base.nspace_dirfd, dirfd);
+    rc = write_tree_file(dir, dirfd, PMIX_PTL_RNDZ_NSPACE_DIR, pmix_globals.myid.nspace, uri,
+                         "tool (by namespace)", false, &pmix_ptl_base.nspace_filename,
+                         &pmix_ptl_base.created_nspace_filename, &pmix_ptl_base.nspace_dirfd);
+    if (PMIX_SUCCESS != rc || !pmix_ptl_base.legacy_clients) {
+        return rc;
+    }
+    return write_legacy_file(dir, dirfd, pmix_globals.myid.nspace, uri, "tool (by namespace)",
+                             &pmix_ptl_base.legacy_nspace_filename,
+                             &pmix_ptl_base.created_legacy_nspace_filename,
+                             &pmix_ptl_base.legacy_nspace_dirfd);
 }
 
 pmix_status_t pmix_ptl_base_setup_listener(pmix_info_t info[], size_t ninfo)
@@ -1799,7 +1904,7 @@ pmix_status_t pmix_ptl_base_setup_listener(pmix_info_t info[], size_t ninfo)
                              "server", false,
                              &pmix_ptl_base.rendezvous_dir,
                              &pmix_ptl_base.created_rendezvous_file,
-                             &pmix_ptl_base.rendezvous_dirfd, -1);
+                             &pmix_ptl_base.rendezvous_dirfd, -1, false);
         if (PMIX_SUCCESS != rc) {
             goto sockerror;
         }

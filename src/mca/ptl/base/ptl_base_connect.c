@@ -699,27 +699,33 @@ static pmix_status_t take_connection(pmix_peer_t *peer, pmix_list_t *connections
     return PMIX_SUCCESS;
 }
 
+/* The server whose file is `name` in the `kind` directory of the
+ * rendezvous tree (<dir>/<host>/<kind>) of the pmix-user directories of
+ * the users whose servers we may talk to - and, only with legacy servers
+ * on and no server of a user we take found there, the file a server of an
+ * earlier release writes, `legacy`, anywhere below the system tmpdir. A
+ * server whose file says it is another user's is passed over before the
+ * servers found are counted. A NULL name looks only for `legacy` */
 static pmix_status_t trysearch(pmix_peer_t *peer, char **nspace,
-                               pmix_rank_t *rank, char **suri,
-                               char *filename, bool exact, pmix_info_t *iptr,
-                               size_t niptr, bool optional)
+                               pmix_rank_t *rank, char **suri, const char *kind,
+                               const char *name, char *legacy, bool exact,
+                               pmix_info_t *iptr, size_t niptr, bool optional)
 {
     pmix_list_t connections;
     pmix_status_t rc;
-    char **dirs;
+    char **dirs, *kpath;
     size_t n;
 
     PMIX_CONSTRUCT(&connections, pmix_list_t);
-    /* in the pmix-user directories of the users whose servers we may talk
-     * to - each looked in, not below - and, only with legacy servers on and
-     * no server of a user we take found there, anywhere below the system
-     * tmpdir, where a server of an earlier release writes. A server whose
-     * file says it is another user's is passed over before the servers
-     * found are counted */
-    dirs = pmix_ptl_base_rndz_dirs(false);
+    dirs = (NULL == name) ? NULL : pmix_ptl_base_rndz_dirs(false);
     for (n = 0; NULL != dirs && NULL != dirs[n]; n++) {
-        rc = pmix_ptl_base_df_search_depth(dirs[n], filename, exact, iptr, niptr, optional,
+        kpath = pmix_ptl_base_rndz_kind_path(dirs[n], kind);
+        if (NULL == kpath) {
+            continue;
+        }
+        rc = pmix_ptl_base_df_search_depth(kpath, (char *) name, exact, iptr, niptr, optional,
                                            &connections, 0);
+        free(kpath);
         if (PMIX_ERR_NOMEM == rc) {
             PMIx_Argv_free(dirs);
             PMIX_LIST_DESTRUCT(&connections);
@@ -728,8 +734,9 @@ static pmix_status_t trysearch(pmix_peer_t *peer, char **nspace,
     }
     PMIx_Argv_free(dirs);
     drop_unowned(&connections);
-    if (0 == pmix_list_get_size(&connections) && pmix_ptl_base_legacy_walk()) {
-        rc = pmix_ptl_base_df_search(pmix_ptl_base.system_tmpdir, filename, exact, iptr, niptr,
+    if (0 == pmix_list_get_size(&connections) && NULL != legacy &&
+        pmix_ptl_base_legacy_walk()) {
+        rc = pmix_ptl_base_df_search(pmix_ptl_base.system_tmpdir, legacy, exact, iptr, niptr,
                                      optional, &connections);
         if (PMIX_ERR_NOMEM == rc) {
             PMIX_LIST_DESTRUCT(&connections);
@@ -745,8 +752,9 @@ static pmix_status_t trysearch(pmix_peer_t *peer, char **nspace,
 }
 
 /* A tool told no server to connect to: the session-level servers of its
- * own user on this node, each named by its rendezvous ID in the user's
- * directory (a file whose server is gone is passed over). One is taken;
+ * own user on this node, each named by its rendezvous ID in the session
+ * directory of the user's rendezvous tree (a file whose server is gone is
+ * passed over). One is taken;
  * several are reported, and the tool must say which it wants. With legacy
  * peers on and none found, the name a server of an earlier release
  * writes, wherever below the system tmpdir it wrote it */
@@ -756,23 +764,22 @@ static pmix_status_t trysessions(pmix_peer_t *peer, char **nspace, pmix_rank_t *
     pmix_list_t connections;
     pmix_connection_t *cn, *first;
     pmix_status_t rc = PMIX_ERR_NOT_FOUND;
-    char *dir, *prefix = NULL, *list = NULL, *tmp;
+    char *dir, *kpath, *prefix = NULL, *list = NULL, *tmp;
     bool several = false;
 
     PMIX_CONSTRUCT(&connections, pmix_list_t);
     dir = pmix_ptl_base_user_dir(geteuid());
-    if (NULL == dir ||
-        0 > pmix_asprintf(&prefix, "pmix.%s.session.", pmix_globals.hostname)) {
-        free(dir);
-        PMIX_DESTRUCT(&connections);
-        return PMIX_ERR_NOMEM;
-    }
-    pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                        "ptl:tool:tool searching %s for session servers %s*", dir, prefix);
-    rc = pmix_ptl_base_df_search_depth(dir, prefix, false, iptr, niptr, optional,
-                                       &connections, 0);
+    kpath = pmix_ptl_base_rndz_kind_path(dir, PMIX_PTL_RNDZ_SESSION_DIR);
     free(dir);
-    free(prefix);
+    /* every file there is a session server's - the lock directory beside
+     * them is passed over, as a directory */
+    if (NULL != kpath) {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:tool:tool searching %s for session servers", kpath);
+        rc = pmix_ptl_base_df_search_depth(kpath, "", false, iptr, niptr, optional,
+                                           &connections, 0);
+        free(kpath);
+    }
     if (PMIX_ERR_NOMEM == rc) {
         PMIX_LIST_DESTRUCT(&connections);
         return rc;
@@ -809,7 +816,8 @@ static pmix_status_t trysessions(pmix_peer_t *peer, char **nspace, pmix_rank_t *
         if (0 > pmix_asprintf(&prefix, "pmix.%s.tool", pmix_globals.hostname)) {
             return PMIX_ERR_NOMEM;
         }
-        rc = trysearch(peer, nspace, rank, suri, prefix, false, iptr, niptr, optional);
+        rc = trysearch(peer, nspace, rank, suri, NULL, NULL, prefix, false, iptr, niptr,
+                       optional);
         free(prefix);
         return rc;
     }
@@ -1052,7 +1060,7 @@ static pmix_status_t do_connect(struct pmix_peer_t *pr,
                                 pmix_ptl_connect_nb_cbfunc_t cbfunc, void *cbdata)
 {
     char *suri = NULL, *evar, *localuri = NULL;
-    char *filename, *nspace = NULL;
+    char *filename, *nspace = NULL, treename[32];
     char **order = NULL;
     const char* tmp;
     char *str;
@@ -1499,15 +1507,19 @@ static pmix_status_t do_connect(struct pmix_peer_t *pr,
 
     /* if they gave us a pid, then look for it */
     if (0 != pid) {
+        /* <host>/pid/<pid>, or a legacy server's pmix.<host>.tool.<pid> */
+        snprintf(treename, sizeof(treename), "%d", pid);
         if (0 > pmix_asprintf(&filename, "pmix.%s.tool.%d", pmix_globals.hostname, pid)) {
             rc = PMIX_ERR_NOMEM;
             goto cleanup;
         }
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                            "ptl:tool:tool searching for given session server %s", filename);
+                            "ptl:tool:tool searching for given session server of pid %s",
+                            treename);
         /* the server we take must be that process, where the kernel says */
         pmix_ptl_base.rndz_pid = pid;
-        rc = trysearch(peer, &nspace, &rank, &suri, filename, true, iptr, niptr, optional);
+        rc = trysearch(peer, &nspace, &rank, &suri, PMIX_PTL_RNDZ_PID_DIR, treename, filename,
+                       true, iptr, niptr, optional);
         free(filename);
         if (PMIX_SUCCESS != rc) {
             /* since they gave us a specific pid and we couldn't
@@ -1525,8 +1537,13 @@ static pmix_status_t do_connect(struct pmix_peer_t *pr,
             goto cleanup;
         }
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                            "ptl:tool:tool searching for given nspace server %s", filename);
-        rc = trysearch(peer, &nspace, &rank, &suri, filename, true, iptr, niptr, optional);
+                            "ptl:tool:tool searching for given nspace server %s", server_nspace);
+        /* <host>/ns/<namespace> - which no server writes for a namespace
+         * that cannot name a file - or a legacy server's
+         * pmix.<host>.tool.<namespace> */
+        rc = trysearch(peer, &nspace, &rank, &suri, PMIX_PTL_RNDZ_NSPACE_DIR,
+                       pmix_ptl_base_rndz_name_ok(server_nspace) ? server_nspace : NULL,
+                       filename, true, iptr, niptr, optional);
         free(filename);
         if (PMIX_SUCCESS != rc) {
             /* since they gave us a specific nspace and we couldn't
@@ -1539,14 +1556,16 @@ static pmix_status_t do_connect(struct pmix_peer_t *pr,
 
     /* if they gave a session-level server's rendezvous ID, look for it */
     if (sessid_given) {
+        snprintf(treename, sizeof(treename), "%lu", (unsigned long) sessid);
         if (0 > pmix_asprintf(&filename, "pmix.%s.session.%lu", pmix_globals.hostname,
                               (unsigned long) sessid)) {
             rc = PMIX_ERR_NOMEM;
             goto cleanup;
         }
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                            "ptl:tool:tool searching for given session's server %s", filename);
-        rc = trysearch(peer, &nspace, &rank, &suri, filename, true, iptr, niptr, optional);
+                            "ptl:tool:tool searching for given session's server %s", treename);
+        rc = trysearch(peer, &nspace, &rank, &suri, PMIX_PTL_RNDZ_SESSION_DIR, treename,
+                       filename, true, iptr, niptr, optional);
         free(filename);
         if (PMIX_SUCCESS != rc) {
             /* they named the server and we couldn't connect to it, so

@@ -29,8 +29,9 @@
 #     every address it can name is its own.
 #
 #   * DISCOVERY IS NODE-LOCAL.  The rendezvous files a server drops
-#     (pmix.<host>.tool, pmix.<host>.tool.<pid>, pmix.<host>.tool.<nspace>)
-#     live in that node's tmpdir and name that node's host.  On one host
+#     (<host>/session/<id>, <host>/pid/<pid>, <host>/ns/<nspace>, in the
+#     user's pmix-user directory) live in that node's tmpdir and name that
+#     node's host.  On one host
 #     "search the tmpdir" always succeeds, so nothing ever exercises what
 #     happens when it does not -- which used to be a NULL dereference on
 #     the optional-rendezvous-file path.
@@ -226,7 +227,7 @@ test_linux() {
     banner "a tool attaching to a server on its own node"
     ####################################################################
     # The rendezvous-file discovery path: the tool is given a namespace and
-    # has to find pmix.<host>.tool.<nspace> in the session tmpdir. This is
+    # has to find <host>/ns/<nspace> in its pmix-user directory. This is
     # the case that must keep working; the next one is the case that must
     # fail cleanly.
     cleanup_swarm

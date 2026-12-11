@@ -1020,7 +1020,7 @@ Things to keep straight:
   refuses `PMIX_SERVER_SESSION_SUPPORT` without `PMIX_SESSION_RNDZ_ID`
   or, as the default, `PMIX_SESSION_ID` (`session-server-no-id`) before
   anything is made, and writes
-  `pmix.<host>.session.<id>` - not optional, so a second server with the
+  `<host>/session/<id>` - not optional, so a second server with the
   ID on the node fails on the held lock (`rndz-name-held`). The ID is the
   host's, for naming the file only, so a host - a DVM that makes one up -
   need not pass a value of its own as `PMIX_SESSION_ID`, the scheduler's
@@ -1028,14 +1028,14 @@ Things to keep straight:
   server by `PMIX_SESSION_RNDZ_ID` only: `PMIX_SESSION_ID` to a tool
   means other things. A tool given an ID looks for that file through
   `trysearch`, exact. Told
-  nothing, `trysessions` looks in its own `pmix-user` directory only, by
-  the prefix `pmix.<host>.session.`: one server is taken
+  nothing, `trysessions` looks in the `<host>/session` directory of its
+  own `pmix-user` directory only, taking every file there: one server is taken
   (`take_connection`, shared with `trysearch`), several are refused with
   their namespaces listed (`too-many-sessions`), and with legacy servers on
-  and none found it falls back to the old `pmix.<host>.tool` search. A
-  tool told nothing therefore no longer finds a server that is not a
-  session server through its pid or namespace file - which the old
-  prefix, `pmix.<host>.tool`, matched. The default server namespace,
+  and none found it falls back to the `pmix.<host>.tool` search for a
+  server of an earlier release. A tool told nothing therefore does not
+  find a server that is not a session server through its pid or
+  namespace file. The default server namespace,
   when the host names none, is `pmix-server-<host>-<pid>`, so the file
   by namespace is one per server.
 
@@ -1043,7 +1043,7 @@ Things to keep straight:
   to a server.** Every server of a namespace - a DVM's daemons - shares
   the namespace and the session's rendezvous ID, so two of them on one
   node (a daemon placed beside the DVM's controller) would both claim
-  `pmix.<host>.session.<id>` and `pmix.<host>.tool.<nspace>`, and the
+  `<host>/session/<id>` and `<host>/ns/<nspace>`, and the
   second to start would fail on the held lock. The host picks which one
   tools are to find there and tells the other `PMIX_SERVER_RNDZ_DEFER`
   (`pmix_ptl_base.rndz_defer`): `write_tool_files` then writes only its
@@ -1217,6 +1217,39 @@ was once broken:
   file `readdir()` happened to list after it — and a server killed while
   writing its file leaves exactly that behind. Only `PMIX_ERR_NOMEM`
   ends the walk.
+- **The tool files form a tree, and no name repeats its path.** In the
+  `pmix-user` directory (or `$XDG_RUNTIME_DIR/pmix`) they are
+  `<host>/session/<id>`, `<host>/pid/<pid>` and `<host>/ns/<nspace>`
+  (`PMIX_PTL_RNDZ_*_DIR`). The flat `pmix.<host>.tool.<nspace>` they
+  replace put a host name and a namespace - each up to 255 characters,
+  and in PRRTE's `prte-<host>-<pid>@0` the host twice - into one name,
+  past the 255 bytes most file systems take for a name; a server with a
+  long namespace on a long-named host failed `PMIx_server_init`. Now each
+  component is held to its own limit, a namespace of `PMIX_MAX_NSLEN`
+  fitting exactly. Writers go through `pmix_ptl_base_open_kind_dir()`
+  (each level checked by `own_dir`, as the `pmix-user` directory is),
+  readers through `pmix_ptl_base_rndz_kind_path()`; both answer nothing
+  for a host name that cannot be a directory, and
+  `pmix_ptl_base_rndz_name_ok()` keeps a namespace with a `/` or a
+  leading `.` out of `ns/` - such a server has no file by namespace. The
+  directories are left at finalize, as the `pmix-user` directory is,
+  except where the server made the system tmpdir: `prune_rndz_tree()`
+  removes the empty ones so the tmpdir can go. A legacy walk still looks
+  for the names an earlier release writes, `pmix.<host>.tool.<pid>` and
+  `pmix.<host>.tool.<nspace>`. A server that takes legacy clients writes
+  those two names as well, flat beside the tree (`write_legacy_file()`,
+  the `legacy_*_filename` fields): a tool before v7.0 searches for
+  nothing else, and without them could find a server of this release
+  only by its URI. They are optional - a name too long for the file
+  system (checked against `_PC_NAME_MAX` before anything is made) or
+  held by another server is passed over, never failing the init, so the
+  long-name failure the tree removed does not come back through them -
+  and the one by namespace follows `rndz_defer` as the tree's does.
+  `rndz_dirs`'s legacy-names case pins it in a build with legacy
+  clients. The query for available servers reads
+  every file in the three kind directories, and the system roles' files
+  by their fixed `pmix.` names, which are unchanged.
+
 - **The file of a server that is gone is passed over.** A server that is
   killed or crashes leaves its file behind, and a tool's search compares
   the URIs of every match: one leftover next to a running server's file
@@ -1227,7 +1260,11 @@ was once broken:
   mode 0600, ours, one name, and still the file at that name once
   locked), keeps the descriptor in `pmix_ptl_base.rndz_lockfd` until
   `pmix_ptl_close` removes both files, and says so on a `lock:flock`
-  line. `pmix_ptl_base_lock_state()` says GONE when a shared lock on it
+  line. A file of the rendezvous tree has its lock at `.lock/<name>`
+  in its own directory instead, and says `lock:flock-dir`: a namespace
+  of 255 characters leaves no room for a dot and a suffix around it in a
+  name. Which of the two a file uses is recorded per file
+  (`rndz_lockdir`) for finalize, and the reader takes it from the line. `pmix_ptl_base_lock_state()` says GONE when a shared lock on it
   can be taken, HELD on `EWOULDBLOCK`, and UNKNOWN otherwise - no line,
   no lock file, one not the rendezvous file's owner's, one this process
   holds itself (never opened: closing a descriptor on it lets go of our

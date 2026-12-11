@@ -191,6 +191,11 @@ struct pmix_ptl_base_t {
     char *session_filename;
     char *nspace_filename;
     char *pid_filename;
+    /* the names a tool of a release before v7.0 looks for - flat in the
+     * pmix-user directory - written beside the tree only for legacy
+     * clients: pmix.<host>.tool.<pid> and pmix.<host>.tool.<namespace> */
+    char *legacy_pid_filename;
+    char *legacy_nspace_filename;
     char *rendezvous_filename;
     /* the directories we made for the rendezvous file and in place of
      * the system tmpdir, if we made them. The session tmpdir is never
@@ -205,6 +210,8 @@ struct pmix_ptl_base_t {
     bool created_session_filename;
     bool created_nspace_filename;
     bool created_pid_filename;
+    bool created_legacy_pid_filename;
+    bool created_legacy_nspace_filename;
     bool created_urifile;
     /* a descriptor on the directory holding each rendezvous file we
      * created, so the file is removed from the directory it was created
@@ -216,6 +223,8 @@ struct pmix_ptl_base_t {
     int session_dirfd;
     int nspace_dirfd;
     int pid_dirfd;
+    int legacy_pid_dirfd;
+    int legacy_nspace_dirfd;
     /* the same for the report file, the file it was when we wrote it, and
      * a descriptor on that file, which keeps its identity from passing to
      * another */
@@ -226,11 +235,12 @@ struct pmix_ptl_base_t {
      * wrote it, which pmix_ptl_close removes only while it still is - and
      * the lock each holds beside it while we run, if it took one (-1 if
      * not): see PMIX_PTL_LOCK_TAG. One for each of the names above */
-#define PMIX_PTL_NLOCKS 8
+#define PMIX_PTL_NLOCKS 10
     int rndz_lockfd[PMIX_PTL_NLOCKS];
     char *rndz_lockname[PMIX_PTL_NLOCKS];
     dev_t rndz_dev[PMIX_PTL_NLOCKS];
     ino_t rndz_ino[PMIX_PTL_NLOCKS];
+    bool rndz_lockdir[PMIX_PTL_NLOCKS];  // the lock is in PMIX_PTL_LOCK_DIR
     size_t nrndz_lockfd;
     /* support for peers of earlier releases, as the parameters ask:
      * ptl_base_legacy_clients - a server takes clients and tools of them;
@@ -432,16 +442,31 @@ PMIX_EXPORT pmix_status_t pmix_ptl_base_parse_server_access(const char *spec);
 #define PMIX_PTL_PSEC_TAG   "psec:"
 
 /* Tags the line of a rendezvous file whose server holds a lock (flock)
- * for as long as it runs on a file of its own beside it - the name with a
- * '.' before it and PMIX_PTL_LOCK_SUFFIX after (pmix_ptl_base_lock_name),
- * which no search for "pmix.*" files matches, mode 0600: "lock:flock". A process that can take
- * a lock on that file knows the server is gone - whatever pid namespace,
- * container or jail it ran in, which a pid cannot say. Only the server's
- * user can open it, so no other can hold the lock in its place. A file
- * without the line, from an earlier release, says nothing of the kind */
-#define PMIX_PTL_LOCK_TAG    "lock:"
-#define PMIX_PTL_LOCK_FLOCK  "flock"
-#define PMIX_PTL_LOCK_SUFFIX ".lock"
+ * for as long as it runs on a file of its own, mode 0600, whose place the
+ * line's value gives (pmix_ptl_base_lock_name):
+ *
+ *   "lock:flock"      beside the file - its name with a '.' before it and
+ *                     PMIX_PTL_LOCK_SUFFIX after, which no search for
+ *                     "pmix.*" files matches. The system roles' files, and
+ *                     a file the host names, which sit in directories of
+ *                     their own choosing;
+ *   "lock:flock-dir"  in the PMIX_PTL_LOCK_DIR directory beside the file,
+ *                     under the file's own name. The files of the
+ *                     rendezvous tree (PMIX_PTL_RNDZ_*_DIR), whose name -
+ *                     a namespace, up to PMIX_MAX_NSLEN - leaves no room
+ *                     for anything around it in a name of the file
+ *                     system's.
+ *
+ * A process that can take a lock on that file knows the server is gone -
+ * whatever pid namespace, container or jail it ran in, which a pid cannot
+ * say. Only the server's user can open it, so no other can hold the lock
+ * in its place. A file without the line, from an earlier release, says
+ * nothing of the kind */
+#define PMIX_PTL_LOCK_TAG       "lock:"
+#define PMIX_PTL_LOCK_FLOCK     "flock"
+#define PMIX_PTL_LOCK_FLOCK_DIR "flock-dir"
+#define PMIX_PTL_LOCK_SUFFIX    ".lock"
+#define PMIX_PTL_LOCK_DIR       ".lock"
 
 /* The most a reader takes from a contact file it found rather than was
  * given: one larger is not a server's, and no more lines than these are
@@ -501,9 +526,10 @@ PMIX_EXPORT bool pmix_ptl_base_pid_gone(pid_t pid);
 PMIX_EXPORT bool pmix_ptl_base_server_gone(int dirfd, const char *name, uid_t owner,
                                            const char *lock, pid_t pid);
 
-/* The lock file's name for a rendezvous file's - a path, or a name alone.
- * Caller frees; NULL if out of memory */
-PMIX_EXPORT char *pmix_ptl_base_lock_name(const char *name);
+/* The lock file's name for a rendezvous file's - a path, or a name alone:
+ * in the PMIX_PTL_LOCK_DIR directory beside it when `in_dir`, else beside
+ * it. Caller frees; NULL if out of memory */
+PMIX_EXPORT char *pmix_ptl_base_lock_name(const char *name, bool in_dir);
 
 /* Take and hold the lock file for the rendezvous file `name` in dirfd:
  * our own, created 0600 if it is not there. The descriptor;
@@ -512,7 +538,7 @@ PMIX_EXPORT char *pmix_ptl_base_lock_name(const char *name);
  * file system does not lock, in which case a lock file this call made,
  * or one of ours there already, is removed */
 #define PMIX_PTL_LOCK_BUSY -2
-PMIX_EXPORT int pmix_ptl_base_take_lock(int dirfd, const char *name);
+PMIX_EXPORT int pmix_ptl_base_take_lock(int dirfd, const char *name, bool in_dir);
 
 typedef struct {
     pmix_list_item_t super;
@@ -786,6 +812,43 @@ PMIX_EXPORT pmix_status_t pmix_ptl_base_parse_version(const char *vers, uint8_t 
 
 /* "<system tmpdir>/pmix-user.<uid>" - NULL if out of memory */
 PMIX_EXPORT char *pmix_ptl_base_user_dir(uid_t uid);
+
+/* The rendezvous tree. In a server's pmix-user directory (or its
+ * $XDG_RUNTIME_DIR/pmix) the files tools find it by are
+ *
+ *     <host>/session/<rendezvous ID>
+ *     <host>/pid/<pid>
+ *     <host>/ns/<namespace>
+ *
+ * each with its lock in a PMIX_PTL_LOCK_DIR directory beside it. What the
+ * directories above a file say, its name does not repeat: every component
+ * is held to its own limit - a host name, or a namespace of at most
+ * PMIX_MAX_NSLEN, which is exactly the longest name most file systems
+ * take - and the whole stays far inside PATH_MAX. The host keeps the
+ * servers of several nodes apart where the system tmpdir is shared. The
+ * directories are made as the pmix-user directory is, and are left in
+ * place at finalize, as it is */
+#define PMIX_PTL_RNDZ_SESSION_DIR "session"
+#define PMIX_PTL_RNDZ_PID_DIR     "pid"
+#define PMIX_PTL_RNDZ_NSPACE_DIR  "ns"
+
+/* Whether `name` can be a directory or file of the rendezvous tree: not
+ * empty, not "." or "..", no separator, and not beginning with '.', which
+ * would put it among the lock directories */
+PMIX_EXPORT bool pmix_ptl_base_rndz_name_ok(const char *name);
+
+/* "<dir>/<host>/<kind>" - NULL if out of memory, or if our host name
+ * cannot be a directory of the tree */
+PMIX_EXPORT char *pmix_ptl_base_rndz_kind_path(const char *dir, const char *kind);
+
+/* Open the <host>/<kind> directory of the rendezvous tree beneath dirfd -
+ * the directory pmix_ptl_base_open_user_dir gave a writer, named `dir` -
+ * and the lock directory in it, making each where it is not there: the
+ * first two with the pmix-user directory's mode, the lock directory 0700,
+ * and each held to the rule the pmix-user directory is. A descriptor on
+ * <host>/<kind>, with *path its name; or -1 */
+PMIX_EXPORT int pmix_ptl_base_open_kind_dir(int dirfd, const char *dir, const char *kind,
+                                            char **path);
 
 /* "$XDG_RUNTIME_DIR/pmix" - NULL when XDG_RUNTIME_DIR is not set or not
  * an absolute path, or out of memory */

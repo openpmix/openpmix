@@ -503,8 +503,9 @@ steps:
 - **Rendezvous files.** Depending on role/flags, drop contact files a
   peer can discover: `pmix.sched.<host>` (scheduler),
   `pmix.sysctrlr.<host>` (system controller), `pmix.sys.<host>` (system
-  tool), `pmix.<host>.tool` (session tool), `pmix.<host>.tool.<pid>`, and
-  `pmix.<host>.tool.<nspace>`. Each holds `uri / version / pid / uid:gid /
+  tool), and, in the server's `pmix-user` directory, `<host>/session/<id>`
+  (session tool), `<host>/pid/<pid>` and `<host>/ns/<nspace>` - see
+  `base/AGENTS.md`, "The tool files form a tree". Each holds `uri / version / pid / uid:gid /
   timestamp`. The `created_*` bookkeeping in `pmix_ptl_base` records which
   of these we made so `pmix_ptl_close` can remove exactly those.
 
