@@ -411,6 +411,7 @@ static void info_con(pmix_rank_info_t *info)
     info->host_registered = false;
     info->registered_by_host = false;
     PMIX_CONSTRUCT(&info->modex_log, pmix_list_t);
+    PMIX_CONSTRUCT(&info->modex_keys, pmix_hash_table_t);
     info->modex_next_id = 0;
     PMIX_CONSTRUCT(&info->modex_marks, pmix_list_t);
     info->grow_epoch = 0;
@@ -420,6 +421,9 @@ static void info_des(pmix_rank_info_t *info)
     if (NULL != info->pname.nspace) {
         free(info->pname.nspace);
     }
+    /* the index points into the log and owns nothing, so it goes
+     * first */
+    PMIX_DESTRUCT(&info->modex_keys);
     PMIX_LIST_DESTRUCT(&info->modex_log);
     PMIX_LIST_DESTRUCT(&info->modex_marks);
 }

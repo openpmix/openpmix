@@ -817,6 +817,9 @@ typedef struct {
     bool saw_deletion;
     const char *key;   /* when set, also look for this key in any blob */
     bool saw_key;
+    int nkey;          /* how many entries carry it, across every blob */
+    bool last_undef;   /* the last of them is a tombstone */
+    char lastval[64];  /* the last of them, when it is a string */
 } delchk_t;
 
 /* unpack one rank blob and look for a key in it: any value when
@@ -864,6 +867,46 @@ static bool blob_has_key(pmix_byte_object_t *bo, const char *key, bool tombstone
     blob.base_ptr = NULL;
     PMIX_DESTRUCT(&blob);
     return found;
+}
+
+/* count the entries in one rank blob that carry a key, remembering the
+ * last of them */
+static void blob_count_key(pmix_byte_object_t *bo, delchk_t *d)
+{
+    pmix_buffer_t blob;
+    pmix_proc_t p;
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+    int32_t cnt;
+    char *bytes = bo->bytes;
+    size_t size = bo->size;
+
+    PMIX_CONSTRUCT(&blob, pmix_buffer_t);
+    PMIX_LOAD_BUFFER(pmix_globals.mypeer, &blob, bytes, size);
+    cnt = 1;
+    PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, &blob, &p, &cnt, PMIX_PROC);
+    if (PMIX_SUCCESS == rc) {
+        kv = PMIX_NEW(pmix_kval_t);
+        cnt = 1;
+        PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, &blob, kv, &cnt, PMIX_KVAL);
+        while (PMIX_SUCCESS == rc) {
+            if (NULL != kv->key && 0 == strcmp(kv->key, d->key) && NULL != kv->value) {
+                ++d->nkey;
+                d->last_undef = (PMIX_UNDEF == kv->value->type);
+                d->lastval[0] = '\0';
+                if (PMIX_STRING == kv->value->type && NULL != kv->value->data.string) {
+                    snprintf(d->lastval, sizeof(d->lastval), "%s", kv->value->data.string);
+                }
+            }
+            PMIX_RELEASE(kv);
+            kv = PMIX_NEW(pmix_kval_t);
+            cnt = 1;
+            PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, &blob, kv, &cnt, PMIX_KVAL);
+        }
+        PMIX_RELEASE(kv);
+    }
+    blob.base_ptr = NULL;
+    PMIX_DESTRUCT(&blob);
 }
 
 /* take the bucket apart: one byte object holding [compressed][payload],
@@ -924,6 +967,9 @@ static void inspect_bucket(pmix_buffer_t *buf, delchk_t *d)
         }
         if (NULL != d->key && blob_has_key(&bo, d->key, false)) {
             d->saw_key = true;
+        }
+        if (NULL != d->key) {
+            blob_count_key(&bo, d);
         }
         PMIX_BYTE_OBJECT_DESTRUCT(&bo);
     }
@@ -1135,6 +1181,7 @@ typedef struct {
     pmix_status_t status;
     bool found[8];        /* each probe key: in the store */
     bool logged[8];       /*                 on the rank's modex log */
+    int nlogged[8];       /*                 ...and how many times */
     size_t nlog;
     int ncommit;
     bool recvd;
@@ -1213,6 +1260,7 @@ static void run_commit(int sd, short args, void *cbdata)
             if (NULL != ment->kv && NULL != ment->kv->key
                 && 0 == strcmp(ment->kv->key, c->probe[n])) {
                 c->logged[n] = true;
+                ++c->nlogged[n];
             }
         }
     }
@@ -1255,6 +1303,170 @@ static bool commit_block(pmix_buffer_t *msg, pmix_scope_t scope, pmix_kval_t *kv
     PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, msg, &bkt, 1, PMIX_BUFFER);
     PMIX_DESTRUCT(&bkt);
     return PMIX_SUCCESS == rc;
+}
+
+/* --------------------------------------------------------------------
+ * A key committed again replaces its log entry rather than adding one.
+ *
+ * Every commit used to append to the rank's modex log and nothing was
+ * ever reclaimed, so a client re-committing one key grew this server
+ * without limit. The log now keeps one entry per key - a commit, or a
+ * delete, takes the key's old entry off and appends the new one - and
+ * that has to stay sound for every participant set at once: a set that
+ * was sent the old value and one that has never been sent anything must
+ * both end up with the newest, and each fence carries the key once.
+ *
+ * Qualified values all travel under PMIX_QUALIFIED_VALUE, but each is a
+ * value of its own, so two that differ must both stay on the log.
+ *
+ * Driven through pmix_server_commit and pmix_server_collect_data for the
+ * committing rank, with trackers built on the progress thread. */
+#define REPKEY "commit-ut.repeat"
+#define OTHERNS "fence-commit-other"
+
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    bool wide;          /* fence over a second participant set */
+    bool advance;       /* count the contribution as delivered */
+    pmix_status_t status;
+    delchk_t d;         /* what the bucket carried for REPKEY */
+    bool have_data;     /* the connect/group contribution is not empty */
+    char procval[64];   /* ...and REPKEY's value in it, if any */
+} collrun_t;
+
+static void run_collect(int sd, short args, void *cbdata)
+{
+    collrun_t *c = (collrun_t *) cbdata;
+    pmix_peer_t *peer;
+    pmix_server_trkr_t *trk;
+    pmix_server_caddy_t *cd;
+    pmix_buffer_t buf;
+    pmix_info_t xfer, *iptr;
+    pmix_data_array_t *darray;
+    size_t n;
+
+    (void) sd;
+    (void) args;
+
+    peer = get_commit_peer();
+    if (NULL == peer) {
+        c->status = PMIX_ERR_NOT_FOUND;
+        PMIX_WAKEUP_THREAD(&c->lock);
+        return;
+    }
+    trk = PMIX_NEW(pmix_server_trkr_t);
+    trk->type = PMIX_FENCENB_CMD;
+    trk->collect_type = PMIX_COLLECT_YES;
+    trk->nlocal = 1;
+    trk->def_complete = true;
+    trk->npcs = c->wide ? 2 : 1;
+    trk->pcs = (pmix_proc_t *) calloc(trk->npcs, sizeof(pmix_proc_t));
+    PMIX_LOAD_PROCID(&trk->pcs[0], CMTNS, 0);
+    if (c->wide) {
+        PMIX_LOAD_PROCID(&trk->pcs[1], OTHERNS, 0);
+    }
+    cd = PMIX_NEW(pmix_server_caddy_t);
+    PMIX_RETAIN(peer);
+    cd->peer = peer;
+    pmix_list_append(&trk->local_cbs, &cd->super);
+
+    c->d.key = REPKEY;
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    c->status = pmix_server_collect_data(trk, &buf);
+    if (PMIX_SUCCESS == c->status) {
+        inspect_bucket(&buf, &c->d);
+        if (c->advance) {
+            pmix_server_modex_contributed(trk);
+        }
+    }
+    PMIX_DESTRUCT(&buf);
+    PMIX_RELEASE(trk);
+
+    /* and what a connect would be handed for this rank */
+    PMIX_INFO_CONSTRUCT(&xfer);
+    if (PMIX_SUCCESS == pmix_server_build_proc_info(peer->info, false, &xfer, &c->have_data)
+        && c->have_data && PMIX_DATA_ARRAY == xfer.value.type) {
+        darray = xfer.value.data.darray;
+        iptr = (pmix_info_t *) darray->array;
+        for (n = 0; n < darray->size; n++) {
+            if (PMIX_CHECK_KEY(&iptr[n], REPKEY) && PMIX_STRING == iptr[n].value.type) {
+                snprintf(c->procval, sizeof(c->procval), "%s", iptr[n].value.data.string);
+            }
+        }
+    }
+    PMIX_INFO_DESTRUCT(&xfer);
+    PMIX_WAKEUP_THREAD(&c->lock);
+}
+
+static void collect_run(collrun_t *c, bool wide, bool advance)
+{
+    memset(c, 0, sizeof(*c));
+    c->wide = wide;
+    c->advance = advance;
+    PMIX_CONSTRUCT_LOCK(&c->lock);
+    PMIX_THREADSHIFT(c, run_collect);
+    PMIX_WAIT_THREAD(&c->lock);
+    PMIX_DESTRUCT_LOCK(&c->lock);
+}
+
+/* commit one key: a string value at PMIX_REMOTE, or - for a NULL value -
+ * its deletion at PMIX_DEL_REMOTE, the way pack_delete_scope sends one */
+static void commit_one(commitrun_t *c, const char *key, const char *val, const char **probe)
+{
+    pmix_buffer_t *msg;
+    pmix_kval_t kv;
+    pmix_value_t v;
+
+    msg = PMIX_NEW(pmix_buffer_t);
+    PMIX_VALUE_CONSTRUCT(&v);
+    if (NULL != val) {
+        PMIX_VALUE_LOAD(&v, val, PMIX_STRING);
+    }
+    kv.key = (char *) key;
+    kv.value = &v;
+    if (!commit_block(msg, (NULL == val) ? PMIX_DEL_REMOTE : PMIX_REMOTE, &kv, 1)) {
+        memset(c, 0, sizeof(*c));
+        c->status = PMIX_ERR_PACK_FAILURE;
+    } else {
+        commit_run(c, msg, probe);
+    }
+    PMIX_VALUE_DESTRUCT(&v);
+    PMIX_RELEASE(msg);
+}
+
+/* commit one qualified value: "commit-ut.qv" = val, qualified by a
+ * hostname */
+static void commit_qualified(commitrun_t *c, const char *val, const char *host,
+                             const char **probe)
+{
+    pmix_buffer_t *msg;
+    pmix_kval_t kv;
+    pmix_value_t v;
+    pmix_info_t qual[2];
+    pmix_data_array_t qarr;
+
+    msg = PMIX_NEW(pmix_buffer_t);
+    PMIX_INFO_LOAD(&qual[0], "commit-ut.qv", val, PMIX_STRING);
+    PMIX_INFO_LOAD(&qual[1], PMIX_HOSTNAME, host, PMIX_STRING);
+    PMIX_INFO_SET_QUALIFIER(&qual[1]);
+    qarr.type = PMIX_INFO;
+    qarr.size = 2;
+    qarr.array = qual;
+    PMIX_VALUE_CONSTRUCT(&v);
+    v.type = PMIX_DATA_ARRAY;
+    v.data.darray = &qarr;
+    kv.key = PMIX_QUALIFIED_VALUE;
+    kv.value = &v;
+    if (!commit_block(msg, PMIX_REMOTE, &kv, 1)) {
+        memset(c, 0, sizeof(*c));
+        c->status = PMIX_ERR_PACK_FAILURE;
+    } else {
+        commit_run(c, msg, probe);
+    }
+    PMIX_INFO_DESTRUCT(&qual[0]);
+    PMIX_INFO_DESTRUCT(&qual[1]);
+    PMIX_RELEASE(msg);
 }
 
 /* one collecting fence over the same participant set each time, completed
@@ -1855,6 +2067,76 @@ int main(int argc, char **argv)
         report("...the qualified value is logged", c.logged[2]);
         report("...and it counts as a commit",
                nlog0 + 2 == c.nlog && ncommit0 + 1 == c.ncommit && c.recvd);
+    }
+
+    /* --- a key committed again replaces its log entry --- */
+    {
+        static const char *repkeys[] = {REPKEY, NULL};
+        static const char *qkeys[] = {PMIX_QUALIFIED_VALUE, NULL};
+        commitrun_t c;
+        collrun_t r;
+        size_t nlog0;
+        int nqual0;
+        bool held;
+
+        commit_one(&c, REPKEY, "v1", repkeys);
+        report("a remote key is committed and logged once",
+               PMIX_SUCCESS == c.status && 1 == c.nlogged[0]);
+        nlog0 = c.nlog;
+
+        /* a set that is sent the first value, and takes delivery */
+        collect_run(&r, false, true);
+        report("a fence carries the committed value",
+               PMIX_SUCCESS == r.status && 1 == r.d.nkey && 0 == strcmp(r.d.lastval, "v1"));
+
+        commit_one(&c, REPKEY, "v2", repkeys);
+        held = (PMIX_SUCCESS == c.status && 1 == c.nlogged[0] && nlog0 == c.nlog);
+        commit_one(&c, REPKEY, "v3", repkeys);
+        report("committing the key again replaces its entry rather than adding one",
+               held && PMIX_SUCCESS == c.status && 1 == c.nlogged[0] && nlog0 == c.nlog);
+
+        collect_run(&r, false, true);
+        report("the set already sent the key is sent the newest value, once",
+               PMIX_SUCCESS == r.status && 1 == r.d.nkey && 0 == strcmp(r.d.lastval, "v3"));
+        collect_run(&r, true, false);
+        report("a set never sent anything is sent the newest value, once",
+               PMIX_SUCCESS == r.status && 1 == r.d.nkey && 0 == strcmp(r.d.lastval, "v3"));
+        report("a connect is handed the newest value",
+               r.have_data && 0 == strcmp(r.procval, "v3"));
+
+        /* deleting it replaces the value with a tombstone */
+        commit_one(&c, REPKEY, NULL, repkeys);
+        report("deleting the key leaves one entry for it, and no more entries",
+               PMIX_SUCCESS == c.status && 1 == c.nlogged[0] && nlog0 == c.nlog);
+        collect_run(&r, false, true);
+        report("the set that was sent the key is sent the tombstone",
+               PMIX_SUCCESS == r.status && 1 == r.d.nkey && r.d.last_undef);
+        collect_run(&r, true, false);
+        report("a set never sent the key is sent only the tombstone",
+               PMIX_SUCCESS == r.status && 1 == r.d.nkey && r.d.last_undef);
+        report("a connect is not handed the deleted key", '\0' == r.procval[0]);
+
+        /* and committing it again brings it back */
+        commit_one(&c, REPKEY, "v4", repkeys);
+        report("committing a deleted key replaces its tombstone",
+               PMIX_SUCCESS == c.status && 1 == c.nlogged[0] && nlog0 == c.nlog);
+        collect_run(&r, false, true);
+        report("...and the set that was sent the tombstone is sent the value",
+               PMIX_SUCCESS == r.status && 1 == r.d.nkey && !r.d.last_undef
+                   && 0 == strcmp(r.d.lastval, "v4"));
+
+        /* qualified values are each their own entry */
+        commit_run(&c, NULL, qkeys);
+        nqual0 = c.nlogged[0];
+        commit_qualified(&c, "q1", "hostA", qkeys);
+        report("a qualified value is logged",
+               PMIX_SUCCESS == c.status && nqual0 + 1 == c.nlogged[0]);
+        commit_qualified(&c, "q1", "hostB", qkeys);
+        report("a qualified value with other qualifiers does not replace it",
+               PMIX_SUCCESS == c.status && nqual0 + 2 == c.nlogged[0]);
+        commit_qualified(&c, "q1", "hostA", qkeys);
+        report("the same qualified value committed again replaces its entry",
+               PMIX_SUCCESS == c.status && nqual0 + 2 == c.nlogged[0]);
 
         if (NULL != commit_peer) {
             PMIX_RELEASE(commit_peer);

@@ -128,10 +128,10 @@ matters for the process that initializes as a singleton and connects
 later: the puts it made beforehand are still owed to whatever server it
 eventually reaches.
 
-The remaining cumulative site is one level up, in
-``pmix_server_collect_data`` below — the server still contributes each
-local process's whole published set to a collecting fence. See
-:ref:`the delta design <modex-delta>` for what that needs.
+The server's contribution to a collecting fence is a delta too, but not
+by the same mechanism: it is read from a per-process log of what the
+process has committed, not from the datastore. See
+:ref:`the delta design <modex-delta>`.
 
 **The wire carries key strings, not indices.**
 ``pmix_bfrops_base_pack_kval`` packs ``kval->key`` as a ``PMIX_STRING``
@@ -555,13 +555,17 @@ The essential design point is that neither half is "delta only":
 
 .. important::
 
-   Both the client's commit and the server's fence contribution keep the
-   cumulative fetch described above as a **full-resync fallback**, selected
-   by a flag. Every case a delta cannot express — a tool that switched
-   servers, a commit whose send failed, a singleton that later connected, a
-   fence whose participant set is not covered by the previous one, data
-   written by a path other than a commit — sets that flag and takes the old
-   path. The delta is the fast path, not the only path.
+   The client's commit keeps the cumulative fetch described above as a
+   **full-resync fallback**, selected by a flag. Every case a per-key
+   record cannot express — a qualified value, a tool that switched
+   servers, a commit whose send failed, a singleton that later connected —
+   sets that flag and takes the old path. The delta is the fast path, not
+   the only path.
+
+   The server needs no such fallback, because its "full" contribution is
+   the same thing as its delta from a mark of zero: a participant set it
+   has never contributed to is sent the whole of each process's log, which
+   is that process's committed data as it now stands.
 
 Two watermarks, at two levels:
 
@@ -570,9 +574,10 @@ Two watermarks, at two levels:
   because a client never sees ``PMIX_COLLECT_DATA`` — the directive is
   packed verbatim into the fence message and interpreted only by the
   server. **This half is implemented**; see *Transmission* above.
-* **The server** contributes what has arrived since this process last
-  contributed to a collecting fence. A barrier-only fence exchanges
-  nothing and so does not move the watermark. **Implemented**. The
+* **The server** contributes, for each process, what has been committed
+  since this participant set was last sent that process's data. A
+  barrier-only fence exchanges nothing and so does not move the
+  watermark. **Implemented**. The
   watermark moves only once the fence has *completed successfully*. Not
   when the contribution is collected, since the request has arms that
   discard the bucket; and not when the host accepts the bucket either,
@@ -580,16 +585,38 @@ Two watermarks, at two levels:
   a timeout, or on losing a participant. A mark moved at either point
   loses that data for good: every later fence over the same set skips it.
 
-**The server's watermark is qualified by the participant set.** A per-process
+**The server's watermark is kept per participant set.** A per-process
 watermark alone is not sound: a process that contributed to a fence over one
 set of peers would contribute nothing to a later fence over a different set,
 and the servers holding only the second set's processes would never learn its
 keys — two sub-communicators fencing independently is enough to reach it.
-Each process is therefore stamped with the participant set of the fence it
-last contributed to, and a delta is sent only when the current fence's set
-matches that stamp exactly. Otherwise the contribution is cumulative and the
-stamp is replaced. Equality rather than containment is deliberate: it can
-only cost an unnecessary cumulative contribution, never a short one.
+Each process therefore carries a mark per participant set it has contributed
+to (``modex_marks`` on ``pmix_rank_info_t``, keyed by a digest of the set),
+and a set with no mark yet is sent everything.
+
+**What the server reads is a log, and it holds one entry per key.** Every
+value a process commits at ``PMIX_REMOTE`` or ``PMIX_GLOBAL`` scope goes on
+its ``modex_log``, stamped with an increasing id, and a mark is the highest
+id that set has been sent. A deletion goes on as a *tombstone* — the key
+with a ``PMIX_UNDEF`` value — since the exchange is additive and leaving a
+key out removes nothing at the far end. Committing a key again, or deleting
+it, takes the key's existing entry off the log and appends the new one with
+a fresh id. That is correct for every set at once: the new entry's id is
+above the old one's, so any set that had not been sent the old entry has
+not been sent the new one either, and the receiver keeps the last value it
+is given for a key, so it never needed the one replaced. A set that never
+held the key may be sent a tombstone for it, which the receiver ignores.
+
+So the log is bounded by the number of distinct keys a process has
+committed, and a fence carries each key at most once per process. Neither
+was true when every commit appended: a process re-committing one key grew
+its server without limit, and a set that had fallen behind was sent every
+intervening value. A qualified value is identified by its key and
+qualifiers together, not by the ``PMIX_QUALIFIED_VALUE`` key they all
+travel under, so distinct qualified values do not replace one another.
+
+Connect and group read the same log for a different audience — peers that
+have seen none of it — and take every entry except the tombstones.
 
 Nothing on the wire says how much was sent
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -598,7 +625,7 @@ A contribution does not announce whether it is short or complete, and no
 receiver needs to be told. Every generation is kept and read back through
 the chain, so a generation that repeats what an earlier one carried and
 one that does not are stored the same way; and a fence whose participant
-set has no prior stamp sends everything, which is a delta against nothing
+set has no mark yet sends everything, which is a delta against nothing
 rather than a different kind of thing.
 
 The per-server flag byte in the envelope therefore says just what it
@@ -628,21 +655,21 @@ ordinary contribution. Regression coverage is
 Generations in shared memory
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-``shmem3`` already gives each modex its own segment and hands the previous
-one off, which is correct only while every generation is self-contained.
-Once a contribution can be a delta, generation N+1 no longer stands alone,
-so the segments become a **newest-to-oldest chain** and a lookup walks it
-until it finds the key. This is implemented.
+``shmem3`` gives each modex its own segment, and a contribution need not
+repeat what an earlier one carried, so generation N+1 does not stand alone.
+The segments are therefore a **newest-to-oldest chain** and a lookup walks
+it until it finds the key. This is implemented.
 
-What the arriving contribution is decides which happens. A cumulative one
-repeats everything its processes have published, so it supersedes the
-generation before it *and every one behind that* — the chain collapses to
-a single segment, exactly as before. A delta repeats nothing, so the
-previous generation is retired rather than released and stays readable.
-The chain therefore only grows while deltas are arriving, and any
-cumulative fence collapses it again — which is also what bounds it, since
-the participant-set guard forces a cumulative contribution whenever the
-fence's membership changes.
+Every generation is kept. A segment local clients have mapped is never
+written again and never unmapped while the job lives, which is what lets a
+client walk the chain with no lock; a generation that repeats what an older
+one carried makes the older copy redundant rather than wrong, since the walk
+stops at the newest segment holding the key, and a deleted key is shadowed
+by the tombstone the newer generation carries. So the chain grows by one
+generation for every collecting fence, and nothing collapses it. What the
+server-side log bounds is the *size* of each one: a contribution carries
+each key at most once per process, and a participant set sees only what
+changed since it was last sent the process's data.
 
 The walk has two shapes. A keyed lookup stops at the newest generation
 that has the key. A ``NULL``-key lookup — "everything this process
@@ -652,20 +679,17 @@ stale value second.
 
 Three properties make that work without disturbing the read path:
 
-* The backing file is reference counted, so releasing the server's handle
-  leaves a client that still has the segment mapped with a valid mapping.
-* Clients already tell generations apart by backing path, which the segment
-  blob carries. The blob gained one field — whether this generation stands
-  on its own — so a client makes the same keep-or-drop decision its server
-  made. (``shmem3`` has never been in a release, so its segment format is
-  still free to change; once it ships, this is locked down like any other
-  wire format.)
+* Dropping the server's handle on a segment unlinks only the backing file's
+  name, so a client that still has the segment mapped keeps a valid
+  mapping.
+* Clients tell generations apart by backing path, which the segment blob
+  carries.
 * Each segment carries its own key index, so a generation is self-describing
   and no two generations need to agree about numbering.
 
-Every fence that carries data adds a generation, and the chain is walked
-newest-first. A job that fences once holds a single generation, which is
-the single lookup this has always been.
+A job that fences once holds a single generation, which is the single
+lookup this has always been. The design, the chain and the address-space
+arena that each generation is placed in are in :doc:`shmem3`.
 
 Deleting a key
 ^^^^^^^^^^^^^^
