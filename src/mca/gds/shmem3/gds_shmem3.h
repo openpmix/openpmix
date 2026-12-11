@@ -303,9 +303,6 @@ typedef struct pmix_gds_shmem3_seg_t {
     /** which generation this was, so a tombstone recorded later can be
      * told from one recorded before it - see pmix_gds_shmem3_tombstone_t */
     uint32_t generation;
-    /** Did this generation carry only what changed? Per-generation, so
-     *  it belongs here rather than on the job: the blob describing this
-     *  segment to a client has to say what THIS one holds. */
 } pmix_gds_shmem3_seg_t;
 
 /** The head of a chain.

@@ -3828,11 +3828,12 @@ unpack_shmem3_seg_blob_and_attach_if_necessary(
                  * the chain whatever arrives now - a generation is never
                  * unmapped, so the chain only grows and a read walking
                  * it cannot have a segment taken away underneath, which
-                 * is what lets the walk run with no lock. A cumulative
-                 * contribution makes the older generations redundant
-                 * rather than wrong: the walk stops at the newest
-                 * segment holding the key, and a deleted key is shadowed
-                 * by the PMIX_UNDEF entry the newer one carries. */
+                 * is what lets the walk run with no lock. A newer
+                 * generation that repeats a key makes the older copy
+                 * redundant rather than wrong: the walk stops at the
+                 * newest segment holding the key, and a deleted key is
+                 * shadowed by the PMIX_UNDEF entry the newer one
+                 * carries. */
                 /* We are about to map a generation we have not held
                  * before, which is the same step the server counts on
                  * its side. Both have to count it: the number is what
@@ -3865,9 +3866,8 @@ unpack_shmem3_seg_blob_and_attach_if_necessary(
          * every read of that realm to the server. Correct and slower,
          * where publishing it is fast and wrong. A client stays that way
          * until the server publishes a segment newer than everything it
-         * holds - a cumulative one would restore it outright, which is
-         * how the modex already recovers and is the shape a job or
-         * session ought to grow.
+         * holds - one restating everything would restore it outright,
+         * and is the shape a job or session ought to grow.
          *
          * A server that sends no generation (an older peer) leaves this
          * at UINT32_MAX and gets the previous behavior. */

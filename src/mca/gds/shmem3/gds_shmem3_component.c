@@ -91,11 +91,12 @@ bool pmix_gds_shmem3_force_update_attach_failure = false;
  * way. */
 size_t pmix_gds_shmem3_arena_slot_size = 1024UL * 1024UL * 1024UL;
 
-/* Four generations live at once. One is the steady state; more than one
- * only arises where a fence contributed just what changed, and each such
- * fence adds one until a cumulative contribution collapses them. Four
- * covers the shapes seen in practice and costs nothing but address
- * space; past it, a generation is placed outside the arena. */
+/* Four generations in the arena. Every collecting fence publishes one,
+ * and every one is kept for the life of the job - a contribution carries
+ * only what its participant set has not been sent, so the generations
+ * behind it are still the only copy of the rest. A job that fences a
+ * handful of times fits; past the fourth, a generation is placed outside
+ * the arena. Costs nothing but address space. */
 size_t pmix_gds_shmem3_arena_modex_slots = 4;
 
 /* Room in the static region for the job's own segment plus seven more.

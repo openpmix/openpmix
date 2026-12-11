@@ -638,11 +638,32 @@ typedef struct pmix_rank_info_t {
      * so a per-peer log would contribute that rank twice; and the modex
      * is keyed on the rank, which is what a contribution's blob names.
      *
-     * It is append-only for the life of the rank, and no entry is ever
-     * reclaimed: a fence over a participant set this rank has not
-     * contributed to before must send the log from the beginning, and
-     * such a fence can happen at any time. Applications put tens of
-     * keys, not millions, so the log is small.
+     * It holds one entry per key: the key's newest value, or a
+     * tombstone if its newest commit deleted it. (A qualified value is
+     * identified by its key and qualifiers together, not by the
+     * PMIX_QUALIFIED_VALUE they all travel under - see modex_log_index
+     * in pmix_server_fence.c.) Committing a key again,
+     * or deleting it, takes the key's old entry off the log and appends
+     * the new one under a fresh id. That is sound for every participant
+     * set at once, because the new entry's id is above the old one's: a
+     * set whose mark is below the old entry is below the new one too, so
+     * it is still sent the key, and the receiving datastore keeps the
+     * last value it is sent for a key, so it never needed the
+     * superseded one. A set that never had the value is sent a tombstone
+     * for a key it does not hold, which the receiver ignores. So the log
+     * is bounded by the number of distinct keys the rank has committed,
+     * and a set with no mark yet - which can appear at any time - is
+     * sent the rank's data as it now stands. Before this, every commit
+     * appended and nothing was reclaimed, so a client that kept
+     * re-committing one key grew the log, and this server, without
+     * limit.
+     *
+     * modex_keys indexes the log by key, so finding the entry a commit
+     * replaces costs a hash lookup rather than a walk of the log. It
+     * holds pointers to entries on modex_log and owns none of them; it
+     * is initialized on the rank's first entry, since most ranks a
+     * server knows about (every rank of every job, on a launcher)
+     * commit nothing to it.
      *
      * modex_marks holds one pmix_modex_mark_t per participant set this
      * rank has contributed to, each remembering the highest log id that
@@ -656,6 +677,7 @@ typedef struct pmix_rank_info_t {
      * belongs to that fence, and lives on its caddy (modex_upto) until
      * the fence completes. */
     pmix_list_t modex_log;
+    pmix_hash_table_t modex_keys;
     uint64_t modex_next_id;
     pmix_list_t modex_marks;
     /* A server's: the growth of its namespace that added this rank to the

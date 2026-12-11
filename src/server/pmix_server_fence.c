@@ -255,13 +255,15 @@ pmix_status_t pmix_server_commit(pmix_peer_t *peer, pmix_buffer_t *buf)
                  * deletion is therefore said out loud, as a log entry
                  * whose value is PMIX_UNDEF.
                  *
-                 * It goes on the log rather than being applied to it,
-                 * because how it must be told depends on the audience: a
-                 * participant set that already holds the key needs the
-                 * tombstone, one whose mark is still behind the original
-                 * value gets both and nets out correctly, and either way
-                 * the mark decides. Editing the log would answer for all
-                 * of them at once, and wrongly. */
+                 * The tombstone replaces the key's value on the log
+                 * rather than simply removing it, because a participant
+                 * set that already holds the key must be told. One whose
+                 * mark is still behind the value is sent the tombstone
+                 * for a key it never had, which its datastore ignores -
+                 * so a single entry answers every set, and the mark
+                 * decides who is sent it. Removing the value without a
+                 * tombstone would be the wrong answer for all of them:
+                 * the sets that hold it would never hear. */
                 pmix_kval_t *dk = PMIX_NEW(pmix_kval_t);
                 if (NULL == dk) {
                     /* Fail the commit rather than drop the tombstone. A
@@ -1488,27 +1490,125 @@ void pmix_server_notify_gds_update(const char *nspace)
     }
 }
 
-/* Append one entry to a rank's modex log, taking a reference on the
- * kval. Called only from pmix_server_commit, which is what makes the log
- * a record of what the client has committed rather than of what it has
- * put. The log is append-only and nothing is ever reclaimed from it -
- * see pmix_rank_info_t. */
+/* The key a log entry is indexed under in modex_keys.
+ *
+ * Ordinarily that is the key itself, as PMIx_Check_key compares it - at
+ * most PMIX_MAX_KEYLEN characters - with its terminator included, so an
+ * empty key is still a key the table will take.
+ *
+ * PMIX_QUALIFIED_VALUE is the exception. Every qualified value travels
+ * under that one key, carrying its own key and qualifiers inside, and the
+ * receiving datastore keeps one value per (key, qualifiers) - so two of
+ * them are not the same entry merely for sharing the outer key, and
+ * replacing one with the other would drop a value nobody superseded.
+ * Such an entry is indexed by its packed value instead, behind a leading
+ * NUL that no ordinary key's index starts with unless it is the one-byte
+ * index of the empty key. Two qualified values therefore replace one
+ * another only when they are byte-for-byte the same key, qualifiers and
+ * order - stricter than the receiver may be, which can only cost an
+ * entry the log could have dropped, never a value it needed.
+ *
+ * On success *idx points either at buf (an ordinary key) or at storage
+ * the caller frees through *tofree. */
+static pmix_status_t modex_log_index(pmix_kval_t *kv, pmix_key_t buf,
+                                     const void **idx, size_t *len,
+                                     char **tofree)
+{
+    pmix_buffer_t pbuf;
+    char *bytes;
+    size_t sz;
+    pmix_status_t rc;
+
+    *tofree = NULL;
+    if (NULL != kv->value && PMIX_DATA_ARRAY == kv->value->type
+        && PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE)) {
+        PMIX_CONSTRUCT(&pbuf, pmix_buffer_t);
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &pbuf, kv->value, 1, PMIX_VALUE);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_DESTRUCT(&pbuf);
+            return rc;
+        }
+        sz = pbuf.bytes_used;
+        bytes = (char *) malloc(sz + 1);
+        if (NULL == bytes) {
+            PMIX_DESTRUCT(&pbuf);
+            return PMIX_ERR_NOMEM;
+        }
+        bytes[0] = '\0';
+        memcpy(bytes + 1, pbuf.base_ptr, sz);
+        PMIX_DESTRUCT(&pbuf);
+        *idx = bytes;
+        *len = sz + 1;
+        *tofree = bytes;
+        return PMIX_SUCCESS;
+    }
+    PMIX_LOAD_KEY(buf, kv->key);
+    *idx = buf;
+    *len = strlen(buf) + 1;
+    return PMIX_SUCCESS;
+}
+
+/* Record one committed kval on a rank's modex log, taking a reference
+ * on it. Called only from pmix_server_commit, which is what makes the
+ * log a record of what the client has committed rather than of what it
+ * has put.
+ *
+ * The log holds one entry per key (see modex_log_index for what "key"
+ * means here), so an entry the key already has is replaced: taken off
+ * the log, and the new one appended under a fresh id. Why that is sound
+ * for every participant set at once is on pmix_rank_info_t. The index is
+ * updated before the old entry goes, so a failure leaves the log exactly
+ * as it was. */
 static pmix_status_t modex_log_append(pmix_rank_info_t *info, pmix_kval_t *kv)
 {
-    pmix_modex_entry_t *e;
+    pmix_modex_entry_t *e, *prev = NULL;
+    pmix_key_t keybuf;
+    const void *idx;
+    size_t len;
+    char *tofree;
+    void *ptr;
+    pmix_status_t rc;
 
-    if (NULL == info || NULL == kv) {
+    if (NULL == info || NULL == kv || NULL == kv->key) {
         return PMIX_ERR_BAD_PARAM;
     }
+    rc = modex_log_index(kv, keybuf, &idx, &len, &tofree);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    if (0 == info->modex_keys.ht_capacity) {
+        rc = pmix_hash_table_init(&info->modex_keys, 16);
+        if (PMIX_SUCCESS != rc) {
+            goto done;
+        }
+    }
+    if (PMIX_SUCCESS == pmix_hash_table_get_value_ptr(&info->modex_keys, idx, len, &ptr)) {
+        prev = (pmix_modex_entry_t *) ptr;
+    }
+
     e = PMIX_NEW(pmix_modex_entry_t);
     if (NULL == e) {
-        return PMIX_ERR_NOMEM;
+        rc = PMIX_ERR_NOMEM;
+        goto done;
+    }
+    rc = pmix_hash_table_set_value_ptr(&info->modex_keys, idx, len, e);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_RELEASE(e);
+        goto done;
     }
     PMIX_RETAIN(kv);
     e->kv = kv;
     e->id = ++info->modex_next_id;
     pmix_list_append(&info->modex_log, &e->super);
-    return PMIX_SUCCESS;
+
+    if (NULL != prev) {
+        pmix_list_remove_item(&info->modex_log, &prev->super);
+        PMIX_RELEASE(prev);
+    }
+
+done:
+    free(tofree);
+    return rc;
 }
 
 /* The mark for one participant set, created at watermark 0 - "this set
@@ -1628,13 +1728,12 @@ void pmix_server_modex_contributed(pmix_server_trkr_t *trk)
  * values themselves.
  *
  * Unlike a fence, this wants the process's data *as it now stands* rather
- * than what has changed - the peers being joined have seen none of it. So
- * the log is collapsed rather than replayed: for each key only its newest
- * entry is emitted, and a key whose newest entry is a tombstone is left out
- * entirely, since it has been deleted. Replaying the log instead would hand
- * the far side a superseded value or resurrect a deleted key, neither of
- * which the receiving parsers would recognize as such - they store what they
- * are given.
+ * than what has changed - the peers being joined have seen none of it. The
+ * log already holds only each key's newest entry (see modex_log_append), so
+ * that is every entry except the tombstones: a key whose newest commit
+ * deleted it is left out entirely. Passing a tombstone on would not do - the
+ * receiving parsers store what they are given, and would store it as a
+ * value.
  *
  * This reads the log rather than the datastore, so only what the client has
  * committed can be shared. Data staged with PMIx_Put and not yet committed
@@ -1651,13 +1750,13 @@ pmix_status_t pmix_server_build_proc_info(pmix_rank_info_t *info,
                                           pmix_info_t *xfer,
                                           bool *have_data)
 {
-    pmix_modex_entry_t *e, *later;
+    pmix_modex_entry_t *e;
     pmix_data_array_t darray;
     pmix_scope_t scope = PMIX_REMOTE;
     pmix_status_t rc;
     pmix_proc_t procid;
     void *ilist;
-    bool superseded, found = false;
+    bool found = false;
 
     *have_data = false;
     if (NULL == info) {
@@ -1689,19 +1788,10 @@ pmix_status_t pmix_server_build_proc_info(pmix_rank_info_t *info,
         if (PMIx_Check_reserved_key(e->kv->key)) {
             continue;
         }
-        /* only the newest entry for a key, and nothing at all if that
-         * newest entry says the key is gone */
-        superseded = false;
-        for (later = (pmix_modex_entry_t *) pmix_list_get_next(&e->super);
-             later != (pmix_modex_entry_t *) pmix_list_get_end(&info->modex_log);
-             later = (pmix_modex_entry_t *) pmix_list_get_next(&later->super)) {
-            if (NULL != later->kv && NULL != later->kv->key
-                && PMIx_Check_key(e->kv->key, later->kv->key)) {
-                superseded = true;
-                break;
-            }
-        }
-        if (superseded || PMIX_UNDEF == e->kv->value->type) {
+        /* The log holds only the newest entry for each key, so the
+         * process's data as it stands is every entry that is not a
+         * tombstone. */
+        if (PMIX_UNDEF == e->kv->value->type) {
             continue;
         }
         rc = PMIx_Info_list_add_value_unique(ilist, e->kv->key, e->kv->value, true);
@@ -1817,8 +1907,11 @@ pmix_status_t pmix_server_collect_data(pmix_server_trkr_t *trk,
             }
             /* Everything this rank has committed above the mark for
              * this participant set - the whole log the first time we
-             * contribute to it, and only what has been added since on
-             * every later fence over the same set. A set that has never
+             * contribute to it, which is each key's newest value plus a
+             * tombstone for each key deleted, and only what has been
+             * committed since on every later fence over the same set,
+             * one entry per key however often it was committed in
+             * between. A set that has never
              * been fenced over therefore gets all of it, which is what
              * closes the gap two sub-communicators would otherwise leave.
              *
