@@ -1496,19 +1496,29 @@ is. `test/unit/server_fence.c` pins this with a host stub that *accepts*
 the operation; a declining stub tears the tracker down on the spot and
 cannot reach the state at all.
 
-**A wire array can be SHORTER than the count that introduced it, and the
-unpack calls that SUCCESS.** `pmix_bfrops_base_unpack` reads the count
-stored ahead of an array and, when it is smaller than the storage
-offered, writes that smaller number back through `num_vals` and returns
-`PMIX_SUCCESS`. So the three collective handlers' `cnt = nprocs;
-PMIX_BFROPS_UNPACK(..., procs, &cnt, PMIX_PROC)` says nothing about how
-many procs actually arrived unless `cnt` is read back, so the handlers
-read it back and require it to equal `nprocs`. An unfilled tail would
-stay as `PMIX_PROC_CREATE` left it - an empty nspace, which
-`PMIX_CHECK_NSPACE` reads as a *wildcard* - and in `pmix_server_connect`
-any undrained bytes would be read by the optional-trailer loop as
-directives. Every PMIx client back to v3.2 packs both arrays in one
-call, so the two counts always agree and the check costs nothing.
+**A successful unpack has filled every element it was asked for.** The
+count passed to `PMIX_BFROPS_UNPACK` must equal the count that was
+packed, and `pmix_bfrops_base_unpack` refuses a buffer holding fewer -
+zero included - with `PMIX_ERR_UNPACK_FAILURE` and nothing unpacked (see
+"`*num_vals` is the number of values the caller expects" in
+[`../mca/bfrops/base/AGENTS.md`](../mca/bfrops/base/AGENTS.md)). So a
+handler does not read `cnt` back after the unpack, and a `cnt = 1`
+unpack into an uninitialized local cannot succeed without writing it.
+
+It did not always: the driver used to unpack a short array as far as it
+went and report success with `cnt` lowered. Fence, connect and group
+read the count back to catch that; abort, publish, lookup, spawn, get,
+query, the event and IOF commands, log, alloc, job control, monitor and
+fabric did not, and used the elements that were never written - an
+empty nspace, which `PMIX_CHECK_NSPACE` reads as a *wildcard*, or a
+default-constructed info - or a count the unpack never set. The read-backs
+were removed with the fix, which covers every handler at once.
+
+What a handler still owes is the other half: **a guarded unpack demands a
+guarded pack.** An entry packed with a count of zero cannot be unpacked,
+so where a command's array may be empty, both the client's pack and the
+handler's unpack are skipped on the count. Every PMIx client back to
+v3.2 packs each array in one call and skips an empty one.
 
 **Never build the modex bucket anywhere but `pmix_server_collect_data`.**
 `pmix_server_execute_collective` used to assemble it inline, and the copy
@@ -3552,36 +3562,22 @@ misbehave by design).
   either: `PMIx_Argv_append_nosize` refuses a `NULL` arg with
   `PMIX_ERR_BAD_PARAM` rather than reaching `strdup`.
 
-  **The three collective families also check the count the unpack came
-  back with.** `PMIX_BFROPS_UNPACK` fills `min(packed, provided)` and
-  reports success, so fence, connect, disconnect and group each read
-  `cnt` back and require it to equal the declared `nprocs` — see "A wire
-  array can be SHORTER than the count that introduced it" above. A
-  default-constructed tail entry carries an empty namespace, and
-  `PMIX_CHECK_NSPACE` reads that as a wildcard.
+  **A short array cannot leave a default-constructed tail.** The unpack
+  refuses an array shorter than the count it was asked for (see "A
+  successful unpack has filled every element it was asked for" above),
+  so no handler reads `cnt` back. That matters most where an element
+  outlives the request: `pmix_server_job_ctrl` *creates* a
+  `pmix_namespace_t` for any target namespace it does not recognize, and
+  an empty one would sit on `pmix_globals.nspaces` matching every
+  `PMIX_CHECK_NSPACE` for the life of the server.
+  `test/unit/server_control.c` and `test/unit/server_ops.c` hold the
+  refusal.
 
-  **`pmix_server_job_ctrl` follows the same rule for its targets.** It
-  *creates* a `pmix_namespace_t` for any target namespace it does not
-  recognize, so a default-constructed entry would add one named `""` to
-  `pmix_globals.nspaces` for the life of the server — and most of the
-  list walks in this directory use `PMIX_CHECK_NSPACE`, which reports an
-  empty name as matching *every* namespace. It walks the count the unpack
-  came back with rather than the declared `ntargets` — and frees the
-  array with the count it was *allocated* with when that count is zero,
-  since `PMIX_PROC_FREE` does nothing for `n == 0`. The test for whether
-  a tail matters is not "is this a collective" but "does anything outlive
-  the request".
-
-  Note also what the unpack itself protects you from, so you screen for
-  the right reason. `pmix_bfrops_base_unpack` reads the count the
-  *packer* wrote and unpacks `min(packed, provided)`, reporting success
-  whenever the storage was big enough. So handing it a `cnt` larger than
-  the array on the wire is harmless — `pmix_server_publish` passed
-  `ninfo + 1` where its two siblings pass `ninfo`, and the extra slot
-  was never filled. What it did do was make the guard around the
-  unpack (`0 < cd->ninfo`, always true) fire for a publish carrying no
-  info objects at all, where the buffer is already exhausted; gate on
-  the wire count, not on the array size that carries your extra slot.
+  **Ask the unpack for exactly the wire count.** Handing it a `cnt`
+  larger than the array on the wire is a short count, and fails. Size
+  the storage with whatever extra slots you need (`ninfo + 2` for the
+  seeded identity), but pass the wire count to the unpack and gate the
+  unpack on it, not on the array size.
 
   While you are there, note the layout those two seeds establish: for the
   fence and disconnect families `PMIX_LOCAL_COLLECTIVE_STATUS` is the
@@ -4088,10 +4084,11 @@ misbehave by design).
   been told about yet, and the epilog directives need somewhere to hang;
   `_register_nspace` looks the namespace up by name and reuses the entry
   when registration eventually arrives. It is not a leak — for a target
-  the request actually carried. See the note above on why the walk uses
-  the count the unpack came back with: an entry the message did not fill
-  would carry the empty name `""`, which `PMIX_CHECK_NSPACE` treats as a
-  wildcard.
+  the request actually carried. An entry the message did not fill would
+  carry the empty name `""`, which `PMIX_CHECK_NSPACE` treats as a
+  wildcard; the unpack refuses a target array shorter than its count, so
+  there is no such entry (see "A short array cannot leave a
+  default-constructed tail" above).
 - **An epilog list's duplicate scan must read the list it appends to.**
   `pmix_server_job_ctrl` applies three of them per target — ignores,
   cleanup directories, cleanup files — and they are near-copies of one

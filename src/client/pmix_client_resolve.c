@@ -1098,18 +1098,6 @@ static void wait_peers_cbfunc(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
                 ret = rc;
                 goto done;
             }
-            if (0 == cnt) {
-                /* the peer's count and its payload disagreed and nothing was
-                 * filled in. PMIX_PROC_FREE is a no-op for a zero count, so
-                 * release the block before recording that count */
-                PMIX_PROC_FREE(cd->procs, cd->nprocs);
-                cd->nprocs = 0;
-            } else {
-                /* report what actually arrived, not what the server said it
-                 * was sending: the unpack succeeds having filled fewer
-                 * entries when the two disagree */
-                cd->nprocs = cnt;
-            }
         }
     }
 

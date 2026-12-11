@@ -59,6 +59,9 @@ INPUT PARAMETERS
   as a single value regardless of length. The values must be contiguous in memory.
   Arrays of pointers (e.g., string arrays) should be contiguous, although the data
   pointed to need not be contiguous across array entries.
+  The count is recorded in the buffer with the values, and the matching
+  :ref:`PMIx_Data_unpack(3) <man3-PMIx_Data_unpack>` call must ask for exactly
+  this many.
 * ``type``: The type of the data to be packed |mdash| must be one of the PMIx
   defined ``pmix_data_type_t`` values.
 
@@ -131,7 +134,14 @@ The buffer must be initialized before use. The data referenced by ``src`` is cop
 into the buffer, so the caller may modify or free it once the call returns.
 
 Packing and unpacking are strictly ordered, complementary operations: values must be
-unpacked in the same sequence, and with the same types, in which they were packed.
+unpacked in the same sequence, with the same types, and in the same counts in which
+they were packed. Each ``PMIx_Data_pack`` call produces one entry holding
+``num_vals`` values, and it is unpacked by one
+:ref:`PMIx_Data_unpack(3) <man3-PMIx_Data_unpack>` call asking for that same number.
+Asking for a different number has never been supported; v7.0 reports it as an
+error. In particular, values packed one at a time must be unpacked one at a time:
+packing N values in N calls and unpacking them in one call asking for N is a
+mismatch.
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst

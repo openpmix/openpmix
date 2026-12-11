@@ -161,7 +161,6 @@ static void do_op(int sd, short args, void *cbdata)
     pmix_buffer_t buf;
     pmix_server_caddy_t *cd;
     pmix_proc_t proc;
-    pmix_info_t dir;
     pmix_status_t rc;
     size_t n;
     bool flag = true;
@@ -213,10 +212,23 @@ static void do_op(int sd, short args, void *cbdata)
             PMIX_INFO_DESTRUCT(&dirs[n]);
         }
     }
-    for (n = 0; !r->ids && PMIX_SUCCESS == rc && n < r->ninf_real; n++) {
-        PMIX_INFO_LOAD(&dir, PMIX_EMBED_BARRIER, &flag, PMIX_BOOL);
-        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, &dir, 1, PMIX_INFO);
-        PMIX_INFO_DESTRUCT(&dir);
+    /* the directives go out in one pack call, as the procs do: N
+     * one-element packs are N entries, and the unpack refuses the first
+     * as shorter than the count it was asked for */
+    if (!r->ids && PMIX_SUCCESS == rc && 0 < r->ninf_real) {
+        pmix_info_t *dirs;
+
+        PMIX_INFO_CREATE(dirs, r->ninf_real);
+        if (NULL == dirs) {
+            rc = PMIX_ERR_NOMEM;
+        } else {
+            for (n = 0; n < r->ninf_real; n++) {
+                PMIX_INFO_LOAD(&dirs[n], PMIX_EMBED_BARRIER, &flag, PMIX_BOOL);
+            }
+            PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, dirs,
+                             (int32_t) r->ninf_real, PMIX_INFO);
+            PMIX_INFO_FREE(dirs, r->ninf_real);
+        }
     }
     if (PMIX_SUCCESS == rc && r->bad_trailer) {
         /* A pmix_info_t goes onto the wire as key(string), flags, then a
@@ -368,6 +380,17 @@ int main(int argc, char **argv)
         rc = drive(dis, 0, 0, 0, 0);
         snprintf(name, sizeof(name), "%s rejects a zero proc count", who);
         report(name, PMIX_ERR_BAD_PARAM == rc);
+
+        /* arrays shorter than their counts: the unpack refuses a count
+         * that differs from the one packed, so the handler never sees a
+         * default-constructed tail */
+        rc = drive(dis, 3, 1, 0, 0);
+        snprintf(name, sizeof(name), "%s rejects a proc array shorter than its count", who);
+        report(name, PMIX_ERR_UNPACK_FAILURE == rc);
+
+        rc = drive(dis, 1, 1, 3, 1);
+        snprintf(name, sizeof(name), "%s rejects an info array shorter than its count", who);
+        report(name, PMIX_ERR_UNPACK_FAILURE == rc);
 
         /* the screens must not simply reject everything */
         rc = drive(dis, 1, 1, 1, 1);

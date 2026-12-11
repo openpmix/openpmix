@@ -64,22 +64,50 @@ OUTPUT PARAMETERS
   must be to ``(char **)`` to support multiple string operations; the unpack
   function allocates memory for each string in the array, but the caller must
   provide adequate memory for the array of pointers.
-* ``max_num_values``: On input, an ``int32_t*`` giving the maximum number of values
-  that can be unpacked into the memory at ``dest``. On completion, it is set to the
-  number of values actually unpacked. This will never exceed the input value.
+
+
+INPUT/OUTPUT PARAMETERS
+-----------------------
+
+* ``max_num_values``: On input, an ``int32_t*`` giving the number of values to
+  unpack. It must equal the ``num_vals`` given to the
+  :ref:`PMIx_Data_pack(3) <man3-PMIx_Data_pack>` call that packed them, and
+  ``dest`` must have room for that many. Despite its name it is not a capacity
+  (see DESCRIPTION). On success it is unchanged. On
+  ``PMIX_ERR_UNPACK_INADEQUATE_SPACE`` it is unchanged and that many values were
+  written. On any other error it is set to zero and ``dest`` must not be used.
 
 
 DESCRIPTION
 -----------
 
 Unpack the next value (or values) of the specified ``type`` from ``buffer``,
-storing the result at ``dest``. The caller sets ``*max_num_values`` to the number
-of values its ``dest`` storage can hold; on return, ``*max_num_values`` reports how
-many values were actually unpacked. If more values of the requested type are
-present in the buffer than will fit, the function unpacks what it can and returns an
-error indicating that the buffer was only partially unpacked; if fewer values are
-unpacked than are available, the buffer is left in an unpackable state and an error
-is likewise returned to warn of this condition.
+storing the result at ``dest``.
+
+Each :ref:`PMIx_Data_pack(3) <man3-PMIx_Data_pack>` call records how many values
+it packed. The caller sets ``*max_num_values`` to that same number, and the two
+must agree:
+
+* **They are equal.** Every value is unpacked and ``PMIX_SUCCESS`` is returned.
+* **The buffer holds fewer values, or none.** Nothing is unpacked,
+  ``*max_num_values`` is set to zero, and ``PMIX_ERR_UNPACK_FAILURE`` is
+  returned.
+* **The buffer holds more values.** The requested number are unpacked and
+  ``PMIX_ERR_UNPACK_INADEQUATE_SPACE`` is returned. The rest are not consumed,
+  and the buffer cannot be unpacked any further.
+
+PMIx has never supported unpacking a different number of values than were packed.
+The count is the number the caller expects, not the size of the storage it
+offers. Releases before v7.0 did not detect a buffer holding fewer values: they
+unpacked what was there, lowered ``*max_num_values`` to match and returned
+``PMIX_SUCCESS``, and earlier versions of this page described that as the
+behavior. A caller that had sized its storage from a count read earlier in the
+same buffer went on to use elements that were never written. v7.0 reports the
+mismatch as an error.
+
+Values packed in separate calls are separate entries and must be unpacked in
+separate calls. Packing N values one at a time and unpacking them with one call
+asking for N is a mismatch.
 
 Values must be unpacked in the same order, and with the same types, in which they
 were packed with :ref:`PMIx_Data_pack(3) <man3-PMIx_Data_pack>`. Specifying a
@@ -119,9 +147,12 @@ a PMIx error constant is returned, including:
 * ``PMIX_ERR_BAD_PARAM`` |mdash| the provided ``buffer`` or ``dest`` is ``NULL``.
 * ``PMIX_ERR_UNKNOWN_DATA_TYPE`` |mdash| the specified data type is not known to
   this implementation, or does not match the next item in the buffer.
-* ``PMIX_ERR_UNPACK_INADEQUATE_SPACE`` |mdash| more values are present in the
-  buffer than the caller's storage (``*max_num_values``) can hold; the buffer was
-  only partially unpacked.
+* ``PMIX_ERR_UNPACK_FAILURE`` |mdash| the buffer holds fewer values of the
+  requested type than ``*max_num_values``, or none; nothing was unpacked. Also
+  returned when the count stored in the buffer is malformed.
+* ``PMIX_ERR_UNPACK_INADEQUATE_SPACE`` |mdash| the buffer holds more values than
+  ``*max_num_values``; that many were unpacked and the buffer cannot be unpacked
+  further.
 * ``PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER`` |mdash| the unpack attempted to read
   beyond the end of the data stored in the buffer.
 * ``PMIX_ERR_OUT_OF_RESOURCE`` |mdash| insufficient memory to complete the
@@ -139,8 +170,8 @@ constants are defined in ``pmix_common.h``.
 NOTES
 -----
 
-The caller is responsible for providing adequate memory storage for the requested
-data and for setting ``*max_num_values`` accordingly before the call. For string
+The caller sets ``*max_num_values`` to the number of values that were packed and
+provides storage at ``dest`` for that many. For string
 arrays, the library allocates each individual string; the caller frees them (e.g.,
 with ``PMIX_ARGV_FREE`` or ``free``) when they are no longer needed.
 
