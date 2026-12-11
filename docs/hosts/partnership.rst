@@ -255,7 +255,9 @@ While processes run
 * **Deliver events where they are needed.** An event aimed at
   particular processes must reach every server where they run. Name the
   affected processes with ``PMIX_EVENT_AFFECTED_PROC`` or
-  ``PMIX_EVENT_AFFECTED_PROCS``. See
+  ``PMIX_EVENT_AFFECTED_PROCS``. Carry the event's ``PMIX_USERID`` and
+  ``PMIX_GRPID`` with it unchanged: each server sends the event only to
+  the processes whose jobs that user may access. See
   :ref:`PMIx_Notify_event(3) <man3-PMIx_Notify_event>`.
 * **Forward output.** Deliver output to the servers that asked for it
   with :ref:`PMIx_server_IOF_deliver(3) <man3-PMIx_server_IOF_deliver>`.

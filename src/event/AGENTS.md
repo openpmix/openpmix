@@ -42,6 +42,12 @@ directory owns:
   `pmix_events_t`, `pmix_event_chain_t`, `pmix_rshift_caddy_t`,
   `pmix_active_code_t`, and the `PMIX_REPORT_EVENT` macro.
 
+How an event flows end to end - registration, raising, the server's
+screens and delivery, the host relay, the receiving process's chain and
+the cache - is described for readers outside the code in
+[`docs/how-things-work/event_notification.rst`](../../docs/how-things-work/event_notification.rst).
+Keep that page in step when you change any of it.
+
 The state it operates on lives in `pmix_globals`
 (`src/include/pmix_globals.h`), not here: `pmix_globals.events` (the
 `pmix_events_t` registration lists), `pmix_globals.notifications` (the
@@ -379,7 +385,9 @@ call because it may be cached) and thread-shifts to
    message to every peer registered for the **code** — deduplicated via
    a `pmix_namelist_t` tracker, never echoing to the event's source or
    to itself, and still subject to the event's own custom-target range.
-   A server that is also a tool (a launcher, say) applies that range to
+   A peer that passes all of that is sent the event only if
+   `pmix_server_event_may_reach()` admits it (see "The fan-out filter"
+   below). A server that is also a tool (a launcher, say) applies that range to
    its clients as any server does, and also sends the event to every tool
    attached to it, named or not; its own handlers see the event without
    the targets. With custom targets it counts down `nleft` for each
@@ -492,7 +500,7 @@ So the division of labor is:
 - **the server filters on the code** (plus the event's own
   `PMIX_EVENT_CUSTOM_RANGE` targets and the default-handler/nondefault
   rule, both of which are properties of the *event*, not of a
-  registration);
+  registration), **and on who raised it** - see below;
 - **the receiving process filters per handler**, on the source range and
   the affected procs, in `pmix_invoke_local_event_hdlr` — the only place
   that knows what each handler asked for;
@@ -514,6 +522,61 @@ delivery.
 Covered by [`test/unit/event_forward.c`](../../test/unit/event_forward.c),
 whose two cases drive a real client behind a real socket; each fails
 against the unfixed library.
+
+## An event reaches only the jobs its raiser may access
+
+The server sends an event to a peer only if
+`pmix_server_event_may_reach()` (`src/server/pmix_server_access.c`)
+says the user who raised it may access the peer's job. The rule is the
+access rule in [`docs/hosts/access-control.rst`](../../docs/hosts/access-control.rst),
+applied one way: the raiser must be allowed into the recipient's job,
+never the reverse. A peer in the event's source job always passes. The
+design is in
+[`docs/how-things-work/event_notification.rst`](../../docs/how-things-work/event_notification.rst).
+
+Things that are easy to get wrong here:
+
+- **The raiser is the event's `PMIX_USERID`, and every event the server
+  delivers has one.** `pmix_server_event_recvd_from_client` stamps a
+  client's or tool's event with the connection's identity, replacing
+  whatever it sent, before the event reaches
+  `pmix_server_notify_event_from_peer()`. A host relays that stamp to
+  other servers. `notify_event` - the one place every server-side event
+  enters - stamps any event that arrives without a `PMIX_USERID` with
+  the server's own user, and its group if it names none: that is an
+  event the host or this server raised. So `pmix_server_event_may_reach()`
+  refuses an event with no raiser rather than guessing; a new way of
+  putting an event in the cache for peers must stamp it the same way.
+- **A local raiser's groups ride on the caddy.** The cached event may be
+  replayed long after the raiser's connection is gone, so
+  `notify_event` copies the groups its process had when it connected
+  into `cd->raiser_gids` at the moment the event is raised. A relayed
+  event has none, and is judged by the host's record for the user or the
+  stamped `PMIX_GRPID`.
+- **All three delivery points apply it**: the live fan-out here, the
+  registration replay in `src/server/pmix_server_events.c`, and the
+  tool-connect replay in `src/mca/ptl/base/ptl_base_connection_hdlr.c`.
+  A fourth path that hands a cached event to a local peer must call it
+  too.
+- **A refused peer is served, not skipped.** Each path still calls
+  `pmix_notify_mark_notified()` and counts a refused custom target off
+  `nleft`, so an event aimed at named processes leaves the cache once
+  each has been sent it or refused. A `continue` before that bookkeeping
+  would strand the event in the cache until eviction.
+- **A malformed stamp is refused at the door.** `notify_event` answers
+  `PMIX_ERR_BAD_PARAM` to an event whose `PMIX_USERID` or `PMIX_GRPID`
+  is not a number or appears twice; only the host can hand the server
+  one, since a client's are replaced.
+
+`PMIX_DEBUGGER_RELEASE` is checked earlier and harder, as a whole event,
+in `pmix_server_event_recvd_from_client` (`release_permitted()`); that is
+unchanged.
+
+Covered by `test_event_access()` in
+[`test/unit/server_events.c`](../../test/unit/server_events.c). Its
+refusal cases fail when `pmix_server_event_may_reach()` is made to
+always answer true, and its cache-eviction case fails when a refused
+target is not counted off.
 
 ## Threading and ownership rules
 

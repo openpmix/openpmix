@@ -877,6 +877,8 @@ static void ncon(pmix_notify_caddy_t *p)
     p->buf = NULL;
     p->cbfunc = NULL;
     p->cbdata = NULL;
+    p->raiser_gids = NULL;
+    p->raiser_ngids = 0;
 }
 static void ndes(pmix_notify_caddy_t *p)
 {
@@ -891,6 +893,7 @@ static void ndes(pmix_notify_caddy_t *p)
     if (NULL != p->notified) {
         free(p->notified);
     }
+    free(p->raiser_gids);
 }
 PMIX_CLASS_INSTANCE(pmix_notify_caddy_t,
                     pmix_object_t,

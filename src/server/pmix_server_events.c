@@ -133,6 +133,21 @@ static void _replay_cached_events(int sd, short args, void *cbdata)
             }
         }
 
+        /* an event a user raised reaches only the jobs that user may
+         * access. A target refused here is done with, as in the live
+         * dispatch: it counts toward the targets left to notify */
+        if (!pmix_server_event_may_reach(cd, scd->peer)) {
+            if (!pmix_notify_mark_notified(cd, &proc) && NULL != cd->targets &&
+                0 < cd->nleft) {
+                --cd->nleft;
+                if (0 == cd->nleft) {
+                    pmix_hotel_checkout(&pmix_globals.notifications, cd->room);
+                    PMIX_RELEASE(cd);
+                }
+            }
+            continue;
+        }
+
         /* This replay runs once per registration message, not once per
          * peer - a client sends another REGEVENTS_CMD for every handler
          * naming a code that is new to us or carrying a directive - and
@@ -1482,8 +1497,9 @@ pmix_status_t pmix_server_event_recvd_from_client(pmix_peer_t *peer, pmix_buffer
     /* add an info object to mark that we recvd this internally */
     PMIX_INFO_LOAD(&cd->info[cd->ninfo - 1], PMIX_SERVER_INTERNAL_NOTIFY, NULL, PMIX_BOOL);
 
-    /* process it */
-    rc = pmix_server_notify_client_of_event(cd->status, &cd->source, cd->range, cd->info,
+    /* process it - as the peer that raised it, whose user decides which
+     * jobs the event may reach */
+    rc = pmix_server_notify_event_from_peer(peer, cd->status, &cd->source, cd->range, cd->info,
                                             cd->ninfo, intermed_step, cd);
     if (PMIX_SUCCESS != rc) {
         goto exit;

@@ -398,6 +398,17 @@ PMIX_EXPORT pmix_status_t pmix_server_notify_event_proxy(pmix_status_t status,
                                                          const pmix_info_t info[], size_t ninfo,
                                                          bool proxy,
                                                          pmix_op_cbfunc_t cbfunc, void *cbdata);
+/* As pmix_server_notify_client_of_event, for an event a client or tool
+ * connected to this server raised: raiser is its peer, whose groups decide
+ * - with the PMIX_USERID the server stamped on the event - which jobs the
+ * event may reach (see pmix_server_event_may_reach) */
+struct pmix_peer_t;
+PMIX_EXPORT pmix_status_t pmix_server_notify_event_from_peer(const struct pmix_peer_t *raiser,
+                                                             pmix_status_t status,
+                                                             const pmix_proc_t *source,
+                                                             pmix_data_range_t range,
+                                                             const pmix_info_t info[], size_t ninfo,
+                                                             pmix_op_cbfunc_t cbfunc, void *cbdata);
 PMIX_EXPORT pmix_status_t pmix_notify_server_of_event(pmix_status_t status, const pmix_proc_t *source,
                                                       pmix_data_range_t range, const pmix_info_t info[],
                                                       size_t ninfo, pmix_op_cbfunc_t cbfunc, void *cbdata,

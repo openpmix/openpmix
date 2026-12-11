@@ -30,6 +30,11 @@
 #include "src/mca/bfrops/bfrops.h"
 #include "src/server/pmix_server_ops.h"
 
+static pmix_status_t notify_event(pmix_status_t status, const pmix_proc_t *source,
+                                  pmix_data_range_t range, const pmix_info_t info[],
+                                  size_t ninfo, bool proxy, const pmix_peer_t *raiser,
+                                  pmix_op_cbfunc_t cbfunc, void *cbdata);
+
 static void progress_local_event_hdlr(pmix_status_t status, pmix_info_t *results, size_t nresults,
                                       pmix_op_cbfunc_t cbfunc, void *thiscbdata,
                                       void *notification_cbdata);
@@ -1392,6 +1397,49 @@ static void local_cbfunc(pmix_status_t status, void *cbdata)
     PMIX_RELEASE(cd);
 }
 
+/* Send the event cd to one of our peers. A failure to build the message
+ * is reported, and nothing is sent; a message that could not be queued
+ * (the peer has gone) is not, as the live dispatch has always treated it */
+static pmix_status_t send_event(pmix_notify_caddy_t *cd, pmix_peer_t *peer)
+{
+    pmix_buffer_t *bfr;
+    pmix_cmd_t cmd = PMIX_NOTIFY_CMD;
+    pmix_status_t rc;
+
+    bfr = PMIX_NEW(pmix_buffer_t);
+    if (NULL == bfr) {
+        return PMIX_ERR_NOMEM;
+    }
+    /* the command, status, source and info - and the range last, in case
+     * the recipient needs to relay */
+    PMIX_BFROPS_PACK(rc, peer, bfr, &cmd, 1, PMIX_COMMAND);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, peer, bfr, &cd->status, 1, PMIX_STATUS);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, peer, bfr, &cd->source, 1, PMIX_PROC);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, peer, bfr, &cd->ninfo, 1, PMIX_SIZE);
+    }
+    if (PMIX_SUCCESS == rc && 0 < cd->ninfo) {
+        PMIX_BFROPS_PACK(rc, peer, bfr, cd->info, cd->ninfo, PMIX_INFO);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, peer, bfr, &cd->range, 1, PMIX_DATA_RANGE);
+    }
+    if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        PMIX_RELEASE(bfr);
+        return rc;
+    }
+    PMIX_SERVER_QUEUE_REPLY(rc, peer, 0, bfr);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_RELEASE(bfr);
+    }
+    return PMIX_SUCCESS;
+}
+
 static void _notify_client_event(int sd, short args, void *cbdata)
 {
     (void) sd;
@@ -1402,8 +1450,6 @@ static void _notify_client_event(int sd, short args, void *cbdata)
     pmix_event_chain_t *chain;
     size_t n, nleft;
     bool matched, holdcd, cached, targeted;
-    pmix_buffer_t *bfr;
-    pmix_cmd_t cmd = PMIX_NOTIFY_CMD;
     pmix_status_t rc;
     pmix_list_t trk;
     pmix_namelist_t *nm;
@@ -1650,70 +1696,34 @@ static void _notify_client_event(int sd, short args, void *cbdata)
                          * cached event (pmix_server_events.c) */
                         continue;
                     }
-                    pmix_output_verbose(2, pmix_server_globals.event_output,
-                                        "pmix_server: notifying client %s:%u on status %s",
-                                        pr->peer->info->pname.nspace, pr->peer->info->pname.rank,
-                                        PMIx_Error_string(cd->status));
-
-                    /* record that we notified this client */
+                    /* record that we dealt with this client, whether or
+                     * not it may be sent the event */
                     nm = PMIX_NEW(pmix_namelist_t);
                     nm->pname = &pr->peer->info->pname;
                     pmix_list_append(&trk, &nm->super);
 
-                    bfr = PMIX_NEW(pmix_buffer_t);
-                    if (NULL == bfr) {
-                        continue;
-                    }
-                    /* pack the command */
-                    PMIX_BFROPS_PACK(rc, pr->peer, bfr, &cmd, 1, PMIX_COMMAND);
-                    if (PMIX_SUCCESS != rc) {
-                        PMIX_ERROR_LOG(rc);
-                        PMIX_RELEASE(bfr);
-                        continue;
-                    }
-
-                    /* pack the status */
-                    PMIX_BFROPS_PACK(rc, pr->peer, bfr, &cd->status, 1, PMIX_STATUS);
-                    if (PMIX_SUCCESS != rc) {
-                        PMIX_ERROR_LOG(rc);
-                        PMIX_RELEASE(bfr);
-                        continue;
-                    }
-
-                    /* pack the source */
-                    PMIX_BFROPS_PACK(rc, pr->peer, bfr, &cd->source, 1, PMIX_PROC);
-                    if (PMIX_SUCCESS != rc) {
-                        PMIX_ERROR_LOG(rc);
-                        PMIX_RELEASE(bfr);
-                        continue;
-                    }
-                    /* pack any info */
-                    PMIX_BFROPS_PACK(rc, pr->peer, bfr, &cd->ninfo, 1, PMIX_SIZE);
-                    if (PMIX_SUCCESS != rc) {
-                        PMIX_ERROR_LOG(rc);
-                        PMIX_RELEASE(bfr);
-                        continue;
-                    }
-
-                    if (0 < cd->ninfo) {
-                        PMIX_BFROPS_PACK(rc, pr->peer, bfr, cd->info, cd->ninfo, PMIX_INFO);
-                        if (PMIX_SUCCESS != rc) {
-                            PMIX_ERROR_LOG(rc);
-                            PMIX_RELEASE(bfr);
+                    /* An event a user raised reaches only the jobs that
+                     * user may access. A recipient refused here is done
+                     * with, exactly as one that was sent it: a replay of
+                     * the cached event must not try it again, and it
+                     * counts toward the targets left to notify, or the
+                     * event would stay cached until it aged out */
+                    if (pmix_server_event_may_reach(cd, pr->peer)) {
+                        pmix_output_verbose(2, pmix_server_globals.event_output,
+                                            "pmix_server: notifying client %s:%u on status %s",
+                                            pr->peer->info->pname.nspace,
+                                            pr->peer->info->pname.rank,
+                                            PMIx_Error_string(cd->status));
+                        if (PMIX_SUCCESS != send_event(cd, pr->peer)) {
                             continue;
                         }
-                    }
-                    /* pack the range in case they need to relay */
-                    PMIX_BFROPS_PACK(rc, pr->peer, bfr, &cd->range, 1, PMIX_DATA_RANGE);
-                    if (PMIX_SUCCESS != rc) {
-                        PMIX_ERROR_LOG(rc);
-                        PMIX_RELEASE(bfr);
-                        continue;
-                    }
-
-                    PMIX_SERVER_QUEUE_REPLY(rc, pr->peer, 0, bfr);
-                    if (PMIX_SUCCESS != rc) {
-                        PMIX_RELEASE(bfr);
+                    } else {
+                        pmix_output_verbose(2, pmix_server_globals.event_output,
+                                            "pmix_server: event %s from %s:%u not sent to "
+                                            "%s:%u - its raiser may not access that job",
+                                            PMIx_Error_string(cd->status), cd->source.nspace,
+                                            cd->source.rank, pr->peer->info->pname.nspace,
+                                            pr->peer->info->pname.rank);
                     }
                     /* remember this delivery so a later replay of the
                      * same cached event - the one a new registration from
@@ -1795,8 +1805,7 @@ pmix_status_t pmix_server_notify_client_of_event(pmix_status_t status, const pmi
                                                  size_t ninfo, pmix_op_cbfunc_t cbfunc,
                                                  void *cbdata)
 {
-    return pmix_server_notify_event_proxy(status, source, range, info, ninfo,
-                                          false, cbfunc, cbdata);
+    return notify_event(status, source, range, info, ninfo, false, NULL, cbfunc, cbdata);
 }
 
 pmix_status_t pmix_server_notify_event_proxy(pmix_status_t status, const pmix_proc_t *source,
@@ -1804,8 +1813,32 @@ pmix_status_t pmix_server_notify_event_proxy(pmix_status_t status, const pmix_pr
                                              size_t ninfo, bool proxy,
                                              pmix_op_cbfunc_t cbfunc, void *cbdata)
 {
+    return notify_event(status, source, range, info, ninfo, proxy, NULL, cbfunc, cbdata);
+}
+
+pmix_status_t pmix_server_notify_event_from_peer(const pmix_peer_t *raiser,
+                                                 pmix_status_t status, const pmix_proc_t *source,
+                                                 pmix_data_range_t range,
+                                                 const pmix_info_t info[], size_t ninfo,
+                                                 pmix_op_cbfunc_t cbfunc, void *cbdata)
+{
+    if (NULL == raiser) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    return notify_event(status, source, range, info, ninfo, false, raiser, cbfunc, cbdata);
+}
+
+static pmix_status_t notify_event(pmix_status_t status, const pmix_proc_t *source,
+                                  pmix_data_range_t range, const pmix_info_t info[],
+                                  size_t ninfo, bool proxy, const pmix_peer_t *raiser,
+                                  pmix_op_cbfunc_t cbfunc, void *cbdata)
+{
     pmix_notify_caddy_t *cd;
-    size_t n;
+    pmix_status_t rc;
+    size_t n, nstamp = 0;
+    bool found;
+    uid_t uid, myuid;
+    gid_t gid, mygid;
 
     pmix_output_verbose(2, pmix_server_globals.event_output,
                         "pmix_server: notify client of event %s range %s",
@@ -1816,11 +1849,29 @@ pmix_status_t pmix_server_notify_event_proxy(pmix_status_t status, const pmix_pr
         PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
         return PMIX_ERR_BAD_PARAM;
     }
+    /* and of the user who raised it, which decides who it may reach. An
+     * event that names nobody was raised by the host or by us: it is
+     * stamped with our own user, and our group if it names none */
+    if (PMIX_SUCCESS != pmix_server_event_raiser(info, ninfo, &found, &uid, &gid)) {
+        PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
+        return PMIX_ERR_BAD_PARAM;
+    }
+    if (!found) {
+        nstamp = ((gid_t) -1 == gid) ? 2 : 1;
+    }
 
     cd = PMIX_NEW(pmix_notify_caddy_t);
     if (NULL == cd) {
         PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
         return PMIX_ERR_NOMEM;
+    }
+    if (NULL != raiser) {
+        rc = pmix_server_event_raiser_groups(raiser, &cd->raiser_gids, &cd->raiser_ngids);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_RELEASE(cd);
+            PMIX_ERROR_LOG(rc);
+            return rc;
+        }
     }
     cd->status = status;
     if (NULL == source) {
@@ -1831,8 +1882,11 @@ pmix_status_t pmix_server_notify_event_proxy(pmix_status_t status, const pmix_pr
     cd->range = range;
     cd->proxy = proxy;
     /* have to copy the info to preserve it for future when cached */
-    if (0 < ninfo && NULL != info) {
-        cd->ninfo = ninfo;
+    if (NULL == info) {
+        ninfo = 0;
+    }
+    if (0 < ninfo + nstamp) {
+        cd->ninfo = ninfo + nstamp;
         PMIX_INFO_CREATE(cd->info, cd->ninfo);
         if (NULL == cd->info) {
             cd->ninfo = 0;
@@ -1841,8 +1895,16 @@ pmix_status_t pmix_server_notify_event_proxy(pmix_status_t status, const pmix_pr
             return PMIX_ERR_NOMEM;
         }
         /* need to copy the info */
-        for (n = 0; n < cd->ninfo; n++) {
+        for (n = 0; n < ninfo; n++) {
             PMIX_INFO_XFER(&cd->info[n], &info[n]);
+        }
+        if (0 < nstamp) {
+            myuid = geteuid();
+            PMIX_INFO_LOAD(&cd->info[ninfo], PMIX_USERID, &myuid, PMIX_UINT32);
+        }
+        if (1 < nstamp) {
+            mygid = getegid();
+            PMIX_INFO_LOAD(&cd->info[ninfo + 1], PMIX_GRPID, &mygid, PMIX_UINT32);
         }
     }
 

@@ -225,6 +225,9 @@ What is covered
    * - Sessions and allocations
      - extending, releasing, spawning into an allocation
      - host (by user, not by namespace)
+   * - Events
+     - ``PMIx_Notify_event`` reaching another job's processes
+     - each server that delivers the event (see below)
 
 What the server library checks
 ------------------------------
@@ -279,6 +282,16 @@ Where the checks are made:
    * - Output forwarding inherited by a spawned job
      - A subscription to a job's output follows into the jobs it
        spawns only if its requester may access each of them.
+   * - ``PMIx_Notify_event``
+     - An event is sent to a process only if the user who raised it may
+       access that process's job, or the process is in the event's
+       source job. An event from the host that names no ``PMIX_USERID``
+       is stamped with the server's own user, and so reaches every
+       process its range names.
+       ``PMIX_DEBUGGER_RELEASE`` is refused whole unless the raiser may
+       access every job it can reach; a job the server has not had
+       registered is left to the host, which relays the event. See
+       :doc:`/how-things-work/event_notification`.
 
 Data held on another node
 -------------------------
@@ -383,13 +396,6 @@ data from the server instead, where the rule is applied.
 Not covered
 -----------
 
-* **Event notification.** The process raising an event chooses who
-  receives it through the event's range. The one exception is
-  ``PMIX_DEBUGGER_RELEASE``, which lets a process held for a debugger
-  continue: a server accepts it from a client or tool only if the rule
-  above permits that requester for the job of every process the event can
-  reach. A job the server has not had registered is left to the host,
-  which relays the event.
 * **Published data** (``PMIx_Publish`` / ``PMIx_Lookup``). The host's
   data server already governs it per published item with
   ``PMIX_ACCESS_PERMISSIONS``.
@@ -443,6 +449,10 @@ What a host needs to do
   its daemons.
 * Answer direct-modex requests with ``PMIx_server_dmodex_request2``,
   passing the requester's identity.
+* Pass an event's ``PMIX_USERID`` and ``PMIX_GRPID`` along unchanged
+  when relaying it to other servers. A receiving server judges the
+  event by them; an event that arrives without them is stamped with the
+  server's own user, as an event the host raised itself.
 
 PRRTE is the reference host, and implements these alongside the library
 changes.
@@ -499,4 +509,9 @@ Status
        names. PRRTE carries each job's access list (``--rtos
        users=,groups=``, and ``PMIX_ACCESS_PERMISSIONS`` at spawn) and
        applies the rule to the operations it performs.
+     - Done
+   * - 6
+     - Events reach a process only if their raiser may access its job,
+       judged by every server that delivers them, from the identity the
+       raiser's server stamps on the event.
      - Done

@@ -110,6 +110,20 @@
  *      handler's single entry - is refused with PMIX_ERR_OUT_OF_RESOURCE
  *      and adds nothing to the store, a request that fits is taken, and
  *      the limit is per peer: another peer's request is taken.
+ *
+ *   an event reaches only the jobs its raiser may access
+ *      Another user's event is sent to its own job and to a job whose
+ *      access list names that user or a group its process connected
+ *      with, and not to a job of the server's user. The same holds for
+ *      a process named in a custom range - which is then counted off, so
+ *      the event still leaves the cache - for an event the host relays
+ *      with the raiser's PMIX_USERID, and for a cached event replayed to
+ *      a later registration. Root, the server's own user and the host
+ *      reach every job. An event the host or the server raises with no
+ *      PMIX_USERID is stamped with the server's user and group - on its
+ *      way to the clients and to the host alike - while a relayed event
+ *      keeps its own, and the host may not hand over an event whose
+ *      PMIX_USERID is not a number.
  */
 
 #include "src/include/pmix_config.h"
@@ -453,6 +467,7 @@ static void seed_cached_event(int sd, short args, void *cbdata)
 {
     pmix_lock_t *lock = (pmix_lock_t *) cbdata;
     pmix_notify_caddy_t *cd;
+    uint32_t myuid;
 
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
@@ -465,6 +480,11 @@ static void seed_cached_event(int sd, short args, void *cbdata)
     PMIX_LOAD_PROCID(&cd->targets[0], pmix_globals.myid.nspace, pmix_globals.myid.rank);
     PMIX_LOAD_PROCID(&cd->targets[1], SEUT_OTHER, 0);
     cd->nleft = 2;
+    /* as notify_event stamps every event it accepts: raised by us */
+    myuid = geteuid();
+    cd->ninfo = 1;
+    PMIX_INFO_CREATE(cd->info, cd->ninfo);
+    PMIX_INFO_LOAD(&cd->info[0], PMIX_USERID, &myuid, PMIX_UINT32);
     lock->status = pmix_notify_event_cache(cd);
     if (PMIX_SUCCESS != lock->status) {
         PMIX_RELEASE(cd);
@@ -523,8 +543,11 @@ static bool relay_is_our_event(pmix_buffer_t *buf, pmix_data_range_t *range)
     pmix_cmd_t cmd;
     pmix_status_t rc, status;
     pmix_proc_t source;
+    pmix_info_t stamp;
     size_t ninfo;
     int32_t cnt;
+    uint32_t uid = 0;
+    bool ok;
 
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, buf, &cmd, &cnt, PMIX_COMMAND);
@@ -543,7 +566,18 @@ static bool relay_is_our_event(pmix_buffer_t *buf, pmix_data_range_t *range)
     }
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, buf, &ninfo, &cnt, PMIX_SIZE);
-    if (PMIX_SUCCESS != rc || 0 != ninfo) {
+    if (PMIX_SUCCESS != rc || 1 != ninfo) {
+        return false;
+    }
+    /* the one directive is the stamp naming who raised it */
+    PMIX_INFO_CONSTRUCT(&stamp);
+    cnt = 1;
+    PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, buf, &stamp, &cnt, PMIX_INFO);
+    ok = (PMIX_SUCCESS == rc && PMIX_CHECK_KEY(&stamp, PMIX_USERID) &&
+          PMIX_SUCCESS == PMIx_Value_get_number(&stamp.value, &uid, PMIX_UINT32) &&
+          (uint32_t) geteuid() == uid);
+    PMIX_INFO_DESTRUCT(&stamp);
+    if (!ok) {
         return false;
     }
     /* the range travels last, exactly as the live dispatch sends it */
@@ -1409,6 +1443,443 @@ static void test_registration_cap(void)
     PMIX_RELEASE(p2);
 }
 
+/* ------------------------------------------------------------------ */
+/* an event reaches only the jobs its raiser's user may access          */
+/* ------------------------------------------------------------------ */
+
+/* codes no earlier case raised or cached */
+#define SEUT_ACC_LIVE   (PMIX_EXTERNAL_ERR_BASE - 100)
+#define SEUT_ACC_TARGET (PMIX_EXTERNAL_ERR_BASE - 101)
+#define SEUT_ACC_HOST   (PMIX_EXTERNAL_ERR_BASE - 102)
+#define SEUT_ACC_REPLAY (PMIX_EXTERNAL_ERR_BASE - 103)
+
+/* a two-rank job owned by uid/gid that also admits the users and groups
+ * given - NULL for none */
+static pmix_status_t reg_job_admitting(const char *name, uid_t uid, gid_t gid,
+                                       const uint32_t *auid, const uint32_t *agid)
+{
+    pmix_info_t info[4], perms[2];
+    pmix_data_array_t *da, pda;
+    pmix_nspace_t ns;
+    pmix_proc_t proc;
+    pmix_status_t rc;
+    uint32_t u32, jsize = 2;
+    size_t n, np = 0, ninfo = 3;
+    pmix_rank_t r;
+
+    u32 = (uint32_t) uid;
+    PMIX_INFO_LOAD(&info[0], PMIX_USERID, &u32, PMIX_UINT32);
+    u32 = (uint32_t) gid;
+    PMIX_INFO_LOAD(&info[1], PMIX_GRPID, &u32, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[2], PMIX_JOB_SIZE, &jsize, PMIX_UINT32);
+    if (NULL != auid) {
+        PMIX_DATA_ARRAY_CREATE(da, 1, PMIX_UINT32);
+        memcpy(da->array, auid, sizeof(uint32_t));
+        PMIX_INFO_LOAD(&perms[np], PMIX_ACCESS_USERIDS, da, PMIX_DATA_ARRAY);
+        PMIX_DATA_ARRAY_FREE(da);
+        ++np;
+    }
+    if (NULL != agid) {
+        PMIX_DATA_ARRAY_CREATE(da, 1, PMIX_UINT32);
+        memcpy(da->array, agid, sizeof(uint32_t));
+        PMIX_INFO_LOAD(&perms[np], PMIX_ACCESS_GRPIDS, da, PMIX_DATA_ARRAY);
+        PMIX_DATA_ARRAY_FREE(da);
+        ++np;
+    }
+    if (0 < np) {
+        pda.type = PMIX_INFO;
+        pda.size = np;
+        pda.array = perms;
+        PMIX_INFO_LOAD(&info[3], PMIX_ACCESS_PERMISSIONS, &pda, PMIX_DATA_ARRAY);
+        ninfo = 4;
+    }
+    PMIX_LOAD_NSPACE(ns, name);
+    rc = PMIx_server_register_nspace(ns, 2, info, ninfo, NULL, NULL);
+    for (n = 0; n < ninfo; n++) {
+        PMIX_INFO_DESTRUCT(&info[n]);
+    }
+    for (n = 0; n < np; n++) {
+        PMIX_INFO_DESTRUCT(&perms[n]);
+    }
+    if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
+        return rc;
+    }
+    for (r = 0; r < 2; r++) {
+        PMIX_LOAD_PROCID(&proc, name, r);
+        rc = PMIx_server_register_client(&proc, uid, gid, NULL, NULL, NULL);
+        if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
+            return rc;
+        }
+    }
+    return PMIX_SUCCESS;
+}
+
+/* is an event of this code still in the notification cache? */
+static bool code_cached(pmix_status_t code)
+{
+    pmix_notify_caddy_t *cd;
+    int i;
+
+    for (i = 0; i < pmix_globals.max_events; i++) {
+        pmix_hotel_knock(&pmix_globals.notifications, i, (void **) &cd);
+        if (NULL != cd && code == cd->status) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The host raises an event, as it does when it relays one from another
+ * node: from source, carrying the identity keys given - uid NULL for none,
+ * and uidstr in place of a number when it is not NULL */
+static pmix_status_t host_raises(pmix_status_t code, const char *source, const uint32_t *uid,
+                                 const uint32_t *gid, const char *uidstr)
+{
+    pmix_info_t info[2];
+    pmix_proc_t src;
+    pmix_status_t rc;
+    size_t n = 0, m;
+
+    if (NULL != uidstr) {
+        PMIX_INFO_LOAD(&info[n], PMIX_USERID, uidstr, PMIX_STRING);
+        ++n;
+    } else if (NULL != uid) {
+        PMIX_INFO_LOAD(&info[n], PMIX_USERID, uid, PMIX_UINT32);
+        ++n;
+    }
+    if (NULL != gid) {
+        PMIX_INFO_LOAD(&info[n], PMIX_GRPID, gid, PMIX_UINT32);
+        ++n;
+    }
+    PMIX_LOAD_PROCID(&src, source, 0);
+    rc = PMIx_Notify_event(code, &src, PMIX_RANGE_GLOBAL, (0 < n) ? info : NULL, n, NULL, NULL);
+    for (m = 0; m < n; m++) {
+        PMIX_INFO_DESTRUCT(&info[m]);
+    }
+    settle();
+    return rc;
+}
+
+/* Was this peer sent a notification of "code", and what PMIX_USERID and
+ * PMIX_GRPID did it carry? Everything queued to the peer is looked at and
+ * then dropped. *nuid and *ngid count the keys found. */
+static bool peer_sent_stamp(pmix_peer_t *peer, pmix_status_t code, size_t *nuid,
+                            uint32_t *uid, size_t *ngid, uint32_t *gid)
+{
+    pmix_ptl_send_t *snd;
+    pmix_cmd_t cmd;
+    pmix_status_t rc, status;
+    pmix_proc_t source;
+    pmix_info_t *info;
+    size_t ninfo, n;
+    int32_t cnt;
+    bool found = false;
+
+    *nuid = 0;
+    *ngid = 0;
+    if (NULL != peer->send_msg) {
+        pmix_list_prepend(&peer->send_queue, &peer->send_msg->super);
+        peer->send_msg = NULL;
+    }
+    while (NULL != (snd = (pmix_ptl_send_t *) pmix_list_remove_first(&peer->send_queue))) {
+        cnt = 1;
+        if (NULL == snd->data || found) {
+            PMIX_RELEASE(snd);
+            continue;
+        }
+        PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, snd->data, &cmd, &cnt, PMIX_COMMAND);
+        if (PMIX_SUCCESS == rc && PMIX_NOTIFY_CMD == cmd) {
+            cnt = 1;
+            PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, snd->data, &status, &cnt, PMIX_STATUS);
+            if (PMIX_SUCCESS == rc && code == status) {
+                cnt = 1;
+                PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, snd->data, &source, &cnt,
+                                   PMIX_PROC);
+                if (PMIX_SUCCESS == rc) {
+                    cnt = 1;
+                    PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, snd->data, &ninfo, &cnt,
+                                       PMIX_SIZE);
+                }
+                if (PMIX_SUCCESS == rc && 0 < ninfo) {
+                    PMIX_INFO_CREATE(info, ninfo);
+                    cnt = (int32_t) ninfo;
+                    PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, snd->data, info, &cnt,
+                                       PMIX_INFO);
+                    for (n = 0; PMIX_SUCCESS == rc && n < ninfo; n++) {
+                        if (PMIX_CHECK_KEY(&info[n], PMIX_USERID)) {
+                            ++(*nuid);
+                            (void) PMIx_Value_get_number(&info[n].value, uid, PMIX_UINT32);
+                        } else if (PMIX_CHECK_KEY(&info[n], PMIX_GRPID)) {
+                            ++(*ngid);
+                            (void) PMIx_Value_get_number(&info[n].value, gid, PMIX_UINT32);
+                        }
+                    }
+                    PMIX_INFO_FREE(info, ninfo);
+                }
+                found = (PMIX_SUCCESS == rc);
+            }
+        }
+        PMIX_RELEASE(snd);
+    }
+    return found;
+}
+
+/* An event a user raised reaches a process only if that user may access
+ * the process's job - its own job, one owned by the user, or one whose
+ * access list names the user or one of its groups. Root, the server's
+ * own user, and the host - an event carrying no PMIX_USERID, which the
+ * server stamps with its own - reach every process the range names. The
+ * same holds for an event the host
+ * relays from another node, judged by the PMIX_USERID stamped on it, for
+ * a target named in a custom range, and for a cached event replayed to a
+ * later registration. */
+static void test_event_access(void)
+{
+    uid_t other = geteuid() + 10, third = geteuid() + 11, fourth = geteuid() + 12;
+    gid_t ogrp = getegid() + 10, xgrp = getegid() + 13;
+    uint32_t uother = (uint32_t) other, uogrp = (uint32_t) ogrp, uxgrp = (uint32_t) xgrp;
+    uint32_t uroot = 0;
+    pmix_peer_t *r0 = NULL, *r1 = NULL, *m0 = NULL, *m1 = NULL, *u0 = NULL, *u1 = NULL;
+    pmix_peer_t *g0 = NULL, *root = NULL;
+    pmix_info_t info;
+    pmix_data_array_t darray;
+    pmix_proc_t targets[2];
+    pmix_status_t rc;
+    bool tor1, tom0, tou0, tog0;
+    size_t nuid, ngid;
+    uint32_t suid = 0, sgid = 0;
+
+    /* the raiser's job; mine; a third user's that admits the raiser; a
+     * fourth user's that admits a group the raiser may be given; root's */
+    if (PMIX_SUCCESS != reg_job_admitting("seut-acc-raiser", other, ogrp, NULL, NULL) ||
+        PMIX_SUCCESS != reg_job_admitting("seut-acc-mine", geteuid(), getegid(), NULL, NULL) ||
+        PMIX_SUCCESS != reg_job_admitting("seut-acc-user", third, ogrp, &uother, NULL) ||
+        PMIX_SUCCESS != reg_job_admitting("seut-acc-group", fourth, ogrp, NULL, &uxgrp) ||
+        PMIX_SUCCESS != reg_job_admitting("seut-acc-root", 0, 0, NULL, NULL) ||
+        NULL == (r0 = job_peer("seut-acc-raiser", 0, other, ogrp)) ||
+        NULL == (r1 = job_peer("seut-acc-raiser", 1, other, ogrp)) ||
+        NULL == (m0 = job_peer("seut-acc-mine", 0, geteuid(), getegid())) ||
+        NULL == (m1 = job_peer("seut-acc-mine", 1, geteuid(), getegid())) ||
+        NULL == (u0 = job_peer("seut-acc-user", 0, third, ogrp)) ||
+        NULL == (u1 = job_peer("seut-acc-user", 1, third, ogrp)) ||
+        NULL == (g0 = job_peer("seut-acc-group", 0, fourth, ogrp)) ||
+        NULL == (root = job_peer("seut-acc-root", 0, 0, 0)) ||
+        PMIX_SUCCESS != register_as(r1, SEUT_ACC_LIVE) ||
+        PMIX_SUCCESS != register_as(m0, SEUT_ACC_LIVE) ||
+        PMIX_SUCCESS != register_as(u0, SEUT_ACC_LIVE) ||
+        PMIX_SUCCESS != register_as(g0, SEUT_ACC_LIVE) ||
+        PMIX_SUCCESS != register_as(m0, SEUT_ACC_TARGET) ||
+        PMIX_SUCCESS != register_as(u0, SEUT_ACC_TARGET) ||
+        PMIX_SUCCESS != register_as(m0, SEUT_ACC_HOST) ||
+        PMIX_SUCCESS != register_as(u0, SEUT_ACC_HOST) ||
+        PMIX_SUCCESS != register_as(g0, SEUT_ACC_HOST) ||
+        PMIX_SUCCESS != register_as(m0, PMIX_DEBUGGER_RELEASE)) {
+        report("event access: setup", 0);
+        goto cleanup;
+    }
+    settle();
+    peer_drain(r1);
+    peer_drain(m0);
+    peer_drain(u0);
+    peer_drain(g0);
+
+    /* --- live delivery ------------------------------------------------ */
+    rc = do_notify_as(r0, SEUT_ACC_LIVE, PMIX_RANGE_GLOBAL, 0, NULL);
+    settle();
+    report("access: another user's global event is taken",
+           PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc);
+    tor1 = peer_was_sent(r1, SEUT_ACC_LIVE);
+    tom0 = peer_was_sent(m0, SEUT_ACC_LIVE);
+    tou0 = peer_was_sent(u0, SEUT_ACC_LIVE);
+    tog0 = peer_was_sent(g0, SEUT_ACC_LIVE);
+    report("access: it reaches the raiser's own job", tor1);
+    report("access: it does not reach a job of mine", !tom0);
+    report("access: it reaches a job whose access list names the user", tou0);
+    report("access: it does not reach a job admitting a group it lacks", !tog0);
+
+    /* the same raiser, found to belong to the admitted group when it
+     * connected */
+    r0->kgroups.read = true;
+    r0->kgroups.gid = ogrp;
+    r0->kgroups.gids = (gid_t *) malloc(2 * sizeof(gid_t));
+    r0->kgroups.gids[0] = ogrp;
+    r0->kgroups.gids[1] = xgrp;
+    r0->kgroups.ngids = 2;
+    rc = do_notify_as(r0, SEUT_ACC_LIVE, PMIX_RANGE_GLOBAL, 0, NULL);
+    settle();
+    tom0 = peer_was_sent(m0, SEUT_ACC_LIVE);
+    tog0 = peer_was_sent(g0, SEUT_ACC_LIVE);
+    peer_drain(r1);
+    peer_drain(u0);
+    report("access: a member of an admitted group reaches that job",
+           (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) && tog0);
+    report("access: and still not a job of mine", !tom0);
+    free(r0->kgroups.gids);
+    memset(&r0->kgroups, 0, sizeof(r0->kgroups));
+
+    /* the server's own user reaches every job: so the processes refused
+     * above were listening */
+    rc = do_notify_as(standin(), SEUT_ACC_LIVE, PMIX_RANGE_GLOBAL, 0, NULL);
+    settle();
+    tor1 = peer_was_sent(r1, SEUT_ACC_LIVE);
+    tom0 = peer_was_sent(m0, SEUT_ACC_LIVE);
+    tou0 = peer_was_sent(u0, SEUT_ACC_LIVE);
+    tog0 = peer_was_sent(g0, SEUT_ACC_LIVE);
+    report("access: the server's own user reaches every job",
+           (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) && tor1 && tom0 && tou0 &&
+               tog0);
+
+    /* --- a custom range ----------------------------------------------- */
+    PMIX_LOAD_PROCID(&targets[0], "seut-acc-mine", 0);
+    PMIX_LOAD_PROCID(&targets[1], "seut-acc-user", 0);
+    darray.type = PMIX_PROC;
+    darray.size = 2;
+    darray.array = targets;
+    PMIX_INFO_LOAD(&info, PMIX_EVENT_CUSTOM_RANGE, &darray, PMIX_DATA_ARRAY);
+    rc = do_notify_as(r0, SEUT_ACC_TARGET, PMIX_RANGE_CUSTOM, 1, &info);
+    PMIX_INFO_DESTRUCT(&info);
+    settle();
+    tom0 = peer_was_sent(m0, SEUT_ACC_TARGET);
+    tou0 = peer_was_sent(u0, SEUT_ACC_TARGET);
+    report("access: a custom range reaches a named process it may access",
+           (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) && tou0);
+    report("access: naming a process does not reach a job it may not access", !tom0);
+    report("access: a refused target counts, so the event leaves the cache",
+           !code_cached(SEUT_ACC_TARGET));
+
+    /* --- an event the host gives us ----------------------------------- */
+    rc = host_raises(SEUT_ACC_HOST, "seut-acc-remote", &uother, &uogrp, NULL);
+    tom0 = peer_was_sent(m0, SEUT_ACC_HOST);
+    tou0 = peer_was_sent(u0, SEUT_ACC_HOST);
+    tog0 = peer_was_sent(g0, SEUT_ACC_HOST);
+    report("access: the host relays a user's event",
+           PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc);
+    report("access: a relayed event reaches a job its stamped user may access", tou0);
+    report("access: a relayed event does not reach a job of mine", !tom0);
+    report("access: nor one admitting a group the stamp does not name", !tog0);
+
+    rc = host_raises(SEUT_ACC_HOST, "seut-acc-remote", NULL, NULL, NULL);
+    tom0 = peer_sent_stamp(m0, SEUT_ACC_HOST, &nuid, &suid, &ngid, &sgid);
+    tou0 = peer_was_sent(u0, SEUT_ACC_HOST);
+    tog0 = peer_was_sent(g0, SEUT_ACC_HOST);
+    report("access: the host's own event reaches every job",
+           (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) && tom0 && tou0 && tog0);
+    report("access: and is stamped with the server's user and group, once each",
+           1 == nuid && (uint32_t) geteuid() == suid && 1 == ngid &&
+               (uint32_t) getegid() == sgid);
+
+    /* a relayed event's own stamp is kept, and a PMIX_GRPID with no
+     * PMIX_USERID is kept beside the server's user */
+    rc = host_raises(SEUT_ACC_HOST, "seut-acc-remote", &uother, &uogrp, NULL);
+    tou0 = peer_sent_stamp(u0, SEUT_ACC_HOST, &nuid, &suid, &ngid, &sgid);
+    peer_drain(m0);
+    peer_drain(g0);
+    report("access: a relayed event keeps the raiser's stamp",
+           tou0 && 1 == nuid && uother == suid && 1 == ngid && uogrp == sgid);
+    rc = host_raises(SEUT_ACC_HOST, "seut-acc-remote", NULL, &uxgrp, NULL);
+    tom0 = peer_sent_stamp(m0, SEUT_ACC_HOST, &nuid, &suid, &ngid, &sgid);
+    peer_drain(u0);
+    peer_drain(g0);
+    report("access: a group alone is kept, beside the server's user",
+           (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) && tom0 && 1 == nuid &&
+               (uint32_t) geteuid() == suid && 1 == ngid && uxgrp == sgid);
+
+    /* the server's own event goes to the host with the server's identity */
+    host_notified = false;
+    rc = PMIx_Notify_event(SEUT_ACC_HOST, &pmix_globals.myid, PMIX_RANGE_GLOBAL, NULL, 0,
+                           NULL, NULL);
+    settle();
+    peer_drain(m0);
+    peer_drain(u0);
+    peer_drain(g0);
+    report("access: the server's own event reaches the host with its identity",
+           (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) && host_notified &&
+               1 == host_nuid && (uint32_t) geteuid() == host_uid && 1 == host_ngid &&
+               (uint32_t) getegid() == host_gid);
+
+    rc = host_raises(SEUT_ACC_HOST, "seut-acc-remote", &uroot, &uroot, NULL);
+    tom0 = peer_was_sent(m0, SEUT_ACC_HOST);
+    peer_drain(u0);
+    peer_drain(g0);
+    report("access: root's relayed event reaches a job of mine",
+           (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) && tom0);
+
+    rc = host_raises(SEUT_ACC_HOST, "seut-acc-remote", NULL, &uogrp, "nobody");
+    tom0 = peer_was_sent(m0, SEUT_ACC_HOST);
+    peer_drain(u0);
+    peer_drain(g0);
+    report("access: an event whose PMIX_USERID is not a number is refused",
+           PMIX_ERR_BAD_PARAM == rc && !tom0);
+
+    /* --- a cached event replayed to a later registration --------------- */
+    rc = do_notify_as(r0, SEUT_ACC_REPLAY, PMIX_RANGE_GLOBAL, 0, NULL);
+    settle();
+    report("access: an event nobody has registered for yet is taken",
+           (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) &&
+               code_cached(SEUT_ACC_REPLAY));
+    if (PMIX_SUCCESS != register_as(m1, SEUT_ACC_REPLAY) ||
+        PMIX_SUCCESS != register_as(u1, SEUT_ACC_REPLAY)) {
+        report("access: replay registrations", 0);
+    } else {
+        settle();
+        report("access: the cached event is replayed to a job it may access",
+               peer_was_sent(u1, SEUT_ACC_REPLAY));
+        report("access: but not to a job of mine", !peer_was_sent(m1, SEUT_ACC_REPLAY));
+    }
+
+    /* --- a debugger release from root ---------------------------------- */
+    rc = release_from(root, PMIX_RANGE_CUSTOM, "seut-acc-mine");
+    settle();
+    report("access: root may release a process of mine, and it arrives",
+           (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) &&
+               peer_was_sent(m0, PMIX_DEBUGGER_RELEASE));
+
+cleanup:
+    if (NULL != r1) {
+        peer_drain(r1);
+    }
+    if (NULL != m0) {
+        peer_drain(m0);
+    }
+    if (NULL != m1) {
+        peer_drain(m1);
+    }
+    if (NULL != u0) {
+        peer_drain(u0);
+    }
+    if (NULL != u1) {
+        peer_drain(u1);
+    }
+    if (NULL != g0) {
+        peer_drain(g0);
+    }
+    /* the registrations hold their own references */
+    if (NULL != r0) {
+        PMIX_RELEASE(r0);
+    }
+    if (NULL != r1) {
+        PMIX_RELEASE(r1);
+    }
+    if (NULL != m0) {
+        PMIX_RELEASE(m0);
+    }
+    if (NULL != m1) {
+        PMIX_RELEASE(m1);
+    }
+    if (NULL != u0) {
+        PMIX_RELEASE(u0);
+    }
+    if (NULL != u1) {
+        PMIX_RELEASE(u1);
+    }
+    if (NULL != g0) {
+        PMIX_RELEASE(g0);
+    }
+    if (NULL != root) {
+        PMIX_RELEASE(root);
+    }
+}
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
@@ -1598,6 +2069,8 @@ int main(int argc, char **argv)
     test_refused_registration();
     drain_queued();
     test_registration_cap();
+    drain_queued();
+    test_event_access();
     drain_queued();
     PMIX_INFO_DESTRUCT(&dir);
     release_standin();

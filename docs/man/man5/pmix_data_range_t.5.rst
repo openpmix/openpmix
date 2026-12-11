@@ -50,8 +50,10 @@ The `pmix_data_range_t` type is used to specify the range of processes that
 are to have access to information |mdash| for example, data published via
 :ref:`PMIx_Publish(3) <man3-PMIx_Publish>` and retrieved via
 :ref:`PMIx_Lookup(3) <man3-PMIx_Lookup>`, or the recipients of an event
-generated via :ref:`PMIx_Notify_event(3) <man3-PMIx_Notify_event>`. Defined
-values include:
+generated via :ref:`PMIx_Notify_event(3) <man3-PMIx_Notify_event>`. For an
+event the range is an upper bound: a PMIx server sends the event only to the
+processes in range whose jobs the user who raised it may access, and to the
+processes of the event's source job. Defined values include:
 
 .. list-table:: Data Range Values
    :align: center

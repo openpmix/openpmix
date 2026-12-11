@@ -21,6 +21,7 @@ find information on that subject here.
    inheritance/index.rst
    iof_inheritance.rst
    resolve.rst
+   event_notification.rst
    adding_datatypes.rst
    pmix_log.rst
    regex.rst
