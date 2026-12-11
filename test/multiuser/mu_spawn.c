@@ -36,22 +36,43 @@
 static volatile bool registered = false;
 
 /* the jobs whose end has been seen - the spawned job's may arrive before
- * PMIx_Spawn has said which job that is */
-#define MAX_ENDED 64
+ * PMIx_Spawn has said which job that is. Registering for the event also
+ * replays every job end the DVM still holds in its cache, so the list has
+ * no fixed bound: a fixed one filled up with earlier jobs' ends and
+ * silently dropped this job's own */
 static pthread_mutex_t endlock = PTHREAD_MUTEX_INITIALIZER;
-static pmix_nspace_t ended[MAX_ENDED];
-static size_t nended = 0;
+static pmix_nspace_t *ended = NULL;
+static size_t nended = 0, maxended = 0;
 
 static void note_ended(const char *nspace)
 {
+    pmix_nspace_t *grown;
+    size_t n;
+
     if (NULL == nspace || '\0' == nspace[0]) {
         return;
     }
     pthread_mutex_lock(&endlock);
-    if (nended < MAX_ENDED) {
-        PMIX_LOAD_NSPACE(ended[nended], nspace);
-        ++nended;
+    for (n = 0; n < nended; n++) {
+        if (0 == strncmp(ended[n], nspace, PMIX_MAX_NSLEN)) {
+            /* already seen - the source and the affected proc name the
+             * same job */
+            pthread_mutex_unlock(&endlock);
+            return;
+        }
     }
+    if (nended == maxended) {
+        grown = realloc(ended, (0 == maxended ? 64 : 2 * maxended) * sizeof(pmix_nspace_t));
+        if (NULL == grown) {
+            pthread_mutex_unlock(&endlock);
+            fprintf(stderr, "mu_spawn: out of memory recording a job's end\n");
+            abort();
+        }
+        ended = grown;
+        maxended = (0 == maxended) ? 64 : 2 * maxended;
+    }
+    PMIX_LOAD_NSPACE(ended[nended], nspace);
+    ++nended;
     pthread_mutex_unlock(&endlock);
 }
 
@@ -234,5 +255,6 @@ done:
         PMIx_Finalize(NULL, 0);
     }
     free(uri);
+    free(ended);
     return ret;
 }
