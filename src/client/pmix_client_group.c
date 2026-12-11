@@ -2152,8 +2152,8 @@ static void unpack_nonparticipants(pmix_buffer_t *buf, pmix_proc_t **procs, size
     }
     cnt = (int32_t) n;
     PMIX_BFROPS_UNPACK(rc, pmix_client_globals.myserver, buf, p, &cnt, PMIX_PROC);
-    if (PMIX_SUCCESS != rc || (size_t) cnt != n) {
-        PMIX_ERROR_LOG((PMIX_SUCCESS != rc) ? rc : PMIX_ERR_BAD_PARAM);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
         PMIX_PROC_FREE(p, n);
         return;
     }

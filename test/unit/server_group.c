@@ -332,9 +332,9 @@ static void do_group(int sd, short args, void *cbdata)
     /* The proc count, then the procs. The two may disagree on purpose:
      * that is the whole point of the malformed-count cases. Each array
      * goes out in ONE pack call, because that is what every PMIx client
-     * does and it is what the handler's short-array screen is held
+     * does and it is what the unpack's exact-count rule is held
      * against - packing element by element writes N separate one-element
-     * arrays, which the handler correctly rejects, so a harness that did
+     * arrays, which the unpack correctly rejects, so a harness that did
      * that would be testing itself. */
     if (PMIX_SUCCESS == rc) {
         PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, &r->nprocs, 1, PMIX_SIZE);
@@ -1368,22 +1368,22 @@ int main(int argc, char **argv)
 
 
     /* --- an array shorter than the count that introduced it --- *
-     * The unpack reports SUCCESS when it finds fewer elements than the
-     * count promised - it just writes back how many it found. Unchecked,
-     * the trailing procs stay as PMIX_PROC_CREATE left them, and an empty
+     * The unpack used to report SUCCESS when it found fewer elements than
+     * the count promised, writing back how many it found. Unchecked, the
+     * trailing procs stayed as PMIX_PROC_CREATE left them, and an empty
      * nspace is what PMIX_CHECK_NSPACE reads as a WILDCARD: those phantom
-     * participants are copied into the tracker, counted against namespaces
-     * that do not exist, and sent to the host as members of the group. The
-     * info array is the same shape one field along. Fence and connect
-     * carry this screen; the group handler did not. */
+     * participants were copied into the tracker, counted against
+     * namespaces that do not exist, and sent to the host as members of the
+     * group. The info array is the same shape one field along. The unpack
+     * now refuses a count that differs from the one packed. */
     rc = drive_group("grput.shortprocs", GRPUT_NSPACE, 3, 1, 0, 0);
     report("group rejects a proc array shorter than its count",
-           PMIX_ERR_BAD_PARAM == rc);
+           PMIX_ERR_UNPACK_FAILURE == rc);
     report("a short proc array parks nothing", nothing_parked());
 
     rc = drive_group("grput.shortinfo", GRPUT_NSPACE, 1, 1, 3, 1);
     report("group rejects an info array shorter than its count",
-           PMIX_ERR_BAD_PARAM == rc);
+           PMIX_ERR_UNPACK_FAILURE == rc);
     report("a short info array parks nothing", nothing_parked());
 
     /* --- a well-formed construct --- *

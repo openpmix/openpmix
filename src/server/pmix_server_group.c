@@ -2408,14 +2408,6 @@ pmix_status_t pmix_server_group_invite(pmix_server_caddy_t *cd,
         PMIX_ERROR_LOG(rc);
         goto done;
     }
-    /* a wire array shorter than its count unpacks as SUCCESS - the same
-     * screen pmix_server_group applies, and here the untouched tail would
-     * be expanded into the invitation's membership and invited */
-    if ((size_t) cnt != nprocs) {
-        rc = PMIX_ERR_BAD_PARAM;
-        PMIX_ERROR_LOG(rc);
-        goto done;
-    }
     /* each member names a job, and a rank in it or PMIX_RANK_WILDCARD. An
      * empty namespace, or any other special rank, is refused: the
      * membership is counted proc by proc, and every event the invitation
@@ -2954,21 +2946,6 @@ pmix_status_t pmix_server_group(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
             PMIX_ERROR_LOG(rc);
             goto error;
         }
-        /* The unpack reports SUCCESS when the array on the wire is SHORTER
-         * than the count that introduced it - it simply writes back how
-         * many it found. Unchecked, the trailing elements stay as
-         * PMIX_PROC_CREATE left them, and an empty nspace is what
-         * PMIX_CHECK_NSPACE reads as a wildcard: those phantom
-         * participants are copied into the tracker, counted by
-         * check_definition_complete against namespaces that do not exist,
-         * and sent to the host as members of the group. Every PMIx client
-         * packs this array in one call, so a conforming peer always
-         * agrees. Same screen the fence and connect handlers apply. */
-        if ((size_t) cnt != nprocs) {
-            rc = PMIX_ERR_BAD_PARAM;
-            PMIX_ERROR_LOG(rc);
-            goto error;
-        }
     } else {
         // if no procs were given, then this must be a follower
         follower = true;
@@ -3006,15 +2983,6 @@ pmix_status_t pmix_server_group(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
         cnt = ninf;
         PMIX_BFROPS_UNPACK(rc, peer, buf, info, &cnt, PMIX_INFO);
         if (PMIX_SUCCESS != rc) {
-            PMIX_ERROR_LOG(rc);
-            goto error;
-        }
-        /* held against what arrived, for the reason given at the proc
-         * array above - the slots the wire did not fill are default
-         * constructed, and the directive scan below reads every one of
-         * them before the whole array is forwarded to the host */
-        if ((size_t) cnt != ninf) {
-            rc = PMIX_ERR_BAD_PARAM;
             PMIX_ERROR_LOG(rc);
             goto error;
         }

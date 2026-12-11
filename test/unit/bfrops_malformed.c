@@ -401,8 +401,120 @@ static void test_element_count_sign(void)
     if (PMIX_SUCCESS == rc) {
         rc = mod->unpack(&buf, &str, &cnt, PMIX_STRING);
     }
-    report("a zero element count unpacks nothing", PMIX_SUCCESS == rc && 0 == cnt && NULL == str);
+    report("a zero element count where one value is expected is refused",
+           PMIX_ERR_UNPACK_FAILURE == rc && 0 == cnt && NULL == str);
     PMIX_DESTRUCT(&buf);
+}
+
+/* ------------------------------------------------------------------ */
+/* the count to unpack must equal the count that was packed            */
+/* ------------------------------------------------------------------ */
+
+/* *num_vals is the number of values the caller expects, and it has
+ * never been allowed to differ from the number packed. A wire count
+ * smaller than it - zero included - used to unpack what was there and
+ * report PMIX_SUCCESS with *num_vals lowered, so a caller that sized its
+ * storage from an earlier count went on to use elements, or a scalar,
+ * that were never written. It is refused with nothing unpacked. */
+static void count_cases(pmix_bfrop_buffer_type_t btype, const char *label)
+{
+    pmix_bfrops_module_t *mod = pmix_globals.mypeer->nptr->compat.bfrops;
+    pmix_buffer_t buf;
+    pmix_status_t rc;
+    int32_t src[3] = {11, 22, 33};
+    int32_t dest[3];
+    int32_t cnt;
+    char name[160];
+
+    /* fewer on the wire than expected */
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    buf.type = btype;
+    rc = mod->pack(&buf, src, 2, PMIX_INT32);
+    dest[0] = dest[1] = dest[2] = -1;
+    cnt = 3;
+    if (PMIX_SUCCESS == rc) {
+        rc = mod->unpack(&buf, dest, &cnt, PMIX_INT32);
+    }
+    snprintf(name, sizeof(name), "%s: a short array is refused with nothing unpacked", label);
+    report(name, PMIX_ERR_UNPACK_FAILURE == rc && 0 == cnt &&
+                 -1 == dest[0] && -1 == dest[1] && -1 == dest[2]);
+    PMIX_DESTRUCT(&buf);
+
+    /* nothing on the wire where a scalar is expected */
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    buf.type = btype;
+    rc = mod->pack(&buf, NULL, 0, PMIX_INT32);
+    dest[0] = -1;
+    cnt = 1;
+    if (PMIX_SUCCESS == rc) {
+        rc = mod->unpack(&buf, dest, &cnt, PMIX_INT32);
+    }
+    snprintf(name, sizeof(name), "%s: a zero count where a scalar is expected is refused", label);
+    report(name, PMIX_ERR_UNPACK_FAILURE == rc && 0 == cnt && -1 == dest[0]);
+    PMIX_DESTRUCT(&buf);
+
+    /* exactly what was packed */
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    buf.type = btype;
+    rc = mod->pack(&buf, src, 3, PMIX_INT32);
+    memset(dest, 0, sizeof(dest));
+    cnt = 3;
+    if (PMIX_SUCCESS == rc) {
+        rc = mod->unpack(&buf, dest, &cnt, PMIX_INT32);
+    }
+    snprintf(name, sizeof(name), "%s: an exact count unpacks every value", label);
+    report(name, PMIX_SUCCESS == rc && 3 == cnt &&
+                 11 == dest[0] && 22 == dest[1] && 33 == dest[2]);
+    PMIX_DESTRUCT(&buf);
+
+    /* more on the wire than expected - unchanged */
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    buf.type = btype;
+    rc = mod->pack(&buf, src, 3, PMIX_INT32);
+    memset(dest, 0, sizeof(dest));
+    cnt = 2;
+    if (PMIX_SUCCESS == rc) {
+        rc = mod->unpack(&buf, dest, &cnt, PMIX_INT32);
+    }
+    snprintf(name, sizeof(name), "%s: a longer array still reports inadequate space", label);
+    report(name, PMIX_ERR_UNPACK_INADEQUATE_SPACE == rc && 2 == cnt);
+    PMIX_DESTRUCT(&buf);
+}
+
+static void test_count_must_equal_packed(void)
+{
+    pmix_data_buffer_t buf;
+    pmix_status_t rc;
+    int32_t src[2] = {5, 6};
+    int32_t dest[3];
+    int32_t cnt;
+
+    count_cases(PMIX_BFROP_BUFFER_NON_DESC, "non-described");
+    count_cases(PMIX_BFROP_BUFFER_FULLY_DESC, "fully described");
+
+    /* and through the public API, which has always carried the same
+     * rule in its name if not in its documentation */
+    PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+    rc = PMIx_Data_pack(NULL, &buf, src, 2, PMIX_INT32);
+    dest[0] = dest[1] = dest[2] = -1;
+    cnt = 3;
+    if (PMIX_SUCCESS == rc) {
+        rc = PMIx_Data_unpack(NULL, &buf, dest, &cnt, PMIX_INT32);
+    }
+    report("PMIx_Data_unpack refuses a short array with nothing unpacked",
+           PMIX_ERR_UNPACK_FAILURE == rc && 0 == cnt && -1 == dest[0]);
+    PMIX_DATA_BUFFER_DESTRUCT(&buf);
+
+    PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+    rc = PMIx_Data_pack(NULL, &buf, NULL, 0, PMIX_INT32);
+    dest[0] = -1;
+    cnt = 1;
+    if (PMIX_SUCCESS == rc) {
+        rc = PMIx_Data_unpack(NULL, &buf, dest, &cnt, PMIX_INT32);
+    }
+    report("PMIx_Data_unpack refuses a zero count where a value is expected",
+           PMIX_ERR_UNPACK_FAILURE == rc && 0 == cnt && -1 == dest[0]);
+    PMIX_DATA_BUFFER_DESTRUCT(&buf);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1699,6 +1811,7 @@ int main(int argc, char **argv)
     test_a_value_cannot_carry_an_oversized_type();
     test_random_bytes_through_every_unpacker();
     test_element_count_sign();
+    test_count_must_equal_packed();
     test_legacy_counts_bounded("v21");
     test_legacy_counts_bounded("v3");
     test_legacy_modex_value_refused("v21");

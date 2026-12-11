@@ -192,20 +192,6 @@ pmix_status_t pmix_server_disconnect(pmix_server_caddy_t *cd, pmix_buffer_t *buf
         PMIX_ERROR_LOG(rc);
         goto cleanup;
     }
-    /* The unpack reports SUCCESS when the array on the wire is SHORTER
-     * than the count that introduced it - it simply writes back how many
-     * it found. So the count has to be held against what arrived, or the
-     * shortfall is silently accepted: the trailing elements stay as
-     * PMIX_PROC_CREATE left them, and an empty nspace is what
-     * PMIX_CHECK_NSPACE reads as a wildcard, so those phantom
-     * participants go up to the host and match any peer the
-     * lost-connection sweep walks. Every PMIx client packs this array in
-     * one call, so a conforming peer always agrees. */
-    if ((size_t) cnt != nprocs) {
-        PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
-        rc = PMIX_ERR_BAD_PARAM;
-        goto cleanup;
-    }
     /* a participant may be named as a group we hold - see
      * pmix_server_grpmbr.c */
     rc = pmix_server_grp_expand_procs(&procs, &nprocs);
@@ -253,15 +239,6 @@ pmix_status_t pmix_server_disconnect(pmix_server_caddy_t *cd, pmix_buffer_t *buf
         PMIX_BFROPS_UNPACK(rc, cd->peer, buf, info, &cnt, PMIX_INFO);
         if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
-            goto cleanup;
-        }
-        /* held against what arrived, for the reason given at the proc
-         * array above - and here a shortfall also leaves bytes in the
-         * buffer that the optional-trailer drain below would read as
-         * directives and forward to the host */
-        if ((size_t) cnt != ninf) {
-            PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
-            rc = PMIX_ERR_BAD_PARAM;
             goto cleanup;
         }
         /* a collective is made for all of its participants, not for
@@ -576,20 +553,6 @@ pmix_status_t pmix_server_connect(pmix_server_caddy_t *cd,
         PMIX_ERROR_LOG(rc);
         goto cleanup;
     }
-    /* The unpack reports SUCCESS when the array on the wire is SHORTER
-     * than the count that introduced it - it simply writes back how many
-     * it found. So the count has to be held against what arrived, or the
-     * shortfall is silently accepted: the trailing elements stay as
-     * PMIX_PROC_CREATE left them, and an empty nspace is what
-     * PMIX_CHECK_NSPACE reads as a wildcard, so those phantom
-     * participants go up to the host and match any peer the
-     * lost-connection sweep walks. Every PMIx client packs this array in
-     * one call, so a conforming peer always agrees. */
-    if ((size_t) cnt != nprocs) {
-        PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
-        rc = PMIX_ERR_BAD_PARAM;
-        goto cleanup;
-    }
     /* a participant may be named as a group we hold - see
      * pmix_server_grpmbr.c */
     rc = pmix_server_grp_expand_procs(&procs, &nprocs);
@@ -637,15 +600,6 @@ pmix_status_t pmix_server_connect(pmix_server_caddy_t *cd,
         PMIX_BFROPS_UNPACK(rc, cd->peer, buf, info, &cnt, PMIX_INFO);
         if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
-            goto cleanup;
-        }
-        /* held against what arrived, for the reason given at the proc
-         * array above - and here a shortfall also leaves bytes in the
-         * buffer that the optional-trailer drain below would read as
-         * directives and forward to the host */
-        if ((size_t) cnt != ninf) {
-            PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
-            rc = PMIX_ERR_BAD_PARAM;
             goto cleanup;
         }
         /* a collective is made for all of its participants, not for

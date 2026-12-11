@@ -693,11 +693,6 @@ static void wait_lookup_cbfunc(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr, pmix
             ret = rc;
             goto report;
         }
-        /* report what was actually unpacked, not what the peer said it was
-         * sending: the unpack succeeds having filled fewer entries when the
-         * two disagree, and the remainder are empty pdata the caller would
-         * otherwise be told to read */
-        ndata = cnt;
     }
 
 report:
