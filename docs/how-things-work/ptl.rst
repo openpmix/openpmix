@@ -370,7 +370,12 @@ most specific to least:
   server needs an ID to name its file by (``PMIX_SESSION_RNDZ_ID`` to
   ``PMIx_server_init``, its host's choice; else the scheduler's
   ``PMIX_SESSION_ID`` is used) and fails to start without one, or where a server of its session
-  already runs on the node. A system role's file is looked for in the system tmpdir the
+  already runs on the node. The session file and the file by namespace
+  name a namespace on a node, not a process: where a host runs two
+  servers of one namespace on a node, it gives one of them
+  ``PMIX_SERVER_RNDZ_DEFER``, and that one writes neither - only its file
+  by PID - so a tool naming the namespace or the session there reaches
+  the other. A system role's file is looked for in the system tmpdir the
   host named, else ``/run/pmix`` and ``/var/run/pmix``, then root's and
   the tool's own ``pmix-user`` directories, its ``$XDG_RUNTIME_DIR/pmix``,
   and the ``pmix-user`` directories of the listed users. Only with legacy servers on (``ptl_base_legacy_servers``, in a

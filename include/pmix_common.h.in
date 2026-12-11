@@ -201,7 +201,13 @@ typedef uint32_t pmix_rank_t;
                                                                     //        the local session server for PMIx connection
                                                                     //        requests - named by PMIX_SESSION_RNDZ_ID, else
                                                                     //        by PMIX_SESSION_ID, one of which must be given
-#define PMIX_SERVER_TMPDIR                  "pmix.srvr.tmpdir"      // (char*) temp directory where PMIx server will place
+#define PMIX_SERVER_RNDZ_DEFER              "pmix.srvr.rndz.defer"  // (bool) Another server of this server's namespace runs on
+                                                                    //        this node and holds the rendezvous files the two
+                                                                    //        would share - pmix.<host>.tool.<nspace> and, for a
+                                                                    //        session-level server, pmix.<host>.session.<id>.
+                                                                    //        This server writes neither, and is found by its
+                                                                    //        pid (and any system role) only
+#define PMIX_SERVER_TMPDIR                 "pmix.srvr.tmpdir"      // (char*) temp directory where PMIx server will place
                                                                     //        client rendezvous points and contact info
 #define PMIX_SYSTEM_TMPDIR                  "pmix.sys.tmpdir"       // (char*) temp directory for this system, where PMIx
                                                                     //        server will place tool rendezvous points and

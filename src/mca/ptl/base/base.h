@@ -255,6 +255,9 @@ struct pmix_ptl_base_t {
      * (PMIX_SESSION_RNDZ_ID), and whether one was given */
     uint32_t session_rndz_id;
     bool session_rndz_id_given;
+    /* another server of our namespace on this node holds the names we
+     * would share with it (PMIX_SERVER_RNDZ_DEFER) - see write_tool_files */
+    bool rndz_defer;
     bool tool_support;
     char *if_include;
     char *if_exclude;

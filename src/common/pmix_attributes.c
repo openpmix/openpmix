@@ -1123,6 +1123,7 @@ static pmix_attr_init_t server_fns[] = {
                          "PMIX_SERVER_SYSTEM_SUPPORT",
                          "PMIX_SERVER_SESSION_SUPPORT",
                          "PMIX_SESSION_RNDZ_ID",
+                         "PMIX_SERVER_RNDZ_DEFER",
                          "PMIX_SERVER_GATEWAY",
                          "PMIX_SERVER_SCHEDULER",
                          "PMIX_SERVER_SYS_CONTROLLER",

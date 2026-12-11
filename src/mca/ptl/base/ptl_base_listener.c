@@ -1348,12 +1348,20 @@ static pmix_status_t write_system_files(const char *dir, int dirfd, char *uri)
 }
 
 /* the files a tool finds a server of its user by - "<host>.session.<id>", by pid
- * and by namespace - in `dir` (open on dirfd) */
+ * and by namespace - in `dir` (open on dirfd).
+ *
+ * The session and namespace names belong to a namespace on a node, not to
+ * a process: every server of a namespace (a DVM's daemons) shares the
+ * session ID and the namespace. Where two of them share a node, the host
+ * tells one of them PMIX_SERVER_RNDZ_DEFER, and that one writes only the
+ * file named by its pid - the other holds both shared names. Without it,
+ * the second to start finds the names held and fails, as any second
+ * server in a role does */
 static pmix_status_t write_tool_files(const char *dir, int dirfd, char *uri)
 {
     pmix_status_t rc;
 
-    if (pmix_ptl_base.session_tool) {
+    if (pmix_ptl_base.session_tool && !pmix_ptl_base.rndz_defer) {
         /* one per rendezvous ID on a node: a second server given the ID
          * finds the name held and fails to start - see write_rndz_file */
         if (0 > pmix_asprintf(&pmix_ptl_base.session_filename, "%s/pmix.%s.session.%lu", dir,
@@ -1383,6 +1391,14 @@ static pmix_status_t write_tool_files(const char *dir, int dirfd, char *uri)
         rc = PMIX_SUCCESS;
     } else if (PMIX_SUCCESS != rc) {
         return rc;
+    }
+
+    if (pmix_ptl_base.rndz_defer) {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base: leaving the shared rendezvous files of %s on %s to "
+                            "another of its servers", pmix_globals.myid.nspace,
+                            pmix_globals.hostname);
+        return PMIX_SUCCESS;
     }
 
     if (0 > pmix_asprintf(&pmix_ptl_base.nspace_filename, "%s/pmix.%s.tool.%s", dir,
@@ -1435,6 +1451,9 @@ pmix_status_t pmix_ptl_base_setup_listener(pmix_info_t info[], size_t ninfo)
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_SESSION_ID)) {
             /* the default rendezvous ID - see below */
             sessinfo = &info[n];
+
+        } else if (PMIX_CHECK_KEY(&info[n], PMIX_SERVER_RNDZ_DEFER)) {
+            pmix_ptl_base.rndz_defer = PMIX_INFO_TRUE(&info[n]);
 
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_SERVER_SYSTEM_SUPPORT)) {
             pmix_ptl_base.system_tool = PMIX_INFO_TRUE(&info[n]);
