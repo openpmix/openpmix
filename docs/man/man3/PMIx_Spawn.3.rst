@@ -93,13 +93,18 @@ OUTPUT PARAMETERS
 -----------------
 
 * ``nspace`` (blocking form): A ``pmix_nspace_t`` (a fixed-size character array of
-  at least ``PMIX_MAX_NSLEN + 1`` bytes) into which the namespace assigned to the
-  newly spawned job is copied on success. Because ``pmix_nspace_t`` is an array,
-  this parameter cannot itself be ``NULL``.
+  at least ``PMIX_MAX_NSLEN + 1`` bytes) into which the namespace of the spawned
+  processes is copied on success: the namespace assigned to the new job or, when
+  ``PMIX_SPAWN_ADD_TO_NSPACE`` is given, the namespace the processes were added
+  to. The buffer is cleared on entry, so it is empty on any error return. The
+  library does not allocate this storage: a caller that wants the namespace
+  supplies the buffer. A ``NULL`` value indicates that the caller does not
+  wish to have the namespace returned.
 
-For the non-blocking form, the assigned namespace is instead delivered as the
-``nspace`` argument to ``cbfunc``. That value is not protected after the callback
-returns, so the receiver must copy it if it needs to be retained.
+For the non-blocking form, the same namespace is instead delivered as the
+``nspace`` argument to ``cbfunc``; on failure that argument may be ``NULL``. The
+value is not protected after the callback returns, so the receiver must copy it
+if it needs to be retained.
 
 
 DESCRIPTION

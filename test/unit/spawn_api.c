@@ -50,6 +50,12 @@
  *      fail, so these do not test the hardening directly; they hold the
  *      ordinary paths down so a screen written the wrong way round cannot
  *      turn a working spawn into an error.
+ *
+ *   a NULL nspace output parameter
+ *      NULL means the caller does not want the namespace returned. The
+ *      buffer was cleared unconditionally on entry, so a NULL segfaulted.
+ *      A host stub that reports success with a namespace reaches the
+ *      copy-out too, and checks that a buffer still receives the name.
  */
 
 #include "src/include/pmix_config.h"
@@ -92,6 +98,22 @@ static pmix_status_t stub_spawn(const pmix_proc_t *proc, const pmix_info_t job_i
     (void) cbfunc; (void) cbdata;
     host_spawn_called = true;
     return PMIX_ERR_NOT_SUPPORTED;
+}
+
+/* A host spawn entry point that starts nothing and reports success with
+ * a namespace, completing inline - which the up-call contract permits -
+ * so the blocking form's copy-out of the namespace is reached */
+#define STUB_CHILD_NSPACE "spawn_api.child"
+static pmix_status_t stub_spawn_ok(const pmix_proc_t *proc, const pmix_info_t job_info[],
+                                   size_t ninfo, const pmix_app_t apps[], size_t napps,
+                                   pmix_spawn_cbfunc_t cbfunc, void *cbdata)
+{
+    pmix_nspace_t child;
+
+    (void) proc; (void) job_info; (void) ninfo; (void) apps; (void) napps;
+    PMIX_LOAD_NSPACE(child, STUB_CHILD_NSPACE);
+    cbfunc(PMIX_SUCCESS, child, cbdata);
+    return PMIX_SUCCESS;
 }
 
 /* completion recorder for the non-blocking form */
@@ -307,7 +329,42 @@ int main(int argc, char **argv)
            PMIX_ERR_NOT_FOUND == rc);
     PMIX_APP_DESTRUCT(&app);
     PMIX_INFO_DESTRUCT(&jobinfo[0]);
+
+    /* --- the nspace output parameter -------------------------------- */
+    /* A caller that wants the namespace passes a buffer; one that does
+     * not passes NULL, which every release through v6.0 accepted. v6.1
+     * began clearing the buffer unconditionally on entry, so a NULL
+     * segfaulted before anything else ran. The host here reports
+     * success with a namespace, so both the clear on entry and the
+     * copy-out on the way back are reached. */
+    pmix_host_server.spawn = stub_spawn_ok;
+
+    PMIX_APP_CONSTRUCT(&app);
+    app.cmd = strdup("true");
+    app.maxprocs = 1;
+    memset(nspace, 'x', sizeof(nspace));
+    rc = PMIx_Spawn(NULL, 0, &app, 1, nspace);
+    report("a successful spawn copies the namespace into the caller's buffer",
+           PMIX_SUCCESS == rc && 0 == strcmp(nspace, STUB_CHILD_NSPACE));
+    PMIX_APP_DESTRUCT(&app);
+
+    PMIX_APP_CONSTRUCT(&app);
+    app.cmd = strdup("true");
+    app.maxprocs = 1;
+    rc = PMIx_Spawn(NULL, 0, &app, 1, NULL);
+    report("a NULL nspace means the namespace is not returned",
+           PMIX_SUCCESS == rc);
+    PMIX_APP_DESTRUCT(&app);
+
+    /* and a failed spawn with NULL - only the clear on entry is reached */
     pmix_host_server.spawn = NULL;
+    PMIX_APP_CONSTRUCT(&app);
+    app.cmd = strdup("true");
+    app.maxprocs = 1;
+    rc = PMIx_Spawn(NULL, 0, &app, 1, NULL);
+    report("a NULL nspace on a failed spawn is not written",
+           PMIX_ERR_NOT_SUPPORTED == rc);
+    PMIX_APP_DESTRUCT(&app);
 
     PMIx_server_finalize();
 
