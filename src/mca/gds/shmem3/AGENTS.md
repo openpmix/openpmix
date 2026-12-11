@@ -673,7 +673,7 @@ terabytes of empty space.
 |-----------|------|---------|
 | `gds_shmem3_segment_size_multiplier` | double (default `1.0`) | scales the computed segment sizes; raise it if a job overflows a job or session segment (which aborts). A modex segment that overflows is rebuilt larger instead. |
 | `gds_shmem3_arena_slot_size` | size_t (default 1 GiB) | address space reserved per modex slot. `0` disables the arena and restores independent placement. Virtual address space only — nothing is committed. |
-| `gds_shmem3_arena_modex_slots` | size_t (default `4`, capped at 32) | how many modex generations the arena can hold at once. More than one is live only where deltas are in play; past the last slot a generation is placed outside the arena. |
+| `gds_shmem3_arena_modex_slots` | size_t (default `4`, capped at 32) | how many modex generations the arena can hold at once. Every collecting fence publishes one and all are kept, so past the last slot a generation is placed outside the arena. |
 | `gds_shmem3_offset_placement` | bool (default `true`) | place segments a quarter of the way into the biggest hole instead of at its midpoint. |
 | `gds_shmem3_force_client_attach_failure` | bool (default `false`) | **testing only** — force *every* client attach to fail, so the init-time GDS fallback can be exercised. |
 | `gds_shmem3_force_modex_attach_failure` | bool (default `false`) | **testing only** — force only the *modex* attach to fail. This is the one `force_client_attach_failure` cannot reach: that one fails the init attach too, so the client leaves `PMIx_Init` on `hash` and never reaches a fence on `shmem3`. Drives `examples/modex_attach_fail.c`. |
@@ -845,17 +845,21 @@ second modex overran it and **aborted the server** — taking the daemon,
 and the job, with it. `examples/modex_twice.c` reproduces that from four
 nodes up.
 
-**Whether a finished generation is still needed depends on what is
-arriving**, and the flag byte in the modex envelope is what says so (see
-openpmix#4087 and `docs/how-things-work/modex.rst`).
+**A finished generation stays needed.** A contribution carries, per
+process, only what the fence's participant set has not been sent - each
+key's newest value and a tombstone for each key deleted, read from the
+sending server's per-process modex log (see "A contribution can be a
+delta" in [`src/server/AGENTS.md`](../../../server/AGENTS.md) and
+`docs/how-things-work/modex.rst`). So the generations before it are
+still the only copy of everything it left out, and must stay mapped and
+answerable. Nothing on the wire says how much a contribution carries:
+the flag byte in the envelope says only whether the server collected.
 
-A **cumulative** contribution repeats everything its processes have
-published, so the generation carrying it stands on its own. A **delta**
-contribution repeats nothing, so the generations before it are still
-the only copy of everything the delta left out and must stay mapped and
-answerable.
+Within a generation a process carries each key at most once, because the
+sending log keeps one entry per key. The number of generations is not
+bounded the same way: every collecting fence publishes one.
 
-Every generation is published onto `job->modex_chain` either way, and
+Every generation is published onto `job->modex_chain`, and
 nothing is ever taken off it - see "The segment chain" below for why
 that is what makes the walk lock-free. `modex_fetch()` in
 `gds_shmem3_fetch.c` walks it newest-first: a keyed lookup stops at the
@@ -864,12 +868,12 @@ generation and drops a copy of a key a newer one already supplied, or
 the caller sees it twice with the stale value second.
 
 The chain holds only one generation until a second fence arrives, so
-the ordinary case is the single lookup it has always been.
+a job that fences once does the single lookup it always has.
 
 Every generation is kept and the chain is walked newest-first, so
 nothing has to be told whether a given one stands on its own. The
-segment blob carried a field saying so for a while; nothing ever read it,
-and it is gone.
+segment blob carried a field saying so for a while, and the envelope a
+cumulative/delta marker; nothing ever read either, and both are gone.
 
 `examples/modex_twice.c` is the canary, and
 `contrib/dockerswarm/run-gds-tests.sh` drives it. It tests the chain
