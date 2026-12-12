@@ -467,6 +467,18 @@ pmix_status_t pmix_register_params(void)
                                       PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
                                       &pmix_server_globals.max_invites_per_peer);
 
+    /* how many participant sets' modex marks one rank keeps */
+    pmix_server_globals.max_modex_marks = 32;
+    (void) pmix_mca_base_var_register("pmix", "pmix", "server", "max_modex_marks",
+                                      "Maximum number of participant sets for which a server "
+                                      "remembers how much of a local process's modex data it "
+                                      "has already sent. Past it, the set least recently "
+                                      "fenced over is forgotten, and its next collecting "
+                                      "fence is sent all of that process's data rather than "
+                                      "only what changed [0 = no limit]",
+                                      PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
+                                      &pmix_server_globals.max_modex_marks);
+
     (void) pmix_mca_base_var_register("pmix", "pmix", NULL, "progress_thread_cpus",
                                       "Comma-delimited list of ranges of CPUs to which"
                                       "the internal PMIx progress thread is to be bound",

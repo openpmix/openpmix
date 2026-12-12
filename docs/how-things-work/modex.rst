@@ -594,6 +594,12 @@ Each process therefore carries a mark per participant set it has contributed
 to (``modex_marks`` on ``pmix_rank_info_t``, keyed by a digest of the set),
 and a set with no mark yet is sent everything.
 
+A process keeps marks for at most ``pmix_server_max_modex_marks`` sets
+(default 32, ``0`` for no limit), dropping the set it fenced over least
+recently. Forgetting a mark loses nothing: the forgotten set is sent the
+process's whole log on its next fence, as a new set would be, and the
+receiver keeps the last value it is sent for each key.
+
 **What the server reads is a log, and it holds one entry per key.** Every
 value a process commits at ``PMIX_REMOTE`` or ``PMIX_GLOBAL`` scope goes on
 its ``modex_log``, stamped with an increasing id, and a mark is the highest

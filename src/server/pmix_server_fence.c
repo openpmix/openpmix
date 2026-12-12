@@ -1612,15 +1612,37 @@ done:
 }
 
 /* The mark for one participant set, created at watermark 0 - "this set
- * has seen nothing" - the first time we contribute to that set. */
+ * has seen nothing" - the first time we contribute to that set.
+ *
+ * The list is kept most recently used first, and held to
+ * pmix_server_max_modex_marks entries by dropping from the tail. Forgetting
+ * a mark is always sound: a set with no mark is sent the rank's whole log,
+ * which is one entry per key, and the receiver keeps the last value it is
+ * sent for a key - so the cost is a resend of data that set already has,
+ * never a short contribution. Nor does it matter if the set has a fence in
+ * flight: how far that fence packed rides on its caddy (modex_upto), and
+ * the completion recreates the mark there.
+ *
+ * The mark returned is at the head, so the trim never takes it, and no
+ * caller holds one across another call here for the same rank. */
 static pmix_modex_mark_t *modex_mark_get(pmix_rank_info_t *info, uint64_t sig)
 {
     pmix_modex_mark_t *m;
+    pmix_list_item_t *item;
+    bool found = false;
 
     PMIX_LIST_FOREACH (m, &info->modex_marks, pmix_modex_mark_t) {
         if (m->sig == sig) {
-            return m;
+            found = true;
+            break;
         }
+    }
+    if (found) {
+        if (&m->super != pmix_list_get_first(&info->modex_marks)) {
+            pmix_list_remove_item(&info->modex_marks, &m->super);
+            pmix_list_prepend(&info->modex_marks, &m->super);
+        }
+        return m;
     }
     m = PMIX_NEW(pmix_modex_mark_t);
     if (NULL == m) {
@@ -1628,7 +1650,15 @@ static pmix_modex_mark_t *modex_mark_get(pmix_rank_info_t *info, uint64_t sig)
     }
     m->sig = sig;
     m->watermark = 0;
-    pmix_list_append(&info->modex_marks, &m->super);
+    pmix_list_prepend(&info->modex_marks, &m->super);
+    while (0 < pmix_server_globals.max_modex_marks &&
+           pmix_list_get_size(&info->modex_marks) > pmix_server_globals.max_modex_marks) {
+        item = pmix_list_remove_last(&info->modex_marks);
+        if (NULL == item) {
+            break;
+        }
+        PMIX_RELEASE(item);
+    }
     return m;
 }
 
