@@ -635,8 +635,12 @@ pmix_status_t pmix_gds_hash_store_qualified(pmix_hash_table_t *ht,
     nquals = sz - 1;
     PMIX_INFO_CREATE(quals, nquals);
     for (n=1; n < sz; n++) {
-        PMIX_INFO_SET_QUALIFIER(&quals[n-1]);
         PMIX_INFO_XFER(&quals[n-1], &iptr[n]);
+        /* every entry after the first is a qualifier, whether or not
+         * the sender marked it - and pmix_hash_store() takes only the
+         * marked ones. Mark it AFTER the xfer, which copies the
+         * source's flags over the destination's. */
+        PMIX_INFO_SET_QUALIFIER(&quals[n-1]);
     }
 
     /* store the result */
