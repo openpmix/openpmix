@@ -1636,6 +1636,18 @@ that sound, and each is easy to undo:
   would send nothing to a later fence over another, and the servers
   holding only the second set's processes would never learn its keys -
   two sub-communicators fencing independently is enough to reach it.
+
+  **The marks are bounded, and forgetting one is always sound.**
+  `modex_mark_get()` keeps the list most recently used first and drops
+  from the tail past `pmix_server_max_modex_marks` (default 32, 0 for no
+  limit). They used to be kept for the life of the rank, one per set it
+  had ever fenced over, and every lookup walked them all. A forgotten
+  set is a set with no mark, so it is sent the whole log, which is one
+  entry per key; the receiver keeps the last value it is sent for a key,
+  so the cost is resending what the set already holds. A fence in flight
+  over a forgotten set is unaffected: how far it packed rides on its
+  caddy, and the completion recreates the mark there. Covered by the
+  mark cases in `test/unit/server_fence.c`.
 - **The mark moves only once the fence has completed successfully.**
   `pmix_server_modex_contributed` is called from `_mdxcbfunc` when the
   collective's status is `PMIX_SUCCESS`, never from

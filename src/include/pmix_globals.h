@@ -671,7 +671,10 @@ typedef struct pmix_rank_info_t {
      * everything above its mark; a set with no mark yet gets the whole
      * log. That is what makes a short contribution sound for every set
      * independently - two sub-communicators fencing separately each get
-     * exactly what they have not seen.
+     * exactly what they have not seen. The list is kept most recently
+     * used first and held to pmix_server_max_modex_marks: a forgotten
+     * set is sent the whole log again, which costs a resend and never
+     * loses data, since the log is one entry per key.
      *
      * How far a particular fence packed this rank is not kept here: it
      * belongs to that fence, and lives on its caddy (modex_upto) until
