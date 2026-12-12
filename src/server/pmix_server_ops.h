@@ -205,6 +205,7 @@ typedef struct {
     size_t max_event_regs_per_peer; // event registration entries one peer may hold [0 = no limit]
     size_t max_iof_reqs_per_peer;   // IOF pull requests one peer may hold [0 = no limit]
     size_t max_invites_per_peer;    // unresolved invitations one peer may lead [0 = no limit]
+    size_t max_modex_marks;         // participant-set modex marks one rank keeps [0 = no limit]
     bool tool_connections_allowed;
     char *tmpdir;             // temporary directory for this server
     char *system_tmpdir;      // system tmpdir
