@@ -705,6 +705,7 @@ terabytes of empty space.
 | `gds_shmem3_arena_slot_size` | size_t (default 1 GiB) | address space reserved per modex slot. `0` disables the arena and restores independent placement. Virtual address space only — nothing is committed. |
 | `gds_shmem3_max_generations` | size_t (default `4`; `0` is taken as `1`) | the most generations a job's modex chain, and separately its local chain, holds. A generation built while the chain is at this length, or onto an empty one, is whole: it carries everything the chain answers and replaces it. See "Bounding the chains". |
 | `gds_shmem3_arena_modex_slots` | size_t (default `max_generations + 1`) | how many generations of each of a job's modex and local data the arena can hold at once. This many are reserved for each of the two, and the total is capped at 32. `0` reserves no slots. Past the last slot a generation is placed outside the arena. |
+| `gds_shmem3_arena_job_slots` | size_t (default `8`) | how many job segments the arena reserves room for. The job's own is the first; each addition a host makes to a registered job publishes another. A segment past the last slot is placed independently, and a client may then fail to map it at the address the server chose. |
 | `gds_shmem3_offset_placement` | bool (default `true`) | place segments a quarter of the way into the biggest hole instead of at its midpoint. |
 | `gds_shmem3_force_client_attach_failure` | bool (default `false`) | **testing only** — force *every* client attach to fail, so the init-time GDS fallback can be exercised. |
 | `gds_shmem3_force_modex_attach_failure` | bool (default `false`) | **testing only** — force only the *modex* attach to fail. This is the one `force_client_attach_failure` cannot reach: that one fails the init attach too, so the client leaves `PMIx_Init` on `hash` and never reaches a fence on `shmem3`. Drives `examples/modex_attach_fail.c`. |
@@ -1269,6 +1270,21 @@ as success.
   multiplier over shaving the estimates. A modex segment is rebuilt
   rather than aborted, but every rebuild is another full walk of the
   contribution, so its estimate still matters.
+- **In a `PMIX_QUALIFIED_VALUE`, position says what is a qualifier.**
+  Entry 0 is the value and every entry after it is a qualifier, whether
+  or not the sender set `PMIX_INFO_QUALIFIER` on it. But
+  `pmix_hash_store()` keeps only the *marked* qualifiers, and drops the
+  rest silently, storing the value unqualified. So
+  `pmix_gds_shmem3_store_qualified()` marks each one - **after** the
+  xfer, because the xfer copies the sender's flags over the
+  destination's. It used to mark first, which did nothing, and an
+  unmarked qualifier was lost: a fetch naming it missed and an
+  unqualified fetch found the value. Nothing in the library sends an
+  unmarked one (`make_copy()` in `pmix_hash.c` marks them), which is why
+  it went unseen. `gds/hash`'s `store_qualified` had the same order and
+  the same fix. The first generation in `test_shmem3_modex_fold()`
+  carries an unmarked qualifier for this reason, and
+  `test_qualified_unmarked()` covers `gds/hash`.
 - **`store`/`assemb_kvs_req`/`accept_kvs_resp` are `NULL` on purpose.**
   They rely on the framework macros' fallback to the local module; do not
   "complete the interface" by pointing them at half-implemented functions.
