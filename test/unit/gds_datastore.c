@@ -1263,6 +1263,96 @@ static void test_malformed_job_info(void)
     PMIX_LIST_DESTRUCT(&kvs);
 }
 
+/* A PMIX_QUALIFIED_VALUE is its value followed by its qualifiers, and
+ * the position is what says so: an entry after the first is a qualifier
+ * whether or not the sender marked it. Both modules' store_qualified()
+ * marked each one and then copied the sender's entry over it, flags
+ * included, so an unmarked qualifier was thrown away by
+ * pmix_hash_store() - which counts only marked ones - and the value was
+ * stored unqualified: a qualified fetch missed it and an unqualified one
+ * found it. The library's own producer marks them (make_copy() in
+ * pmix_hash.c), which is why this went unnoticed. */
+static void test_qualified_unmarked(void)
+{
+    pmix_info_t info[2], *qarr, qual;
+    pmix_data_array_t darray;
+    pmix_nspace_t ns;
+    pmix_status_t rc;
+    pmix_list_t kvs;
+    pmix_kval_t *kv;
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    uint32_t nprocs = 1, val = 7, q = 3;
+    bool right = false;
+
+    fprintf(stdout, "\n-- an unmarked qualifier is still a qualifier --\n");
+
+    PMIX_INFO_CREATE(qarr, 2);
+    PMIX_INFO_LOAD(&qarr[0], "gds.uq.key", &val, PMIX_UINT32);
+    PMIX_INFO_LOAD(&qarr[1], "gds.uq.qual", &q, PMIX_UINT32);
+    darray.type = PMIX_INFO;
+    darray.size = 2;
+    darray.array = qarr;
+    PMIX_INFO_CONSTRUCT(&info[0]);
+    PMIX_LOAD_KEY(info[0].key, PMIX_QUALIFIED_VALUE);
+    info[0].value.type = PMIX_DATA_ARRAY;
+    info[0].value.data.darray = &darray;
+    PMIX_INFO_LOAD(&info[1], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
+    PMIX_LOAD_NSPACE(ns, "gds-unmarked-qual");
+    rc = PMIx_server_register_nspace(ns, nprocs, info, 2, NULL, NULL);
+    report("a qualified value with an unmarked qualifier registers",
+           registered(rc));
+    PMIX_INFO_FREE(qarr, 2);
+    PMIX_INFO_DESTRUCT(&info[1]);
+    if (!registered(rc)) {
+        return;
+    }
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, "gds-unmarked-qual", PMIX_RANK_WILDCARD);
+    PMIX_INFO_LOAD(&qual, "gds.uq.qual", &q, PMIX_UINT32);
+    PMIX_INFO_SET_QUALIFIER(&qual);
+    cb.proc = &proc;
+    cb.key = "gds.uq.key";
+    cb.copy = true;
+    cb.scope = PMIX_SCOPE_UNDEF;
+    cb.info = &qual;
+    cb.ninfo = 1;
+    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+    /* a qualified entry comes back as it was stored - a
+     * PMIX_QUALIFIED_VALUE, the value first (make_copy() in pmix_hash.c) */
+    if (PMIX_SUCCESS == rc && 1 == pmix_list_get_size(&cb.kvs)) {
+        pmix_info_t *iptr;
+        size_t ni;
+
+        kv = (pmix_kval_t *) pmix_list_get_first(&cb.kvs);
+        right = (PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE) &&
+                 pmix_gds_base_info_array(kv->value, &iptr, &ni) && 2 == ni &&
+                 PMIX_CHECK_KEY(&iptr[0], "gds.uq.key") &&
+                 PMIX_UINT32 == iptr[0].value.type &&
+                 val == iptr[0].value.data.uint32);
+    }
+    report("a fetch naming the qualifier finds the value", right);
+    if (!right) {
+        fprintf(stdout, "        (%s, %zu values)\n", PMIx_Error_string(rc),
+                pmix_list_get_size(&cb.kvs));
+    }
+    cb.key = NULL;
+    cb.proc = NULL;
+    cb.info = NULL;
+    cb.ninfo = 0;
+    PMIX_DESTRUCT(&cb);
+    PMIX_INFO_DESTRUCT(&qual);
+
+    PMIX_CONSTRUCT(&kvs, pmix_list_t);
+    rc = fetch_key("gds-unmarked-qual", PMIX_RANK_WILDCARD, "gds.uq.key", &kvs);
+    report("a fetch without the qualifier does not",
+           PMIX_SUCCESS != rc || 0 == pmix_list_get_size(&kvs));
+    PMIX_LIST_DESTRUCT(&kvs);
+
+    PMIx_server_deregister_nspace(ns, NULL, NULL);
+}
+
 /* ------------------------------------------------------------------ */
 /* *_INFO_ARRAY values whose elements are not pmix_info_t               */
 /* ------------------------------------------------------------------ */
@@ -2945,9 +3035,13 @@ static void test_shmem3_modex_fold(void)
             PMIX_INFO_CREATE(qarr, 2);
             PMIX_INFO_LOAD(&qarr[0], "gds.fold.q", &qv, PMIX_UINT32);
             PMIX_INFO_LOAD(&qarr[1], "gds.fold.qual", &q, PMIX_UINT32);
-            // marked as make_copy() in pmix_hash.c marks it, which is
-            // what a client's contribution carries on the wire
-            PMIX_INFO_SET_QUALIFIER(&qarr[1]);
+            // The second generation's qualifier is marked, as make_copy()
+            // in pmix_hash.c marks the ones a client contributes; the
+            // first's is not, which is still a qualifier by position -
+            // see test_qualified_unmarked().
+            if (2 == n) {
+                PMIX_INFO_SET_QUALIFIER(&qarr[1]);
+            }
             darray.type = PMIX_INFO;
             darray.size = 2;
             darray.array = qarr;
@@ -4057,6 +4151,7 @@ int main(int argc, char **argv)
     test_map_empty_node();
     test_derived_proc_info();
     test_malformed_job_info();
+    test_qualified_unmarked();
     test_mislabeled_info_arrays();
     test_scope_routing();
     test_realm_classifiers();

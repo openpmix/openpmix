@@ -630,12 +630,16 @@ pmix_gds_shmem3_store_qualified(
 
     pmix_info_t *quals = pmix_bfrops_base_tma_info_create(nquals, tma);
     for (size_t i = 1; i < ninfo; i++) {
-        pmix_bfrops_base_tma_info_qualifier(&quals[i - 1], tma);
         rc = pmix_bfrops_base_tma_info_xfer(&quals[i - 1], &info[i], tma);
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
             PMIX_ERROR_LOG(rc);
             goto out;
         }
+        // Every entry after the first is a qualifier, whether or not the
+        // sender marked it - and pmix_hash_store() takes only the marked
+        // ones. Mark it AFTER the xfer, which copies the source's flags
+        // over the destination's.
+        pmix_bfrops_base_tma_info_qualifier(&quals[i - 1], tma);
     }
     // Extract the primary value.
     pmix_kval_t *kv = PMIX_NEW(pmix_kval_t, tma);
