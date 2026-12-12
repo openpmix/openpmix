@@ -1327,12 +1327,13 @@ static bool commit_block(pmix_buffer_t *msg, pmix_scope_t scope, pmix_kval_t *kv
 typedef struct {
     pmix_event_t ev;
     pmix_lock_t lock;
-    bool wide;          /* fence over a second participant set */
+    int width;          /* how many OTHERNS ranks the participant set adds */
     bool advance;       /* count the contribution as delivered */
     pmix_status_t status;
     delchk_t d;         /* what the bucket carried for REPKEY */
     bool have_data;     /* the connect/group contribution is not empty */
     char procval[64];   /* ...and REPKEY's value in it, if any */
+    size_t nmarks;      /* participant-set marks the rank holds afterwards */
 } collrun_t;
 
 static void run_collect(int sd, short args, void *cbdata)
@@ -1345,6 +1346,7 @@ static void run_collect(int sd, short args, void *cbdata)
     pmix_info_t xfer, *iptr;
     pmix_data_array_t *darray;
     size_t n;
+    int w;
 
     (void) sd;
     (void) args;
@@ -1360,11 +1362,11 @@ static void run_collect(int sd, short args, void *cbdata)
     trk->collect_type = PMIX_COLLECT_YES;
     trk->nlocal = 1;
     trk->def_complete = true;
-    trk->npcs = c->wide ? 2 : 1;
+    trk->npcs = 1 + c->width;
     trk->pcs = (pmix_proc_t *) calloc(trk->npcs, sizeof(pmix_proc_t));
     PMIX_LOAD_PROCID(&trk->pcs[0], CMTNS, 0);
-    if (c->wide) {
-        PMIX_LOAD_PROCID(&trk->pcs[1], OTHERNS, 0);
+    for (w = 0; w < c->width; w++) {
+        PMIX_LOAD_PROCID(&trk->pcs[1 + w], OTHERNS, w);
     }
     cd = PMIX_NEW(pmix_server_caddy_t);
     PMIX_RETAIN(peer);
@@ -1382,6 +1384,7 @@ static void run_collect(int sd, short args, void *cbdata)
     }
     PMIX_DESTRUCT(&buf);
     PMIX_RELEASE(trk);
+    c->nmarks = pmix_list_get_size(&peer->info->modex_marks);
 
     /* and what a connect would be handed for this rank */
     PMIX_INFO_CONSTRUCT(&xfer);
@@ -1399,10 +1402,12 @@ static void run_collect(int sd, short args, void *cbdata)
     PMIX_WAKEUP_THREAD(&c->lock);
 }
 
-static void collect_run(collrun_t *c, bool wide, bool advance)
+/* width 0 is the committing rank alone, and each step up is a different
+ * participant set */
+static void collect_run(collrun_t *c, int width, bool advance)
 {
     memset(c, 0, sizeof(*c));
-    c->wide = wide;
+    c->width = width;
     c->advance = advance;
     PMIX_CONSTRUCT_LOCK(&c->lock);
     PMIX_THREADSHIFT(c, run_collect);
@@ -2085,7 +2090,7 @@ int main(int argc, char **argv)
         nlog0 = c.nlog;
 
         /* a set that is sent the first value, and takes delivery */
-        collect_run(&r, false, true);
+        collect_run(&r, 0, true);
         report("a fence carries the committed value",
                PMIX_SUCCESS == r.status && 1 == r.d.nkey && 0 == strcmp(r.d.lastval, "v1"));
 
@@ -2095,10 +2100,10 @@ int main(int argc, char **argv)
         report("committing the key again replaces its entry rather than adding one",
                held && PMIX_SUCCESS == c.status && 1 == c.nlogged[0] && nlog0 == c.nlog);
 
-        collect_run(&r, false, true);
+        collect_run(&r, 0, true);
         report("the set already sent the key is sent the newest value, once",
                PMIX_SUCCESS == r.status && 1 == r.d.nkey && 0 == strcmp(r.d.lastval, "v3"));
-        collect_run(&r, true, false);
+        collect_run(&r, 1, false);
         report("a set never sent anything is sent the newest value, once",
                PMIX_SUCCESS == r.status && 1 == r.d.nkey && 0 == strcmp(r.d.lastval, "v3"));
         report("a connect is handed the newest value",
@@ -2108,10 +2113,10 @@ int main(int argc, char **argv)
         commit_one(&c, REPKEY, NULL, repkeys);
         report("deleting the key leaves one entry for it, and no more entries",
                PMIX_SUCCESS == c.status && 1 == c.nlogged[0] && nlog0 == c.nlog);
-        collect_run(&r, false, true);
+        collect_run(&r, 0, true);
         report("the set that was sent the key is sent the tombstone",
                PMIX_SUCCESS == r.status && 1 == r.d.nkey && r.d.last_undef);
-        collect_run(&r, true, false);
+        collect_run(&r, 1, false);
         report("a set never sent the key is sent only the tombstone",
                PMIX_SUCCESS == r.status && 1 == r.d.nkey && r.d.last_undef);
         report("a connect is not handed the deleted key", '\0' == r.procval[0]);
@@ -2120,7 +2125,7 @@ int main(int argc, char **argv)
         commit_one(&c, REPKEY, "v4", repkeys);
         report("committing a deleted key replaces its tombstone",
                PMIX_SUCCESS == c.status && 1 == c.nlogged[0] && nlog0 == c.nlog);
-        collect_run(&r, false, true);
+        collect_run(&r, 0, true);
         report("...and the set that was sent the tombstone is sent the value",
                PMIX_SUCCESS == r.status && 1 == r.d.nkey && !r.d.last_undef
                    && 0 == strcmp(r.d.lastval, "v4"));
@@ -2137,6 +2142,58 @@ int main(int argc, char **argv)
         commit_qualified(&c, "q1", "hostA", qkeys);
         report("the same qualified value committed again replaces its entry",
                PMIX_SUCCESS == c.status && nqual0 + 2 == c.nlogged[0]);
+    }
+
+    /* --- a rank's participant-set marks are held to
+     * pmix_server_max_modex_marks, least recently used dropped first ---
+     *
+     * Three sets: A (width 0), B (width 1), C (width 2), with a cap of two.
+     * A forgotten set is sent the rank's whole log again, which is how
+     * "forgotten" is seen from outside. */
+    {
+        static const char *repkeys[] = {REPKEY, NULL};
+        size_t cap0 = pmix_server_globals.max_modex_marks;
+        commitrun_t c;
+        collrun_t r;
+        bool held = true;
+
+        pmix_server_globals.max_modex_marks = 2;
+        commit_one(&c, REPKEY, "v5", repkeys);
+        report("a value is committed for the mark cases", PMIX_SUCCESS == c.status);
+
+        collect_run(&r, 0, true);
+        held = held && r.nmarks <= 2;
+        report("set A is sent the new value",
+               PMIX_SUCCESS == r.status && 1 == r.d.nkey && 0 == strcmp(r.d.lastval, "v5"));
+        collect_run(&r, 1, true);
+        held = held && r.nmarks <= 2;
+        report("set B is sent the new value",
+               PMIX_SUCCESS == r.status && 1 == r.d.nkey && 0 == strcmp(r.d.lastval, "v5"));
+        collect_run(&r, 0, true);
+        held = held && r.nmarks <= 2;
+        report("set A, fenced over again, is sent nothing",
+               PMIX_SUCCESS == r.status && 0 == r.d.nkey);
+
+        /* a third set takes the place of the one least recently used */
+        collect_run(&r, 2, true);
+        held = held && r.nmarks <= 2;
+        report("set C, new, is sent the value",
+               PMIX_SUCCESS == r.status && 1 == r.d.nkey && 0 == strcmp(r.d.lastval, "v5"));
+        report("the rank holds no more marks than the cap", held && 2 == r.nmarks);
+        collect_run(&r, 0, true);
+        report("set A, used more recently than B, is still remembered",
+               PMIX_SUCCESS == r.status && 0 == r.d.nkey);
+        collect_run(&r, 1, true);
+        report("set B, least recently used, was forgotten and is sent the value again",
+               PMIX_SUCCESS == r.status && 1 == r.d.nkey && 0 == strcmp(r.d.lastval, "v5"));
+
+        /* 0 is no limit */
+        pmix_server_globals.max_modex_marks = 0;
+        collect_run(&r, 2, true);
+        report("with no limit, set C is sent the value it was forgotten for",
+               PMIX_SUCCESS == r.status && 1 == r.d.nkey);
+        report("...and the rank keeps a mark for all three sets", 3 == r.nmarks);
+        pmix_server_globals.max_modex_marks = cap0;
 
         if (NULL != commit_peer) {
             PMIX_RELEASE(commit_peer);
