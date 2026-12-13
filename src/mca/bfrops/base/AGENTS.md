@@ -141,6 +141,38 @@ walks the whole registered type table holding construct, pack/unpack and
 copy against each other; add your type to `all_types[]` there and it is
 covered.
 
+## A payload's length is a `size_t`, but a type's count is an `int32_t`
+
+A byte object, a `PMIX_BUFFER`, a data buffer, an endpoint and a regex2
+each put a `PMIX_SIZE` length on the wire and then that many raw bytes.
+The pack and unpack functions of a type take an `int32_t` count - it is
+`PMIx_Data_pack()`'s count, and cannot change - and the bytes used to be
+handed to the `PMIX_BYTE` packer as that count in one call. So a payload
+of 2 GiB or more did not pack (a negative count: the buffer refused to
+grow), and one just above a multiple of 4 GiB packed only the remainder
+of its bytes under a header naming all of them - and reported success.
+A host broadcasting a gathered modex as one byte object meets the first
+at 2 GiB.
+
+So every such payload goes through `pmix_bfrop_pack_bytes()` and
+`pmix_bfrop_unpack_bytes()` in `bfrop_base_fns.c`, which move it in
+pieces of at most `INT32_MAX` bytes. The wire is unchanged - raw bytes,
+nothing between the pieces - so every release reads it as before.
+**A new type with a `size_t`-length payload must use them too.**
+`pmix_bfrop_bytes_piece` is the piece size; `test_payloads_in_pieces`
+in [`test/unit/bfrops_malformed.c`](../../../../test/unit/bfrops_malformed.c)
+lowers it to seven bytes and holds each of the five to packing the same
+bytes in pieces as whole, and to coming back intact.
+`test_payload_over_2gib` does it for real, but needs several times the
+payload in memory, so it runs only with `BFROPS_LARGE_PAYLOAD_MIB` set
+(2100 and 4196 are the two sides of the failure).
+
+A string is the exception that stays: its length, terminator included,
+is an `int32_t` on the wire, so a string of 2 GiB or more cannot be
+described. `pmix_bfrops_base_pack_string()` refuses one with
+`PMIX_ERR_BAD_PARAM`; it used to cast the length to 32 bits and send
+whatever that wrapped to.
+
 ## Nothing here may read outside the buffer it was given
 
 Every byte the unpacker sees came off a socket, including the count that

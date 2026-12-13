@@ -1213,6 +1213,21 @@ PMIX_EXPORT bool pmix_bfrop_count_fits(pmix_buffer_t *buffer, size_t count,
 PMIX_EXPORT bool pmix_bfrop_bytes_fit(pmix_buffer_t *buffer, size_t count, size_t esize,
                                       pmix_data_type_t type);
 
+/* Pack or unpack `n` raw bytes - the payload of a byte object, buffer,
+ * data buffer, endpoint or regex2, whose length is a size_t on the wire.
+ * A type's pack and unpack functions take an int32_t count, so a payload
+ * of 2 GiB or more is moved in pieces of at most INT32_MAX bytes. The
+ * bytes on the wire are the same either way: raw bytes, with no framing
+ * between the pieces. */
+PMIX_EXPORT pmix_status_t pmix_bfrop_pack_bytes(pmix_pointer_array_t *regtypes,
+                                                pmix_buffer_t *buffer, const void *src,
+                                                size_t n);
+PMIX_EXPORT pmix_status_t pmix_bfrop_unpack_bytes(pmix_pointer_array_t *regtypes,
+                                                  pmix_buffer_t *buffer, void *dest, size_t n);
+/* The size of those pieces: INT32_MAX. A test lowers it, so the piecing
+ * is exercised without a payload of 2 GiB; nothing else sets it. */
+PMIX_EXPORT extern int32_t pmix_bfrop_bytes_piece;
+
 /* Charge one allocation of `size` bytes that no count from the wire
  * sizes - the value a kval points to, the struct a value holds by
  * pointer - against what is left of the open unpack's budget. True if
