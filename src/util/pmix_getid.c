@@ -54,6 +54,13 @@
 #    include <sys/param.h>
 #    include <sys/ucred.h>
 #endif
+/* struct kinfo_proc, for a process's start time */
+#if defined(__APPLE__)
+#    include <sys/sysctl.h>
+#elif defined(__FreeBSD__) && defined(HAVE_SYS_SYSCTL_H)
+#    include <sys/sysctl.h>
+#    include <sys/user.h>
+#endif
 #ifdef HAVE_NETINET_IN_H
 #    include <netinet/in.h>
 #endif
@@ -61,9 +68,12 @@
 /* The kernel interfaces pmix_util_getid_tcp() asks. Each platform has
  * its own, and none of them is portable: Linux answers through the
  * socket-diagnostics netlink family, with the text table in
- * /proc/net/tcp{,6} to fall back on, macOS through the pcblist64 sysctl
- * that netstat reads, and FreeBSD through its pcblist sysctl, whose
- * records have had their present shape since FreeBSD 12. */
+ * /proc/net/tcp{,6} to fall back on, and FreeBSD through its pcblist
+ * sysctl, whose records have had their present shape since FreeBSD 12.
+ * macOS has no table to ask: its pcblist64 sysctl, which netstat reads,
+ * lists a process that is not root only its own connections. There the
+ * peer's socket is found among the descriptors of the processes
+ * proc_pidinfo() may describe, and its owner is the process holding it. */
 #if defined(__linux__) && defined(HAVE_LINUX_NETLINK_H) && \
     defined(HAVE_LINUX_SOCK_DIAG_H) && defined(HAVE_LINUX_INET_DIAG_H)
 #    define PMIX_HAVE_SOCK_DIAG 1
@@ -79,17 +89,13 @@
 #else
 #    define PMIX_HAVE_PROC_NET_TCP 0
 #endif
-#if defined(__APPLE__) && defined(HAVE_SYS_SYSCTL_H)
-#    define PMIX_HAVE_PCBLIST64 1
-#    include <sys/socketvar.h>
+#if defined(__APPLE__)
+#    define PMIX_HAVE_LIBPROC 1
+#    include <libproc.h>
+#    include <sys/proc_info.h>
 #    include <sys/sysctl.h>
-#    include <netinet/in_pcb.h>
-#    include <netinet/tcp.h>
-#    include <netinet/tcp_timer.h>
-#    include <netinet/tcp_var.h>
-#    include <netinet/tcp_fsm.h>
 #else
-#    define PMIX_HAVE_PCBLIST64 0
+#    define PMIX_HAVE_LIBPROC 0
 #endif
 #if defined(__FreeBSD__) && defined(HAVE_SYS_SYSCTL_H) && defined(__FreeBSD_version) && \
     __FreeBSD_version >= 1200000
@@ -535,7 +541,7 @@ static bool diag_addr_matches(int family, const __be32 *field, const tcp_tuple_t
     return 0 == memcmp(field, peer ? &t->peer6 : &t->local6, sizeof(struct in6_addr));
 }
 
-static pmix_status_t lookup_sock_diag(const tcp_tuple_t *t, uid_t *uid)
+static pmix_status_t lookup_sock_diag(const tcp_tuple_t *t, uid_t *uid, unsigned long *ino)
 {
     struct sockaddr_nl sa;
     struct {
@@ -638,6 +644,7 @@ static pmix_status_t lookup_sock_diag(const tcp_tuple_t *t, uid_t *uid)
             continue;
         }
         *uid = (uid_t) r->idiag_uid;
+        *ino = (unsigned long) r->idiag_inode;
         rc = PMIX_SUCCESS;
         break;
     }
@@ -665,7 +672,8 @@ static bool proc_addr_matches(const char *hex, const void *addr, size_t len)
     return 0 == memcmp(words, addr, len);
 }
 
-static pmix_status_t scan_proc_net(const char *path, bool v6, const tcp_tuple_t *t, uid_t *uid)
+static pmix_status_t scan_proc_net(const char *path, bool v6, const tcp_tuple_t *t, uid_t *uid,
+                                   unsigned long *ino)
 {
     char line[1024], laddr[33], raddr[33];
     unsigned int lport, rport, st;
@@ -718,6 +726,7 @@ static pmix_status_t scan_proc_net(const char *path, bool v6, const tcp_tuple_t 
             continue;
         }
         *uid = (uid_t) owner;
+        *ino = inode;
         rc = PMIX_SUCCESS;
         break;
     }
@@ -725,7 +734,7 @@ static pmix_status_t scan_proc_net(const char *path, bool v6, const tcp_tuple_t 
     return rc;
 }
 
-static pmix_status_t lookup_proc_net(const tcp_tuple_t *t, uid_t *uid)
+static pmix_status_t lookup_proc_net(const tcp_tuple_t *t, uid_t *uid, unsigned long *ino)
 {
     pmix_status_t rc;
     bool answered = false;
@@ -733,7 +742,7 @@ static pmix_status_t lookup_proc_net(const tcp_tuple_t *t, uid_t *uid)
     /* an IPv4 connection may be held by an AF_INET socket, listed in
      * tcp, or by an AF_INET6 one using mapped addresses, listed in tcp6 */
     if (AF_INET == t->family) {
-        rc = scan_proc_net("/proc/net/tcp", false, t, uid);
+        rc = scan_proc_net("/proc/net/tcp", false, t, uid, ino);
         if (PMIX_SUCCESS == rc) {
             return rc;
         }
@@ -742,7 +751,7 @@ static pmix_status_t lookup_proc_net(const tcp_tuple_t *t, uid_t *uid)
         }
         answered = (PMIX_ERR_NOT_FOUND == rc);
     }
-    rc = scan_proc_net("/proc/net/tcp6", true, t, uid);
+    rc = scan_proc_net("/proc/net/tcp6", true, t, uid, ino);
     if (PMIX_SUCCESS == rc || PMIX_ERR_OUT_OF_RESOURCE == rc) {
         return rc;
     }
@@ -755,7 +764,7 @@ static pmix_status_t lookup_proc_net(const tcp_tuple_t *t, uid_t *uid)
 }
 #endif /* PMIX_HAVE_PROC_NET_TCP */
 
-#if PMIX_HAVE_PCBLIST64 || PMIX_HAVE_XTCPCB
+#if PMIX_HAVE_XTCPCB
 /* read the whole of a pcblist sysctl into *bufp. The table can grow
  * between asking its size and reading it, so ask for headroom and try
  * again if that was not enough. A table that keeps outgrowing it is
@@ -790,73 +799,199 @@ static pmix_status_t read_pcblist(const char *name, char **bufp, size_t *lenp)
 }
 #endif
 
-#if PMIX_HAVE_PCBLIST64
-static bool pcb_matches(const struct xtcpcb64 *tp, const tcp_tuple_t *t)
+#if PMIX_HAVE_LIBPROC
+/* Whether a socket proc_pidfdinfo() describes is the far end of the
+ * connection: its own address and port are our peer's, its foreign ones
+ * ours */
+static bool fdinfo_matches(const struct socket_fdinfo *si, const tcp_tuple_t *t)
 {
-    const struct xinpcb64 *inp = &tp->xt_inpcb;
+    const struct in_sockinfo *in;
 
-    if (IPPROTO_TCP != inp->xi_socket.xso_protocol ||
-        TCPS_ESTABLISHED != tp->t_state ||
-        inp->inp_lport != t->peer_port || inp->inp_fport != t->local_port) {
+    if (SOCKINFO_TCP != si->psi.soi_kind ||
+        TSI_S_ESTABLISHED != si->psi.soi_proto.pri_tcp.tcpsi_state) {
         return false;
     }
-    /* an IPv6 socket connected over IPv4 is flagged IPv4, and keeps the
-     * addresses where an IPv4 one does */
-    if (INP_IPV4 & inp->inp_vflag) {
-        return AF_INET == t->family &&
-               inp->inp_dependladdr.inp46_local.ia46_addr4.s_addr == t->peer4.s_addr &&
-               inp->inp_dependfaddr.inp46_foreign.ia46_addr4.s_addr == t->local4.s_addr;
+    in = &si->psi.soi_proto.pri_tcp.tcpsi_ini;
+    if ((uint16_t) in->insi_lport != t->peer_port || (uint16_t) in->insi_fport != t->local_port) {
+        return false;
     }
-    if (INP_IPV6 & inp->inp_vflag) {
-        return 0 == memcmp(&inp->inp_dependladdr.inp6_local, &t->peer6, sizeof(t->peer6)) &&
-               0 == memcmp(&inp->inp_dependfaddr.inp6_foreign, &t->local6, sizeof(t->local6));
+    /* an IPv6 socket connected over IPv4 is flagged IPv4, and keeps its
+     * addresses where an IPv4 one does */
+    if (INI_IPV4 & in->insi_vflag) {
+        return AF_INET == t->family &&
+               in->insi_laddr.ina_46.i46a_addr4.s_addr == t->peer4.s_addr &&
+               in->insi_faddr.ina_46.i46a_addr4.s_addr == t->local4.s_addr;
+    }
+    if (INI_IPV6 & in->insi_vflag) {
+        return 0 == memcmp(&in->insi_laddr.ina_6, &t->peer6, sizeof(t->peer6)) &&
+               0 == memcmp(&in->insi_faddr.ina_6, &t->local6, sizeof(t->local6));
     }
     return false;
 }
 
-static pmix_status_t lookup_pcblist64(const tcp_tuple_t *t, uid_t *uid)
+/* Whether `pid` holds the far end of the connection: SUCCESS, NOT_FOUND,
+ * or NO_PERMISSIONS when its descriptors cannot be listed - another
+ * user's process, to one that is not root */
+static pmix_status_t pid_holds_tuple(pid_t pid, const tcp_tuple_t *t)
 {
-    struct xinpgen gen;
-    struct xtcpcb64 tp;
-    uint32_t reclen;
-    size_t len = 0, off;
-    char *buf = NULL;
-    pmix_status_t rc;
+    struct proc_fdinfo *fds;
+    struct socket_fdinfo si;
+    int size, n, nfds;
+    pmix_status_t rc = PMIX_ERR_NOT_FOUND;
 
-    rc = read_pcblist("net.inet.tcp.pcblist64", &buf, &len);
-    if (PMIX_SUCCESS != rc) {
-        return rc;
+    /* a process with no descriptors answers 0 and leaves errno alone */
+    errno = 0;
+    size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
+    if (0 >= size) {
+        return (EPERM == errno || EACCES == errno) ? PMIX_ERR_NO_PERMISSIONS
+                                                   : PMIX_ERR_NOT_FOUND;
     }
-    rc = PMIX_ERR_NOT_FOUND;
-
-    /* a leading xinpgen, one xtcpcb64 per connection, and a trailing
-     * xinpgen - each opening with its own length. Copy each record out
-     * rather than cast into the buffer: nothing promises its alignment */
-    if (len < sizeof(gen)) {
-        free(buf);
-        return PMIX_ERR_NOT_SUPPORTED;
+    /* room for descriptors opened since */
+    size += 32 * (int) sizeof(struct proc_fdinfo);
+    fds = (struct proc_fdinfo *) malloc((size_t) size);
+    if (NULL == fds) {
+        return PMIX_ERR_NOMEM;
     }
-    memcpy(&gen, buf, sizeof(gen));
-    for (off = gen.xig_len; off + sizeof(reclen) <= len; off += reclen) {
-        memcpy(&reclen, buf + off, sizeof(reclen));
-        if (reclen <= sizeof(struct xinpgen)) {
-            break; /* the trailer */
+    errno = 0;
+    size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, size);
+    if (0 >= size) {
+        free(fds);
+        return (EPERM == errno || EACCES == errno) ? PMIX_ERR_NO_PERMISSIONS
+                                                   : PMIX_ERR_NOT_FOUND;
+    }
+    nfds = size / (int) sizeof(struct proc_fdinfo);
+    for (n = 0; n < nfds; n++) {
+        if (PROX_FDTYPE_SOCKET != fds[n].proc_fdtype) {
+            continue;
         }
-        if (reclen < sizeof(tp) || off + reclen > len) {
-            rc = PMIX_ERR_NOT_SUPPORTED; /* not a layout we understand */
-            break;
+        if ((int) sizeof(si) != proc_pidfdinfo(pid, fds[n].proc_fd, PROC_PIDFDSOCKETINFO, &si,
+                                               (int) sizeof(si))) {
+            continue;
         }
-        memcpy(&tp, buf + off, sizeof(tp));
-        if (pcb_matches(&tp, t)) {
-            *uid = tp.xt_inpcb.xi_socket.so_uid;
+        if (fdinfo_matches(&si, t)) {
             rc = PMIX_SUCCESS;
             break;
         }
     }
-    free(buf);
+    free(fds);
     return rc;
 }
-#endif /* PMIX_HAVE_PCBLIST64 */
+
+/* The pids proc_listpids() gives for `type` and `typeinfo`, in an array
+ * the caller frees. The list can grow between asking its size and
+ * reading it, so ask for some headroom */
+static pmix_status_t list_pids(uint32_t type, uint32_t typeinfo, pid_t **pids, int *npids)
+{
+    int size;
+
+    *pids = NULL;
+    *npids = 0;
+    size = proc_listpids(type, typeinfo, NULL, 0);
+    if (0 >= size) {
+        return PMIX_ERR_NOT_SUPPORTED;
+    }
+    size += 64 * (int) sizeof(pid_t);
+    *pids = (pid_t *) malloc((size_t) size);
+    if (NULL == *pids) {
+        return PMIX_ERR_NOMEM;
+    }
+    size = proc_listpids(type, typeinfo, *pids, size);
+    if (0 >= size) {
+        free(*pids);
+        *pids = NULL;
+        return PMIX_ERR_NOT_SUPPORTED;
+    }
+    *npids = size / (int) sizeof(pid_t);
+    return PMIX_SUCCESS;
+}
+
+/* The owner of the connection's far end: the user the process holding
+ * it runs as. The pcblist64 sysctl names the uid that created a socket,
+ * but lists a process that is not root only its own sockets, and
+ * proc_pidfdinfo() gives a socket's vst_uid as 0. So every process this
+ * one may describe is searched, which is its own user's unless it runs
+ * as root. A socket held by processes of more than one user - one passed
+ * to another through a local socket, say - names none of them.
+ *
+ * The same search names the process holding it, for
+ * pmix_util_getpid_tcp(): `claimed` if it is one of the holders, else the
+ * only one, else - more than one, none of them claimed - none (*holder
+ * is 0). `holder` may be NULL */
+static pmix_status_t lookup_libproc(const tcp_tuple_t *t, pid_t claimed, uid_t *uid,
+                                    pid_t *holder)
+{
+    struct proc_bsdshortinfo bsd;
+    pid_t *pids, first = 0;
+    int n, npids, nheld = 0;
+    uid_t found = (uid_t) -1;
+    bool denied = false, claimed_holds = false;
+    pmix_status_t rc;
+
+    rc = list_pids(PROC_ALL_PIDS, 0, &pids, &npids);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    for (n = 0; n < npids; n++) {
+        if (0 >= pids[n]) {
+            continue;
+        }
+        rc = pid_holds_tuple(pids[n], t);
+        if (PMIX_ERR_NOMEM == rc) {
+            free(pids);
+            return rc;
+        }
+        if (PMIX_ERR_NO_PERMISSIONS == rc) {
+            denied = true;
+            continue;
+        }
+        if (PMIX_SUCCESS != rc) {
+            continue;
+        }
+        if ((int) sizeof(bsd) != proc_pidinfo(pids[n], PROC_PIDT_SHORTBSDINFO, 0, &bsd,
+                                              (int) sizeof(bsd))) {
+            continue; /* it has gone since */
+        }
+        if (bsd.pbsi_uid != bsd.pbsi_ruid) {
+            /* a set-user-id program, which runs as a user other than the
+             * one that started it: the socket it holds may be anyone's, so
+             * it names no owner */
+            free(pids);
+            pmix_output_verbose(2, pmix_globals.debug_output,
+                                "getid: a set-user-id process holds the socket of the tcp peer");
+            return PMIX_ERR_NOT_FOUND;
+        }
+        if (0 < nheld && found != bsd.pbsi_uid) {
+            free(pids);
+            pmix_output_verbose(2, pmix_globals.debug_output,
+                                "getid: processes of more than one user hold the socket of "
+                                "the tcp peer");
+            return PMIX_ERR_NOT_FOUND;
+        }
+        found = bsd.pbsi_uid;
+        if (0 == nheld) {
+            first = pids[n];
+        }
+        if (pids[n] == claimed) {
+            claimed_holds = true;
+        }
+        ++nheld;
+    }
+    free(pids);
+    if (0 == nheld) {
+        if (denied) {
+            pmix_output_verbose(2, pmix_globals.debug_output,
+                                "getid: no process this one may describe holds the socket of "
+                                "the tcp peer");
+        }
+        return PMIX_ERR_NOT_FOUND;
+    }
+    *uid = found;
+    if (NULL != holder) {
+        *holder = claimed_holds ? claimed : ((1 == nheld) ? first : 0);
+    }
+    return PMIX_SUCCESS;
+}
+#endif /* PMIX_HAVE_LIBPROC */
 
 #if PMIX_HAVE_XTCPCB
 static bool xtcpcb_matches(const struct xtcpcb *tp, const tcp_tuple_t *t)
@@ -930,57 +1065,83 @@ static pmix_status_t lookup_xtcpcb(const tcp_tuple_t *t, uid_t *uid)
 
 bool pmix_util_getid_test_no_tcp_table = false;
 int pmix_util_getid_test_unlisted = 0;
+uid_t pmix_util_getid_test_owner = (uid_t) -1;
+
+/* The owner of the connection's far end, from whichever table this
+ * platform keeps - and, on Linux, the inode of its socket, which
+ * pmix_util_getpid_tcp() looks for among the processes' descriptors. On
+ * macOS the search that finds the owner finds the process holding the
+ * socket too, and names it in *holder (see lookup_libproc()); elsewhere
+ * *holder is 0. `holder` may be NULL */
+static pmix_status_t tcp_owner(const tcp_tuple_t *t, pid_t claimed, uid_t *owner,
+                               unsigned long *ino, pid_t *holder)
+{
+    pmix_status_t rc;
+
+    *ino = 0;
+    if (NULL != holder) {
+        *holder = 0;
+    }
+    if (0 < pmix_util_getid_test_unlisted) {
+        --pmix_util_getid_test_unlisted;
+        return PMIX_ERR_NOT_FOUND;
+    }
+    if (pmix_util_getid_test_no_tcp_table) {
+        return PMIX_ERR_NOT_SUPPORTED;
+    }
+#if PMIX_HAVE_SOCK_DIAG
+    rc = lookup_sock_diag(t, owner, ino);
+    if (PMIX_ERR_NOT_SUPPORTED == rc) {
+        pmix_output_verbose(2, pmix_globals.debug_output,
+                            "getid: sock_diag unavailable - scanning /proc/net");
+        rc = lookup_proc_net(t, owner, ino);
+    } else if (PMIX_ERR_NOT_FOUND == rc) {
+        /* a kernel whose TCP diag handler is a module it cannot load
+         * answers every request "no such connection" - /proc/net still
+         * lists it. One that does not list it either confirms the
+         * answer. One that cannot be read - /proc mounted with
+         * hidepid, or kept from a container - leaves "no such
+         * connection" unconfirmed, and so no answer at all: there is
+         * no table to ask */
+        pmix_status_t prc = lookup_proc_net(t, owner, ino);
+
+        if (PMIX_SUCCESS == prc) {
+            rc = PMIX_SUCCESS;
+        } else if (PMIX_ERR_NOT_SUPPORTED == prc) {
+            rc = PMIX_ERR_NOT_SUPPORTED;
+        }
+    }
+#elif PMIX_HAVE_PROC_NET_TCP
+    rc = lookup_proc_net(t, owner, ino);
+#elif PMIX_HAVE_LIBPROC
+    rc = lookup_libproc(t, claimed, owner, holder);
+#elif PMIX_HAVE_XTCPCB
+    rc = lookup_xtcpcb(t, owner);
+#else
+    PMIX_HIDE_UNUSED_PARAMS(t, owner);
+    rc = PMIX_ERR_NOT_SUPPORTED;
+#endif
+#if !PMIX_HAVE_LIBPROC
+    PMIX_HIDE_UNUSED_PARAMS(claimed);
+#endif
+    return rc;
+}
 
 pmix_status_t pmix_util_getid_tcp(int sd, uid_t *uid)
 {
     tcp_tuple_t t;
     pmix_status_t rc;
     uid_t owner = (uid_t) -1;
+    unsigned long ino;
 
     rc = get_tuple(sd, &t);
     if (PMIX_SUCCESS != rc) {
         return rc;
     }
-
-    if (0 < pmix_util_getid_test_unlisted) {
-        --pmix_util_getid_test_unlisted;
-        rc = PMIX_ERR_NOT_FOUND;
-    } else if (pmix_util_getid_test_no_tcp_table) {
-        rc = PMIX_ERR_NOT_SUPPORTED;
-    } else {
-#if PMIX_HAVE_SOCK_DIAG
-        rc = lookup_sock_diag(&t, &owner);
-        if (PMIX_ERR_NOT_SUPPORTED == rc) {
-            pmix_output_verbose(2, pmix_globals.debug_output,
-                                "getid: sock_diag unavailable - scanning /proc/net");
-            rc = lookup_proc_net(&t, &owner);
-        } else if (PMIX_ERR_NOT_FOUND == rc) {
-            /* a kernel whose TCP diag handler is a module it cannot load
-             * answers every request "no such connection" - /proc/net still
-             * lists it. One that does not list it either confirms the
-             * answer. One that cannot be read - /proc mounted with
-             * hidepid, or kept from a container - leaves "no such
-             * connection" unconfirmed, and so no answer at all: there is
-             * no table to ask */
-            pmix_status_t prc = lookup_proc_net(&t, &owner);
-
-            if (PMIX_SUCCESS == prc) {
-                rc = PMIX_SUCCESS;
-            } else if (PMIX_ERR_NOT_SUPPORTED == prc) {
-                rc = PMIX_ERR_NOT_SUPPORTED;
-            }
-        }
-#elif PMIX_HAVE_PROC_NET_TCP
-        rc = lookup_proc_net(&t, &owner);
-#elif PMIX_HAVE_PCBLIST64
-        rc = lookup_pcblist64(&t, &owner);
-#elif PMIX_HAVE_XTCPCB
-        rc = lookup_xtcpcb(&t, &owner);
-#else
-        rc = PMIX_ERR_NOT_SUPPORTED;
-#endif
+    rc = tcp_owner(&t, 0, &owner, &ino, NULL);
+    if (PMIX_SUCCESS == rc && (uid_t) -1 != pmix_util_getid_test_owner) {
+        owner = pmix_util_getid_test_owner;
     }
-
     if (PMIX_SUCCESS == rc) {
         *uid = owner;
         pmix_output_verbose(2, pmix_globals.debug_output,
@@ -993,6 +1154,566 @@ pmix_status_t pmix_util_getid_tcp(int sd, uid_t *uid)
     }
     return rc;
 }
+
+/* ------------------------------------------------------------------ *
+ * When a process started
+ * ------------------------------------------------------------------ */
+
+uint64_t pmix_util_proc_start_test_shift = 0;
+
+#if defined(__linux__)
+/* The start time in /proc/<pid>/stat - the 22nd field, in clock ticks
+ * since boot. The second field, the command name in parentheses, may
+ * hold spaces and parentheses of its own, so the fields are counted from
+ * the last ')' */
+static pmix_status_t read_proc_start(pid_t pid, uint64_t *start)
+{
+    char path[64], buf[2048], *p, *end;
+    unsigned long long v;
+    ssize_t n;
+    int fd, field;
+
+    snprintf(path, sizeof(path), "/proc/%ld/stat", (long) pid);
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (0 > fd) {
+        if (ENOENT == errno || ESRCH == errno) {
+            return PMIX_ERR_NOT_FOUND;
+        }
+        if (EACCES == errno || EPERM == errno) {
+            return PMIX_ERR_NO_PERMISSIONS;
+        }
+        return (EMFILE == errno || ENFILE == errno || ENOMEM == errno)
+                   ? PMIX_ERR_OUT_OF_RESOURCE
+                   : PMIX_ERR_NOT_FOUND;
+    }
+    n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (0 >= n) {
+        /* a process that has gone since the open reads as empty */
+        return PMIX_ERR_NOT_FOUND;
+    }
+    buf[n] = '\0';
+    p = strrchr(buf, ')');
+    if (NULL == p) {
+        return PMIX_ERR_NOT_FOUND;
+    }
+    /* the third field, the state, follows ") " */
+    ++p;
+    for (field = 3; field < 22; field++) {
+        while (' ' == *p) {
+            ++p;
+        }
+        while ('\0' != *p && ' ' != *p) {
+            ++p;
+        }
+        if ('\0' == *p) {
+            return PMIX_ERR_NOT_FOUND;
+        }
+    }
+    errno = 0;
+    v = strtoull(p, &end, 10);
+    if (0 != errno || end == p) {
+        return PMIX_ERR_NOT_FOUND;
+    }
+    *start = (uint64_t) v;
+    return PMIX_SUCCESS;
+}
+#elif defined(__APPLE__) || (defined(__FreeBSD__) && defined(HAVE_SYS_SYSCTL_H))
+/* The start time in the process's kinfo_proc, which the KERN_PROC_PID
+ * sysctl returns for any process, whoever runs it - in microseconds. macOS
+ * keeps the time of day the process started. FreeBSD keeps the time since
+ * boot, and reports it added to the time of day the system booted, which
+ * moves whenever the clock is set: that is taken off again, read in the
+ * same call */
+static pmix_status_t read_proc_start(pid_t pid, uint64_t *start)
+{
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, (int) pid};
+    struct kinfo_proc kp;
+    size_t len = sizeof(kp);
+    struct timeval tv;
+
+    memset(&kp, 0, sizeof(kp));
+    if (0 != sysctl(mib, 4, &kp, &len, NULL, 0)) {
+        if (ESRCH == errno) {
+            return PMIX_ERR_NOT_FOUND;
+        }
+        if (EPERM == errno || EACCES == errno) {
+            return PMIX_ERR_NO_PERMISSIONS;
+        }
+        return (ENOMEM == errno) ? PMIX_ERR_OUT_OF_RESOURCE : PMIX_ERR_NOT_FOUND;
+    }
+    /* no such process: the sysctl succeeds and returns nothing */
+    if (sizeof(kp) != len) {
+        return PMIX_ERR_NOT_FOUND;
+    }
+#    if defined(__APPLE__)
+    tv = kp.kp_proc.p_starttime;
+    if (0 == tv.tv_sec && 0 == tv.tv_usec) {
+        return PMIX_ERR_NOT_FOUND;
+    }
+    *start = (uint64_t) tv.tv_sec * 1000000u + (uint64_t) tv.tv_usec;
+#    else
+    {
+        int bmib[2] = {CTL_KERN, KERN_BOOTTIME};
+        struct timeval boot;
+        size_t blen = sizeof(boot);
+        int64_t us;
+
+        tv = kp.ki_start;
+        /* a process swapped out reports none */
+        if (0 == tv.tv_sec && 0 == tv.tv_usec) {
+            return PMIX_ERR_NOT_FOUND;
+        }
+        if (0 != sysctl(bmib, 2, &boot, &blen, NULL, 0) || sizeof(boot) != blen) {
+            return PMIX_ERR_NOT_FOUND;
+        }
+        /* exact, unless the clock was set between the two reads */
+        us = ((int64_t) tv.tv_sec - (int64_t) boot.tv_sec) * 1000000 +
+             ((int64_t) tv.tv_usec - (int64_t) boot.tv_usec);
+        *start = (uint64_t) us;
+    }
+#    endif
+    return PMIX_SUCCESS;
+}
+#endif
+
+pmix_status_t pmix_util_proc_start(pid_t pid, uint64_t *start)
+{
+#if defined(__linux__) || defined(__APPLE__) || \
+    (defined(__FreeBSD__) && defined(HAVE_SYS_SYSCTL_H))
+    pmix_status_t rc;
+
+    if (0 >= pid || NULL == start) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    rc = read_proc_start(pid, start);
+    if (PMIX_SUCCESS == rc) {
+        *start += pmix_util_proc_start_test_shift;
+    }
+    return rc;
+#else
+    PMIX_HIDE_UNUSED_PARAMS(pid, start);
+    return PMIX_ERR_NOT_SUPPORTED;
+#endif
+}
+
+#if PMIX_ENABLE_LEGACY_CLIENTS
+/* ------------------------------------------------------------------ *
+ * pmix_util_getpid_tcp() and pmix_util_proc_getenv()
+ *
+ * A server that takes clients of earlier releases has nothing but their
+ * word for which process is at the far end of a TCP connection: no
+ * release before v7.0 presents a connection token, and TCP carries no
+ * pid. These two let it ask the kernel instead - which process holds the
+ * socket, and what that process's environment was when it started - so
+ * it can require the token its host put there.
+ *
+ * Neither is cheap. The pid is found by looking through the descriptors
+ * of the processes the connection's owner runs, starting with the one
+ * the peer named, and the environment is read whole. Both are done once
+ * per connection of an earlier release, and for nothing else.
+ *
+ * Linux finds the socket's inode in the TCP table and looks for it in
+ * /proc/<pid>/fd; macOS matches the connection's addresses and ports
+ * against each socket proc_pidfdinfo() describes. Elsewhere there is no
+ * answer. Either way the server can see only the processes it may
+ * inspect: its own user's, or every one if it runs as root.
+ * ------------------------------------------------------------------ */
+
+#    if defined(__linux__)
+#        include <dirent.h>
+#        include <sys/stat.h>
+#        define PMIX_HAVE_PROC_FD 1
+#    else
+#        define PMIX_HAVE_PROC_FD 0
+#    endif
+
+/* the most a process's environment is read to: larger than any a kernel
+ * starts a process with by default */
+#    define PMIX_PROC_ENV_MAX (16 * 1024 * 1024)
+
+#    if PMIX_HAVE_PROC_FD
+/* Whether `pid` holds the socket whose inode is `ino`: SUCCESS, NOT_FOUND,
+ * or NO_PERMISSIONS when its descriptors cannot be read - another user's
+ * process, or one made non-dumpable */
+static pmix_status_t pid_holds_inode(pid_t pid, unsigned long ino)
+{
+    char path[64], link[64], want[64];
+    struct dirent *ent;
+    DIR *dir;
+    ssize_t n;
+    pmix_status_t rc = PMIX_ERR_NOT_FOUND;
+
+    snprintf(path, sizeof(path), "/proc/%ld/fd", (long) pid);
+    dir = opendir(path);
+    if (NULL == dir) {
+        if (EACCES == errno || EPERM == errno) {
+            return PMIX_ERR_NO_PERMISSIONS;
+        }
+        if (EMFILE == errno || ENFILE == errno || ENOMEM == errno) {
+            return PMIX_ERR_OUT_OF_RESOURCE;
+        }
+        return PMIX_ERR_NOT_FOUND; /* gone */
+    }
+    snprintf(want, sizeof(want), "socket:[%lu]", ino);
+    while (NULL != (ent = readdir(dir))) {
+        if ('.' == ent->d_name[0]) {
+            continue;
+        }
+        /* a descriptor's number - a name that does not fit is none */
+        if (sizeof(path) <= (size_t) snprintf(path, sizeof(path), "/proc/%ld/fd/%s", (long) pid,
+                                              ent->d_name)) {
+            continue;
+        }
+        n = readlink(path, link, sizeof(link) - 1);
+        if (0 >= n) {
+            continue;
+        }
+        link[n] = '\0';
+        if (0 == strcmp(link, want)) {
+            rc = PMIX_SUCCESS;
+            break;
+        }
+    }
+    closedir(dir);
+    return rc;
+}
+
+/* Whether `pid` may be a process of `uid`: /proc/<pid> is owned by the
+ * process's euid - or by root, for a process made non-dumpable, whose
+ * descriptors only root may look at */
+static bool may_hold(pid_t pid, uid_t uid)
+{
+    char path[64];
+    struct stat st;
+
+    snprintf(path, sizeof(path), "/proc/%ld", (long) pid);
+    if (0 != stat(path, &st)) {
+        return false;
+    }
+    return st.st_uid == uid || (0 == st.st_uid && 0 == geteuid());
+}
+
+static pmix_status_t find_holder(const tcp_tuple_t *t, uid_t owner, unsigned long ino,
+                                 pid_t claimed, pid_t *pid)
+{
+    struct dirent *ent;
+    DIR *dir;
+    char *end;
+    long val;
+    pid_t found = 0, cand;
+    bool denied = false, twice = false;
+    pmix_status_t rc;
+
+    PMIX_HIDE_UNUSED_PARAMS(t);
+    if (0 == ino) {
+        return PMIX_ERR_NOT_FOUND;
+    }
+    /* the process the peer named, first: in this pid namespace it is the
+     * one, and nothing else has to be looked at */
+    if (0 < claimed && may_hold(claimed, owner)) {
+        rc = pid_holds_inode(claimed, ino);
+        if (PMIX_SUCCESS == rc) {
+            *pid = claimed;
+            return PMIX_SUCCESS;
+        }
+        if (PMIX_ERR_OUT_OF_RESOURCE == rc) {
+            return rc;
+        }
+        denied = (PMIX_ERR_NO_PERMISSIONS == rc);
+    }
+    /* then every process of the connection's owner */
+    dir = opendir("/proc");
+    if (NULL == dir) {
+        return (EMFILE == errno || ENFILE == errno || ENOMEM == errno)
+                   ? PMIX_ERR_OUT_OF_RESOURCE : PMIX_ERR_NOT_SUPPORTED;
+    }
+    while (NULL != (ent = readdir(dir))) {
+        if (ent->d_name[0] < '1' || ent->d_name[0] > '9') {
+            continue;
+        }
+        errno = 0;
+        val = strtol(ent->d_name, &end, 10);
+        if (0 != errno || '\0' != *end || 0 >= val) {
+            continue;
+        }
+        cand = (pid_t) val;
+        if (cand == claimed || !may_hold(cand, owner)) {
+            continue;
+        }
+        rc = pid_holds_inode(cand, ino);
+        if (PMIX_SUCCESS == rc) {
+            if (0 != found) {
+                twice = true;
+                break;
+            }
+            found = cand;
+        } else if (PMIX_ERR_NO_PERMISSIONS == rc) {
+            denied = true;
+        } else if (PMIX_ERR_OUT_OF_RESOURCE == rc) {
+            closedir(dir);
+            return rc;
+        }
+    }
+    closedir(dir);
+    if (twice) {
+        pmix_output_verbose(2, pmix_globals.debug_output,
+                            "getid: more than one process holds the socket of the tcp peer");
+        return PMIX_ERR_NOT_FOUND;
+    }
+    if (0 != found) {
+        *pid = found;
+        return PMIX_SUCCESS;
+    }
+    return denied ? PMIX_ERR_NO_PERMISSIONS : PMIX_ERR_NOT_FOUND;
+}
+#    endif
+
+bool pmix_util_getpid_test_denied = false;
+
+pmix_status_t pmix_util_getpid_tcp(int sd, pid_t claimed, pid_t *pid)
+{
+    tcp_tuple_t t;
+    pmix_status_t rc;
+    uid_t owner = (uid_t) -1;
+    unsigned long ino = 0;
+    pid_t holder = 0;
+
+    rc = get_tuple(sd, &t);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    if (pmix_util_getpid_test_denied) {
+        return PMIX_ERR_NO_PERMISSIONS;
+    }
+    rc = tcp_owner(&t, claimed, &owner, &ino, &holder);
+    if (PMIX_SUCCESS == rc) {
+#    if PMIX_HAVE_PROC_FD
+        PMIX_HIDE_UNUSED_PARAMS(holder);
+        rc = find_holder(&t, owner, ino, claimed, pid);
+#    elif PMIX_HAVE_LIBPROC
+        /* the search for the owner found it */
+        if (0 < holder) {
+            *pid = holder;
+        } else {
+            pmix_output_verbose(2, pmix_globals.debug_output,
+                                "getid: more than one process holds the socket of the tcp peer");
+            rc = PMIX_ERR_NOT_FOUND;
+        }
+#    else
+        PMIX_HIDE_UNUSED_PARAMS(pid, holder);
+        rc = PMIX_ERR_NOT_SUPPORTED;
+#    endif
+    }
+    if (PMIX_SUCCESS == rc) {
+        pmix_output_verbose(2, pmix_globals.debug_output,
+                            "getid: tcp peer of socket %d is pid %ld (it named pid %ld)", sd,
+                            (long) *pid, (long) claimed);
+    } else {
+        pmix_output_verbose(2, pmix_globals.debug_output,
+                            "getid: pid of tcp peer of socket %d unknown: %s", sd,
+                            PMIx_Error_string(rc));
+    }
+    return rc;
+}
+
+pmix_status_t pmix_util_pid_holds_tcp(int sd, pid_t pid)
+{
+    tcp_tuple_t t;
+    pmix_status_t rc;
+
+    if (0 >= pid) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    rc = get_tuple(sd, &t);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+#    if PMIX_HAVE_PROC_FD
+    {
+        uid_t owner = (uid_t) -1;
+        unsigned long ino = 0;
+
+        rc = tcp_owner(&t, 0, &owner, &ino, NULL);
+        if (PMIX_SUCCESS == rc) {
+            rc = (0 == ino) ? PMIX_ERR_NOT_FOUND : pid_holds_inode(pid, ino);
+        }
+    }
+#    elif PMIX_HAVE_LIBPROC
+    rc = pid_holds_tuple(pid, &t);
+#    else
+    rc = PMIX_ERR_NOT_SUPPORTED;
+#    endif
+    return rc;
+}
+
+#    if PMIX_HAVE_PROC_FD || PMIX_HAVE_LIBPROC
+/* Look for "name=" in a block of NUL-separated "NAME=VALUE" strings */
+static pmix_status_t env_lookup(const char *env, size_t len, const char *name, char **value)
+{
+    size_t off, nlen = strlen(name), elen;
+    const char *e;
+
+    for (off = 0; off < len; off += elen + 1) {
+        e = env + off;
+        elen = strnlen(e, len - off);
+        if (elen > nlen && '=' == e[nlen] && 0 == strncmp(e, name, nlen)) {
+            *value = strndup(e + nlen + 1, elen - nlen - 1);
+            return (NULL == *value) ? PMIX_ERR_NOMEM : PMIX_SUCCESS;
+        }
+    }
+    return PMIX_ERR_NOT_FOUND;
+}
+
+/* zero a buffer that held another process's environment, before it is
+ * freed */
+static void wipe_free(char *buf, size_t len)
+{
+    volatile char *v = (volatile char *) buf;
+    size_t n;
+
+    if (NULL == buf) {
+        return;
+    }
+    for (n = 0; n < len; n++) {
+        v[n] = 0;
+    }
+    free(buf);
+}
+
+bool pmix_util_proc_getenv_test_current = false;
+#    endif
+
+pmix_status_t pmix_util_proc_getenv(pid_t pid, const char *name, char **value)
+{
+    char *buf = NULL;
+    size_t len = 0;
+    pmix_status_t rc = PMIX_ERR_NOT_SUPPORTED;
+
+    if (0 >= pid || NULL == name || '\0' == name[0] || NULL == value) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    *value = NULL;
+    if (pmix_util_proc_getenv_test_current && getpid() == pid) {
+        const char *cur = getenv(name);
+
+        if (NULL == cur) {
+            return PMIX_ERR_NOT_FOUND;
+        }
+        *value = strdup(cur);
+        return (NULL == *value) ? PMIX_ERR_NOMEM : PMIX_SUCCESS;
+    }
+#    if PMIX_HAVE_PROC_FD
+    {
+        char path[64], *grown;
+        size_t cap = 65536;
+        ssize_t n;
+        int fd;
+
+        snprintf(path, sizeof(path), "/proc/%ld/environ", (long) pid);
+        fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (0 > fd) {
+            return (EACCES == errno || EPERM == errno) ? PMIX_ERR_NO_PERMISSIONS
+                                                       : PMIX_ERR_NOT_FOUND;
+        }
+        buf = (char *) malloc(cap);
+        if (NULL == buf) {
+            close(fd);
+            return PMIX_ERR_NOMEM;
+        }
+        for (;;) {
+            if (len == cap) {
+                if (PMIX_PROC_ENV_MAX <= cap) {
+                    break; /* read no further */
+                }
+                grown = (char *) malloc(2 * cap);
+                if (NULL == grown) {
+                    close(fd);
+                    wipe_free(buf, cap);
+                    return PMIX_ERR_NOMEM;
+                }
+                memcpy(grown, buf, len);
+                wipe_free(buf, cap);
+                buf = grown;
+                cap *= 2;
+            }
+            n = read(fd, buf + len, cap - len);
+            if (0 > n) {
+                if (EINTR == errno) {
+                    continue;
+                }
+                rc = (EACCES == errno || EPERM == errno) ? PMIX_ERR_NO_PERMISSIONS
+                                                         : PMIX_ERR_NOT_FOUND;
+                close(fd);
+                wipe_free(buf, cap);
+                return rc;
+            }
+            if (0 == n) {
+                break;
+            }
+            len += (size_t) n;
+        }
+        close(fd);
+        rc = env_lookup(buf, len, name, value);
+        wipe_free(buf, cap);
+        return rc;
+    }
+#    elif PMIX_HAVE_LIBPROC
+    {
+        int mib[3], argmax, argc;
+        size_t size, off;
+
+        mib[0] = CTL_KERN;
+        mib[1] = KERN_ARGMAX;
+        size = sizeof(argmax);
+        if (0 != sysctl(mib, 2, &argmax, &size, NULL, 0) || 0 >= argmax) {
+            return PMIX_ERR_NOT_SUPPORTED;
+        }
+        len = (size_t) argmax;
+        if (PMIX_PROC_ENV_MAX < len) {
+            len = PMIX_PROC_ENV_MAX;
+        }
+        buf = (char *) calloc(1, len);
+        if (NULL == buf) {
+            return PMIX_ERR_NOMEM;
+        }
+        mib[1] = KERN_PROCARGS2;
+        mib[2] = (int) pid;
+        size = len;
+        if (0 != sysctl(mib, 3, buf, &size, NULL, 0)) {
+            rc = (EPERM == errno || EACCES == errno) ? PMIX_ERR_NO_PERMISSIONS
+                                                     : PMIX_ERR_NOT_FOUND;
+            wipe_free(buf, len);
+            return rc;
+        }
+        /* argc, the executable's path, the NULs padding it, argc
+         * arguments, and then the environment. An empty first argument
+         * cannot be told from the padding, and is taken for it: the
+         * arguments are then counted one string late, and the first
+         * variable of the environment is passed over as the last of them */
+        if (size < sizeof(argc)) {
+            wipe_free(buf, len);
+            return PMIX_ERR_NOT_FOUND;
+        }
+        memcpy(&argc, buf, sizeof(argc));
+        off = sizeof(argc);
+        off += strnlen(buf + off, size - off);
+        while (off < size && '\0' == buf[off]) {
+            ++off;
+        }
+        for (; 0 < argc && off < size; argc--) {
+            off += strnlen(buf + off, size - off) + 1;
+        }
+        rc = (off < size) ? env_lookup(buf + off, size - off, name, value) : PMIX_ERR_NOT_FOUND;
+        wipe_free(buf, len);
+        return rc;
+    }
+#    else
+    PMIX_HIDE_UNUSED_PARAMS(buf, len, rc);
+    return PMIX_ERR_NOT_SUPPORTED;
+#    endif
+}
+#endif /* PMIX_ENABLE_LEGACY_CLIENTS */
 
 pmix_status_t pmix_util_id_to_parent(const char *mapfile, uint32_t id, uint32_t *out)
 {

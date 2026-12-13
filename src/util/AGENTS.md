@@ -820,12 +820,20 @@ kernel's own table by the connection's four values — its address and
 port are our peer address, its remote address and port are ours — and
 the table says which uid created it. There is one route per platform,
 each compiled only there: Linux asks `sock_diag` netlink for that one
-socket and falls back to scanning `/proc/net/tcp{,6}`; macOS reads the
-`net.inet.tcp.pcblist64` sysctl, and FreeBSD (12 and later) the
-`net.inet.tcp.pcblist` one, sharing `read_pcblist()`. The two sysctls
-are framed alike but their records are not: FreeBSD's `struct xtcpcb`
-opens with a 64-bit `ksize_t` length where macOS has 32 bits, and keeps
-the addresses in `xt_inp.inp_inc`. A non-root reader on FreeBSD sees
+socket and falls back to scanning `/proc/net/tcp{,6}`; FreeBSD (12 and
+later) reads the `net.inet.tcp.pcblist` sysctl (`read_pcblist()`).
+macOS has a table too, `net.inet.tcp.pcblist64`, but does not use it:
+on macOS 27 (and perhaps earlier) it shows a process that is not root only that process's
+own connections, so a peer's socket - always held by another process -
+is never in it. `lookup_libproc()` instead lists every pid
+(`proc_listpids(PROC_ALL_PIDS)`), matches each socket
+`proc_pidfdinfo(PROC_PIDFDSOCKETINFO)` describes against the
+connection's four values (`pid_holds_tuple()`), and reports the holder's
+uid (`PROC_PIDT_SHORTBSDINFO`, `pbsi_uid`) - not the socket's, which
+`proc_pidfdinfo()` gives as 0 (`soi_stat.vst_uid`). A process that is
+not root can describe only its own user's processes, so another user's
+peer is `PMIX_ERR_NOT_FOUND`; holders of more than one uid name none.
+A non-root reader on FreeBSD sees
 other users' connections only while `security.bsd.see_other_uids` is 1,
 the default; with it off another user's peer is `PMIX_ERR_NOT_FOUND`.
 Anything else answers `PMIX_ERR_NOT_SUPPORTED`. A unit test can set
@@ -838,14 +846,14 @@ Five rules, each of which a plausible "simplification" breaks:
   `socket`, `open`, `sendto` or `recv` failing with `EMFILE`, `ENFILE`,
   `ENOMEM` or `ENOBUFS` on the Linux routes (`lookup_failed()`), or a
   pcblist that outgrew the buffer on every one of `read_pcblist()`'s five
-  tries on macOS and FreeBSD - the
+  tries on FreeBSD - the
   answer is `PMIX_ERR_OUT_OF_RESOURCE`, never `PMIX_ERR_NOT_SUPPORTED`,
-  and the `/proc` fallback does not paper over it. Callers depend on the
-  difference: `psec/native`, in a server that takes legacy clients, takes a
-  peer on its claim only on `NOT_SUPPORTED`, and refuses on anything else; a
-  tool's `pmix_ptl_base_check_server` refuses the server
-  (`server-unidentified`). Read as "no table", a process that ran out of
-  descriptors would have accepted a claimed identity.
+  and the `/proc` fallback does not paper over it. Callers report the
+  two differently: `psec/native` refuses on both, but shows `no-tcp-table`
+  for `NOT_SUPPORTED`, and a tool's `pmix_ptl_base_check_server` accepts
+  a server its rendezvous file vouches for only on `NOT_SUPPORTED`
+  (`server-unidentified` otherwise). Read as "no table", a process that
+  ran out of descriptors would have taken that file's word.
   `test_tcp_out_of_descriptors` pins it.
 
 - **Only an `ESTABLISHED` entry is an answer.** A `TIME_WAIT`/`FIN_WAIT`
@@ -868,13 +876,97 @@ Five rules, each of which a plausible "simplification" breaks:
   it is believed. Taking it at its word refused every TCP peer and server
   on such a kernel as unowned.
 
-Every case in the test connects the process to itself, where the right
-answer and a lookup of the wrong end of the connection are the same
-number. `test_tcp_other_user` is the one that tells them apart — a child
+`pmix_util_getid_test_owner`, when not `(uid_t) -1`, replaces the uid a
+successful lookup reports, so one test process can stand in for peers of
+several users (`ptl_accept.c`'s waiting-tool cap cases). It does not
+change what `pmix_util_getpid_tcp()` searches.
+
+Nearly every case in the test connects the process to itself, where the
+right answer and a lookup of the wrong end of the connection are the
+same number. `test_tcp_child_holds` hands the far end to a child, the
+case macOS's table does not show a process that is not root. `test_tcp_other_user` is the one that tells them apart — a child
 drops to another uid before creating its socket — and it needs root, so
 it runs in the Linux container rather than on a developer's Mac. To
 exercise the `/proc` route on Linux, configure with
 `ac_cv_header_linux_inet_diag_h=no`.
+
+### `pmix_util_proc_start` — when a process started
+
+`pmix_util_proc_start(pid, &start)` answers an opaque `uint64_t` that
+tells a process from another that had the same pid: field 22 of
+`/proc/<pid>/stat` on Linux (clock ticks since boot, counted from the
+last `)` because the command name may hold spaces and parentheses), and
+the start `timeval` in the `KERN_PROC_PID` sysctl's `kinfo_proc` on macOS
+(`kp_proc.p_starttime`) and FreeBSD (`ki_start`), in microseconds.
+That sysctl answers for any user's process, unlike `proc_pidinfo()`. A
+missing process is `PMIX_ERR_NOT_FOUND` - the sysctl succeeds with length
+0 for one. Elsewhere it is `PMIX_ERR_NOT_SUPPORTED`. Exec keeps the value.
+It is compiled in every build, though only a legacy client's connection
+token is bound to it with the pid (`ptl_base_token.c`). `pmix_util_proc_start_test_shift` is added to
+every answer, so a test can make a process look like another with its
+pid. The FreeBSD branch is not compiled by any build we run here.
+
+### `pmix_util_getpid_tcp` and `pmix_util_proc_getenv` — legacy peers only
+
+Both are compiled only under `PMIX_ENABLE_LEGACY_CLIENTS`. They exist so
+a server can identify a TCP peer of a release before v7.0, which carries
+no connection token and whose pid is only what it claims (see "Legacy
+peers are identified by their process" in
+[`src/mca/ptl/base/AGENTS.md`](../mca/ptl/base/AGENTS.md)).
+
+`pmix_util_getpid_tcp(sd, claimed, &pid)` finds the process holding the
+far end of a TCP connection. It asks the TCP table for the owner (and,
+on Linux, the socket's inode, through the same `tcp_owner()` as
+`pmix_util_getid_tcp`), then searches that owner's processes, `claimed`
+first:
+
+- **Linux** looks for `socket:[<inode>]` among `/proc/<pid>/fd`,
+  passing over any process whose `/proc/<pid>` another uid owns
+  (`may_hold()`) - except that a server running as root also looks at
+  those root owns, which is how the kernel shows a non-dumpable process.
+- **macOS** needs no second search: the owner lookup (`lookup_libproc()`)
+  already matched every socket `proc_pidfdinfo(PROC_PIDFDSOCKETINFO)`
+  describes against the connection's ports and addresses,
+  `TSI_S_ESTABLISHED` only (`pid_holds_tuple()`), and names the holder
+  through `tcp_owner()`'s `holder` out-parameter. A holder running
+  set-user-id (`pbsi_uid != pbsi_ruid`) names neither an owner nor a
+  pid: its euid is not the user that handed it the socket.
+- **Elsewhere** it answers `PMIX_ERR_NOT_SUPPORTED`.
+  `PMIX_UTIL_HAVE_GETPID_TCP` says which at compile time; the tests that
+  need a legacy peer taken skip where it is 0.
+
+`pmix_util_getpid_test_denied`, set by a test alone, makes
+`pmix_util_getpid_tcp` answer `PMIX_ERR_NO_PERMISSIONS` - a peer of a user
+a server not run as root may not look at (`ptl_legacy_ack.c`).
+
+`pmix_util_pid_holds_tcp(sd, pid)` asks again, after the fact, whether
+`pid` holds the connection - one process, cheaply. The connection
+handler calls it after reading the environment, in case the holder ended
+and another process took its pid in between.
+
+**A socket held by several processes names none of them** - a fork after
+the connect leaves both holding it. Unless one of them is `claimed`, the
+answer is `PMIX_ERR_NOT_FOUND`: picking one would be a guess. A claimed
+holder is taken without looking for others: whichever holder is named,
+its own start environment must hold the rank's token.
+
+`pmix_util_proc_getenv(pid, name, &value)` reads one variable from the
+environment `pid` was **started** with - `/proc/<pid>/environ` on Linux,
+`KERN_PROCARGS2` on macOS - not its current environment, which no other
+process can read. The buffer is wiped before it is freed, since it holds
+everything else in that environment. A name is matched whole: `A` does
+not find `AB=`. Two platform limits, neither fixable here:
+
+- Both see only processes the caller may inspect: its own uid's, or any
+  as root.
+- **macOS withholds the environment of a platform binary** (`/bin/sleep`,
+  say) and answers `PMIX_ERR_NOT_FOUND` for every name. A user's own
+  binary is answered. `util_getid.c` therefore re-execs itself to get a
+  child with a known environment, rather than using a system program.
+
+`pmix_util_proc_getenv_test_current` makes a call for the caller's own
+pid answer from its current environment, so a unit test that sends its
+own connect-ack can put the token there after it starts.
 
 ### `pmix_error` — two lookups over a table you do not write
 
