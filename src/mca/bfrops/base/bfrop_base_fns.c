@@ -1215,6 +1215,46 @@ bool pmix_bfrop_alloc_fits(size_t size, pmix_data_type_t type)
     return budget_charge(1, size, type);
 }
 
+int32_t pmix_bfrop_bytes_piece = INT32_MAX;
+
+pmix_status_t pmix_bfrop_pack_bytes(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
+                                    const void *src, size_t n)
+{
+    const char *p = (const char *) src;
+    pmix_status_t ret = PMIX_SUCCESS;
+    int32_t chunk;
+
+    while (0 < n) {
+        chunk = ((size_t) pmix_bfrop_bytes_piece < n) ? pmix_bfrop_bytes_piece : (int32_t) n;
+        PMIX_BFROPS_PACK_TYPE(ret, buffer, p, chunk, PMIX_BYTE, regtypes);
+        if (PMIX_SUCCESS != ret) {
+            return ret;
+        }
+        p += chunk;
+        n -= (size_t) chunk;
+    }
+    return ret;
+}
+
+pmix_status_t pmix_bfrop_unpack_bytes(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
+                                      void *dest, size_t n)
+{
+    char *p = (char *) dest;
+    pmix_status_t ret = PMIX_SUCCESS;
+    int32_t chunk;
+
+    while (0 < n) {
+        chunk = ((size_t) pmix_bfrop_bytes_piece < n) ? pmix_bfrop_bytes_piece : (int32_t) n;
+        PMIX_BFROPS_UNPACK_TYPE(ret, buffer, p, &chunk, PMIX_BYTE, regtypes);
+        if (PMIX_SUCCESS != ret) {
+            return ret;
+        }
+        p += chunk;
+        n -= (size_t) chunk;
+    }
+    return ret;
+}
+
 pmix_status_t pmix_bfrop_store_data_type(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
                                          pmix_data_type_t type)
 {

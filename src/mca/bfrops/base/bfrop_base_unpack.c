@@ -1147,7 +1147,6 @@ pmix_status_t pmix_bfrops_base_unpack_buf(pmix_pointer_array_t *regtypes, pmix_b
         if (PMIX_SUCCESS != ret) {
             return ret;
         }
-        m = nbytes;
         /* setup the buffer's data region */
         if (0 < nbytes) {
             if (!pmix_bfrop_bytes_fit(buffer, nbytes, 1, PMIX_BUFFER)) {
@@ -1158,15 +1157,15 @@ pmix_status_t pmix_bfrops_base_unpack_buf(pmix_pointer_array_t *regtypes, pmix_b
                 return PMIX_ERR_NOMEM;
             }
             /* unpack the bytes */
-            PMIX_BFROPS_UNPACK_TYPE(ret, buffer, ptr[i].base_ptr, &m, PMIX_BYTE, regtypes);
+            ret = pmix_bfrop_unpack_bytes(regtypes, buffer, ptr[i].base_ptr, nbytes);
             if (PMIX_SUCCESS != ret) {
                 return ret;
             }
         }
-        ptr[i].pack_ptr = ptr[i].base_ptr + m;
+        ptr[i].pack_ptr = ptr[i].base_ptr + nbytes;
         ptr[i].unpack_ptr = ptr[i].base_ptr;
         ptr[i].bytes_allocated = nbytes;
-        ptr[i].bytes_used = m;
+        ptr[i].bytes_used = nbytes;
     }
     return PMIX_SUCCESS;
 }
@@ -1425,8 +1424,7 @@ pmix_status_t pmix_bfrops_base_unpack_bo(pmix_pointer_array_t *regtypes, pmix_bu
                 ptr[i].size = 0;
                 return PMIX_ERR_NOMEM;
             }
-            m = ptr[i].size;
-            PMIX_BFROPS_UNPACK_TYPE(ret, buffer, ptr[i].bytes, &m, PMIX_BYTE, regtypes);
+            ret = pmix_bfrop_unpack_bytes(regtypes, buffer, ptr[i].bytes, ptr[i].size);
             if (PMIX_SUCCESS != ret) {
                 return ret;
             }
@@ -2048,8 +2046,7 @@ pmix_status_t pmix_bfrops_base_unpack_regex2(pmix_pointer_array_t *regtypes, pmi
                 ptr[i].len = 0;
                 return PMIX_ERR_NOMEM;
             }
-            m = ptr[i].len;
-            PMIX_BFROPS_UNPACK_TYPE(ret, buffer, ptr[i].bytes, &m, PMIX_BYTE, regtypes);
+            ret = pmix_bfrop_unpack_bytes(regtypes, buffer, ptr[i].bytes, ptr[i].len);
             if (PMIX_SUCCESS != ret) {
                 PMIX_ERROR_LOG(ret);
                 return ret;
@@ -2351,8 +2348,7 @@ pmix_status_t pmix_bfrops_base_unpack_endpoint(pmix_pointer_array_t *regtypes,
                 ptr[i].endpt.size = 0;
                 return PMIX_ERR_NOMEM;
             }
-            m = ptr[i].endpt.size;
-            PMIX_BFROPS_UNPACK_TYPE(ret, buffer, ptr[i].endpt.bytes, &m, PMIX_BYTE, regtypes);
+            ret = pmix_bfrop_unpack_bytes(regtypes, buffer, ptr[i].endpt.bytes, ptr[i].endpt.size);
             if (PMIX_SUCCESS != ret) {
                 PMIX_ERROR_LOG(ret);
                 return ret;
@@ -2542,8 +2538,7 @@ pmix_status_t pmix_bfrops_base_unpack_dbuf(pmix_pointer_array_t *regtypes, pmix_
                 ptr[i].bytes_used = 0;
                 return PMIX_ERR_NOMEM;
             }
-            m = ptr[i].bytes_used;
-            PMIX_BFROPS_UNPACK_TYPE(ret, buffer, ptr[i].base_ptr, &m, PMIX_BYTE, regtypes);
+            ret = pmix_bfrop_unpack_bytes(regtypes, buffer, ptr[i].base_ptr, ptr[i].bytes_used);
             if (PMIX_SUCCESS != ret) {
                 return ret;
             }
