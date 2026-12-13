@@ -807,6 +807,59 @@ static void test_getpid_tcp(void)
 }
 #endif
 
+#if PMIX_ENABLE_LEGACY_CLIENTS
+/* The search for the process holding a connection looks through no more
+ * than pmix_util_tcp_search_max_fds descriptors: a child holding the far
+ * end behind 64 others is not found within 16, and is with no limit */
+static void test_search_limit(void)
+{
+    int c, s, n, extra[64];
+    pid_t child, got;
+    size_t saved = pmix_util_tcp_search_max_fds;
+    pmix_status_t rc;
+
+    for (n = 0; n < 64; n++) {
+        extra[n] = open("/dev/null", O_RDONLY);
+    }
+    if (!tcp_pair(AF_INET, false, &c, &s)) {
+        report("search limit: setup (no loopback connection)", 0);
+        return;
+    }
+    child = start_holder();
+    for (n = 0; n < 64; n++) {
+        if (0 <= extra[n]) {
+            close(extra[n]);
+        }
+    }
+    close(c);
+    if (0 > child) {
+        report("search limit: setup (fork failed)", 0);
+        close(s);
+        return;
+    }
+    got = 0;
+    if (PMIX_ERR_NOT_SUPPORTED == pmix_util_getpid_tcp(s, child, &got)) {
+        fprintf(stdout, "    SKIP  pmix_util_getpid_tcp is not supported here\n");
+    } else {
+        pmix_util_tcp_search_max_fds = 16;
+        got = 4242;
+        rc = pmix_util_getpid_tcp(s, child, &got);
+        report("getpid_tcp gives up past its descriptor limit",
+               PMIX_ERR_RESOURCE_BUSY == rc && 4242 == got);
+        rc = pmix_util_pid_holds_tcp(s, child);
+        report("pid_holds_tcp gives up past its descriptor limit", PMIX_ERR_RESOURCE_BUSY == rc);
+        pmix_util_tcp_search_max_fds = 0;
+        rc = pmix_util_getpid_tcp(s, 0, &got);
+        report("getpid_tcp with no limit finds the holder", PMIX_SUCCESS == rc && got == child);
+        report("pid_holds_tcp with no limit finds it holds the connection",
+               PMIX_SUCCESS == pmix_util_pid_holds_tcp(s, child));
+        pmix_util_tcp_search_max_fds = saved;
+    }
+    stop_holder(child);
+    close(s);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     int sd[2], c, s;
@@ -877,6 +930,7 @@ int main(int argc, char **argv)
 #if PMIX_ENABLE_LEGACY_CLIENTS
     fprintf(stdout, "\n=== pmix_util_getpid_tcp, pmix_util_proc_getenv ===\n");
     test_getpid_tcp();
+    test_search_limit();
 #endif
     if (tcp_pair(AF_INET, false, &c, &s)) {
         pid_t p = 0;

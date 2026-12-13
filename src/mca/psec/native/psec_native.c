@@ -200,6 +200,7 @@ static pmix_status_t validate_cred(struct pmix_peer_t *peer, const pmix_info_t d
 {
     static bool warned_unowned = false;
     static bool warned_no_table = false;
+    static bool warned_search_limit = false;
     pmix_peer_t *pr = (pmix_peer_t *) peer;
     uid_t euid = (uid_t) -1;
     gid_t egid = (gid_t) -1;
@@ -311,6 +312,18 @@ static pmix_status_t validate_cred(struct pmix_peer_t *peer, const pmix_info_t d
             pmix_show_help("help-psec-native.txt", "unowned-peer", true,
                            pmix_fd_get_peer_name(pr->sd), (unsigned long) euid);
             warned_unowned = true;
+        }
+        return PMIX_ERR_INVALID_CRED;
+
+    } else if (PMIX_ERR_RESOURCE_BUSY == rc) {
+        /* on macOS the owner is found by looking through the descriptors
+         * of the processes this one may describe, and the search gave up
+         * at its limit. Said once, as it holds for later peers too */
+        if (!warned_search_limit) {
+            pmix_show_help("help-psec-native.txt", "search-limit", true,
+                           pmix_fd_get_peer_name(pr->sd),
+                           (unsigned long) pmix_util_tcp_search_max_fds);
+            warned_search_limit = true;
         }
         return PMIX_ERR_INVALID_CRED;
 

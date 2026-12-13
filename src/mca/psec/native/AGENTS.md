@@ -76,7 +76,13 @@ After the `PMIX_CRED_TYPE` screen and the protocol checks (a
    refused too: with legacy clients on, `no-tcp-table` is shown once per
    server, saying legacy clients are supported on Linux and macOS only;
    without them, verbose output only - there is no TCP listener to reach
-   it then. Any other failed lookup -
+   it then. On macOS, in a server taking legacy clients, the search for
+   the holder is limited to `ptl_base_legacy_search_max_fds` descriptors
+   (`pmix_util_tcp_search_max_fds`): past it the lookup answers
+   `PMIX_ERR_RESOURCE_BUSY`, refused `PMIX_ERR_INVALID_CRED` with
+   `search-limit` shown once per server. This lookup runs on the
+   progress thread, in ptl's `validate`; only the later search for the
+   holder's pid has a thread of its own. Any other failed lookup -
    `PMIX_ERR_OUT_OF_RESOURCE` (the server is out of descriptors or
    memory), `PMIX_ERR_BAD_PARAM`, `PMIX_ERR_NOT_FOUND` for a peer not at
    an address of this host - is no answer, and refuses the peer
