@@ -272,7 +272,16 @@ pmix_status_t pmix_bfrops_base_pack_string(pmix_pointer_array_t *regtypes, pmix_
                 return ret;
             }
         } else {
-            len = (int32_t) strlen(ssrc[i]) + 1; // retain the NULL terminator
+            size_t slen = strlen(ssrc[i]);
+
+            /* the wire holds the length, terminator included, as an
+             * int32_t: a longer string cannot be described, and cast to
+             * one its length would wrap - so refuse it, rather than send
+             * a length that is not the string's */
+            if ((size_t) INT32_MAX <= slen) {
+                return PMIX_ERR_BAD_PARAM;
+            }
+            len = (int32_t) slen + 1; // retain the NULL terminator
             PMIX_BFROPS_PACK_TYPE(ret, buffer, &len, 1, PMIX_INT32, regtypes);
             if (PMIX_SUCCESS != ret) {
                 return ret;
@@ -431,8 +440,7 @@ pmix_status_t pmix_bfrops_base_pack_buf(pmix_pointer_array_t *regtypes, pmix_buf
         }
         /* pack the bytes */
         if (0 < ptr[i].bytes_used) {
-            PMIX_BFROPS_PACK_TYPE(ret, buffer, ptr[i].base_ptr, ptr[i].bytes_used, PMIX_BYTE,
-                                  regtypes);
+            ret = pmix_bfrop_pack_bytes(regtypes, buffer, ptr[i].base_ptr, ptr[i].bytes_used);
             if (PMIX_SUCCESS != ret) {
                 return ret;
             }
@@ -457,7 +465,7 @@ pmix_status_t pmix_bfrops_base_pack_bo(pmix_pointer_array_t *regtypes, pmix_buff
             return ret;
         }
         if (0 < bo[i].size) {
-            PMIX_BFROPS_PACK_TYPE(ret, buffer, bo[i].bytes, bo[i].size, PMIX_BYTE, regtypes);
+            ret = pmix_bfrop_pack_bytes(regtypes, buffer, bo[i].bytes, bo[i].size);
             if (PMIX_SUCCESS != ret) {
                 return ret;
             }
@@ -1324,7 +1332,7 @@ pmix_status_t pmix_bfrops_base_pack_regex2(pmix_pointer_array_t *regtypes, pmix_
             return ret;
         }
         if (0 < ptr[i].len) {
-            PMIX_BFROPS_PACK_TYPE(ret, buffer, ptr[i].bytes, ptr[i].len, PMIX_BYTE, regtypes);
+            ret = pmix_bfrop_pack_bytes(regtypes, buffer, ptr[i].bytes, ptr[i].len);
             if (PMIX_SUCCESS != ret) {
                 return ret;
             }
@@ -1520,8 +1528,7 @@ pmix_status_t pmix_bfrops_base_pack_endpoint(pmix_pointer_array_t *regtypes, pmi
             return ret;
         }
         if (0 < ptr[i].endpt.size) {
-            PMIX_BFROPS_PACK_TYPE(ret, buffer, ptr[i].endpt.bytes, ptr[i].endpt.size, PMIX_BYTE,
-                                  regtypes);
+            ret = pmix_bfrop_pack_bytes(regtypes, buffer, ptr[i].endpt.bytes, ptr[i].endpt.size);
             if (PMIX_SUCCESS != ret) {
                 return ret;
             }
@@ -1609,8 +1616,7 @@ pmix_status_t pmix_bfrops_base_pack_dbuf(pmix_pointer_array_t *regtypes, pmix_bu
             return ret;
         }
         if (0 < ptr[i].bytes_used) {
-            PMIX_BFROPS_PACK_TYPE(ret, buffer, ptr[i].base_ptr, ptr[i].bytes_used, PMIX_BYTE,
-                                  regtypes);
+            ret = pmix_bfrop_pack_bytes(regtypes, buffer, ptr[i].base_ptr, ptr[i].bytes_used);
             if (PMIX_SUCCESS != ret) {
                 return ret;
             }

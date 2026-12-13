@@ -1450,6 +1450,230 @@ static void test_modex_under_default_limits(void)
            PMIX_SUCCESS == rc && nent * nprocs == nkv);
 }
 
+/* The five payloads whose length is a size_t on the wire - a byte
+ * object, a buffer, a data buffer, an endpoint and a regex2 - are packed
+ * and unpacked in pieces, since a type's pack takes an int32_t count and
+ * a payload of 2 GiB or more would not fit one. The pieces are lowered
+ * to a few bytes here, so a small payload takes many of them: each must
+ * pack to exactly the bytes it packs to in one piece - the wire format
+ * does not change - and must come back intact. */
+static bool pack_payload(pmix_data_buffer_t *buf, pmix_data_type_t type, char *bytes, size_t n)
+{
+    pmix_byte_object_t bo;
+    pmix_data_buffer_t db;
+    pmix_endpoint_t ep;
+    pmix_regex2_t rx;
+    pmix_buffer_t pb;
+    pmix_status_t rc;
+
+    switch (type) {
+    case PMIX_BUFFER:
+        PMIX_CONSTRUCT(&pb, pmix_buffer_t);
+        pb.type = PMIX_BFROP_BUFFER_NON_DESC;
+        pb.base_ptr = bytes;
+        pb.bytes_used = n;
+        pb.bytes_allocated = n;
+        pb.pack_ptr = bytes + n;
+        pb.unpack_ptr = bytes;
+        rc = PMIx_Data_pack(NULL, buf, &pb, 1, type);
+        pb.base_ptr = NULL;
+        pb.bytes_used = 0;
+        pb.bytes_allocated = 0;
+        PMIX_DESTRUCT(&pb);
+        break;
+    case PMIX_BYTE_OBJECT:
+        bo.bytes = bytes;
+        bo.size = n;
+        rc = PMIx_Data_pack(NULL, buf, &bo, 1, type);
+        break;
+    case PMIX_DATA_BUFFER:
+        PMIX_DATA_BUFFER_CONSTRUCT(&db);
+        PMIX_DATA_BUFFER_LOAD(&db, bytes, n);
+        rc = PMIx_Data_pack(NULL, buf, &db, 1, type);
+        db.base_ptr = NULL;
+        PMIX_DATA_BUFFER_DESTRUCT(&db);
+        break;
+    case PMIX_ENDPOINT:
+        memset(&ep, 0, sizeof(ep));
+        ep.uuid = "u";
+        ep.osname = "o";
+        ep.endpt.bytes = bytes;
+        ep.endpt.size = n;
+        rc = PMIx_Data_pack(NULL, buf, &ep, 1, type);
+        break;
+    case PMIX_REGEX2:
+        memset(&rx, 0, sizeof(rx));
+        rx.bytes = (uint8_t *) bytes;
+        rx.len = n;
+        rc = PMIx_Data_pack(NULL, buf, &rx, 1, type);
+        break;
+    default:
+        return false;
+    }
+    return PMIX_SUCCESS == rc;
+}
+
+/* unpack what pack_payload packed, and compare it with `bytes` */
+static bool payload_intact(pmix_data_buffer_t *buf, pmix_data_type_t type, const char *bytes,
+                           size_t n)
+{
+    pmix_byte_object_t bo;
+    pmix_data_buffer_t db;
+    pmix_endpoint_t ep;
+    pmix_regex2_t rx;
+    pmix_buffer_t pb;
+    int32_t cnt = 1;
+    bool ok = false;
+
+    switch (type) {
+    case PMIX_BUFFER:
+        PMIX_CONSTRUCT(&pb, pmix_buffer_t);
+        PMIX_DESTRUCT(&pb);
+        if (PMIX_SUCCESS == PMIx_Data_unpack(NULL, buf, &pb, &cnt, type)) {
+            ok = (n == pb.bytes_used && 0 == memcmp(pb.base_ptr, bytes, n));
+            PMIX_DESTRUCT(&pb);
+        }
+        break;
+    case PMIX_BYTE_OBJECT:
+        PMIX_BYTE_OBJECT_CONSTRUCT(&bo);
+        if (PMIX_SUCCESS == PMIx_Data_unpack(NULL, buf, &bo, &cnt, type)) {
+            ok = (n == bo.size && 0 == memcmp(bo.bytes, bytes, n));
+        }
+        PMIX_BYTE_OBJECT_DESTRUCT(&bo);
+        break;
+    case PMIX_DATA_BUFFER:
+        PMIX_DATA_BUFFER_CONSTRUCT(&db);
+        if (PMIX_SUCCESS == PMIx_Data_unpack(NULL, buf, &db, &cnt, type)) {
+            ok = (n == db.bytes_used && 0 == memcmp(db.base_ptr, bytes, n));
+        }
+        PMIX_DATA_BUFFER_DESTRUCT(&db);
+        break;
+    case PMIX_ENDPOINT:
+        memset(&ep, 0, sizeof(ep));
+        if (PMIX_SUCCESS == PMIx_Data_unpack(NULL, buf, &ep, &cnt, type)) {
+            ok = (n == ep.endpt.size && 0 == memcmp(ep.endpt.bytes, bytes, n) &&
+                  NULL != ep.osname && 0 == strcmp(ep.osname, "o"));
+        }
+        free(ep.uuid);
+        free(ep.osname);
+        free(ep.endpt.bytes);
+        break;
+    case PMIX_REGEX2:
+        memset(&rx, 0, sizeof(rx));
+        if (PMIX_SUCCESS == PMIx_Data_unpack(NULL, buf, &rx, &cnt, type)) {
+            ok = (n == rx.len && 0 == memcmp(rx.bytes, bytes, n));
+        }
+        free(rx.bytes);
+        break;
+    default:
+        break;
+    }
+    return ok;
+}
+
+static void test_payloads_in_pieces(void)
+{
+    static const pmix_data_type_t types[] = {PMIX_BYTE_OBJECT, PMIX_BUFFER, PMIX_DATA_BUFFER,
+                                             PMIX_ENDPOINT, PMIX_REGEX2};
+    static const size_t sizes[] = {1, 6, 7, 8, 50, 4097};
+    pmix_data_buffer_t whole, pieces;
+    pmix_byte_object_t wbo, pbo;
+    char bytes[4097];
+    size_t t, z, i;
+    int ok = 1;
+
+    for (i = 0; i < sizeof(bytes); i++) {
+        bytes[i] = (char) (i * 7 + 3);
+    }
+    for (t = 0; t < sizeof(types) / sizeof(types[0]); t++) {
+        for (z = 0; z < sizeof(sizes) / sizeof(sizes[0]); z++) {
+            PMIX_DATA_BUFFER_CONSTRUCT(&whole);
+            PMIX_DATA_BUFFER_CONSTRUCT(&pieces);
+            pmix_bfrop_bytes_piece = INT32_MAX;
+            if (!pack_payload(&whole, types[t], bytes, sizes[z])) {
+                ok = 0;
+            }
+            pmix_bfrop_bytes_piece = 7;
+            if (!pack_payload(&pieces, types[t], bytes, sizes[z])) {
+                ok = 0;
+            }
+            PMIx_Data_unload(&whole, &wbo);
+            PMIx_Data_unload(&pieces, &pbo);
+            if (wbo.size != pbo.size || 0 != memcmp(wbo.bytes, pbo.bytes, wbo.size)) {
+                fprintf(stdout, "    %s of %lu bytes packed differently in pieces\n",
+                        PMIx_Data_type_string(types[t]), (unsigned long) sizes[z]);
+                ok = 0;
+            }
+            PMIx_Data_load(&pieces, &pbo);
+            if (!payload_intact(&pieces, types[t], bytes, sizes[z])) {
+                fprintf(stdout, "    %s of %lu bytes did not come back from pieces\n",
+                        PMIx_Data_type_string(types[t]), (unsigned long) sizes[z]);
+                ok = 0;
+            }
+            PMIX_BYTE_OBJECT_DESTRUCT(&wbo);
+            PMIX_DATA_BUFFER_DESTRUCT(&whole);
+            PMIX_DATA_BUFFER_DESTRUCT(&pieces);
+        }
+    }
+    pmix_bfrop_bytes_piece = INT32_MAX;
+    report("a payload packed and unpacked in pieces is the same on the wire, and intact", ok);
+}
+
+/* The real thing, which needs several times the payload in memory, so it
+ * runs only when BFROPS_LARGE_PAYLOAD_MIB names the size, in MiB: a byte
+ * object that large packs and comes back intact. 2100 is past the 2 GiB
+ * an int32_t count can hold; 4196 is past 4 GiB, where a count cast to
+ * 32 bits wraps to a small positive number instead of a negative one */
+static void test_payload_over_2gib(void)
+{
+    const char *env = getenv("BFROPS_LARGE_PAYLOAD_MIB");
+    size_t n, i;
+    pmix_data_buffer_t buf;
+    char *bytes;
+    bool ok;
+
+    if (NULL == env || 0 >= atol(env)) {
+        fprintf(stdout, "  SKIP: a byte object over 2 GiB (set BFROPS_LARGE_PAYLOAD_MIB)\n");
+        return;
+    }
+    n = (size_t) atol(env) * 1024 * 1024;
+    bytes = (char *) malloc(n);
+    if (NULL == bytes) {
+        report("a byte object over 2 GiB packs and comes back intact", 0);
+        return;
+    }
+    for (i = 0; i < n; i += 4096) {
+        bytes[i] = (char) (i >> 12);
+    }
+    bytes[n - 1] = 'z';
+    PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+    ok = pack_payload(&buf, PMIX_BYTE_OBJECT, bytes, n);
+    if (ok) {
+        ok = payload_intact(&buf, PMIX_BYTE_OBJECT, bytes, n);
+    }
+    PMIX_DATA_BUFFER_DESTRUCT(&buf);
+    if (!ok) {
+        fprintf(stdout, "    a %lu MiB byte object did not round-trip\n",
+                (unsigned long) (n >> 20));
+    }
+    report("a byte object over 2 GiB packs and comes back intact", ok);
+
+    /* a string's length is an int32_t on the wire: one that long cannot
+     * be described, and is refused rather than sent with a wrapped length */
+    if ((size_t) INT32_MAX <= n - 1) {
+        pmix_status_t rc;
+
+        memset(bytes, 's', n - 1);
+        bytes[n - 1] = '\0';
+        PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+        rc = PMIx_Data_pack(NULL, &buf, &bytes, 1, PMIX_STRING);
+        PMIX_DATA_BUFFER_DESTRUCT(&buf);
+        report("a string of 2 GiB or more is refused, not packed with a wrapped length",
+               PMIX_ERR_BAD_PARAM == rc);
+    }
+    free(bytes);
+}
+
 /* The refusal explains itself through show_help, and a topic missing
  * from the help file would replace that with "could not find that help
  * reference" on exactly the path an operator most needs to read */
@@ -2150,6 +2374,8 @@ int main(int argc, char **argv)
     test_size_cap_bounds_the_total();
     test_fixed_structs_are_charged();
     test_modex_under_default_limits();
+    test_payloads_in_pieces();
+    test_payload_over_2gib();
     test_budget_help_topic();
     test_a_value_cannot_carry_an_oversized_type();
     test_random_bytes_through_every_unpacker();
