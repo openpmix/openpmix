@@ -39,7 +39,12 @@
  * was bound to - a process given the same pid
  * (pmix_util_proc_start_test_shift). With the server made unable to look at the owner's
  * processes (pmix_util_getpid_test_denied), a tool that names no rank is
- * taken and the host given no pid, and a client is refused.
+ * taken and the host given no pid, and a client is refused. With the
+ * search limited to one descriptor (ptl_base_legacy_search_max_fds), a
+ * client is refused and the server's message names the limit. With
+ * ptl_base_max_pending_connections at one, a client that connects while
+ * another waits to be looked for is refused, the other taken, and one
+ * that connects once that one has gone taken too.
  *
  * Each case also requires the server to log no error for the message. The
  * parsers once unpacked a count out of the pad and took the failure as
@@ -169,6 +174,13 @@ typedef struct {
      * looks as if it started later than the process the token was bound
      * to - one given the same pid - and taken when it does not */
     bool reconnect;
+    /* the server looks through no more than one descriptor for the
+     * process holding the connection, and says so */
+    bool limited;
+    /* ptl_base_max_pending_connections is 1: the process connects again
+     * while its first connection waits to be looked for, and that second
+     * connection is refused PMIX_ERR_OUT_OF_RESOURCE */
+    bool crowded;
 } legacy_case_t;
 
 /* Build the connect-ack a v4.1 simple client or self-started tool sends,
@@ -223,10 +235,9 @@ static char *build_legacy_ack(bool tool, const char *bfrops, const pmix_byte_obj
     return msg;
 }
 
-/* One connection: send the connect-ack to the server at `port` and write
- * the status word it is answered with to `fd` - INT32_MIN if the
- * connection closes without one */
-static int legacy_connect(int fd, int port, bool tool, const char *bfrops)
+/* Open a connection to the server at `port` and send it the
+ * connect-ack: the socket, or -1 */
+static int legacy_send(int port, bool tool, const char *bfrops)
 {
     pmix_byte_object_t cred;
     char credbytes[sizeof(uid_t) + sizeof(gid_t)];
@@ -236,8 +247,6 @@ static int legacy_connect(int fd, int port, bool tool, const char *bfrops)
     struct timeval tv = {20, 0};
     char *msg;
     size_t sz;
-    uint32_t reply;
-    int32_t answer = INT32_MIN;
     int sd;
 
     sd = socket(AF_INET, SOCK_STREAM, 0);
@@ -246,7 +255,7 @@ static int legacy_connect(int fd, int port, bool tool, const char *bfrops)
     sa.sin_port = htons(port);
     sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (0 > sd || 0 != connect(sd, (struct sockaddr *) &sa, sizeof(sa))) {
-        return CHILD_SETUP;
+        return -1;
     }
     setsockopt(sd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
@@ -260,9 +269,20 @@ static int legacy_connect(int fd, int port, bool tool, const char *bfrops)
     cred.size = sizeof(uid_t) + sizeof(gid_t);
     msg = build_legacy_ack(tool, bfrops, &cred, &sz);
     if ((ssize_t) sz != write(sd, msg, sz)) {
-        return CHILD_SETUP;
+        free(msg);
+        close(sd);
+        return -1;
     }
     free(msg);
+    return sd;
+}
+
+/* Write the status word the connection `sd` is answered with to `fd` -
+ * INT32_MIN if it closes without one - and close it */
+static int legacy_answer(int fd, int sd)
+{
+    uint32_t reply;
+    int32_t answer = INT32_MIN;
 
     /* the first thing back is the status, in network order */
     if (sizeof(reply) == read(sd, &reply, sizeof(reply))) {
@@ -275,6 +295,43 @@ static int legacy_connect(int fd, int port, bool tool, const char *bfrops)
     return CHILD_PASS;
 }
 
+/* One connection: send the connect-ack to the server at `port` and write
+ * the status word it is answered with to `fd` */
+static int legacy_connect(int fd, int port, bool tool, const char *bfrops)
+{
+    int sd = legacy_send(port, tool, bfrops);
+
+    if (0 > sd) {
+        return CHILD_SETUP;
+    }
+    return legacy_answer(fd, sd);
+}
+
+/* Two connections, the second opened while the first waits for its
+ * answer: write the second's answer to `fd`, then the first's - and then
+ * that of a third, opened once the first has closed */
+static int legacy_crowd(int fd, int port, bool tool, const char *bfrops)
+{
+    int rc, first = legacy_send(port, tool, bfrops);
+
+    if (0 > first) {
+        return CHILD_SETUP;
+    }
+    /* the first is being looked for by now */
+    usleep(300000);
+    if (CHILD_PASS != legacy_connect(fd, port, tool, bfrops)) {
+        close(first);
+        return CHILD_SETUP;
+    }
+    rc = legacy_answer(fd, first);
+    if (CHILD_PASS != rc) {
+        return rc;
+    }
+    /* the server has seen the first close by now */
+    usleep(300000);
+    return legacy_connect(fd, port, tool, bfrops);
+}
+
 /* The connecting process: connect `rounds` times, each after the first
  * once a byte arrives on `gofd` */
 static int legacy_client(int fd, int port, bool tool, const char *bfrops, int rounds, int gofd)
@@ -282,6 +339,9 @@ static int legacy_client(int fd, int port, bool tool, const char *bfrops, int ro
     char go;
     int k, rc = CHILD_PASS;
 
+    if (0 == rounds) {
+        return legacy_crowd(fd, port, tool, bfrops);
+    }
     for (k = 0; k < rounds && CHILD_PASS == rc; k++) {
         if (0 < k && 1 != read(gofd, &go, 1)) {
             return CHILD_SETUP;
@@ -316,11 +376,17 @@ static int legacy_child(const legacy_case_t *lc)
     char *p, **env = NULL, portstr[16], fdstr[16], gostr[16];
     char *args[] = {(char *) self, "--legacy-client", fdstr, portstr,
                     lc->tool ? "1" : "0", (char *) lc->bfrops,
-                    lc->reconnect ? "3" : "1", gostr, NULL};
+                    lc->reconnect ? "3" : (lc->crowded ? "0" : "1"), gostr, NULL};
     int32_t answer;
     int pfd[2], gfd[2], status;
     pid_t client, second;
 
+    if (lc->limited) {
+        setenv("PMIX_MCA_ptl_base_legacy_search_max_fds", "1", 1);
+    }
+    if (lc->crowded) {
+        setenv("PMIX_MCA_ptl_base_max_pending_connections", "1", 1);
+    }
     {
         /* tools connect here, which a server takes only with tool support */
         pmix_info_t tsinfo;
@@ -335,6 +401,10 @@ static int legacy_child(const legacy_case_t *lc)
     }
 #if PMIX_ENABLE_LEGACY_CLIENTS
     pmix_util_getpid_test_denied = lc->denied;
+    if (lc->crowded) {
+        /* long enough for the second connection to arrive */
+        pmix_ptl_base_legacy_search_test_delay = 1000000;
+    }
 #endif
     env = PMIx_Argv_copy(environ);
     if (!lc->tool) {
@@ -397,6 +467,38 @@ static int legacy_child(const legacy_case_t *lc)
         (void) waitpid(client, &status, 0);
         fprintf(stderr, "the connecting process did not report\n");
         return CHILD_SETUP;
+    }
+    if (lc->crowded) {
+        /* that was the second connection's answer; the first's follows */
+        if (PMIX_ERR_OUT_OF_RESOURCE != (pmix_status_t) answer) {
+            fprintf(stderr, "a client connecting while another waited to be looked for was "
+                            "answered %s, expected %s\n",
+                    PMIx_Error_string((pmix_status_t) answer),
+                    PMIx_Error_string(PMIX_ERR_OUT_OF_RESOURCE));
+            close(gfd[1]);
+            (void) waitpid(client, &status, 0);
+            return CHILD_FAIL;
+        }
+        if (sizeof(answer) != read(pfd[0], &answer, sizeof(answer))) {
+            close(gfd[1]);
+            (void) waitpid(client, &status, 0);
+            fprintf(stderr, "the connecting process did not report its first connection\n");
+            return CHILD_SETUP;
+        }
+        if (PMIX_SUCCESS == (pmix_status_t) answer) {
+            int32_t third = INT32_MIN;
+
+            /* the first has left the count of clients waiting */
+            if (sizeof(third) != read(pfd[0], &third, sizeof(third)) ||
+                PMIX_SUCCESS != (pmix_status_t) third) {
+                fprintf(stderr, "a client connecting once the one waiting was taken was "
+                                "answered %s\n",
+                        PMIx_Error_string((pmix_status_t) third));
+                close(gfd[1]);
+                (void) waitpid(client, &status, 0);
+                return CHILD_FAIL;
+            }
+        }
     }
     if (lc->reconnect && PMIX_SUCCESS == (pmix_status_t) answer) {
         pmix_status_t later, again;
@@ -479,6 +581,10 @@ static int legacy_child(const legacy_case_t *lc)
             return CHILD_FAIL;
         }
     }
+    if (lc->limited) {
+        /* the server's message is written from its progress thread */
+        usleep(300000);
+    }
     /* no finalize: the server would wait on a peer this test never runs */
     return CHILD_PASS;
 }
@@ -488,12 +594,13 @@ static char scratch[256];
 /* whether the child's stderr holds a line the library logs for an
  * error - echoing all of it, which also carries the child's own reason
  * for a failure */
-static bool logged_error(const char *path)
+static bool logged_error(const char *path, const char *says, bool *said)
 {
     char line[512];
     bool found = false;
     FILE *fp = fopen(path, "r");
 
+    *said = false;
     if (NULL == fp) {
         return true;
     }
@@ -501,6 +608,9 @@ static bool logged_error(const char *path)
         fprintf(stdout, "    stderr: %s", line);
         if (NULL != strstr(line, "PMIX ERROR")) {
             found = true;
+        }
+        if (NULL != says && NULL != strstr(line, says)) {
+            *said = true;
         }
     }
     fclose(fp);
@@ -534,9 +644,13 @@ static void run_case(const char *name, const char *quiet, const legacy_case_t *l
     } else if (CHILD_SETUP == WEXITSTATUS(status)) {
         report(name, 0, "test setup failed");
     } else {
-        bool logged = logged_error(errpath);
+        bool said;
+        bool logged = logged_error(errpath, lc->limited ? "ptl_base_legacy_search_max_fds" : NULL,
+                                   &said);
 
-        report(name, CHILD_PASS == WEXITSTATUS(status), "see above");
+        report(name, CHILD_PASS == WEXITSTATUS(status) && (!lc->limited || said),
+               (CHILD_PASS == WEXITSTATUS(status)) ? "the server did not name the limit"
+                                                    : "see above");
         if (NULL != quiet) {
             report(quiet, !logged, "the server logged an error");
         }
@@ -577,25 +691,35 @@ static bool scratch_start(void)
 int main(int argc, char **argv)
 {
     static const legacy_case_t padded_client = {false, TOKEN_RIGHT, LEGACY_BFROPS, PMIX_SUCCESS,
-                                                false, false, false};
+                                                false, false, false, false, false};
     static const legacy_case_t bound_client = {false, TOKEN_RIGHT, LEGACY_BFROPS, PMIX_SUCCESS,
-                                               true, false, false};
+                                               true, false, false, false, false};
     static const legacy_case_t padded_tool = {true, TOKEN_NONE, LEGACY_BFROPS, PMIX_SUCCESS,
-                                              false, false, false};
+                                              false, false, false, false, false};
     static const legacy_case_t no_token = {false, TOKEN_NONE, LEGACY_BFROPS,
-                                           PMIX_ERR_INVALID_CRED, false, false, false};
+                                           PMIX_ERR_INVALID_CRED, false, false, false, false,
+                                           false};
     static const legacy_case_t other_token = {false, TOKEN_OTHER_RANK, LEGACY_BFROPS,
-                                              PMIX_ERR_INVALID_CRED, false, false, false};
+                                              PMIX_ERR_INVALID_CRED, false, false, false, false,
+                                           false};
     static const legacy_case_t client_v70 = {false, TOKEN_RIGHT, "v70", PMIX_ERR_NOT_SUPPORTED,
-                                             false, false, false};
+                                             false, false, false, false, false};
     static const legacy_case_t tool_v70 = {true, TOKEN_NONE, "v70", PMIX_ERR_NOT_SUPPORTED,
-                                           false, false, false};
+                                           false, false, false, false, false};
     static const legacy_case_t denied_tool = {true, TOKEN_NONE, LEGACY_BFROPS, PMIX_SUCCESS,
-                                              false, true, false};
+                                              false, true, false, false, false};
     static const legacy_case_t denied_client = {false, TOKEN_RIGHT, LEGACY_BFROPS,
-                                                PMIX_ERR_INVALID_CRED, false, true, false};
+                                                PMIX_ERR_INVALID_CRED, false, true, false, false,
+                                                false};
     static const legacy_case_t restarted_client = {false, TOKEN_RIGHT, LEGACY_BFROPS,
-                                                   PMIX_SUCCESS, false, false, true};
+                                                   PMIX_SUCCESS, false, false, true, false,
+                                                   false};
+    static const legacy_case_t crowded_client = {false, TOKEN_RIGHT, LEGACY_BFROPS,
+                                                 PMIX_SUCCESS, false, false, false, false,
+                                                 true};
+    static const legacy_case_t limited_client = {false, TOKEN_RIGHT, LEGACY_BFROPS,
+                                                 PMIX_ERR_INVALID_CRED, false, false, false,
+                                                 true, false};
 
     if (8 == argc && 0 == strcmp(argv[1], "--legacy-client")) {
         return legacy_client(atoi(argv[2]), atoi(argv[3]), 0 != atoi(argv[4]), argv[5],
@@ -641,6 +765,17 @@ int main(int argc, char **argv)
     run_case("a tool that names no rank is taken, and the host is given no pid", NULL,
              &denied_tool);
     run_case("a client is refused", NULL, &denied_client);
+
+    fprintf(stdout, "\n=== a search for the peer's process that meets its limit ===\n\n");
+    run_case("a client whose process is not found within ptl_base_legacy_search_max_fds "
+             "descriptors is refused, and the server names the limit",
+             NULL, &limited_client);
+
+    fprintf(stdout, "\n=== clients waiting to be looked for ===\n\n");
+    run_case("a client that connects while ptl_base_max_pending_connections clients wait to "
+             "be looked for is refused PMIX_ERR_OUT_OF_RESOURCE, the one waiting taken, and "
+             "one after it taken",
+             NULL, &crowded_client);
     fprintf(stdout, "\n%d passed, %d failed\n", npass, nfail);
     return (0 == nfail) ? 0 : 1;
 }

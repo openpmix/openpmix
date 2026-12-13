@@ -161,6 +161,7 @@
 #include "src/mca/psec/base/base.h"
 #include "src/mca/ptl/base/base.h"
 #include "src/mca/ptl/base/ptl_base_handshake.h"
+#include "src/runtime/pmix_progress_threads.h"
 #include "src/server/pmix_server_ops.h"
 #include "src/threads/pmix_threads.h"
 #include "src/util/pmix_environ.h"
@@ -2758,6 +2759,10 @@ static int case_token(int how)
         ack_bfrops = AC_TCP_BFROPS;
     }
     ac_unprepared = (9 == how);
+    if (14 == how) {
+        /* fewer descriptors than this process holds */
+        setenv("PMIX_MCA_ptl_base_legacy_search_max_fds", "1", 1);
+    }
     if (PMIX_SUCCESS != start_server(&mymodule, true, getuid())) {
         return CHILD_SETUP;
     }
@@ -2780,7 +2785,7 @@ static int case_token(int how)
         if (1 == how && !build_blob_token(&blob, wrong)) {
             return CHILD_SETUP;
         }
-        if (7 == how) {
+        if (7 == how || 14 == how) {
             env_token(pmix_getenv(PMIX_PTL_TOKEN_ENV, env));
         } else if (11 == how) {
             env_token(NULL);
@@ -2823,6 +2828,10 @@ static int case_token(int how)
     }
     if (5 == how || 6 == how || 8 == how) {
         return expect_status("this release over TCP", reply, PMIX_ERR_LOCAL_URI_REQUIRED);
+    }
+    if (14 == how) {
+        return expect_status("its process not found within the descriptor limit", reply,
+                             PMIX_ERR_INVALID_CRED);
     }
     return expect_status((1 == how || 13 == how) ? "presenting another token" :
                          (12 == how) ? "another server's token" : "presenting none", reply,
@@ -2876,6 +2885,10 @@ static int run_token_tcp_earlier_other_server(void)
 static int run_token_tcp_earlier_wrong(void)
 {
     return case_token(13);
+}
+static int run_token_tcp_earlier_limit(void)
+{
+    return case_token(14);
 }
 #endif
 static int run_token_tcp_tool_none(void)
@@ -3365,6 +3378,12 @@ static int case_legacy_refused(bool tool)
         fprintf(stdout, "    the server has a TCP listener\n");
         return CHILD_FAIL;
     }
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    if (PMIX_ERR_NOT_FOUND != pmix_progress_thread_pause(PMIX_PTL_LEGACY_SEARCH_THREAD)) {
+        fprintf(stdout, "    the server runs the thread that looks for legacy peers\n");
+        return CHILD_FAIL;
+    }
+#endif
     msg = build_ack(tool ? PMIX_TOOL_GIVEN_ID : PMIX_SIMPLE_CLIENT, tool ? AC_TOOLNS : AC_NSPACE,
                     0, "native", NULL, false, &sz);
     reply = send_ack(msg, sz, &sd);
@@ -3460,6 +3479,250 @@ static int case_tool_denied_pid(void)
     if (1 != ntool_connected || 0 != host_pid) {
         fprintf(stdout, "    the host was asked %d times, and given pid %ld\n",
                 ntool_connected, (long) host_pid);
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+
+static double seconds_since(const struct timeval *t0)
+{
+    struct timeval t1;
+
+    gettimeofday(&t1, NULL);
+    return (double) (t1.tv_sec - t0->tv_sec) + (double) (t1.tv_usec - t0->tv_usec) / 1e6;
+}
+
+/* The process of a peer of an earlier release is looked for on a thread
+ * of its own. While a search takes two seconds, a client of this release
+ * on the local socket is accepted at once; the tool looked for is accepted
+ * once its search is done */
+static int case_search_concurrent(void)
+{
+    pmix_byte_object_t blob;
+    struct timeval t0;
+    char *msg;
+    size_t sz;
+    int tsd = -1, csd = -1;
+    uint32_t u32;
+    double took;
+    pmix_status_t reply;
+
+    if (PMIX_SUCCESS != start_server(&mymodule, true, getuid()) || !build_blob(&blob)) {
+        return CHILD_SETUP;
+    }
+    /* the search answers as soon as it starts, which is two seconds on */
+    pmix_util_getpid_test_denied = true;
+    pmix_ptl_base_legacy_search_test_delay = 2000000;
+    msg = build_ack(PMIX_TOOL_NEEDS_ID, "", 0, "native", &blob, false, &sz);
+    if (!open_ack(msg, sz, &tsd)) {
+        return CHILD_SETUP;
+    }
+    free(msg);
+    usleep(200000);
+    /* the tool is being looked for: waiting, and the host not asked */
+    if (1 != pmix_ptl_base_waiting_tools() || 0 != ntool_connected) {
+        fprintf(stdout, "    the tool's search was not under way\n");
+        return CHILD_SETUP;
+    }
+
+    ack_local = true;
+    msg = build_ack(PMIX_SIMPLE_CLIENT, AC_NSPACE, 0, "native", &blob, false, &sz);
+    free(blob.bytes);
+    gettimeofday(&t0, NULL);
+    reply = send_ack(msg, sz, &csd);
+    free(msg);
+    if (PMIX_SUCCESS == reply) {
+        reply = read_u32(csd, &u32) ? PMIX_SUCCESS : PMIX_ERR_UNREACH;
+    }
+    took = seconds_since(&t0);
+    if (PMIX_SUCCESS != reply) {
+        fprintf(stdout, "    the client was refused: %s\n", PMIx_Error_string(reply));
+        return CHILD_FAIL;
+    }
+    if (1.0 <= took || 1 != nclient_connected || 0 != ntool_connected) {
+        fprintf(stdout, "    the client was accepted after %.1f s; the host was asked about "
+                        "%d clients and %d tools\n",
+                took, nclient_connected, ntool_connected);
+        return CHILD_FAIL;
+    }
+    if (!read_u32(tsd, &u32) || PMIX_SUCCESS != (pmix_status_t) u32 || 1 != ntool_connected) {
+        fprintf(stdout, "    the tool was not accepted once its search was done\n");
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+
+/* A tool of an earlier release that is refused once its process has been
+ * looked for makes way for a tool of its name that waited behind it. The
+ * first is refused because the server may not look for it; the second,
+ * looked for after the first is refused, is taken */
+static int case_search_makes_way(void)
+{
+    pmix_byte_object_t blob;
+    char *msg;
+    size_t sz;
+    int sda = -1, sdb = -1;
+    uint32_t u32;
+    pmix_status_t reply;
+
+    if (PMIX_SUCCESS != start_server(&mymodule, false, getuid()) || !build_blob(&blob)) {
+        return CHILD_SETUP;
+    }
+    pmix_util_getpid_test_denied = true;
+    pmix_ptl_base_legacy_search_test_delay = 1000000;
+    msg = build_ack(PMIX_TOOL_GIVEN_ID, AC_TOOLNS, 0, "native", &blob, false, &sz);
+    if (!open_ack(msg, sz, &sda)) {
+        return CHILD_SETUP;
+    }
+    usleep(200000);
+    if (!open_ack(msg, sz, &sdb)) {
+        return CHILD_SETUP;
+    }
+    free(msg);
+    free(blob.bytes);
+    usleep(200000);
+    /* the second waits its turn while the first is looked for */
+    if (1 != pmix_list_get_size(&pmix_ptl_base.tool_queue)) {
+        fprintf(stdout, "    %lu tools wait behind the one looked for\n",
+                (unsigned long) pmix_list_get_size(&pmix_ptl_base.tool_queue));
+        return CHILD_FAIL;
+    }
+    if (!read_u32(sda, &u32) || PMIX_ERR_INVALID_CRED != (pmix_status_t) u32) {
+        fprintf(stdout, "    the first tool was not refused\n");
+        return CHILD_FAIL;
+    }
+    /* the second is looked for a second from now */
+    pmix_util_getpid_test_denied = false;
+    reply = read_u32(sdb, &u32) ? (pmix_status_t) u32 : PMIX_ERR_UNREACH;
+    if (PMIX_SUCCESS == reply) {
+        reply = tool_replies(sdb);
+    }
+    if (PMIX_SUCCESS != reply || 1 != ntool_connected) {
+        fprintf(stdout, "    the second tool was answered %s, and the host asked %d times\n",
+                PMIx_Error_string(reply), ntool_connected);
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+
+/* A server finalized while it looks for the processes of three peers of
+ * an earlier release finishes the search under way, looks for neither
+ * of the others, tells all three they cannot reach it, never asks the
+ * host about them, and stops the search thread */
+static int case_search_finalize(void)
+{
+    pmix_byte_object_t blob;
+    struct timeval t0;
+    char *msg;
+    size_t sz;
+    int tsd[3], n;
+    uint32_t u32;
+    double took;
+    pmix_status_t rc;
+
+    if (PMIX_SUCCESS != start_server(&mymodule, false, getuid()) || !build_blob(&blob)) {
+        return CHILD_SETUP;
+    }
+    pmix_util_getpid_test_denied = true;
+    pmix_ptl_base_legacy_search_test_delay = 1000000;
+    msg = build_ack(PMIX_TOOL_NEEDS_ID, "", 0, "native", &blob, false, &sz);
+    free(blob.bytes);
+    for (n = 0; n < 3; n++) {
+        if (!open_ack(msg, sz, &tsd[n])) {
+            return CHILD_SETUP;
+        }
+    }
+    free(msg);
+    usleep(200000);
+    if (3 != pmix_ptl_base_waiting_tools() || 0 != ntool_connected) {
+        fprintf(stdout, "    the tools' searches were not under way\n");
+        return CHILD_SETUP;
+    }
+    gettimeofday(&t0, NULL);
+    rc = PMIx_server_finalize();
+    took = seconds_since(&t0);
+    /* the one under way takes a second; all three would take three */
+    if (PMIX_SUCCESS != rc || 2.0 <= took) {
+        fprintf(stdout, "    finalize returned %s after %.1f s\n", PMIx_Error_string(rc), took);
+        return CHILD_FAIL;
+    }
+    if (0 != ntool_connected) {
+        fprintf(stdout, "    the host was asked about a tool\n");
+        return CHILD_FAIL;
+    }
+    for (n = 0; n < 3; n++) {
+        if (!read_u32(tsd[n], &u32) || PMIX_ERR_UNREACH != (pmix_status_t) u32) {
+            fprintf(stdout, "    tool %d was not told PMIX_ERR_UNREACH\n", n);
+            return CHILD_FAIL;
+        }
+    }
+    if (PMIX_ERR_NOT_FOUND != pmix_progress_thread_pause(PMIX_PTL_LEGACY_SEARCH_THREAD)) {
+        fprintf(stdout, "    the search thread outlived finalize\n");
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+
+/* A tool of an earlier release whose wait for its answer is over by the
+ * time its turn to be looked for comes is refused with PMIX_ERR_TIMEOUT,
+ * and the host is not asked about it */
+static int case_search_timeout(void)
+{
+    pmix_byte_object_t blob;
+    char *msg;
+    size_t sz;
+    int sd = -1;
+    uint32_t u32;
+
+    setenv("PMIX_MCA_ptl_base_handshake_wait_time", "1", 1);
+    if (PMIX_SUCCESS != start_server(&mymodule, false, getuid()) || !build_blob(&blob)) {
+        return CHILD_SETUP;
+    }
+    /* were it looked for, it would be taken */
+    pmix_util_getpid_test_denied = true;
+    pmix_ptl_base_legacy_search_test_delay = 1500000;
+    msg = build_ack(PMIX_TOOL_NEEDS_ID, "", 0, "native", &blob, false, &sz);
+    free(blob.bytes);
+    if (!open_ack(msg, sz, &sd)) {
+        return CHILD_SETUP;
+    }
+    free(msg);
+    if (!read_u32(sd, &u32) || PMIX_ERR_TIMEOUT != (pmix_status_t) u32 || 0 != ntool_connected) {
+        fprintf(stdout, "    the tool was not refused PMIX_ERR_TIMEOUT before the host was "
+                        "asked\n");
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+
+/* A tool of an earlier release that closes its connection before its turn
+ * to be looked for comes is not looked for, and the host is not asked
+ * about it */
+static int case_search_gone(void)
+{
+    pmix_byte_object_t blob;
+    char *msg;
+    size_t sz;
+    int sd = -1;
+
+    if (PMIX_SUCCESS != start_server(&mymodule, false, getuid()) || !build_blob(&blob)) {
+        return CHILD_SETUP;
+    }
+    /* were it looked for, it would be taken */
+    pmix_util_getpid_test_denied = true;
+    pmix_ptl_base_legacy_search_test_delay = 500000;
+    msg = build_ack(PMIX_TOOL_NEEDS_ID, "", 0, "native", &blob, false, &sz);
+    free(blob.bytes);
+    if (!open_ack(msg, sz, &sd)) {
+        return CHILD_SETUP;
+    }
+    free(msg);
+    usleep(200000);
+    close(sd);
+    usleep(800000);
+    if (0 != ntool_connected || 0 != pmix_ptl_base_waiting_tools()) {
+        fprintf(stdout, "    the host was asked about %d tools, and %lu wait\n", ntool_connected,
+                (unsigned long) pmix_ptl_base_waiting_tools());
         return CHILD_FAIL;
     }
     return CHILD_PASS;
@@ -5991,6 +6254,20 @@ int main(int argc, char **argv)
 #if PMIX_ENABLE_LEGACY_CLIENTS
     run_case("a tool whose process the server may not look for is taken with no pid",
              case_tool_denied_pid);
+    run_case("a client of this release is accepted while the process of a legacy peer is "
+             "looked for",
+             case_search_concurrent);
+    run_case("a legacy tool refused once its process was looked for makes way for one of "
+             "its name",
+             case_search_makes_way);
+    run_case("a server finalized during searches for legacy peers' processes finishes "
+             "only the one under way",
+             case_search_finalize);
+    run_case("a legacy tool whose wait is over before it is looked for is refused "
+             "PMIX_ERR_TIMEOUT",
+             case_search_timeout);
+    run_case("a legacy tool that goes before it is looked for is not looked for",
+             case_search_gone);
 #endif
     run_case("a connect-ack too large to accept is refused with a status", run_limit_size);
     run_case("a connect-ack that does not arrive in time is refused with a status",
@@ -6071,6 +6348,9 @@ int main(int argc, char **argv)
     run_case("...and refused with the token there under another server's name",
              run_token_tcp_earlier_other_server);
     run_case("...and refused with another token there", run_token_tcp_earlier_wrong);
+    run_case("...and refused when its process is not found within "
+             "ptl_base_legacy_search_max_fds descriptors",
+             run_token_tcp_earlier_limit);
 #endif
     run_case("a client declaring an earlier release on the local socket is refused",
              run_earlier_local);

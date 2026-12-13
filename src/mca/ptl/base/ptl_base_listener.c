@@ -203,6 +203,10 @@ void pmix_ptl_base_stop_listening(void)
                             pmix_pending_connection_t) {
         pmix_ptl_base_drop_pending_connection(pnd, PMIX_ERR_UNREACH);
     }
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    /* and those whose process is still being looked for */
+    pmix_ptl_base_stop_legacy_search();
+#endif
     /* and the tools still waiting their turn with the host */
     while (NULL != (pnd = (pmix_pending_connection_t *) pmix_list_remove_first(
                         &pmix_ptl_base.tool_queue))) {
@@ -1695,6 +1699,12 @@ pmix_status_t pmix_ptl_base_setup_listener(pmix_info_t info[], size_t ninfo)
      * those who use it: peers of earlier releases. A process of this
      * release uses the local one */
     if (pmix_ptl_base.legacy_clients) {
+#if PMIX_ENABLE_LEGACY_CLIENTS
+        rc = pmix_ptl_base_start_legacy_search();
+        if (PMIX_SUCCESS != rc) {
+            goto sockerror;
+        }
+#endif
         rc = pmix_ptl_base_listen(info, ninfo, lt);
         if (PMIX_SUCCESS != rc) {
             goto sockerror;

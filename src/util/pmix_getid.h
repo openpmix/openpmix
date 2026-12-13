@@ -89,10 +89,22 @@ PMIX_EXPORT extern bool pmix_util_getgroups_test_unavailable;
  *                           now - it is out of descriptors or memory, or
  *                           the table kept growing past the buffer. No
  *                           answer, and not to be taken for the one above
+ *   PMIX_ERR_RESOURCE_BUSY  (macOS) the search for the holder looked at
+ *                           pmix_util_tcp_search_max_fds descriptors
+ *                           without an answer
  *   PMIX_ERR_BAD_PARAM      `sd` is not a connected IPv4/IPv6 socket
  *
  * *uid is written only on PMIX_SUCCESS. */
 PMIX_EXPORT pmix_status_t pmix_util_getid_tcp(int sd, uid_t *uid);
+
+/* The most descriptors one search for the process holding a TCP
+ * connection looks at - pmix_util_getpid_tcp(), pmix_util_pid_holds_tcp(),
+ * and pmix_util_getid_tcp() on macOS - before it gives up with
+ * PMIX_ERR_RESOURCE_BUSY; 0, the default, for no limit. A server taking
+ * legacy clients sets it from ptl_base_legacy_search_max_fds while its
+ * search thread runs, and nothing else sets it: a client or tool checking
+ * its server over TCP is not limited */
+PMIX_EXPORT extern size_t pmix_util_tcp_search_max_fds;
 
 /* For the unit tests alone, and nothing outside a test's own code sets
  * it: pmix_util_getid_tcp() answers as on a platform with no table of TCP
@@ -174,6 +186,8 @@ PMIX_EXPORT extern uint64_t pmix_util_proc_start_test_shift;
  *                           can name, and is PMIX_ERR_NOT_FOUND
  *   PMIX_ERR_NOT_SUPPORTED  this platform offers no way to ask
  *   PMIX_ERR_OUT_OF_RESOURCE, PMIX_ERR_NOMEM  it could not ask now
+ *   PMIX_ERR_RESOURCE_BUSY  it looked at pmix_util_tcp_search_max_fds
+ *                           descriptors without an answer
  *   PMIX_ERR_BAD_PARAM      `sd` is not a connected IPv4/IPv6 socket
  *
  * *pid is written only on PMIX_SUCCESS. */
@@ -189,7 +203,9 @@ PMIX_EXPORT extern bool pmix_util_getpid_test_denied;
  * `sd` now - a check, after the fact, of a pid pmix_util_getpid_tcp()
  * gave, in case that process has gone and its pid been reused. Returns
  * PMIX_SUCCESS, PMIX_ERR_NOT_FOUND, PMIX_ERR_NO_PERMISSIONS,
- * PMIX_ERR_NOT_SUPPORTED, PMIX_ERR_OUT_OF_RESOURCE or PMIX_ERR_BAD_PARAM */
+ * PMIX_ERR_NOT_SUPPORTED, PMIX_ERR_OUT_OF_RESOURCE, PMIX_ERR_RESOURCE_BUSY
+ * (more than pmix_util_tcp_search_max_fds descriptors) or
+ * PMIX_ERR_BAD_PARAM */
 PMIX_EXPORT pmix_status_t pmix_util_pid_holds_tcp(int sd, pid_t pid);
 
 /* The value `name` had in the environment process `pid` was started

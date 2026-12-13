@@ -39,6 +39,7 @@
 #include "src/mca/bfrops/base/base.h"
 #include "src/mca/gds/base/base.h"
 #include "src/mca/psec/base/base.h"
+#include "src/runtime/pmix_progress_threads.h"
 #include "src/server/pmix_server_ops.h"
 #include "src/util/pmix_argv.h"
 #include "src/util/pmix_error.h"
@@ -72,11 +73,16 @@
  * is sent once the host has decided on it. A tool reads one last status
  * after the identity replies. */
 static void client_settled(pmix_pending_connection_t *pnd, pmix_status_t status);
+static void client_identified(pmix_pending_connection_t *pnd, void *none, pmix_status_t status);
 static void client_answered(int sd, short args, void *cbdata);
 static void tool_settled(pmix_pending_connection_t *pnd, pmix_status_t status);
 static void next_tool(void);
 static void next_tool_cb(int sd, short args, void *cbdata);
 static void ask_about_tool(pmix_pending_connection_t *pnd);
+static void tool_identified(pmix_pending_connection_t *pnd, void *ilist, pmix_status_t status);
+#if PMIX_ENABLE_LEGACY_CLIENTS
+static void tool_searched(pmix_pending_connection_t *pnd, void *ilist, pmix_status_t status);
+#endif
 static void tool_answered(int sd, short args, void *cbdata);
 static void cnct_cbfunc(pmix_status_t status, pmix_proc_t *proc, void *cbdata);
 static void _check_cached_events(pmix_peer_t *peer);
@@ -507,17 +513,28 @@ static bool wire_format_predates(pmix_pending_connection_t *pnd)
  * holding the connection, when the failure is in its environment */
 static void report_unidentified(pmix_pending_connection_t *pnd, pmix_status_t rc, pid_t pid)
 {
-    static bool warned = false;
+    static bool warned = false, warned_limit = false;
     char *reason = NULL;
     int n = 0;
 
     pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                         "ptl:base: could not identify the process of a peer of release %s: %s",
                         pnd->version, PMIx_Error_string(rc));
-    if (warned || PMIX_ERR_OUT_OF_RESOURCE == rc) {
+    if (PMIX_ERR_OUT_OF_RESOURCE == rc) {
         return;
     }
-    warned = true;
+    /* the limit is a setting a site may change, and is said once of its
+     * own, whatever was said before */
+    if (PMIX_ERR_RESOURCE_BUSY == rc) {
+        if (warned_limit) {
+            return;
+        }
+        warned_limit = true;
+    } else if (warned) {
+        return;
+    } else {
+        warned = true;
+    }
     if (0 < pid && PMIX_ERR_NOT_FOUND == rc) {
         n = pmix_asprintf(&reason,
                           "process %ld holds the connection, but there is no connection "
@@ -534,6 +551,12 @@ static void report_unidentified(pmix_pending_connection_t *pnd, pmix_status_t rc
         reason = strdup("this server may not look at the processes of the connection's owner");
     } else if (PMIX_ERR_NOT_FOUND == rc) {
         reason = strdup("no single process this server may look at holds it");
+    } else if (PMIX_ERR_RESOURCE_BUSY == rc) {
+        n = pmix_asprintf(&reason,
+                          "the server reached its limit of %lu open descriptors to look "
+                          "at without finding it - raise ptl_base_legacy_search_max_fds, "
+                          "or set it to 0 for no limit",
+                          (unsigned long) pmix_util_tcp_search_max_fds);
     } else {
         reason = strdup(PMIx_Error_string(rc));
     }
@@ -548,36 +571,267 @@ static void report_unidentified(pmix_pending_connection_t *pnd, pmix_status_t rc
 /* A client or tool of an earlier release connects over TCP and presents
  * no connection token; a tool names its own pid, and a client none. So
  * the kernel is asked instead which process is at the far end of the
- * connection, and that pid replaces any it named. When it connects as a rank that has a
- * token, the token must be in the environment that process was started
- * with: PMIx_server_setup_fork put it there, whatever release the
- * process turned out to be. The token is then bound to that pid, as for a
- * client of this release. `named` is false for a tool that asked to be
- * given an identity, which has no rank to check.
+ * connection, and that pid replaces any it named. When it connects as a
+ * rank that has a token, the token must be in the environment that
+ * process was started with: PMIx_server_setup_fork put it there, whatever
+ * release the process turned out to be. The token is then bound to that
+ * pid - and, for a client, to when the process started - as for a client
+ * of this release.
  *
- * This is slow - it looks through the descriptors of the owner's
+ * The search is slow - it looks through the descriptors of the owner's
  * processes, and reads one process's environment - and is done for
- * nothing but a peer of an earlier release. A peer the server cannot
- * identify is refused - but for a tool that names no rank, whose owner's
- * processes the server may not look at: that one is taken with no pid.
+ * nothing but a peer of an earlier release. So it is done on a thread of
+ * its own, which only reads what the kernel has to say: every decision
+ * made from it is made here, on the progress thread, when the search is
+ * done. One search runs at a time, in the order they were asked for.
+ *
+ * Its result, `cd`, is for the peer `nspace`:`rank`. `named` is false for
+ * a tool that asked to be given an identity, which has no rank to check.
+ * A peer the server cannot identify is refused - but for a tool that
+ * names no rank, whose owner's processes the server may not look at: that
+ * one is taken with no pid.
  *
  * A client's token is checked against the pid it may be bound to, and is
  * bound to this one at acceptance. A tool's is checked alone - its
  * caller compares the bound pid and binds nothing - as for a tool of this
  * release */
-static pmix_status_t legacy_identity(pmix_pending_connection_t *pnd, const char *nspace,
-                                     pmix_rank_t rank, bool named, bool client)
+
+/* where a peer goes on from when its search is done: `rc` says whether
+ * it was identified, and the peer is refused from there if not */
+typedef void (*legacy_resume_fn_t)(pmix_pending_connection_t *pnd, void *ilist,
+                                   pmix_status_t rc);
+
+typedef struct {
+    pmix_list_item_t super;
+    pmix_event_t ev;
+    /* the connection, whose reference the search holds, and where it
+     * goes on from - with a tool's info list, read before the search */
+    pmix_pending_connection_t *pnd;
+    void *ilist;
+    legacy_resume_fn_t resume;
+    /* what the thread is given: nothing it reads is anything else */
+    int sd;
+    pid_t claimed;
+    bool named;
+    bool client;
+    /* when the peer stops waiting for its answer, if it ever does */
+    struct timeval deadline;
+    bool has_deadline;
+    /* and what it found: the process holding the connection; for a peer
+     * that names a rank, the token in its environment and whether it
+     * still holds the connection after that was read; for a client, when
+     * the process started */
+    pmix_status_t rc;
+    pid_t kpid;
+    pmix_status_t env_rc;
+    char *env;
+    pmix_status_t start_rc;
+    uint64_t start;
+    pmix_status_t holds_rc;
+} legacy_search_t;
+
+static void lscon(legacy_search_t *p)
 {
-    pid_t kpid = 0;
-    char *value = NULL;
+    p->pnd = NULL;
+    p->ilist = NULL;
+    p->resume = NULL;
+    p->sd = -1;
+    p->claimed = 0;
+    p->named = false;
+    p->client = false;
+    p->deadline.tv_sec = 0;
+    p->deadline.tv_usec = 0;
+    p->has_deadline = false;
+    p->rc = PMIX_ERR_NOT_FOUND;
+    p->kpid = 0;
+    p->env_rc = PMIX_ERR_NOT_FOUND;
+    p->env = NULL;
+    p->start_rc = PMIX_ERR_NOT_FOUND;
+    p->start = 0;
+    p->holds_rc = PMIX_ERR_NOT_FOUND;
+}
+static void lsdes(legacy_search_t *p)
+{
+    if (NULL != p->env) {
+        pmix_ptl_base_wipe_token(p->env);
+        free(p->env);
+    }
+    if (NULL != p->ilist) {
+        PMIx_Info_list_release(p->ilist);
+    }
+    if (NULL != p->pnd) {
+        PMIX_RELEASE(p->pnd);
+    }
+}
+static PMIX_CLASS_INSTANCE(legacy_search_t, pmix_list_item_t, lscon, lsdes);
+
+unsigned int pmix_ptl_base_legacy_search_test_delay = 0;
+
+/* the search thread's event base - NULL when there is no thread - and the
+ * searches asked for and not yet done, which only the progress thread
+ * touches */
+static pmix_event_base_t *legacy_search_base = NULL;
+static pmix_list_t legacy_searches;
+/* set as the server stops: a search not yet begun looks for nothing */
+static atomic_bool legacy_search_stopping;
+/* how many of legacy_searches are for clients - see client_settled */
+static size_t legacy_client_searches = 0;
+
+pmix_status_t pmix_ptl_base_start_legacy_search(void)
+{
+    pmix_event_base_t *base;
+    pmix_status_t rc;
+
+    if (NULL != legacy_search_base) {
+        return PMIX_SUCCESS;
+    }
+    base = pmix_progress_thread_init(PMIX_PTL_LEGACY_SEARCH_THREAD);
+    if (NULL == base) {
+        return PMIX_ERR_OUT_OF_RESOURCE;
+    }
+    rc = pmix_progress_thread_start(PMIX_PTL_LEGACY_SEARCH_THREAD);
+    if (PMIX_SUCCESS != rc) {
+        /* a thread that failed to start is released as it fails */
+        return rc;
+    }
+    PMIX_CONSTRUCT(&legacy_searches, pmix_list_t);
+    legacy_client_searches = 0;
+    atomic_store(&legacy_search_stopping, false);
+    pmix_util_tcp_search_max_fds = pmix_ptl_base.legacy_search_max_fds;
+    legacy_search_base = base;
+    return PMIX_SUCCESS;
+}
+
+void pmix_ptl_base_stop_legacy_search(void)
+{
+    legacy_search_t *cd;
+    uint32_t u32;
+
+    if (NULL == legacy_search_base) {
+        return;
+    }
+    /* A pause lets the thread run every search already queued before it
+     * stops, so each that has not begun is told to look for nothing.
+     * Once the thread has stopped, nothing but this one touches a search:
+     * each is waiting on the thread's event base, or done and waiting on
+     * the progress thread's, which has stopped too */
+    atomic_store(&legacy_search_stopping, true);
+    (void) pmix_progress_thread_pause(PMIX_PTL_LEGACY_SEARCH_THREAD);
+    while (NULL != (cd = (legacy_search_t *) pmix_list_remove_first(&legacy_searches))) {
+        pmix_event_del(&cd->ev);
+        if (0 <= cd->pnd->sd) {
+            u32 = htonl((uint32_t) PMIX_ERR_UNREACH);
+            (void) pmix_ptl_base_send_blocking(cd->pnd->sd, (char *) &u32, sizeof(uint32_t));
+        }
+        PMIX_RELEASE(cd);
+    }
+    PMIX_DESTRUCT(&legacy_searches);
+    legacy_client_searches = 0;
+    (void) pmix_progress_thread_stop(PMIX_PTL_LEGACY_SEARCH_THREAD);
+    legacy_search_base = NULL;
+    pmix_util_tcp_search_max_fds = 0;
+}
+
+static void legacy_search_done(int sd, short args, void *cbdata);
+
+/* On the search thread: ask the kernel, and nothing else */
+static void legacy_search_run(int sd, short args, void *cbdata)
+{
+    legacy_search_t *cd = (legacy_search_t *) cbdata;
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    PMIX_ACQUIRE_OBJECT(cd);
+    if (0 < pmix_ptl_base_legacy_search_test_delay &&
+        !atomic_load(&legacy_search_stopping)) {
+        usleep(pmix_ptl_base_legacy_search_test_delay);
+    }
+    /* nothing to look for for a server that is stopping, a peer that has
+     * gone, or one that has stopped waiting */
+    if (atomic_load(&legacy_search_stopping) || pmix_ptl_base_sd_closed(cd->sd)) {
+        cd->rc = PMIX_ERR_UNREACH;
+        PMIX_THREADSHIFT(cd, legacy_search_done);
+        return;
+    }
+    if (cd->has_deadline) {
+        struct timeval now;
+
+        pmix_ptl_base_monotime(&now);
+        if (now.tv_sec > cd->deadline.tv_sec ||
+            (now.tv_sec == cd->deadline.tv_sec && now.tv_usec >= cd->deadline.tv_usec)) {
+            cd->rc = PMIX_ERR_TIMEOUT;
+            PMIX_THREADSHIFT(cd, legacy_search_done);
+            return;
+        }
+    }
+    cd->rc = pmix_util_getpid_tcp(cd->sd, cd->claimed, &cd->kpid);
+    if (PMIX_SUCCESS == cd->rc && cd->named) {
+        /* whether the rank has a token is the progress thread's to say,
+         * when the search is done: the environment is read either way */
+        cd->env_rc = pmix_util_proc_getenv(cd->kpid, PMIX_PTL_TOKEN_ENV, &cd->env);
+        if (PMIX_SUCCESS == cd->env_rc) {
+            if (cd->client) {
+                cd->start_rc = pmix_util_proc_start(cd->kpid, &cd->start);
+            }
+            /* last: the process found may have gone since, and what was
+             * read be that of another that took its pid */
+            cd->holds_rc = pmix_util_pid_holds_tcp(cd->sd, cd->kpid);
+        }
+    }
+    PMIX_THREADSHIFT(cd, legacy_search_done);
+}
+
+/* Look for the process of a peer of an earlier release, and go on from
+ * `resume` when it has been found - or refuse the peer. The search takes
+ * the connection, and `ilist`, if there is one */
+static void legacy_search(pmix_pending_connection_t *pnd, bool named, bool client,
+                          legacy_resume_fn_t resume, void *ilist)
+{
+    legacy_search_t *cd;
+
+    if (NULL == legacy_search_base) {
+        /* there is no TCP listener without the thread */
+        resume(pnd, ilist, PMIX_ERR_NOT_SUPPORTED);
+        return;
+    }
+    cd = PMIX_NEW(legacy_search_t);
+    if (NULL == cd) {
+        resume(pnd, ilist, PMIX_ERR_NOMEM);
+        return;
+    }
+    cd->pnd = pnd;
+    cd->ilist = ilist;
+    cd->resume = resume;
+    cd->sd = pnd->sd;
+    cd->claimed = pnd->pid;
+    cd->named = named;
+    cd->client = client;
+    if (0 < pmix_ptl_base.handshake_wait_time) {
+        cd->deadline = pnd->waiting;
+        cd->deadline.tv_sec += pmix_ptl_base.handshake_wait_time;
+        cd->has_deadline = true;
+    }
+    pmix_list_append(&legacy_searches, &cd->super);
+    if (client) {
+        ++legacy_client_searches;
+    }
+    pmix_event_assign(&cd->ev, legacy_search_base, -1, EV_WRITE, legacy_search_run, cd);
+    PMIX_POST_OBJECT(cd);
+    pmix_event_active(&cd->ev, EV_WRITE, 1);
+}
+
+/* What the search found, for the peer `nspace`:`rank` */
+static pmix_status_t legacy_identity(legacy_search_t *cd, const char *nspace, pmix_rank_t rank)
+{
+    pmix_pending_connection_t *pnd = cd->pnd;
     const char *hex;
     pmix_status_t rc;
 
-    rc = pmix_util_getpid_tcp(pnd->sd, pnd->pid, &kpid);
-    if (PMIX_ERR_NOMEM == rc) {
-        return rc;
+    if (PMIX_ERR_NOMEM == cd->rc || PMIX_ERR_UNREACH == cd->rc ||
+        PMIX_ERR_TIMEOUT == cd->rc) {
+        /* not looked for: it has gone, or stopped waiting */
+        return cd->rc;
     }
-    if (PMIX_ERR_NO_PERMISSIONS == rc && !named) {
+    if (PMIX_ERR_NO_PERMISSIONS == cd->rc && !cd->named) {
         /* a tool that asked to be given an identity has no token to
          * check, and its process is needed only for the pid the host is
          * given. One of a user whose processes this server may not look
@@ -590,33 +844,34 @@ static pmix_status_t legacy_identity(pmix_pending_connection_t *pnd, const char 
         pnd->pid_from_kernel = false;
         return PMIX_SUCCESS;
     }
-    if (PMIX_SUCCESS != rc) {
-        report_unidentified(pnd, rc, 0);
+    if (PMIX_SUCCESS != cd->rc) {
+        report_unidentified(pnd, cd->rc, 0);
         return PMIX_ERR_INVALID_CRED;
     }
-    pnd->pid = kpid;
+    pnd->pid = cd->kpid;
     pnd->pid_from_kernel = true;
-    if (!named || !pmix_ptl_base_rank_has_token(nspace, rank)) {
+    if (!cd->named || !pmix_ptl_base_rank_has_token(nspace, rank)) {
         return PMIX_SUCCESS;
     }
 
-    rc = pmix_util_proc_getenv(kpid, PMIX_PTL_TOKEN_ENV, &value);
-    if (PMIX_ERR_NOMEM == rc) {
-        return rc;
+    if (PMIX_ERR_NOMEM == cd->env_rc) {
+        return cd->env_rc;
     }
-    if (PMIX_SUCCESS != rc) {
-        report_unidentified(pnd, rc, kpid);
+    if (PMIX_SUCCESS != cd->env_rc) {
+        report_unidentified(pnd, cd->env_rc, cd->kpid);
         return PMIX_ERR_INVALID_CRED;
     }
     /* the token setup_fork made for this rank, and for this server */
-    hex = pmix_ptl_base_token_for(value, pmix_globals.myid.nspace, pmix_globals.myid.rank);
-    rc = pmix_ptl_base_check_token_from(nspace, rank, hex, client ? kpid : 0);
-    if (PMIX_SUCCESS == rc && PMIX_SUCCESS != pmix_util_pid_holds_tcp(pnd->sd, kpid)) {
-        /* the process found has gone since, and the environment read may
-         * be that of another that took its pid */
+    hex = pmix_ptl_base_token_for(cd->env, pmix_globals.myid.nspace, pmix_globals.myid.rank);
+    rc = pmix_ptl_base_check_token_from(nspace, rank, hex, cd->client ? cd->kpid : 0);
+    if (PMIX_SUCCESS == rc && PMIX_ERR_RESOURCE_BUSY == cd->holds_rc) {
+        /* its process alone holds more descriptors than the limit */
+        report_unidentified(pnd, cd->holds_rc, 0);
+        rc = PMIX_ERR_INVALID_CRED;
+    } else if (PMIX_SUCCESS == rc && PMIX_SUCCESS != cd->holds_rc) {
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                             "refusing %s:%u - process %ld no longer holds the connection",
-                            nspace, rank, (long) kpid);
+                            nspace, rank, (long) cd->kpid);
         rc = PMIX_ERR_INVALID_CRED;
     } else if (PMIX_SUCCESS == rc) {
         if (NULL != pnd->token) {
@@ -628,18 +883,46 @@ static pmix_status_t legacy_identity(pmix_pending_connection_t *pnd, const char 
             rc = PMIX_ERR_NOMEM;
         } else {
             pnd->token_checked = true;
+            pnd->pid_start = cd->start;
+            pnd->pid_start_known = (PMIX_SUCCESS == cd->start_rc);
         }
     } else {
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                             "refusing %s:%u - process %ld, of release %s, was not started "
                             "with the rank's token, or the token is bound to another process",
-                            nspace, rank, (long) kpid, pnd->version);
-    }
-    if (NULL != value) {
-        pmix_ptl_base_wipe_token(value);
-        free(value);
+                            nspace, rank, (long) cd->kpid, pnd->version);
     }
     return rc;
+}
+
+/* Back on the progress thread */
+static void legacy_search_done(int sd, short args, void *cbdata)
+{
+    legacy_search_t *cd = (legacy_search_t *) cbdata;
+    pmix_pending_connection_t *pnd;
+    pmix_rank_info_t *info;
+    legacy_resume_fn_t resume;
+    void *ilist;
+    pmix_status_t rc;
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    PMIX_ACQUIRE_OBJECT(cd);
+    pmix_list_remove_item(&legacy_searches, &cd->super);
+    pnd = cd->pnd;
+    if (cd->client) {
+        --legacy_client_searches;
+        info = (pmix_rank_info_t *) pnd->rinfo;
+        rc = legacy_identity(cd, info->pname.nspace, info->pname.rank);
+    } else {
+        rc = legacy_identity(cd, pnd->proc.nspace, pnd->proc.rank);
+    }
+    /* the connection, and the list, go on from here */
+    ilist = cd->ilist;
+    cd->pnd = NULL;
+    cd->ilist = NULL;
+    resume = cd->resume;
+    PMIX_RELEASE(cd);
+    resume(pnd, ilist, rc);
 }
 #endif
 
@@ -1861,12 +2144,6 @@ static void client_host_cbfunc(pmix_status_t status, void *cbdata)
 /* The client is who its registration says. Ask the host */
 static void client_settled(pmix_pending_connection_t *pnd, pmix_status_t status)
 {
-    pmix_rank_info_t *info = (pmix_rank_info_t *) pnd->rinfo;
-    pmix_peer_t *peer = (pmix_peer_t *) pnd->peer;
-    pmix_proc_t proc;
-    void *ilist;
-    pmix_data_array_t darray;
-    int tmo;
     pmix_status_t rc;
 
     if (PMIX_SUCCESS != status) {
@@ -1896,14 +2173,41 @@ static void client_settled(pmix_pending_connection_t *pnd, pmix_status_t status)
         pnd->pid_from_kernel = (0 < pnd->pid);
     } else {
 #if PMIX_ENABLE_LEGACY_CLIENTS
-        rc = legacy_identity(pnd, info->pname.nspace, info->pname.rank, true, true);
-        if (PMIX_SUCCESS != rc) {
-            refuse(pnd, rc);
+        /* A client waiting for its search holds its connection as a tool
+         * waiting on the host does, and has a cap of its own, the same
+         * size: at it, a further client is refused */
+        if (0 < pmix_ptl_base.pending_cap &&
+            (size_t) pmix_ptl_base.pending_cap <= legacy_client_searches) {
+            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                "refusing a client - %d clients are waiting to be looked for",
+                                pmix_ptl_base.pending_cap);
+            refuse(pnd, PMIX_ERR_OUT_OF_RESOURCE);
             return;
         }
+        legacy_search(pnd, true, true, client_identified, NULL);
+        return;
 #else
         pnd->pid = 0;
 #endif
+    }
+    client_identified(pnd, NULL, PMIX_SUCCESS);
+}
+
+/* The client's process is known - or there is none to know */
+static void client_identified(pmix_pending_connection_t *pnd, void *none, pmix_status_t status)
+{
+    pmix_rank_info_t *info = (pmix_rank_info_t *) pnd->rinfo;
+    pmix_peer_t *peer = (pmix_peer_t *) pnd->peer;
+    pmix_proc_t proc;
+    void *ilist;
+    pmix_data_array_t darray;
+    int tmo;
+    pmix_status_t rc;
+    PMIX_HIDE_UNUSED_PARAMS(none);
+
+    if (PMIX_SUCCESS != status) {
+        refuse(pnd, status);
+        return;
     }
 
     /* A process its host prepared with PMIx_server_setup_fork was given a
@@ -1927,14 +2231,14 @@ static void client_settled(pmix_pending_connection_t *pnd, pmix_status_t status)
         }
         pnd->token_checked = true;
     }
-    /* the start of the process a token not yet bound is to be bound to,
-     * read now - as close as can be to when its pid was found. Only for a
+    /* A token not yet bound is bound to the start of the client's
+     * process too, which the search read as it found the pid - only for a
      * client of an earlier release, which keeps the token in its
      * environment for as long as it runs: one of this release takes it
      * out as it initializes, and its token is bound to the pid alone */
-    if (!local_peer(pnd) && pnd->token_checked && pnd->pid_from_kernel &&
-        0 == pmix_ptl_base_token_pid(info->pname.nspace, info->pname.rank)) {
-        pnd->pid_start_known = (PMIX_SUCCESS == pmix_util_proc_start(pnd->pid, &pnd->pid_start));
+    if (local_peer(pnd) || !pnd->token_checked || !pnd->pid_from_kernel ||
+        0 != pmix_ptl_base_token_pid(info->pname.nspace, info->pname.rank)) {
+        pnd->pid_start_known = false;
     }
 
     /* its namespace's wire format, if a peer of it has set one */
@@ -2559,8 +2863,11 @@ static void tool_settled(pmix_pending_connection_t *pnd, pmix_status_t status)
 /* The host is no longer deciding on this tool: ask about the next one -
  * from an event of its own, so that one answer never runs the queue from
  * inside another */
+static size_t tool_queue_kicks = 0;
+
 static void kick_tool_queue(void)
 {
+    ++tool_queue_kicks;
     pmix_shift_caddy_t *scd;
 
     if (pmix_list_is_empty(&pmix_ptl_base.tool_queue)) {
@@ -2748,13 +3055,7 @@ static void host_expired(int sd, short args, void *cbdata)
  * host answers, the tool is on pmix_ptl_base.tool_asking */
 static void ask_about_tool(pmix_pending_connection_t *pnd)
 {
-    pmix_namespace_t *nptr;
-    pmix_rank_info_t *info;
     void *ilist;
-    pmix_data_array_t darray;
-    pid_t kpid, bpid;
-    size_t n;
-    int tmo;
     pmix_status_t rc;
 
     rc = place_tool(pnd);
@@ -2762,15 +3063,6 @@ static void ask_about_tool(pmix_pending_connection_t *pnd)
         refuse(pnd, rc);
         return;
     }
-    nptr = (pmix_namespace_t *) pnd->nptr;
-    /* A tool that has waited in the queue for as long as it waits for a
-     * reply has given up: it is not worth asking about. The host has what
-     * is left of the wait */
-    if (0 > (tmo = host_timeout(pnd))) {
-        refuse(pnd, PMIX_ERR_TIMEOUT);
-        return;
-    }
-    pnd->host_tmo = tmo;
     if (NULL == pnd->gdsmod) {
         pmix_info_t ginfo;
 
@@ -2793,17 +3085,76 @@ static void ask_about_tool(pmix_pending_connection_t *pnd)
 #if PMIX_ENABLE_LEGACY_CLIENTS
     /* A tool of an earlier release - over TCP - is identified as a client
      * of one is: its pid by the kernel, and the token of a rank it names
-     * from its environment */
+     * from its environment. While its process is looked for it counts as
+     * a tool the host is deciding on, so no tool of its name is asked
+     * about meanwhile */
     if (!local_peer(pnd)) {
-        rc = legacy_identity(pnd, pnd->proc.nspace, pnd->proc.rank, !host_names_tool(pnd),
-                             false);
-        if (PMIX_SUCCESS != rc) {
-            PMIx_Info_list_release(ilist);
-            refuse(pnd, rc);
+        pmix_list_append(&pmix_ptl_base.tool_asking, &pnd->super);
+        pnd->asking = true;
+        legacy_search(pnd, !host_names_tool(pnd), false, tool_searched, ilist);
+        return;
+    }
+#endif
+    tool_identified(pnd, ilist, PMIX_SUCCESS);
+}
+
+#if PMIX_ENABLE_LEGACY_CLIENTS
+/* A tool of an earlier release has been looked for. It goes on as any
+ * tool does from here - and, if it was refused, a tool of its name that
+ * waited behind it is asked about now */
+static void tool_searched(pmix_pending_connection_t *pnd, void *ilist, pmix_status_t status)
+{
+    pmix_pending_connection_t *q;
+    pmix_proc_t name;
+    bool named = !host_names_tool(pnd);
+    size_t kicks = tool_queue_kicks;
+
+    pmix_list_remove_item(&pmix_ptl_base.tool_asking, &pnd->super);
+    pnd->asking = false;
+    PMIX_LOAD_PROCID(&name, pnd->proc.nspace, pnd->proc.rank);
+    tool_identified(pnd, ilist, status);
+    if (!named || kicks != tool_queue_kicks) {
+        /* nothing waits on it by name, or the queue is to run already */
+        return;
+    }
+    PMIX_LIST_FOREACH (q, &pmix_ptl_base.tool_queue, pmix_pending_connection_t) {
+        if (!host_names_tool(q) && q->proc.rank == name.rank &&
+            PMIx_Check_nspace(q->proc.nspace, name.nspace)) {
+            if (!name_busy(q)) {
+                kick_tool_queue();
+            }
             return;
         }
     }
+}
 #endif
+
+/* The tool's process is known - or there is none to know. `ilist` is what
+ * its info said, and is the host's to be told */
+static void tool_identified(pmix_pending_connection_t *pnd, void *ilist, pmix_status_t status)
+{
+    pmix_namespace_t *nptr = (pmix_namespace_t *) pnd->nptr;
+    pmix_rank_info_t *info;
+    pmix_data_array_t darray;
+    pid_t kpid, bpid;
+    size_t n;
+    int tmo;
+    pmix_status_t rc;
+
+    if (PMIX_SUCCESS != status) {
+        PMIx_Info_list_release(ilist);
+        refuse(pnd, status);
+        return;
+    }
+    /* A tool that has waited - in the queue, and for its process to be
+     * found - for as long as it waits for a reply has given up: it is not
+     * worth asking about. The host has what is left of the wait */
+    if (0 > (tmo = host_timeout(pnd))) {
+        PMIx_Info_list_release(ilist);
+        refuse(pnd, PMIX_ERR_TIMEOUT);
+        return;
+    }
+    pnd->host_tmo = tmo;
     /* A tool of this release that names a rank its host prepared a process
      * for with PMIx_server_setup_fork - one started on a client's rank -
      * presents that rank's token. Once a client's connection has bound the
