@@ -15,9 +15,27 @@ PMIx server over TCP using the "native" security mechanism, claiming to
 be uid %lu. The operating system has no established connection of that
 process's in its table of TCP connections, so it cannot say who owns it,
 and the request was refused.
+
+On macOS, the owner of a connection is found from the process holding
+it, which a server that does not run as root can see only among the
+processes of its own user.
 #
 [foreign-group]
 A process owned by uid %lu asked to connect to this PMIx server as a
 tool, claiming group id %lu. That user does not belong to that group, so
 the request was refused.
 #
+#
+[no-tcp-table]
+A process at %s using a release of PMIx earlier than v7.0 asked to
+connect to this PMIx server, which takes such processes because legacy
+clients are enabled. Such a process connects over TCP, and the
+"native" security mechanism identifies it by asking the operating
+system who owns the connection. The operating system offers no way to
+ask here - it keeps no such table, or the server cannot read it, as on
+Linux with /proc mounted with hidepid or kept from a container - so the
+request was refused, as is every other one like it.
+
+Processes of earlier releases can connect to a server on Linux, where
+the server can read /proc, and on macOS. Elsewhere, rebuild the
+application against PMIx v7.0 or later.

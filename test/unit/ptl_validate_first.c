@@ -42,6 +42,8 @@
 #include "src/mca/bfrops/bfrops_types.h"
 #include "src/mca/ptl/base/base.h"
 #include "src/mca/ptl/base/ptl_base_handshake.h"
+#include "src/util/pmix_environ.h"
+#include "src/util/pmix_getid.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -276,6 +278,27 @@ static pmix_status_t start_server(bool client)
     if (PMIX_OPERATION_SUCCEEDED == rc) {
         rc = PMIX_SUCCESS;
     }
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    /* prepared, as a host does before it starts the process. The peers
+     * here declare an earlier release, which presents no token: the
+     * server reads it from the environment of the process holding the
+     * connection - this one, which sends the connect-acks */
+    if (PMIX_SUCCESS == rc) {
+        char **env = NULL, *token;
+
+        rc = PMIx_server_setup_fork(&proc, &env);
+        if (PMIX_SUCCESS == rc) {
+            token = pmix_getenv(PMIX_PTL_TOKEN_ENV, env);
+            if (NULL == token) {
+                rc = PMIX_ERROR;
+            } else {
+                pmix_util_proc_getenv_test_current = true;
+                setenv(PMIX_PTL_TOKEN_ENV, token, 1);
+            }
+        }
+        PMIx_Argv_free(env);
+    }
+#endif
     return rc;
 }
 
@@ -332,7 +355,7 @@ static int case_disagreeing_client(void)
     if (PMIX_SUCCESS != start_server(true)) {
         return CHILD_SETUP;
     }
-    msg = build_ack(false, true, "v70", PMIX_BFROP_BUFFER_NON_DESC, NULL, &sz);
+    msg = build_ack(false, true, "v61", PMIX_BFROP_BUFFER_NON_DESC, NULL, &sz);
     reply = send_ack(msg, sz, &sd1);
     free(msg);
     if (PMIX_SUCCESS != reply) {
@@ -349,7 +372,7 @@ static int case_disagreeing_client(void)
         return CHILD_FAIL;
     }
     if (NULL == ns || NULL == ns->compat.bfrops ||
-        0 != strcmp(ns->compat.bfrops->version, "v70") ||
+        0 != strcmp(ns->compat.bfrops->version, "v61") ||
         PMIX_BFROP_BUFFER_NON_DESC != ns->compat.type) {
         fprintf(stdout, "    the namespace's wire format was changed\n");
         return CHILD_FAIL;
@@ -367,7 +390,7 @@ static int case_tool(bool goodcred)
     if (PMIX_SUCCESS != start_server(false)) {
         return CHILD_SETUP;
     }
-    msg = build_ack(true, goodcred, "v70", PMIX_BFROP_BUFFER_NON_DESC, NULL, &sz);
+    msg = build_ack(true, goodcred, "v61", PMIX_BFROP_BUFFER_NON_DESC, NULL, &sz);
     reply = send_ack(msg, sz, &sd);
     free(msg);
     usleep(200000);
@@ -473,6 +496,11 @@ int main(int argc, char **argv)
 #else
     fprintf(stdout, "this PMIx takes no clients or tools of earlier releases, so a "
                     "server has no TCP listener for these cases\n");
+    return 77;
+#endif
+#if !PMIX_UTIL_HAVE_GETPID_TCP
+    fprintf(stdout, "a server here cannot find the process holding a TCP connection, so it "
+                    "takes no client or tool of an earlier release\n");
     return 77;
 #endif
     if (!scratch_start()) {

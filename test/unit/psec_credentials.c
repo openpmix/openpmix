@@ -63,13 +63,12 @@
  * 5. What native does when the kernel cannot name the owner of a TCP
  *    connection from an address of this host - a connection whose far end
  *    has closed: the peer is refused, even by a server that takes legacy
- *    peers. That takes a peer on its claim only where the platform has no
- *    table of TCP connections to ask.
+ *    peers.
  *
  * 6. Where the platform has no table of TCP connections
- *    (pmix_util_getid_test_no_tcp_table), a server that takes legacy clients
- *    takes a peer on the identity it claims, as long as that matches the
- *    one recorded for it; one that does not, refuses it.
+ *    (pmix_util_getid_test_no_tcp_table), a TCP peer is refused - by a
+ *    server that takes legacy clients too, even one claiming exactly the
+ *    identity recorded for it: a claim names no one.
  *
  * 7. The cache in pmix_psec_base_gid_held(). The test replaces the
  *    lookups and the clock in pmix_psec_base_gid_ops with counting
@@ -981,8 +980,8 @@ static void native_no_table(void)
     }
     pmix_ptl_base.legacy_clients = true;
     rc = mod->validate_cred((struct pmix_peer_t *) peer, NULL, 0, &results, &nresults, &cred);
-    report("no table: a server that takes legacy clients takes one on its claim",
-           PMIX_SUCCESS == rc);
+    report("no table: a server that takes legacy clients refuses one claiming the identity "
+           "recorded for it", PMIX_ERR_INVALID_CRED == rc);
     if (NULL != results) {
         PMIX_INFO_FREE(results, nresults);
         results = NULL;
@@ -993,12 +992,12 @@ static void native_no_table(void)
     /* a claim that is not the identity recorded for it */
     make_cred(&cred, geteuid() + 1, getegid());
     rc = mod->validate_cred((struct pmix_peer_t *) peer, NULL, 0, &results, &nresults, &cred);
-    report("no table: ...but not a claim of another uid than the one recorded",
+    report("no table: ...and a claim of another uid than the one recorded",
            PMIX_ERR_INVALID_CRED == rc);
     PMIX_BYTE_OBJECT_DESTRUCT(&cred);
     make_cred(&cred, geteuid(), getegid() + 1);
     rc = mod->validate_cred((struct pmix_peer_t *) peer, NULL, 0, &results, &nresults, &cred);
-    report("no table: ...nor of another gid", PMIX_ERR_INVALID_CRED == rc);
+    report("no table: ...and of another gid", PMIX_ERR_INVALID_CRED == rc);
     PMIX_BYTE_OBJECT_DESTRUCT(&cred);
 
     pmix_ptl_base.legacy_clients = false;

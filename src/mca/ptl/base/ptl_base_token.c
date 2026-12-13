@@ -11,7 +11,9 @@
  * for: PMIX_PTL_TOKEN_LEN random bytes, kept here per namespace and rank
  * and put in the process's environment, in hex, as PMIX_PTL_TOKEN_ENV. A
  * connection from a process of this release that names the rank must
- * present it.
+ * present it; for one of an earlier release, which does not know of it,
+ * the connection handler reads it from the environment of the process
+ * found holding the connection.
  *
  * PMIx_server_register_client gives a rank one too, which nobody is
  * handed, so that from its registration on the rank is taken only with
@@ -23,20 +25,29 @@
  * "<server nspace>.<server rank>;<hex>". A process sends it to the server
  * of that name, however it reaches that server, and to no other.
  *
- * A rank's token is bound to the pid the kernel reports for the first
- * client connection accepted with it over the local socket, and from then
- * on a client presenting it is taken only from that pid - so the process
- * connects again after a finalize, and the program it execs connects, but
- * no other client process. A tool presenting a bound token is taken only
- * from that pid too (the connection handler refuses one from another pid
+ * A rank's token is bound to the pid the kernel names for the first
+ * client connection accepted with it - the pid it reports for the local
+ * socket, or the process found holding the TCP connection of a client of
+ * an earlier release. From then on a client presenting it is taken only
+ * from that pid - so the process connects again after a finalize, but no
+ * other client process. A client of an earlier release leaves the token
+ * in its environment for as long as it runs, so its token is bound to
+ * when its process started too, as the connection handler read it when
+ * it found the process (where the platform reports it): it is taken
+ * only while the process holding the pid is the one that started then -
+ * from the client, and from a program it execs, but not from one that
+ * took the pid after the client had gone. A client of this release takes
+ * the token out of its environment as it initializes, and is bound by
+ * its pid alone. A tool presenting a bound token is taken
+ * only from that process too (the connection handler refuses another
  * with PMIX_ERR_EXISTS); an unbound one is checked alone, and a tool's
  * connection binds nothing. The binding outlasts the
  * connection. It goes when the host replaces the
  * rank: preparing it again makes a new token, which is not bound;
  * deregistering the rank or its namespace forgets the token; registering
  * it again keeps the token and unbinds it. A connection whose kernel
- * reports no pid - TCP, or a platform with no way to ask - neither binds
- * a token nor is compared with one that is bound.
+ * names no pid - the local socket on a platform with no way to ask -
+ * neither binds a token nor is compared with one that is bound.
  *
  * Everything here runs on the progress thread: setup_fork, client
  * registration and deregistration, and the connection handler all do. */
@@ -52,6 +63,7 @@
 #include "src/common/pmix_idenv.h"
 #include "src/include/pmix_globals.h"
 #include "src/util/pmix_environ.h"
+#include "src/util/pmix_getid.h"
 #include "src/util/pmix_output.h"
 #include "src/util/pmix_printf.h"
 #include "src/util/pmix_random_bytes.h"
@@ -63,6 +75,10 @@ typedef struct {
     unsigned char bytes[PMIX_PTL_TOKEN_LEN];
     /* the pid it is bound to, 0 until a connection binds it */
     pid_t pid;
+    /* when that process started, if that could be read as it was bound -
+     * so that another process given the same pid is not taken for it */
+    uint64_t start;
+    bool start_known;
 } token_t;
 
 /* one namespace's tokens, by rank */
@@ -338,10 +354,32 @@ pmix_status_t pmix_ptl_base_check_token_from(const char *nspace, pmix_rank_t ran
                             nspace, rank, (long) tok->pid, (long) pid);
         return PMIX_ERR_INVALID_CRED;
     }
+    /* the same pid, and the process that had it when it was bound: one
+     * that took the pid once that process had gone started later */
+    if (0 < tok->pid && 0 < pid && tok->start_known) {
+        uint64_t start;
+        pmix_status_t rc;
+
+        rc = pmix_util_proc_start(pid, &start);
+        if (PMIX_ERR_OUT_OF_RESOURCE == rc) {
+            /* no answer now - which says nothing of the process */
+            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                "ptl:base: could not read when pid %ld started", (long) pid);
+            return rc;
+        }
+        if (PMIX_SUCCESS != rc || start != tok->start) {
+            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                "ptl:base: the token of %s:%u is bound to the process that "
+                                "had pid %ld when it was bound, which pid %ld no longer is",
+                                nspace, rank, (long) tok->pid, (long) pid);
+            return PMIX_ERR_INVALID_CRED;
+        }
+    }
     return PMIX_SUCCESS;
 }
 
-void pmix_ptl_base_bind_token(const char *nspace, pmix_rank_t rank, const char *given, pid_t pid)
+void pmix_ptl_base_bind_token(const char *nspace, pmix_rank_t rank, const char *given, pid_t pid,
+                              const uint64_t *start)
 {
     token_t *tok;
 
@@ -356,9 +394,11 @@ void pmix_ptl_base_bind_token(const char *nspace, pmix_rank_t rank, const char *
         return;
     }
     tok->pid = pid;
+    tok->start_known = (NULL != start);
+    tok->start = (NULL != start) ? *start : 0;
     pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                        "ptl:base: the token of %s:%u is bound to pid %ld", nspace, rank,
-                        (long) pid);
+                        "ptl:base: the token of %s:%u is bound to pid %ld%s", nspace, rank,
+                        (long) pid, tok->start_known ? " and its start time" : " alone");
 }
 
 void pmix_ptl_base_unbind_token(const char *nspace, pmix_rank_t rank)
@@ -368,6 +408,8 @@ void pmix_ptl_base_unbind_token(const char *nspace, pmix_rank_t rank)
     tok = find_token(nspace, rank);
     if (NULL != tok) {
         tok->pid = 0;
+        tok->start = 0;
+        tok->start_known = false;
     }
 }
 
@@ -377,6 +419,34 @@ pid_t pmix_ptl_base_token_pid(const char *nspace, pmix_rank_t rank)
 
     tok = find_token(nspace, rank);
     return (NULL == tok) ? 0 : tok->pid;
+}
+
+bool pmix_ptl_base_rank_has_token(const char *nspace, pmix_rank_t rank)
+{
+    return NULL != find_token(nspace, rank);
+}
+
+const char *pmix_ptl_base_token_for(const char *value, const char *nspace, pmix_rank_t rank)
+{
+    const char *token, *dot;
+    char *end;
+    unsigned long r;
+
+    if (NULL == value || NULL == nspace || NULL == (token = strrchr(value, ';'))) {
+        return NULL;
+    }
+    for (dot = token - 1; dot >= value && '.' != *dot; dot--) {
+    }
+    if (dot < value || (size_t) (dot - value) != strlen(nspace) ||
+        0 != strncmp(value, nspace, (size_t) (dot - value))) {
+        return NULL;
+    }
+    errno = 0;
+    r = strtoul(dot + 1, &end, 10);
+    if (0 != errno || end != token || end == dot + 1 || (unsigned long) rank != r) {
+        return NULL;
+    }
+    return token + 1;
 }
 
 void pmix_ptl_base_drop_tokens(const char *nspace, pmix_rank_t rank)
@@ -403,31 +473,17 @@ void pmix_ptl_base_drop_tokens(const char *nspace, pmix_rank_t rank)
 pmix_status_t pmix_ptl_base_add_token(pmix_info_t **info, size_t *ninfo, const char *nspace,
                                       pmix_rank_t rank)
 {
-    const char *value, *token, *dot;
-    char *end;
-    unsigned long r;
+    const char *token;
     pmix_info_t *iptr;
     size_t n, m;
     pmix_status_t rc;
 
     /* "<server nspace>.<server rank>;<hex>": the token goes to that server
      * alone */
-    value = pmix_idenv_get(PMIX_PTL_TOKEN_ENV);
-    if (NULL == value || NULL == nspace || NULL == (token = strrchr(value, ';'))) {
+    token = pmix_ptl_base_token_for(pmix_idenv_get(PMIX_PTL_TOKEN_ENV), nspace, rank);
+    if (NULL == token) {
         return PMIX_SUCCESS;
     }
-    for (dot = token - 1; dot >= value && '.' != *dot; dot--) {
-    }
-    if (dot < value || (size_t) (dot - value) != strlen(nspace) ||
-        0 != strncmp(value, nspace, (size_t) (dot - value))) {
-        return PMIX_SUCCESS;
-    }
-    errno = 0;
-    r = strtoul(dot + 1, &end, 10);
-    if (0 != errno || end != token || end == dot + 1 || (unsigned long) rank != r) {
-        return PMIX_SUCCESS;
-    }
-    ++token;
     PMIX_INFO_CREATE(iptr, *ninfo + 1);
     if (NULL == iptr) {
         return PMIX_ERR_NOMEM;

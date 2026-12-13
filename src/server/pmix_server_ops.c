@@ -296,13 +296,14 @@ bool pmix_server_is_stamped_key(const char *key)
     return is_stamped_key(key);
 }
 
-/* The pid the kernel reported for the peer's connection. Only the local
- * transport has one to report: over TCP the pid on record is whatever the
- * peer's library sent, and a host must not mistake it for a fact */
+/* The pid the kernel reported for the peer's connection: on the local
+ * transport, the one it reports for the socket, and over TCP, where only
+ * a peer of an earlier release connects, the process the server found
+ * holding the connection. A pid the peer's library sent - a tool's, where
+ * the kernel reports none - is not one a host may take for a fact */
 bool pmix_server_verified_pid(const pmix_peer_t *peer, pid_t *pid)
 {
-    if (NULL == peer->transport || NULL == peer->transport->peer_identity ||
-        0 >= peer->info->pid) {
+    if (0 >= peer->info->pid || !peer->info->pid_from_kernel) {
         return false;
     }
     *pid = peer->info->pid;

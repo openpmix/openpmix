@@ -631,3 +631,23 @@ system server on this host, %s, which did not accept it:
 A system server accepts a process it was not told of only if that
 process's namespace has been registered with it. The process runs as
 a singleton, without a server.
+#
+[legacy-peer-unidentified]
+A process using a release of PMIx earlier than v7.0 connected to this
+PMIx server, which takes such processes because legacy clients are
+enabled. Such a process connects over TCP and presents no connection
+token, so the server identifies it by asking the kernel which process
+holds the connection, and reads the connection token from that
+process's environment. The server could not do so:
+
+  Server host:  %s
+  Peer:         %s
+  Reason:       %s
+
+The connection has been refused, and every later one the server cannot
+identify will be too. A server can identify a process of this host
+that runs as the server's own user, or any process when the server
+runs as root, on Linux and macOS.
+
+The remedy is to rebuild the application against PMIx v7.0 or later,
+which connects on the local socket and presents its token itself.

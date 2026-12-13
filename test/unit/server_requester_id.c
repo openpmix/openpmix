@@ -40,9 +40,11 @@
  *         resolved                 -> the request is refused, and the
  *                                    array left as it was
  *      a second requested group    -> refused
- *      the connection's pid        -> passed up on the local transport,
- *                                     never over TCP, and never the one
- *                                     the requester gave
+ *      the connection's pid        -> passed up where the kernel
+ *                                     reported it, or the server found
+ *                                     the process holding a TCP
+ *                                     connection - never the one the
+ *                                     requester gave
  *      PMIX_ORIGIN_* claims        -> passed up untouched, beside the
  *                                     connection's own identity
  *      a second copy of one        -> refused
@@ -132,8 +134,9 @@ static pmix_peer_t *make_requester(void)
     p->info->pname.rank = RID_RANK;
     p->info->uid = RID_UID;
     p->info->gid = RID_GID;
-    /* a pid on record, which only the local transport vouches for - the
-     * stand-in has no transport, as over TCP, until a case gives it one */
+    /* a pid on record, which counts only where the kernel named it
+     * (pid_from_kernel) - the stand-in has no transport, as over TCP, until
+     * a case gives it one */
     p->info->pid = RID_PID;
     return p;
 }
@@ -499,7 +502,18 @@ static void test_helper(void)
            PMIX_SUCCESS == rc && 0 == count_key(info, ninfo, PMIX_REQUESTOR_PID, NULL));
     PMIX_INFO_FREE(info, ninfo);
 
+    /* the pid on record came from the requester's library: a tool's,
+     * where the kernel reports none for the socket */
     requester->transport = &local_transport;
+    ninfo = 1;
+    PMIX_INFO_CREATE(info, ninfo);
+    PMIX_INFO_LOAD(&info[0], PMIX_REQUESTOR_PID, &fakepid, PMIX_PID);
+    rc = pmix_server_add_requester_id(requester, &info, &ninfo);
+    report("on the local transport a pid the kernel did not report does not go up",
+           PMIX_SUCCESS == rc && 0 == count_key(info, ninfo, PMIX_REQUESTOR_PID, NULL));
+    PMIX_INFO_FREE(info, ninfo);
+
+    requester->info->pid_from_kernel = true;
     ninfo = 1;
     PMIX_INFO_CREATE(info, ninfo);
     PMIX_INFO_LOAD(&info[0], PMIX_REQUESTOR_PID, &fakepid, PMIX_PID);
@@ -525,6 +539,18 @@ static void test_helper(void)
     report("a publish gets only the connection's uid and gid, beside its data", ok);
     PMIX_INFO_FREE(info, ninfo);
     requester->transport = NULL;
+
+    /* over TCP, a peer of an earlier release whose process the server
+     * found holding the connection */
+    ninfo = 1;
+    PMIX_INFO_CREATE(info, ninfo);
+    PMIX_INFO_LOAD(&info[0], PMIX_REQUESTOR_PID, &fakepid, PMIX_PID);
+    rc = pmix_server_add_requester_id(requester, &info, &ninfo);
+    ok = (PMIX_SUCCESS == rc && 1 == count_key(info, ninfo, PMIX_REQUESTOR_PID, &v) &&
+          RID_PID == v);
+    report("over TCP the pid of the process found holding the connection goes up", ok);
+    PMIX_INFO_FREE(info, ninfo);
+    requester->info->pid_from_kernel = false;
 
     /* a relaying host's claim about who first asked goes up as given,
      * and does not displace the relay's own identity */

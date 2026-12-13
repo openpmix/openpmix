@@ -28,15 +28,13 @@ handshake. The user-facing description is
 | `psec_native.h` | Declares the component and module symbols. |
 | `psec_native_component.c` | Component struct and `component_query` (priority **10**, always available). |
 | `psec_native.c` | The module: the credential and the identity rules. |
-| `help-psec-native.txt` | Why a connection was refused: `unowned-peer`, `foreign-group`. |
+| `help-psec-native.txt` | Why a connection was refused: `unowned-peer`, `foreign-group`, `no-tcp-table`. |
 
 ## MCA parameters
 
-None. Whether a TCP peer the kernel cannot name is taken on its claim is
-`pmix_ptl_base.legacy_clients` (`ptl_base_legacy_clients`,
-`ptl_base_legacy_peers` or `PMIX_SERVER_LEGACY_PEERS`): a server opens a
-TCP listener only to take legacy clients, and a claim is all a peer of an
-earlier release has to give.
+None. A TCP peer the kernel cannot name is refused, whatever
+`pmix_ptl_base.legacy_clients` says: a server opens a TCP listener only to
+take legacy clients, and a claim names no one.
 
 ## The credential
 
@@ -60,7 +58,10 @@ After the `PMIX_CRED_TYPE` screen and the protocol checks (a
    attested.
 3. **Over TCP, the kernel names the owner** — `pmix_util_getid_tcp()`
    ([`src/util/pmix_getid.c`](../../../util/pmix_getid.c)) finds the
-   peer's socket in this host's TCP table. That uid is the peer's uid -
+   peer's socket in this host's TCP table - on macOS, among the
+   descriptors of the processes the server may describe, the owner being
+   the user its holder runs as, so a server there that is not root finds
+   only its own user's peers. That uid is the peer's uid -
    unless it is the overflow uid and `/proc/self/uid_map` has no line
    for it (`pmix_util_id_from_outside`), which is refused
    (`PMIX_ERR_INVALID_CRED`): it names no user of this namespace.
@@ -68,12 +69,14 @@ After the `PMIX_CRED_TYPE` screen and the protocol checks (a
    socket). Then `settle_identity()`, with the gid not attested.
 4. **Over TCP, the kernel cannot.** A peer at an address of this host
    (`peer_on_host`) that the table does not show (`PMIX_ERR_NOT_FOUND`) is
-   refused (`unowned-peer`): its end is in the table once it has sent. A
-   platform with no table (`PMIX_ERR_NOT_SUPPORTED`, and only that) -
-   accepted on its claim when the server takes legacy clients, whatever
-   release the peer is of, the claim still matching the recorded uid/gid;
-   else refused (verbose output only - there is no
-   TCP listener to reach it then). Any other failed lookup -
+   refused (`unowned-peer`): its end is in the table once it has sent.
+   On macOS that is also a peer of another user, to a server that is not
+   root; the help text says so. A
+   platform with no table (`PMIX_ERR_NOT_SUPPORTED`, and only that) is
+   refused too: with legacy clients on, `no-tcp-table` is shown once per
+   server, saying legacy clients are supported on Linux and macOS only;
+   without them, verbose output only - there is no TCP listener to reach
+   it then. Any other failed lookup -
    `PMIX_ERR_OUT_OF_RESOURCE` (the server is out of descriptors or
    memory), `PMIX_ERR_BAD_PARAM`, `PMIX_ERR_NOT_FOUND` for a peer not at
    an address of this host - is no answer, and refuses the peer
@@ -128,6 +131,6 @@ On success `*info` carries `PMIX_CRED_TYPE`, and `PMIX_USERID` /
   not rely on the `(uid_t) -1` initializers of `euid`/`egid` failing a
   comparison. Keep it explicit.
 - **`test/unit/psec_credentials.c`** covers the credential's shape, both
-  identity rules, a platform with no table with and without legacy
-  peers (`pmix_util_getid_test_no_tcp_table`); `test/unit/ptl_accept.c`
+  identity rules, and that a platform with no table refuses a TCP peer
+  with and without legacy peers (`pmix_util_getid_test_no_tcp_table`); `test/unit/ptl_accept.c`
   covers a local-transport peer whose credential claims another user.
