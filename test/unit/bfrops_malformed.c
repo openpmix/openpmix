@@ -1109,6 +1109,347 @@ static void test_size_cap_bounds_the_total(void)
     report(name, ok);
 }
 
+/* Load `v` with an empty value of a type the value union holds by
+ * pointer, pointing into `store`, which is zeroed and large enough for
+ * any of them */
+static bool load_pointer_value(pmix_value_t *v, pmix_data_type_t type, void *store)
+{
+    PMIX_VALUE_CONSTRUCT(v);
+    v->type = type;
+    switch (type) {
+    case PMIX_PROC:
+        PMIX_LOAD_PROCID((pmix_proc_t *) store, "ns", 0);
+        v->data.proc = (pmix_proc_t *) store;
+        return true;
+    case PMIX_PROC_NSPACE:
+        PMIX_LOAD_NSPACE(((pmix_proc_t *) store)->nspace, "ns");
+        v->data.proc = (pmix_proc_t *) store;
+        return true;
+    case PMIX_PROC_INFO:
+        PMIX_LOAD_PROCID(&((pmix_proc_info_t *) store)->proc, "ns", 0);
+        v->data.pinfo = (pmix_proc_info_t *) store;
+        return true;
+    case PMIX_DATA_ARRAY:
+        ((pmix_data_array_t *) store)->type = PMIX_INT;
+        v->data.darray = (pmix_data_array_t *) store;
+        return true;
+    case PMIX_DATA_BUFFER:
+        PMIX_DATA_BUFFER_CONSTRUCT((pmix_data_buffer_t *) store);
+        v->data.ptr = store;
+        return true;
+    case PMIX_REGATTR:
+    case PMIX_COORD:
+    case PMIX_TOPO:
+    case PMIX_PROC_CPUSET:
+    case PMIX_GEOMETRY:
+    case PMIX_DEVICE:
+    case PMIX_RESOURCE_UNIT:
+    case PMIX_DEVICE_DIST:
+    case PMIX_ENDPOINT:
+    case PMIX_NODE_PID:
+    case PMIX_REGEX2:
+        v->data.ptr = store;
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Unpack `n` values from a copy of `src` under the ceiling `cap`, with
+ * the ratio off, and release whatever was unpacked */
+static pmix_status_t values_under_cap(pmix_data_buffer_t *src, size_t cap, int32_t n)
+{
+    pmix_value_t *out = (pmix_value_t *) calloc(n, sizeof(pmix_value_t));
+    pmix_status_t rc;
+    int32_t i;
+
+    if (NULL == out) {
+        return PMIX_ERR_NOMEM;
+    }
+    rc = unpack_under_cap(src, cap, out, n, PMIX_VALUE);
+    for (i = 0; i < n; i++) {
+        PMIX_VALUE_DESTRUCT(&out[i]);
+    }
+    free(out);
+    return rc;
+}
+
+/* Every allocation an unpack makes is charged, and that includes the
+ * ones no count sizes: the struct a value holds by pointer, and the
+ * value each kval points to. A ceiling one byte short of what those
+ * structs take alone must refuse the unpack - without their charges it
+ * would cost only a few bytes of strings - and a ceiling well above it
+ * must not. Each type is its own case, so a charge missing for any one
+ * of them fails here. */
+static void test_fixed_structs_are_charged(void)
+{
+    static const pmix_data_type_t types[] = {
+        PMIX_PROC, PMIX_PROC_NSPACE, PMIX_PROC_INFO, PMIX_DATA_ARRAY, PMIX_DATA_BUFFER,
+        PMIX_REGATTR, PMIX_COORD, PMIX_TOPO, PMIX_PROC_CPUSET, PMIX_GEOMETRY,
+        PMIX_DEVICE, PMIX_RESOURCE_UNIT, PMIX_DEVICE_DIST, PMIX_ENDPOINT,
+        PMIX_NODE_PID, PMIX_REGEX2};
+    const int32_t n = 16;
+    unsigned int saved_k = pmix_bfrops_globals.max_unpack_expansion;
+    pmix_data_buffer_t buf;
+    pmix_kval_t kv[16], kout[16];
+    pmix_value_t v, vs[16], undef;
+    size_t t, need, held;
+    pmix_status_t rc;
+    int32_t i, cnt;
+    char store[1024];
+    int ok = 1;
+
+    memset(kout, 0, sizeof(kout));
+    pmix_bfrops_globals.max_unpack_expansion = 0;
+    for (t = 0; t < sizeof(types) / sizeof(types[0]); t++) {
+        memset(store, 0, sizeof(store));
+        if (!load_pointer_value(&v, types[t], store)) {
+            ok = 0;
+            continue;
+        }
+        for (i = 0; i < n; i++) {
+            vs[i] = v;
+        }
+        /* one pack of all n, since an unpack takes exactly the count packed */
+        PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+        rc = PMIx_Data_pack(NULL, &buf, vs, n, PMIX_VALUE);
+        if (PMIX_SUCCESS != rc) {
+            fprintf(stdout, "    could not pack an empty %s value: %s\n",
+                    PMIx_Data_type_string(types[t]), PMIx_Error_string(rc));
+            ok = 0;
+            PMIX_DATA_BUFFER_DESTRUCT(&buf);
+            continue;
+        }
+        /* the sizes the unpacker allocates, as this file sees them */
+        switch (types[t]) {
+        case PMIX_PROC:
+        case PMIX_PROC_NSPACE:
+            held = sizeof(pmix_proc_t);
+            break;
+        case PMIX_PROC_INFO:
+            held = sizeof(pmix_proc_info_t);
+            break;
+        case PMIX_DATA_ARRAY:
+            held = sizeof(pmix_data_array_t);
+            break;
+        case PMIX_DATA_BUFFER:
+            held = sizeof(pmix_data_buffer_t);
+            break;
+        case PMIX_REGATTR:
+            held = sizeof(pmix_regattr_t);
+            break;
+        case PMIX_COORD:
+            held = sizeof(pmix_coord_t);
+            break;
+        case PMIX_TOPO:
+            held = sizeof(pmix_topology_t);
+            break;
+        case PMIX_PROC_CPUSET:
+            held = sizeof(pmix_cpuset_t);
+            break;
+        case PMIX_GEOMETRY:
+            held = sizeof(pmix_geometry_t);
+            break;
+        case PMIX_DEVICE:
+            held = sizeof(pmix_device_t);
+            break;
+        case PMIX_RESOURCE_UNIT:
+            held = sizeof(pmix_resource_unit_t);
+            break;
+        case PMIX_DEVICE_DIST:
+            held = sizeof(pmix_device_distance_t);
+            break;
+        case PMIX_ENDPOINT:
+            held = sizeof(pmix_endpoint_t);
+            break;
+        case PMIX_NODE_PID:
+            held = sizeof(pmix_node_pid_t);
+            break;
+        default:
+            held = sizeof(pmix_regex2_t);
+            break;
+        }
+        /* the values themselves are the caller's array, not the unpack's */
+        need = (size_t) n * held;
+        rc = values_under_cap(&buf, need - 1, n);
+        if (PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER != rc) {
+            fprintf(stdout, "    %d %s values under %lu bytes: %s\n", (int) n,
+                    PMIx_Data_type_string(types[t]), (unsigned long) (need - 1),
+                    PMIx_Error_string(rc));
+            ok = 0;
+        }
+        rc = values_under_cap(&buf, 4 * need + 4096, n);
+        if (PMIX_SUCCESS != rc) {
+            fprintf(stdout, "    %d %s values under %lu bytes: %s\n", (int) n,
+                    PMIx_Data_type_string(types[t]), (unsigned long) (4 * need + 4096),
+                    PMIx_Error_string(rc));
+            ok = 0;
+        }
+        PMIX_DATA_BUFFER_DESTRUCT(&buf);
+    }
+
+    /* kvals with no value: only the value each points to costs more
+     * than its key */
+    PMIX_VALUE_CONSTRUCT(&undef);
+    for (i = 0; i < n; i++) {
+        PMIX_CONSTRUCT(&kv[i], pmix_kval_t);
+        kv[i].key = "k";
+        kv[i].value = &undef;
+    }
+    PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+    rc = PMIx_Data_pack(NULL, &buf, kv, n, PMIX_KVAL);
+    for (i = 0; i < n; i++) {
+        kv[i].key = NULL;
+        kv[i].value = NULL;
+        PMIX_DESTRUCT(&kv[i]);
+    }
+    if (PMIX_SUCCESS != rc) {
+        fprintf(stdout, "    could not pack a kval: %s\n", PMIx_Error_string(rc));
+        ok = 0;
+    } else {
+        for (t = 0; t < 2; t++) {
+            need = (size_t) n * sizeof(pmix_value_t);
+            cnt = n;
+            rc = unpack_under_cap(&buf, (0 == t) ? need - 1 : 4 * need + 4096, kout, cnt,
+                                  PMIX_KVAL);
+            /* the unpacker constructs each kval it reaches; the rest
+             * were never touched */
+            for (i = 0; i < n; i++) {
+                if (NULL != kout[i].key || NULL != kout[i].value) {
+                    PMIX_DESTRUCT(&kout[i]);
+                }
+            }
+            memset(kout, 0, sizeof(kout));
+            if ((0 == t && PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER != rc) ||
+                (1 == t && PMIX_SUCCESS != rc)) {
+                fprintf(stdout, "    %d kvals under %s bytes: %s\n", (int) n,
+                        (0 == t) ? "too few" : "enough", PMIx_Error_string(rc));
+                ok = 0;
+            }
+        }
+    }
+    PMIX_DATA_BUFFER_DESTRUCT(&buf);
+    pmix_bfrops_globals.max_unpack_expansion = saved_k;
+    report("a value's pointer member and a kval's value are charged against the budget", ok);
+}
+
+/* A modex as a server unpacks it from the host's roll-up of every
+ * process's contribution: for each process its rank and a blob of
+ * entries, the entries unpacked one call at a time as the fence code
+ * and gds/hash do, under the default limits. The budget each call gets
+ * grows with the bytes left, so a larger message is never refused for
+ * its size, and nothing here may be refused. BFROPS_MODEX_PROCS,
+ * BFROPS_MODEX_ENTRIES and BFROPS_MODEX_BYTES set the number of
+ * processes, the entries each contributes and the size of each (by
+ * default 2000, 32 and 128) - a million processes of 64 entries of 256
+ * bytes is a roll-up of about 18 GB */
+static long modex_param(const char *name, long dflt)
+{
+    const char *env = getenv(name);
+
+    return (NULL != env && 0 < atol(env)) ? atol(env) : dflt;
+}
+
+static void test_modex_under_default_limits(void)
+{
+    long nprocs = modex_param("BFROPS_MODEX_PROCS", 2000);
+    long nent = modex_param("BFROPS_MODEX_ENTRIES", 32);
+    long esize = modex_param("BFROPS_MODEX_BYTES", 128);
+    pmix_data_buffer_t buf, blob;
+    pmix_byte_object_t bo;
+    pmix_kval_t kv, *kp;
+    pmix_value_t v;
+    pmix_proc_t proc;
+    pmix_rank_t rank;
+    char key[32], *bytes, *str;
+    long p, k, nkv = 0;
+    pmix_status_t rc = PMIX_SUCCESS;
+    int32_t cnt;
+
+    bytes = (char *) malloc(esize);
+    str = (char *) malloc(esize);
+    if (NULL == bytes || NULL == str) {
+        free(bytes);
+        free(str);
+        report("a modex unpacked an entry at a time under the default limits loses nothing", 0);
+        return;
+    }
+    memset(bytes, 0x5a, esize);
+    memset(str, 'n', esize - 1);
+    str[esize - 1] = '\0';
+    PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+    for (p = 0; p < nprocs && PMIX_SUCCESS == rc; p++) {
+        rank = (pmix_rank_t) p;
+        rc = PMIx_Data_pack(NULL, &buf, &rank, 1, PMIX_PROC_RANK);
+        PMIX_DATA_BUFFER_CONSTRUCT(&blob);
+        for (k = 0; k < nent && PMIX_SUCCESS == rc; k++) {
+            /* a mix of what a process puts: blobs, strings, and values
+             * held by pointer */
+            snprintf(key, sizeof(key), "pmix.modex.%ld", k);
+            PMIX_CONSTRUCT(&kv, pmix_kval_t);
+            kv.key = key;
+            kv.value = &v;
+            if (0 == k % 3) {
+                v.type = PMIX_BYTE_OBJECT;
+                v.data.bo.bytes = bytes;
+                v.data.bo.size = esize;
+            } else if (1 == k % 3) {
+                v.type = PMIX_STRING;
+                v.data.string = str;
+            } else {
+                PMIX_LOAD_PROCID(&proc, "modexns", rank);
+                v.type = PMIX_PROC;
+                v.data.proc = &proc;
+            }
+            rc = PMIx_Data_pack(NULL, &blob, &kv, 1, PMIX_KVAL);
+            kv.key = NULL;
+            kv.value = NULL;
+            PMIX_DESTRUCT(&kv);
+        }
+        if (PMIX_SUCCESS == rc) {
+            PMIx_Data_unload(&blob, &bo);
+            rc = PMIx_Data_pack(NULL, &buf, &bo, 1, PMIX_BYTE_OBJECT);
+            PMIX_BYTE_OBJECT_DESTRUCT(&bo);
+        }
+        PMIX_DATA_BUFFER_DESTRUCT(&blob);
+    }
+    free(bytes);
+    free(str);
+
+    for (p = 0; p < nprocs && PMIX_SUCCESS == rc; p++) {
+        cnt = 1;
+        rc = PMIx_Data_unpack(NULL, &buf, &rank, &cnt, PMIX_PROC_RANK);
+        if (PMIX_SUCCESS != rc) {
+            break;
+        }
+        cnt = 1;
+        PMIX_BYTE_OBJECT_CONSTRUCT(&bo);
+        rc = PMIx_Data_unpack(NULL, &buf, &bo, &cnt, PMIX_BYTE_OBJECT);
+        if (PMIX_SUCCESS != rc) {
+            break;
+        }
+        PMIX_DATA_BUFFER_CONSTRUCT(&blob);
+        PMIx_Data_load(&blob, &bo);
+        for (k = 0; k < nent && PMIX_SUCCESS == rc; k++) {
+            kp = PMIX_NEW(pmix_kval_t);
+            cnt = 1;
+            rc = PMIx_Data_unpack(NULL, &blob, kp, &cnt, PMIX_KVAL);
+            if (PMIX_SUCCESS == rc) {
+                nkv++;
+            }
+            PMIX_RELEASE(kp);
+        }
+        PMIX_DATA_BUFFER_DESTRUCT(&blob);
+    }
+    PMIX_DATA_BUFFER_DESTRUCT(&buf);
+    if (PMIX_SUCCESS != rc || nent * nprocs != nkv) {
+        fprintf(stdout, "    %ld processes of %ld entries of %ld bytes: %ld unpacked, then %s\n",
+                nprocs, nent, esize, nkv, PMIx_Error_string(rc));
+    }
+    report("a modex unpacked an entry at a time under the default limits loses nothing",
+           PMIX_SUCCESS == rc && nent * nprocs == nkv);
+}
+
 /* The refusal explains itself through show_help, and a topic missing
  * from the help file would replace that with "could not find that help
  * reference" on exactly the path an operator most needs to read */
@@ -1807,6 +2148,8 @@ int main(int argc, char **argv)
     test_sparse_darray_is_charged();
     test_densest_valid_messages_unpack();
     test_size_cap_bounds_the_total();
+    test_fixed_structs_are_charged();
+    test_modex_under_default_limits();
     test_budget_help_topic();
     test_a_value_cannot_carry_an_oversized_type();
     test_random_bytes_through_every_unpacker();

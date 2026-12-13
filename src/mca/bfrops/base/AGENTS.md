@@ -325,6 +325,35 @@ length straight to `calloc` and noticed the shortfall only when the
 byte copy ran out, so a ten-byte message sized a 2 GB allocation before
 it was refused.
 
+Fixed-size allocations that no count sizes are charged too, through
+`pmix_bfrop_alloc_fits(size, type)`: the `pmix_value_t` each kval
+points to (`pmix_bfrops_base_unpack_kval()`), and the struct a value
+holds by pointer, which `unpack_val()` charges once, before its switch,
+from `held_by_pointer()`. **A new pointer member of the value union
+needs an arm in `held_by_pointer()`**; `test_fixed_structs_are_charged`
+in [`test/unit/bfrops_malformed.c`](../../../../test/unit/bfrops_malformed.c)
+holds each arm to its struct's size, so its type list grows with it. None
+of these comes near the default ratio - a kval's value is 32 bytes held
+for at least 2 packed, and a value held by pointer costs its struct
+against a type tag and a packed body - so charging them refuses no
+well-formed message.
+
+**A budget is one call, not one message.** It opens in
+`pmix_bfrops_base_unpack()`, so a caller that reads a message an item
+per call - the fence code and `gds/hash` read kvals that way, and most
+handlers read their fields one call each - opens a fresh budget for
+each item, sized by the bytes then left. That costs the ratio nothing:
+an unpack that succeeds decoded every element it allocated, so what it
+holds is already bounded by the bytes it consumed, and the ratio only
+ever stops one that fails partway, which frees what it allocated. It
+does mean `bfrops_base_max_unpack_size` caps each call rather than the
+message, and the docs and the parameter's help say so. Nor does a large
+message ever bring a refusal closer: each call's budget grows with the
+bytes left, and the last item of a message still gets 140 times its
+own size (`test_modex_under_default_limits`, which can be run at a
+million processes through `BFROPS_MODEX_PROCS`, `_ENTRIES` and
+`_BYTES`).
+
 **The ratio bounds amplification, not the total.** At the default, a
 message at `ptl_base_max_msg_size` (32 MiB) can still unpack to over
 4 GB. `bfrops_base_max_unpack_size` caps the budget at a fixed number
@@ -773,8 +802,8 @@ Registered in `bfrop_base_frame.c`, all under `pmix_bfrops_base_`:
 | `initial_size` | starting allocation of a new buffer |
 | `threshold_size` | size at which `buffer_extend` stops doubling and grows additively |
 | `max_array_depth` | how deeply data may nest before pack and unpack refuse; 0 disables the cap. A level is a data array (charged in `pmix_bfrops_base_[un]pack_darray()`), or a value whose type nests without one - `PMIX_QUERY` and the legacy `PMIX_INFO_ARRAY` (charged in `pmix_bfrops_base_[un]pack_val()`, listed in `value_type_nests()`). A new value type whose unpacker reaches the info or value unpackers must be added to that list in both files. Each nesting level is a couple of bytes of message and one stack frame to unpack, so this cap is what bounds unpack's stack depth — see the depth tests in [`test/unit/nested_darray.c`](../../../../test/unit/nested_darray.c) |
-| `max_unpack_expansion` | the most one unpack may allocate, as a multiple of the bytes it starts from; 0 disables the ratio. The default (140) admits every well-formed message - see "One unpack gets one allocation budget" above |
-| `max_unpack_size` | a ceiling, in bytes, on what one unpack may allocate whatever the size of the message; 0 (the default) sets none. Either limit applies without the other |
+| `max_unpack_expansion` | the most one call to unpack may allocate, as a multiple of the bytes still unread when it starts; 0 disables the ratio. The default (140) admits every well-formed message - see "One unpack gets one allocation budget" above |
+| `max_unpack_size` | a ceiling, in bytes, on what one call to unpack may allocate whatever the size of the message - per call, not per message; 0 (the default) sets none. Either limit applies without the other |
 | `default_type` | described vs. non-described for new buffers; described is the default in `PMIX_ENABLE_DEBUG` builds |
 
 ## Threading
