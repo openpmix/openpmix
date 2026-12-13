@@ -37,11 +37,17 @@ extern "C" {
  * the far end and had lost its last call site - are gone with that
  * decision. */
 
-/* The default for pcompress_base_max_size: 512 MiB, which is 16 times the
- * 32 MiB default of ptl_base_max_msg_size. It is a fixed value - pcompress
- * registers its parameters before ptl does, so the ptl setting is not yet
- * known here - and it does not follow a changed ptl_base_max_msg_size. */
-#define PMIX_COMPRESS_BASE_MAX_SIZE_DEFAULT ((size_t) 512 * 1024 * 1024)
+/* The default for pcompress_base_max_size: 4 GiB less one, the largest
+ * length a blob's 4-byte prefix can name - UINT32_MAX itself is the
+ * reserved error sentinel, refused whatever the setting. So at the
+ * default, whatever one PMIx process compresses another decompresses: a
+ * lower default refused blobs a peer had every right to produce - a
+ * gathered modex of a few hundred MiB, compressed by the host that
+ * broadcasts it, failed to decompress on every daemon that received it.
+ * The same value bounds the total one unpack decompresses (see
+ * bfrop_base_fns.c), where 4 GiB still bounds what a message no larger
+ * than ptl_base_max_msg_size can expand to. */
+#define PMIX_COMPRESS_BASE_MAX_SIZE_DEFAULT ((size_t) UINT32_MAX)
 
 typedef struct {
     size_t compress_limit;

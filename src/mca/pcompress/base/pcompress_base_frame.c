@@ -163,9 +163,10 @@ static int pmix_compress_base_register(pmix_mca_base_register_flag_t flags)
                                       "Compressed data whose recorded uncompressed length is "
                                       "larger than this is not decompressed, and the operation "
                                       "fails. It also bounds the total that one message "
-                                      "decompresses to while it is unpacked. The default is 536870912 (512 MiB, 16 times the "
-                                      "32 MiB default of ptl_base_max_msg_size); it is a fixed "
-                                      "value and does not change with ptl_base_max_msg_size",
+                                      "decompresses to while it is unpacked. The default, "
+                                      "4294967295 (4 GiB less one), is the largest length "
+                                      "compressed data can record, so it refuses nothing "
+                                      "another PMIx process can have compressed",
                                       PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
                                       &pmix_compress_base.max_size);
 
