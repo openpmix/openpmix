@@ -42,10 +42,10 @@ on it.
   connects with it.** The first client connection accepted with a
   rank's token on the local socket binds the token to the pid the kernel
   reports for that connection, and from then on a client presenting the
-  token is taken only from that pid: the process connects again after it
-  finalizes or loses its connection, and so does a program it execs, but
-  a client connection presenting the token from any other pid is refused
-  with ``PMIX_ERR_INVALID_CRED``, before the host is asked. The binding
+  token is taken only from that pid: the process connects again after
+  it finalizes or loses its connection, but a client connection
+  presenting the token from any other pid is refused with
+  ``PMIX_ERR_INVALID_CRED``, before the host is asked. The binding
   stays when the connection ends. It ends when the host replaces the
   rank: preparing the rank again with ``PMIx_server_setup_fork`` issues
   a new token, not yet bound to any pid, and the old token is refused
@@ -57,14 +57,43 @@ on it.
   the local socket, that connection is checked for its token alone and
   binds nothing. A tool that names a client's rank presents the rank's
   token too. Once the token is bound, a tool on the local socket is
-  taken on it only from the pid it is bound to: a tool from any other
-  pid is refused with ``PMIX_ERR_EXISTS``, before the host is asked, as
+  taken on it only from the process it is bound to: a tool from any
+  other pid is refused with ``PMIX_ERR_EXISTS``, before the host is asked, as
   it is while the rank has a connection, and one that took the rank from
   its environment then connects with an identity the host gives it (see
   :ref:`PMIx_tool_init(3) <man3-PMIx_tool_init>`). A token not yet bound
   is checked alone, from any pid. A tool's connection never binds the
   token, so the tools a job script starts, one after another, each take
   the script's rank while no client process has connected with it.
+* A client of an earlier release, which a server takes only with legacy
+  clients enabled, presents no token. The server finds the process
+  holding its connection and reads the token from the environment that
+  process was started with, so the token must be in the environment the
+  host starts it with, exactly as for a client of this release. The
+  binding is the same, but for one thing: such a client leaves the token
+  in its environment for as long as it runs, so the token is bound to
+  when the process started too, where the platform reports it (Linux
+  and macOS, the platforms that take such clients, do). A process given the same pid after the client
+  ended is then refused, as a client with ``PMIX_ERR_INVALID_CRED`` and as
+  a tool with ``PMIX_ERR_EXISTS``, while the client itself connects again
+  after it finalizes, and so does a program it execs, which has its
+  start time and its environment. Where the start time cannot be read as
+  the process is found, the pid alone is compared. The pid the host is
+  given is that process's, and
+  the up-call carries ``PMIX_VERSION_INFO`` with the release the client
+  declared. The search for the process is done on a thread the server
+  starts only when it takes legacy clients, one peer at a time, so the
+  host may be asked about such a client some time after it connected;
+  it looks at no more than ``ptl_base_legacy_search_max_fds`` open
+  descriptors. At most ``ptl_base_max_pending_connections`` such
+  clients wait to be looked for at once; a further one is refused with
+  ``PMIX_ERR_OUT_OF_RESOURCE``, and the host is not asked about it. On
+  macOS, finding the connection's owner is a search too,
+  done on the server's progress thread, which handles nothing else - no
+  other connection, and no request from a connected client - while it
+  runs. A client the server cannot identify this way is refused -
+  see "Clients and Tools of Earlier Releases" in
+  :doc:`/how-things-work/authentication/native`.
 * A rank takes one connection at a time. A second connection for a
   rank that already has one - live, or waiting on the host's answer -
   is refused with ``PMIX_ERR_EXISTS``, and the host is not asked about
@@ -195,10 +224,8 @@ The host receives:
   local socket it is the pid the kernel reports for the connection, in
   the host's own process-ID namespace; where the kernel reports none,
   the host is given none. Over TCP - a client of an earlier release -
-  it is the one the client's PMIx library obtains with ``getpid()`` and
-  sends, which for a client in a container with its own process-ID
-  namespace is its pid within that namespace, not the pid the host
-  sees;
+  it is the pid of the process the server found holding the connection
+  as it connected, also in the host's namespace;
 * ``PMIX_REALUID`` and ``PMIX_REALGID``, if the client's library sent
   them.
 
@@ -206,7 +233,11 @@ The host receives:
 :ref:`tool_connected2 <man5-pmix_server_module_t-tool_connected2>`. The host receives everything
 the tool sent, with these replaced by values PMIx established:
 ``PMIX_USERID`` and ``PMIX_GRPID``, ``PMIX_CRED_TYPE``, and
-``PMIX_VERSION_INFO``; and ``PMIX_PROC_PID``, as for a client. The
+``PMIX_VERSION_INFO``; and ``PMIX_PROC_PID``, as for a client |mdash|
+never the pid the tool sent; a tool of an earlier release whose process
+the server may not look for (see "Clients and Tools of Earlier
+Releases" in :doc:`/how-things-work/authentication/native`) is given
+none. The
 rest is passed on as the tool sent it: ``PMIX_REALUID`` and
 ``PMIX_REALGID``, which the tool's PMIx library obtains from the
 operating system; ``PMIX_CMD_LINE``; and the roles the tool asked
@@ -341,15 +372,24 @@ component fails to start; it never accepts unauthenticated
 connections.
 
 From v7.0, ``native`` takes the peer's uid from the kernel rather than
-from the peer - except over TCP on a platform whose kernel keeps no table
-of TCP connections, where a server that takes legacy clients takes the uid
-and gid the peer claims. While a server takes legacy clients, a connection
-over TCP that declares a release earlier than v7.0 is not checked for a
-connection token, so a process of a user can connect over TCP as any
-rank registered for that user without its token. For how it works, and what a container needs
-for it, see :doc:`/how-things-work/authentication/native`. For a survey of
-methods for authenticating a peer in a container, see
+from the peer. Over TCP, on a platform whose kernel keeps no table of TCP
+connections, the peer is refused. A client or tool of a release earlier
+than v7.0, which a server takes only with legacy clients enabled, presents
+no connection token; the server finds the process holding its connection
+and checks the rank's token in that process's environment instead (see
+`What PMIx checks`_ above). For how it works, and what a container
+needs for it, see :doc:`/how-things-work/authentication/native`. For a
+survey of methods for authenticating a peer in a container, see
 :doc:`/how-things-work/authentication/methods`.
+
+.. note:: The search for a peer's process described on this page applies
+   only to clients and tools of releases before v7.0, and only in a build
+   configured with ``--enable-legacy-clients`` with legacy clients turned
+   on. A client or tool of v7.0 or later connects over the local socket,
+   where the kernel identifies it at no cost; none of these searches,
+   limits or delays apply to it. They are not part of how PMIx connects
+   its own peers, and they go away entirely once a site no longer runs
+   earlier releases.
 
 What a system administrator can control is on
 :ref:`label-sysadmin-authentication`.
