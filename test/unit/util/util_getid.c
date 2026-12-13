@@ -20,7 +20,8 @@
  * pmix_util_getid_tcp() is what psec/native authenticates a connection
  * with. Its cases cover what it answers and what it declines: a loopback
  * connection in every address shape the listener can hand us is owned by
- * us, and a connection whose peer has already closed answers
+ * us, so is one whose far end a child process holds, and a connection
+ * whose peer has already closed answers
  * PMIX_ERR_NOT_FOUND. A process out of descriptors - which on Linux
  * cannot open what it asks the kernel through - is not told that the
  * platform has no table (PMIX_ERR_NOT_SUPPORTED): native would then take
@@ -31,12 +32,26 @@
  * reported by its own pid, and a TCP connection - which carries none -
  * must answer PMIX_ERR_NOT_FOUND rather than a number.
  *
+ * pmix_util_proc_start() is what a connection token is bound to with
+ * its pid. A process answers the same each time, and across an exec; a
+ * child answers differently from this process; one that has gone does
+ * not answer.
+ *
+ * pmix_util_getpid_tcp() and pmix_util_proc_getenv(), built only with
+ * legacy clients, are how a server identifies a client of an earlier
+ * release. The test starts again with known variables, and a forked
+ * copy holds the connecting end of a loopback connection: it is found
+ * whatever pid is claimed, a socket two processes hold names neither
+ * unless one is claimed, and the environment read is the one it was
+ * started with.
+ *
  * Exit 0 if all tests pass, 1 otherwise, 77 to skip.
  */
 
 #include "src/include/pmix_config.h"
 #include "src/include/pmix_globals.h"
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +67,7 @@
 #include <sys/resource.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <signal.h>
 
 #include "src/util/pmix_getid.h"
 
@@ -426,6 +442,140 @@ static void test_tcp_not_tcp(void)
     report("getid_tcp never wrote the out-param", (uid_t) 4242 == uid);
 }
 
+/* The far end of the connection is held by another process, not this
+ * one: a forked copy keeps the connecting end and this one closes its
+ * own, as a server's peer always is. macOS's TCP table shows a process
+ * that is not root only its own connections, so this is the case a
+ * lookup there must find some other way - and does, by the process
+ * holding the socket */
+static void test_tcp_child_holds(void)
+{
+    int c, s, status, sync[2];
+    char ch = 'x';
+    ssize_t n;
+    pid_t child;
+    uid_t uid = (uid_t) 4242;
+    pmix_status_t rc;
+
+    if (0 != pipe(sync)) {
+        report("getid_tcp: setup (pipe)", 0);
+        return;
+    }
+    if (!tcp_pair(AF_INET, false, &c, &s)) {
+        report("getid_tcp: setup (no loopback connection)", 0);
+        close(sync[0]);
+        close(sync[1]);
+        return;
+    }
+    child = fork();
+    if (0 > child) {
+        report("getid_tcp: setup (fork failed)", 0);
+        close(c);
+        close(s);
+        close(sync[0]);
+        close(sync[1]);
+        return;
+    }
+    if (0 == child) {
+        /* hold the connecting end until the parent has asked */
+        close(s);
+        close(sync[1]);
+        n = read(sync[0], &ch, 1);
+        _exit((1 == n) ? 0 : 1);
+    }
+    close(c);
+    close(sync[0]);
+    rc = pmix_util_getid_tcp(s, &uid);
+    report("getid_tcp names the owner of a socket another process holds",
+           PMIX_SUCCESS == rc && getuid() == uid);
+    n = write(sync[1], &ch, 1);
+    PMIX_HIDE_UNUSED_PARAMS(n);
+    close(sync[1]);
+    (void) waitpid(child, &status, 0);
+    close(s);
+}
+
+/* pmix_util_proc_start() tells a process from another that had the same
+ * pid: a process's answer is the same each time it is asked, and across
+ * an exec; a child's differs from ours; and a process that has gone has
+ * none */
+static void test_proc_start(void)
+{
+    uint64_t mine = 0, again = 0, before = 0, after = 0, gone = 0;
+    pmix_status_t rc;
+    int status, sync[2], execd[2];
+    char ch = 'x';
+    ssize_t n;
+    pid_t child;
+
+    rc = pmix_util_proc_start(getpid(), &mine);
+    if (PMIX_ERR_NOT_SUPPORTED == rc) {
+        fprintf(stdout, "pmix_util_proc_start is not supported here - skipping its cases\n");
+        return;
+    }
+    report("proc_start answers for this process, the same each time",
+           PMIX_SUCCESS == rc && 0 != mine &&
+           PMIX_SUCCESS == pmix_util_proc_start(getpid(), &again) && mine == again);
+    report("proc_start refuses pid 0", PMIX_ERR_BAD_PARAM == pmix_util_proc_start(0, &again));
+
+    /* Linux counts in clock ticks, so the child starts at least one
+     * later than this process did */
+    usleep(50000);
+    if (0 != pipe(sync)) {
+        report("proc_start: setup (pipe)", 0);
+        return;
+    }
+    if (0 != pipe(execd)) {
+        report("proc_start: setup (pipe)", 0);
+        close(sync[0]);
+        close(sync[1]);
+        return;
+    }
+    (void) fcntl(execd[1], F_SETFD, FD_CLOEXEC);
+    child = fork();
+    if (0 > child) {
+        report("proc_start: setup (fork failed)", 0);
+        close(sync[0]);
+        close(sync[1]);
+        close(execd[0]);
+        close(execd[1]);
+        return;
+    }
+    if (0 == child) {
+        char *args[] = {"/bin/sh", "-c", "read x", NULL};
+
+        close(sync[1]);
+        close(execd[0]);
+        /* wait to be asked about, then become another program, reading
+         * from the pipe until the parent closes it */
+        n = read(sync[0], &ch, 1);
+        if (1 != n) {
+            _exit(1);
+        }
+        dup2(sync[0], STDIN_FILENO);
+        execv(args[0], args);
+        /* say the exec failed, on the end it would have closed */
+        n = write(execd[1], &ch, 1);
+        _exit(1);
+    }
+    close(sync[0]);
+    close(execd[1]);
+    rc = pmix_util_proc_start(child, &before);
+    report("proc_start answers for a child, and not as for this process",
+           PMIX_SUCCESS == rc && before != mine);
+    n = write(sync[1], &ch, 1);
+    /* the exec closes the child's end: the read returns 0 then, and a
+     * byte if the exec failed */
+    n = read(execd[0], &ch, 1);
+    close(execd[0]);
+    rc = pmix_util_proc_start(child, &after);
+    report("...and the same after it execs", 0 == n && PMIX_SUCCESS == rc && before == after);
+    close(sync[1]);
+    (void) waitpid(child, &status, 0);
+    report("...and none once it has gone",
+           PMIX_ERR_NOT_FOUND == pmix_util_proc_start(child, &gone));
+}
+
 /* A child process connects to our AF_UNIX listener; the descriptor we
  * accept must report the child's pid. */
 static void test_getpid_child(void)
@@ -516,6 +666,147 @@ static void test_id_to_parent(void)
            PMIX_ERR_NOT_SUPPORTED == pmix_util_id_to_parent(path, 0, &out));
 }
 
+#if PMIX_ENABLE_LEGACY_CLIENTS
+/* A copy of this process, forked, holding every descriptor it holds -
+ * among them the connecting end of a loopback connection. Its environment
+ * is the one this process was started with: main() re-execs the test with
+ * the variables below. The child is the only process holding that end
+ * once the caller closes its own copy */
+static pid_t start_holder(void)
+{
+    pid_t child;
+
+    child = fork();
+    if (0 == child) {
+        sleep(30);
+        _exit(0);
+    }
+    return child;
+}
+
+static void stop_holder(pid_t child)
+{
+    int status;
+
+    if (0 < child) {
+        (void) kill(child, SIGKILL);
+        (void) waitpid(child, &status, 0);
+    }
+}
+
+/* pmix_util_getpid_tcp and pmix_util_proc_getenv: the process holding the
+ * far end of a TCP connection, and the environment it started with */
+static void test_getpid_tcp(void)
+{
+    char *value = NULL;
+    int c, s;
+    pid_t child, got, other;
+    pmix_status_t rc;
+
+    /* set now, so it is in this process's environ but not in the block it
+     * was started with, which its forked child shares */
+    (void) setenv("PMIX_UTIL_GETID_LATE", "late", 1);
+    if (!tcp_pair(AF_INET, false, &c, &s)) {
+        report("getpid_tcp: setup (no loopback connection)", 0);
+        return;
+    }
+    child = start_holder();
+    if (0 > child) {
+        report("getpid_tcp: setup (fork failed)", 0);
+        close(c);
+        close(s);
+        return;
+    }
+    close(c);
+
+    rc = pmix_util_proc_getenv(child, "PMIX_UTIL_GETID_A", &value);
+    if (NULL == getenv("PMIX_UTIL_GETID_A")) {
+        fprintf(stdout, "    SKIP  the test could not be started with its variables\n");
+        free(value);
+        value = NULL;
+    } else if (PMIX_ERR_NOT_SUPPORTED == rc) {
+        fprintf(stdout, "    SKIP  pmix_util_proc_getenv is not supported here\n");
+    } else {
+        report("proc_getenv reads a variable of the child",
+               PMIX_SUCCESS == rc && NULL != value && 0 == strcmp(value, "alpha"));
+        free(value);
+        value = NULL;
+        rc = pmix_util_proc_getenv(child, "PMIX_UTIL_GETID_AB", &value);
+        report("proc_getenv reads an empty value, not a longer name's",
+               PMIX_SUCCESS == rc && NULL != value && '\0' == value[0]);
+        free(value);
+        value = NULL;
+        rc = pmix_util_proc_getenv(child, "PMIX_UTIL_GETID_ABC", &value);
+        report("proc_getenv keeps an '=' inside the value",
+               PMIX_SUCCESS == rc && NULL != value && 0 == strcmp(value, "long=value"));
+        free(value);
+        value = NULL;
+        rc = pmix_util_proc_getenv(child, "PMIX_UTIL_GETID", &value);
+        report("proc_getenv does not take a prefix of a name",
+               PMIX_ERR_NOT_FOUND == rc && NULL == value);
+        rc = pmix_util_proc_getenv(child, "PMIX_UTIL_GETID_LATE", &value);
+        report("proc_getenv reads the environment the process started with",
+               PMIX_ERR_NOT_FOUND == rc && NULL == value);
+    }
+
+    got = 0;
+    rc = pmix_util_getpid_tcp(s, 0, &got);
+    if (PMIX_ERR_NOT_SUPPORTED == rc) {
+        fprintf(stdout, "    SKIP  pmix_util_getpid_tcp is not supported here\n");
+        stop_holder(child);
+        close(s);
+        return;
+    }
+    report("getpid_tcp finds the holder with no claim", PMIX_SUCCESS == rc && got == child);
+    got = 0;
+    rc = pmix_util_getpid_tcp(s, child, &got);
+    report("getpid_tcp takes a claim that holds the socket", PMIX_SUCCESS == rc && got == child);
+    got = 0;
+    rc = pmix_util_getpid_tcp(s, getpid(), &got);
+    report("getpid_tcp passes over a claim that does not hold it",
+           PMIX_SUCCESS == rc && got == child);
+    got = 0;
+    rc = pmix_util_getpid_tcp(s, 1, &got);
+    report("getpid_tcp passes over a claim of another user's process",
+           PMIX_SUCCESS == rc && got == child);
+    stop_holder(child);
+
+    got = 4242;
+    rc = pmix_util_getpid_tcp(s, child, &got);
+    report("getpid_tcp finds no holder once the child is gone",
+           PMIX_SUCCESS != rc && 4242 == got);
+    close(s);
+
+    rc = pmix_util_proc_getenv(child, "PMIX_UTIL_GETID_A", &value);
+    report("proc_getenv of a process that is gone is not found",
+           (PMIX_ERR_NOT_FOUND == rc || PMIX_ERR_NOT_SUPPORTED == rc) && NULL == value);
+
+    /* a socket two processes hold: neither is chosen unless claimed */
+    if (!tcp_pair(AF_INET, false, &c, &s)) {
+        report("getpid_tcp: setup (no loopback connection)", 0);
+        return;
+    }
+    child = start_holder();
+    got = 4242;
+    rc = pmix_util_getpid_tcp(s, 0, &got);
+    report("getpid_tcp names no holder of a socket two processes hold",
+           PMIX_ERR_NOT_FOUND == rc && 4242 == got);
+    rc = pmix_util_getpid_tcp(s, child, &got);
+    report("getpid_tcp takes the claimed one of two holders", PMIX_SUCCESS == rc && got == child);
+    other = getpid();
+    rc = pmix_util_getpid_tcp(s, other, &got);
+    report("getpid_tcp takes the other claimed holder", PMIX_SUCCESS == rc && got == other);
+    stop_holder(child);
+    close(c);
+    close(s);
+
+    report("proc_getenv refuses a pid of 0",
+           PMIX_ERR_BAD_PARAM == pmix_util_proc_getenv(0, "X", &value));
+    report("proc_getenv refuses an empty name",
+           PMIX_ERR_BAD_PARAM == pmix_util_proc_getenv(getpid(), "", &value));
+}
+#endif
+
 int main(int argc, char **argv)
 {
     int sd[2], c, s;
@@ -524,6 +815,18 @@ int main(int argc, char **argv)
     bool unix_supported = true;
 
     PMIX_HIDE_UNUSED_PARAMS(argc, argv);
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    /* start again with the variables proc_getenv is to find in the
+     * environment a process was started with. If the exec fails, the
+     * cases that need them skip */
+    if (NULL == getenv("PMIX_UTIL_GETID_A")) {
+        (void) setenv("PMIX_UTIL_GETID_A", "alpha", 1);
+        (void) setenv("PMIX_UTIL_GETID_AB", "", 1);
+        (void) setenv("PMIX_UTIL_GETID_ABC", "long=value", 1);
+        (void) execv(argv[0], argv);
+        (void) unsetenv("PMIX_UTIL_GETID_A");
+    }
+#endif
 
     /* A platform with neither SO_PEERCRED nor getpeereid() answers
      * PMIX_ERR_NOT_SUPPORTED to everything; there is nothing to test
@@ -547,6 +850,9 @@ int main(int argc, char **argv)
     }
 
 
+    fprintf(stdout, "\n=== pmix_util_proc_start ===\n");
+    test_proc_start();
+
     fprintf(stdout, "\n=== pmix_util_id_to_parent ===\n");
     test_id_to_parent();
 
@@ -564,9 +870,14 @@ int main(int argc, char **argv)
     test_tcp_shape("IPv4", AF_INET, false);
     test_tcp_shape("IPv6", AF_INET6, false);
     test_tcp_shape("v4-mapped IPv6", AF_INET6, true);
+    test_tcp_child_holds();
     test_tcp_peer_gone();
     test_tcp_out_of_descriptors();
     test_tcp_other_user();
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    fprintf(stdout, "\n=== pmix_util_getpid_tcp, pmix_util_proc_getenv ===\n");
+    test_getpid_tcp();
+#endif
     if (tcp_pair(AF_INET, false, &c, &s)) {
         pid_t p = 0;
         pmix_status_t rc = pmix_util_getpid(s, &p);
