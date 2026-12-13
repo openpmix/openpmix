@@ -252,11 +252,29 @@ A server taking clients and tools of earlier releases
      - As in the row above, whatever the parameters say.
 
 While a server takes legacy clients, a connection over TCP that
-declares a release before v7.0 is not checked for a connection token.
-On a platform whose kernel keeps no table of TCP connections (any but
-Linux, macOS and FreeBSD 12 or later), ``native`` takes such a peer's
-user and group as it gives them, as every earlier release did. See
+declares a release before v7.0 presents no connection token. The server
+finds the process holding the connection, reads the rank's token from
+that process's environment, and gives the host that process's pid; a
+peer it cannot identify that way - on a platform other than Linux and
+macOS, or a process of another user when the server is not root - is
+refused, but for a tool that names no rank, which is taken with no pid
+when the server may not look for its process on Linux (on macOS another
+user's tool is refused). The search is done on a
+thread of its own, which the server starts only when it takes legacy
+clients, and looks at no more than ``ptl_base_legacy_search_max_fds``
+open descriptors (262144 by default). On macOS, finding the
+connection's owner is a search too, and is done on the server's
+progress thread, which handles nothing else while it runs. See "Clients and Tools of Earlier Releases" in
+:doc:`/how-things-work/authentication/native` and
 :doc:`/hosts/connections`.
+
+.. note:: Everything in this section applies only to clients and tools
+   of releases before v7.0, and only in a build configured with
+   ``--enable-legacy-clients`` with legacy clients turned on. A client or
+   tool of v7.0 or later connects over the local socket, where the kernel
+   identifies it at no cost; none of these searches, limits or delays
+   apply to it. They are not part of how PMIx connects its own peers, and
+   they go away entirely once a site no longer runs earlier releases.
 
 A client or tool reaching a server of an earlier release
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

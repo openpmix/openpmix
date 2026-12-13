@@ -137,13 +137,31 @@ These MCA parameters adjust the checks PMIx makes on connections:
        ``PMIX_SERVER_LEGACY_PEERS`` overrides it, and
        ``ptl_base_legacy_peers`` sets it too in a build with legacy
        clients. Older clients need it.
-       On a platform whose kernel has no table of TCP connections to
-       confirm a peer with (any but Linux, macOS and FreeBSD 12 or
-       later), ``native`` then takes such a peer on the identity it
-       gives, as every earlier release did. Only a PMIx configured
+       The server identifies each such peer by finding the process that
+       holds its connection and reading the rank's connection token
+       from that process's environment, which makes these connections
+       slower; it can do that only for processes of its own user (or
+       any, as root), and only on Linux and macOS - elsewhere they are
+       refused. A tool that names no rank, of a user whose processes the
+       server may not look at, is taken with no pid on Linux; on macOS
+       another user's tool is refused. See "Clients and Tools of Earlier Releases" in
+       :doc:`../how-things-work/authentication/native`. Only a PMIx configured
        ``--enable-legacy-clients`` takes them; any other refuses this
        setting and fails its init, while ``ptl_base_legacy_peers``, and
        the host's ``PMIX_SERVER_LEGACY_PEERS``, ask it for nothing. See :ref:`label-settings-matrix-legacy`.
+   * - ``ptl_base_legacy_search_max_fds``
+     - 262144
+     - Only in a PMIx configured ``--enable-legacy-clients``. The most
+       open descriptors a server looks at to find the process holding
+       the connection of a client or tool of a release before v7.0. A
+       peer not found within them is refused, and the server says so
+       once, naming this parameter. 0 is no limit. The processes looked
+       at are, on Linux, those of the connection's owner, and root's too
+       when the server runs as root; on macOS, every process the server
+       may look at - its own user's, or all when it runs as root. Raise
+       the limit where those hold more descriptors than this between
+       them. Clients and tools of v7.0 or later are never searched for,
+       and are not limited by it.
    * - ``ptl_base_if_include`` / ``ptl_base_if_exclude``
      - none
      - Network interfaces the server may or may not listen on. Keep
@@ -154,7 +172,9 @@ These MCA parameters adjust the checks PMIx makes on connections:
    * - ``ptl_base_max_pending_connections``
      - 0
      - How many connections may still be sending their request, and,
-       separately, how many tools may wait for the host's decision. 0
+       separately, how many tools may wait for the host's decision, and
+       how many clients of releases before v7.0 may wait to be looked
+       for. 0
        means an eighth of the process's file-descriptor limit, for each;
        -1 means no limit. A user other than the server's, root and the
        host's ``PMIX_USERID`` may have at most a quarter of the waiting

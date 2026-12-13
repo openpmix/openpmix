@@ -745,9 +745,10 @@ deliver its whole connection request; default 5 seconds, 0 for no
 limit),
 ``max_pending_connections`` (how many incoming connections may be waiting
 to deliver their connection request at once, and, separately, how many
-tools may wait for the host's decision; at the first limit the oldest
-connection still delivering its request is dropped, and at the second a
-further tool is refused; default an eighth of the descriptor limit for
+tools may wait for the host's decision, and how many clients of releases
+before v7.0 may wait for the search for their process; at the first
+limit the oldest connection still delivering its request is dropped, and
+at the others a further tool or client is refused; default an eighth of the descriptor limit for
 each, -1 for no limit; a user other than the server's, root and the
 host's ``PMIX_USERID`` may have at most a quarter of the waiting tools,
 at least one),

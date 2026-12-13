@@ -76,7 +76,11 @@ when both of these hold:
   attribute, so for PRRTE set the parameter where its daemons read it
   (a parameter file, say).
 
-Even then, the server listens for them on loopback only.
+Even then, the server listens for them on loopback only, and takes
+them only on Linux and macOS, from processes its user may look at, and
+with the rank's connection token in the environment the process was
+started with (see "Clients and Tools of Earlier Releases" in
+:doc:`/how-things-work/authentication/native`).
 
 .. warning:: Do not set ``ptl_base_legacy_clients`` in a PMIx built
    without ``--enable-legacy-clients``. Every server, and every
@@ -252,6 +256,11 @@ New and changed parameters
      - ``false``
      - Take clients and tools of releases before v7 (needs
        ``--enable-legacy-clients``).
+   * - ``ptl_base_legacy_search_max_fds``
+     - 262144
+     - The most open descriptors a server taking legacy clients looks at
+       to find a legacy peer's process; a peer not found within them is
+       refused. 0 is no limit (needs ``--enable-legacy-clients``).
    * - ``ptl_base_legacy_servers``
      - ``false``
      - With no server named, also look for servers of releases before
@@ -277,7 +286,8 @@ New and changed parameters
    * - ``ptl_base_max_pending_connections``
      - 0
      - Connections still sending their request, and, separately, tools
-       waiting for the host's decision. 0 means an eighth of the
+       waiting for the host's decision, and clients of releases before
+       v7 waiting to be looked for. 0 means an eighth of the
        file-descriptor limit; -1 no limit. A user other than the
        server's, root's, and the host's own may have at most a quarter
        of the waiting tools.
