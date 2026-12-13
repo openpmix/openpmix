@@ -117,7 +117,11 @@ Limitations:
   networking. With a separate network namespace, the server would have to
   ``setns()`` into it, which needs ``CAP_SYS_ADMIN``, and NAT rewrites
   the 4-tuple the lookup depends on.
-* Linux only.
+* Linux and FreeBSD keep such a table. macOS shows a process that is
+  not root only its own connections in it, so there the socket is found
+  among the descriptors of other processes (``proc_pidfdinfo()``) and
+  the owner is the user its holder runs as. A process that is not root
+  can look only at its own user's processes.
 * The uid is that of the process that created the socket, not of whoever
   holds it now. The owner can also change between the lookup and the
   use of the answer.
