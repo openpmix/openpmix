@@ -28,6 +28,8 @@
  * A token bound to a pid is taken from that pid, and from a connection
  * with no pid known, and refused from any other; it stays bound to the
  * first pid, and is not bound by another rank's token or with no pid.
+ * Bound to a real process, it is refused from one that started later
+ * with the same pid - where the platform reports when a process started.
  * Registering the rank again keeps the token and unbinds it; preparing the
  * rank again gives a new token, bound to no pid.
  *
@@ -45,6 +47,7 @@
 #include "src/mca/ptl/base/base.h"
 #include "src/threads/pmix_threads.h"
 #include "src/util/pmix_environ.h"
+#include "src/util/pmix_getid.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -283,7 +286,7 @@ int main(void)
     adopt_case();
 
     /* a token bound to the pid that first connected with it */
-    pmix_ptl_base_bind_token(TK_NSPACE, 1, t1, 4242);
+    pmix_ptl_base_bind_token(TK_NSPACE, 1, t1, 4242, NULL);
     report("a bound token is taken from its pid, and where no pid is known",
            4242 == pmix_ptl_base_token_pid(TK_NSPACE, 1) &&
            PMIX_SUCCESS == pmix_ptl_base_check_token_from(TK_NSPACE, 1, t1, 4242) &&
@@ -291,11 +294,11 @@ int main(void)
            PMIX_SUCCESS == pmix_ptl_base_check_token(TK_NSPACE, 1, t1));
     report("...and refused from another pid",
            PMIX_ERR_INVALID_CRED == pmix_ptl_base_check_token_from(TK_NSPACE, 1, t1, 4243));
-    pmix_ptl_base_bind_token(TK_NSPACE, 1, t1, 4243);
+    pmix_ptl_base_bind_token(TK_NSPACE, 1, t1, 4243, NULL);
     report("...and stays bound to the first pid",
            4242 == pmix_ptl_base_token_pid(TK_NSPACE, 1));
-    pmix_ptl_base_bind_token(TK_NSPACE, 0, t1, 4242);
-    pmix_ptl_base_bind_token(TK_NSPACE, 0, t0b, 0);
+    pmix_ptl_base_bind_token(TK_NSPACE, 0, t1, 4242, NULL);
+    pmix_ptl_base_bind_token(TK_NSPACE, 0, t0b, 0, NULL);
     report("a token is not bound by another rank's token, nor with no pid",
            0 == pmix_ptl_base_token_pid(TK_NSPACE, 0));
     PMIX_LOAD_PROCID(&proc, TK_NSPACE, 1);
@@ -303,7 +306,30 @@ int main(void)
     report("registering the rank again keeps its token, bound to no pid",
            PMIX_UPDATED == rc && 0 == pmix_ptl_base_token_pid(TK_NSPACE, 1) &&
            PMIX_SUCCESS == pmix_ptl_base_check_token_from(TK_NSPACE, 1, t1, 4243));
-    pmix_ptl_base_bind_token(TK_NSPACE, 2, t2, 4242);
+    {
+        uint64_t start;
+        bool known = (PMIX_SUCCESS == pmix_util_proc_start(getpid(), &start));
+
+        /* a real process, and when it started, as the connection handler
+         * reads it as it learns the pid */
+        pmix_ptl_base_bind_token(TK_NSPACE, 1, t1, getpid(), known ? &start : NULL);
+        report("a token bound to a process is taken from it",
+               getpid() == pmix_ptl_base_token_pid(TK_NSPACE, 1) &&
+               PMIX_SUCCESS == pmix_ptl_base_check_token_from(TK_NSPACE, 1, t1, getpid()));
+        pmix_util_proc_start_test_shift = 1;
+        rc = pmix_ptl_base_check_token_from(TK_NSPACE, 1, t1, getpid());
+        pmix_util_proc_start_test_shift = 0;
+        if (known) {
+            report("...and refused from a process that started later with the same pid",
+                   PMIX_ERR_INVALID_CRED == rc &&
+                   PMIX_SUCCESS == pmix_ptl_base_check_token_from(TK_NSPACE, 1, t1, getpid()));
+        } else {
+            report("...and, with no start time on this platform, from any with the same pid",
+                   PMIX_SUCCESS == rc);
+        }
+        pmix_ptl_base_unbind_token(TK_NSPACE, 1);
+    }
+    pmix_ptl_base_bind_token(TK_NSPACE, 2, t2, 4242, NULL);
     free(t2);
     t2 = prepare(2, NULL);
     report("preparing the rank again gives a token bound to no pid",

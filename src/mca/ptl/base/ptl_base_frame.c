@@ -1057,6 +1057,9 @@ static void pccon(pmix_pending_connection_t *p)
     p->blob = NULL;
     p->bloblen = 0;
     p->pid = 0;
+    p->pid_from_kernel = false;
+    p->pid_start = 0;
+    p->pid_start_known = false;
     p->realuid = 0;
     p->realgid = 0;
     p->realuid_given = false;

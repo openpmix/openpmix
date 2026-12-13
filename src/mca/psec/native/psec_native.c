@@ -199,6 +199,7 @@ static pmix_status_t validate_cred(struct pmix_peer_t *peer, const pmix_info_t d
                                    const pmix_byte_object_t *cred)
 {
     static bool warned_unowned = false;
+    static bool warned_no_table = false;
     pmix_peer_t *pr = (pmix_peer_t *) peer;
     uid_t euid = (uid_t) -1;
     gid_t egid = (gid_t) -1;
@@ -323,25 +324,20 @@ static pmix_status_t validate_cred(struct pmix_peer_t *peer, const pmix_info_t d
         return PMIX_ERR_INVALID_CRED;
 
     } else if (pmix_ptl_base.legacy_clients) {
-        /* nothing the kernel can tell us - take the peer at its word, as
-         * every earlier release did; a peer of an earlier release has no
-         * other way to say who it is. A server takes a TCP connection only
-         * when it takes legacy clients */
-        if (euid != pr->info->uid) {
-            pmix_output_verbose(2, pmix_psec_base_framework.framework_output,
-                                "psec: socket cred contains invalid uid %u - required uid %u",
-                                euid, pr->info->uid);
-            return PMIX_ERR_INVALID_CRED;
-        }
-        if (egid != pr->info->gid) {
-            pmix_output_verbose(2, pmix_psec_base_framework.framework_output,
-                                "psec: socket cred contains invalid gid %u - required gid %u",
-                                egid, pr->info->gid);
-            return PMIX_ERR_INVALID_CRED;
+        /* nothing the kernel can tell us, and a peer of an earlier
+         * release - the only kind a server takes over TCP - has no other
+         * way to say who it is. Earlier releases took the uid and gid it
+         * named; that names no one, so the peer is refused. Said once, as
+         * it holds for every such peer */
+        if (!warned_no_table) {
+            pmix_show_help("help-psec-native.txt", "no-tcp-table", true,
+                           pmix_fd_get_peer_name(pr->sd));
+            warned_no_table = true;
         }
         pmix_output_verbose(2, pmix_psec_base_framework.framework_output,
-                            "psec: native accepting the claimed identity of an older peer "
-                            "at %s", pmix_fd_get_peer_name(pr->sd));
+                            "psec: native refusing the TCP peer at %s - the kernel cannot "
+                            "name its owner", pmix_fd_get_peer_name(pr->sd));
+        return PMIX_ERR_INVALID_CRED;
 
     } else {
         pmix_output_verbose(2, pmix_psec_base_framework.framework_output,
