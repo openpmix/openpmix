@@ -396,6 +396,7 @@ static void info_con(pmix_rank_info_t *info)
 {
     info->peerid = -1;
     info->pid = -1;
+    info->pid_from_kernel = false;
     info->realuid = 0;
     info->uid = 0;
     info->realgid = 0;

@@ -18,11 +18,28 @@
  * server - which only the cross-version CI leg noticed. See
  * PMIX_PTL_LEGACY_PAD in ptl_base_connection_hdlr.c.
  *
- * Each case sends the message on a raw socket to a real server in a forked
- * child and requires the status reply to be success: a refused connection
- * closes the socket without one. The client case covers
- * pmix_ptl_base_connection_handler's parse; the tool case covers
+ * Each case runs a real server in a forked child, which starts a separate
+ * process - this test again, exec'd - to send the message on a raw socket
+ * and hand back the status word it is answered with. The client case
+ * covers pmix_ptl_base_connection_handler's parse; the tool case covers
  * process_tool_request's, which carried the same strict check.
+ *
+ * The connecting process is a process of its own, exec'd with the
+ * environment PMIx_server_setup_fork prepared, because that is what a
+ * server checks a peer of an earlier release by: it finds the process
+ * holding the connection, reads the rank's token from the environment it
+ * was started with, and gives the host that process's pid. So the cases
+ * also cover the refusals - a client started without its rank's token,
+ * or with another rank's, one that declares an earlier release while
+ * naming this release's wire format, and a second process started with
+ * the token the first was accepted with and bound to its pid - and check
+ * that the host is given the pid of the process that connected, and the
+ * release it declared. The process accepted connects again, and is
+ * refused while it looks as if it started later than the one its token
+ * was bound to - a process given the same pid
+ * (pmix_util_proc_start_test_shift). With the server made unable to look at the owner's
+ * processes (pmix_util_getpid_test_denied), a tool that names no rank is
+ * taken and the host given no pid, and a client is refused.
  *
  * Each case also requires the server to log no error for the message. The
  * parsers once unpacked a count out of the pad and took the failure as
@@ -39,6 +56,7 @@
 #include "src/mca/bfrops/bfrops_types.h"
 #include "src/mca/ptl/base/base.h"
 #include "src/mca/ptl/base/ptl_base_handshake.h"
+#include "src/util/pmix_getid.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -53,6 +71,8 @@
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+extern char **environ;
 
 #define LEGACY_NSPACE  "legacy.ns"
 #define LEGACY_VERSION "4.1.3"
@@ -78,23 +98,83 @@ static void report(const char *name, int passed, const char *detail)
     }
 }
 
+/* this test, as exec'd to be the connecting process */
+static const char *self;
+
+/* what the host was told of the connection - written on the server's
+ * progress thread before it answers, read once the answer is in */
+static volatile pid_t host_pid = 0;
+static volatile bool host_version = false;
+
+static void note_info(const pmix_info_t *info, size_t ninfo)
+{
+    size_t n;
+
+    for (n = 0; n < ninfo; n++) {
+        if (PMIx_Check_key(info[n].key, PMIX_PROC_PID) && PMIX_PID == info[n].value.type) {
+            host_pid = info[n].value.data.pid;
+        } else if (PMIx_Check_key(info[n].key, PMIX_VERSION_INFO) &&
+                   PMIX_STRING == info[n].value.type && NULL != info[n].value.data.string &&
+                   0 == strcmp(info[n].value.data.string, LEGACY_VERSION)) {
+            host_version = true;
+        }
+    }
+}
+
 static void tool_connected(pmix_info_t *info, size_t ninfo, pmix_tool_connection_cbfunc_t cbfunc,
                            void *cbdata)
 {
     pmix_proc_t proc;
-    PMIX_HIDE_UNUSED_PARAMS(info, ninfo);
 
+    note_info(info, ninfo);
     PMIX_LOAD_PROCID(&proc, "legacy.tool", 0);
     cbfunc(PMIX_SUCCESS, &proc, cbdata);
 }
 
+static pmix_status_t client_connected2(const pmix_proc_t *proc, void *server_object,
+                                       pmix_info_t info[], size_t ninfo, pmix_op_cbfunc_t cbfunc,
+                                       void *cbdata)
+{
+    PMIX_HIDE_UNUSED_PARAMS(proc, server_object, cbfunc, cbdata);
+
+    note_info(info, ninfo);
+    return PMIX_OPERATION_SUCCEEDED;
+}
+
 static pmix_server_module_t mymodule = {
-    .tool_connected = tool_connected
+    .tool_connected = tool_connected,
+    .client_connected2 = client_connected2
 };
+
+/* the token the connecting process is started with */
+typedef enum {
+    TOKEN_RIGHT,     /* its rank's, as setup_fork prepared it */
+    TOKEN_NONE,      /* none: its rank was registered, never prepared for it */
+    TOKEN_OTHER_RANK /* the one setup_fork prepared for rank 1 */
+} token_mode_t;
+
+typedef struct {
+    bool tool;
+    token_mode_t token;
+    const char *bfrops;
+    pmix_status_t expect;
+    /* a second process, started with the same environment once the first
+     * was accepted, which the rank's token - bound to the first - must
+     * not let in */
+    bool again;
+    /* the server may not look at the processes of the connection's
+     * owner, as for another user's peer */
+    bool denied;
+    /* the same process, once accepted, connects again: refused while it
+     * looks as if it started later than the process the token was bound
+     * to - one given the same pid - and taken when it does not */
+    bool reconnect;
+} legacy_case_t;
 
 /* Build the connect-ack a v4.1 simple client or self-started tool sends,
  * with no info blob - and the trailing pad byte. */
-static char *build_legacy_ack(bool tool, const pmix_byte_object_t *cred, size_t *sz)
+static char *build_legacy_ack(bool tool, const char *bfrops, const pmix_byte_object_t *cred,
+                              size_t *sz)
 {
     pmix_ptl_hdr_t hdr;
     pmix_proc_t proc;
@@ -111,7 +191,7 @@ static char *build_legacy_ack(bool tool, const pmix_byte_object_t *cred, size_t 
         flag = PMIX_SIMPLE_CLIENT;
         payload += strlen(proc.nspace) + 1 + sizeof(uint32_t);
     }
-    payload += strlen(LEGACY_VERSION) + 1 + strlen(LEGACY_BFROPS) + 1 + 1
+    payload += strlen(LEGACY_VERSION) + 1 + strlen(bfrops) + 1 + 1
                + strlen(LEGACY_GDS) + 1;
     payload += 1; // the byte v4.1 counted twice
 
@@ -136,65 +216,29 @@ static char *build_legacy_ack(bool tool, const pmix_byte_object_t *cred, size_t 
         PMIX_PTL_PUT_PROCID(proc);
     }
     PMIX_PTL_PUT_STRING(LEGACY_VERSION);
-    PMIX_PTL_PUT_STRING(LEGACY_BFROPS);
+    PMIX_PTL_PUT_STRING(bfrops);
     PMIX_PTL_PUT_U8(bftype);
     PMIX_PTL_PUT_STRING(LEGACY_GDS);
     /* the pad byte is already zero */
     return msg;
 }
 
-static int legacy_child(bool tool)
+/* One connection: send the connect-ack to the server at `port` and write
+ * the status word it is answered with to `fd` - INT32_MIN if the
+ * connection closes without one */
+static int legacy_connect(int fd, int port, bool tool, const char *bfrops)
 {
-    pmix_status_t rc;
-    pmix_proc_t proc;
-    pmix_nspace_t ns;
     pmix_byte_object_t cred;
     char credbytes[sizeof(uid_t) + sizeof(gid_t)];
     uid_t euid;
     gid_t egid;
     struct sockaddr_in sa;
-    struct timeval tv = {10, 0};
-    char *p, *msg;
+    struct timeval tv = {20, 0};
+    char *msg;
     size_t sz;
     uint32_t reply;
-    int port, sd;
-
-    {
-        /* tools connect here, which a server takes only with tool support */
-        pmix_info_t tsinfo;
-        bool tsflag = true;
-
-        PMIX_INFO_LOAD(&tsinfo, PMIX_SERVER_TOOL_SUPPORT, &tsflag, PMIX_BOOL);
-        rc = PMIx_server_init(&mymodule, &tsinfo, 1);
-        PMIX_INFO_DESTRUCT(&tsinfo);
-    }
-    if (PMIX_SUCCESS != rc) {
-        return CHILD_SETUP;
-    }
-    if (!tool) {
-        pmix_info_t jsinfo;
-        uint32_t jsize = 1;
-
-        PMIX_INFO_LOAD(&jsinfo, PMIX_JOB_SIZE, &jsize, PMIX_UINT32);
-        PMIX_LOAD_NSPACE(ns, LEGACY_NSPACE);
-        rc = PMIx_server_register_nspace(ns, 1, &jsinfo, 1, NULL, NULL);
-        PMIX_INFO_DESTRUCT(&jsinfo);
-        PMIX_LOAD_PROCID(&proc, LEGACY_NSPACE, 0);
-        if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
-            fprintf(stderr, "register_nspace: %s\n", PMIx_Error_string(rc));
-            return CHILD_SETUP;
-        }
-        rc = PMIx_server_register_client(&proc, getuid(), getgid(), NULL, NULL, NULL);
-        if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
-            fprintf(stderr, "register_client: %s\n", PMIx_Error_string(rc));
-            return CHILD_SETUP;
-        }
-    }
-    if (NULL == pmix_ptl_base.listener.uri ||
-        NULL == (p = strrchr(pmix_ptl_base.listener.uri, ':'))) {
-        return CHILD_SETUP;
-    }
-    port = atoi(p + 1);
+    int32_t answer = INT32_MIN;
+    int sd;
 
     sd = socket(AF_INET, SOCK_STREAM, 0);
     memset(&sa, 0, sizeof(sa));
@@ -214,23 +258,226 @@ static int legacy_child(bool tool)
     memcpy(credbytes + sizeof(uid_t), &egid, sizeof(gid_t));
     cred.bytes = credbytes;
     cred.size = sizeof(uid_t) + sizeof(gid_t);
-    msg = build_legacy_ack(tool, &cred, &sz);
+    msg = build_legacy_ack(tool, bfrops, &cred, &sz);
     if ((ssize_t) sz != write(sd, msg, sz)) {
         return CHILD_SETUP;
     }
     free(msg);
 
-    /* the first thing back is the status, in network order - a refused
-     * connection is closed without one */
-    if (sizeof(reply) != read(sd, &reply, sizeof(reply))) {
-        fprintf(stderr, "no reply to the legacy connect-ack\n");
+    /* the first thing back is the status, in network order */
+    if (sizeof(reply) == read(sd, &reply, sizeof(reply))) {
+        answer = (int32_t) ntohl(reply);
+    }
+    if (sizeof(answer) != write(fd, &answer, sizeof(answer))) {
+        return CHILD_SETUP;
+    }
+    close(sd);
+    return CHILD_PASS;
+}
+
+/* The connecting process: connect `rounds` times, each after the first
+ * once a byte arrives on `gofd` */
+static int legacy_client(int fd, int port, bool tool, const char *bfrops, int rounds, int gofd)
+{
+    char go;
+    int k, rc = CHILD_PASS;
+
+    for (k = 0; k < rounds && CHILD_PASS == rc; k++) {
+        if (0 < k && 1 != read(gofd, &go, 1)) {
+            return CHILD_SETUP;
+        }
+        rc = legacy_connect(fd, port, tool, bfrops);
+    }
+    return rc;
+}
+
+/* the answer to the connecting process's next connection, after the
+ * byte that lets it connect */
+static pmix_status_t next_answer(int gofd, int fd)
+{
+    int32_t answer = INT32_MIN;
+    char go = 'x';
+
+    /* the server has seen the last connection close by now */
+    usleep(300000);
+    if (1 != write(gofd, &go, 1) || sizeof(answer) != read(fd, &answer, sizeof(answer))) {
+        return (pmix_status_t) INT32_MIN;
+    }
+    return (pmix_status_t) answer;
+}
+
+/* A server that takes legacy clients, and the process that connects to
+ * it, started with the environment the case calls for */
+static int legacy_child(const legacy_case_t *lc)
+{
+    pmix_status_t rc;
+    pmix_proc_t proc;
+    pmix_nspace_t ns;
+    char *p, **env = NULL, portstr[16], fdstr[16], gostr[16];
+    char *args[] = {(char *) self, "--legacy-client", fdstr, portstr,
+                    lc->tool ? "1" : "0", (char *) lc->bfrops,
+                    lc->reconnect ? "3" : "1", gostr, NULL};
+    int32_t answer;
+    int pfd[2], gfd[2], status;
+    pid_t client, second;
+
+    {
+        /* tools connect here, which a server takes only with tool support */
+        pmix_info_t tsinfo;
+        bool tsflag = true;
+
+        PMIX_INFO_LOAD(&tsinfo, PMIX_SERVER_TOOL_SUPPORT, &tsflag, PMIX_BOOL);
+        rc = PMIx_server_init(&mymodule, &tsinfo, 1);
+        PMIX_INFO_DESTRUCT(&tsinfo);
+    }
+    if (PMIX_SUCCESS != rc) {
+        return CHILD_SETUP;
+    }
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    pmix_util_getpid_test_denied = lc->denied;
+#endif
+    env = PMIx_Argv_copy(environ);
+    if (!lc->tool) {
+        pmix_info_t jsinfo;
+        uint32_t jsize = 2;
+        pmix_rank_t r;
+
+        PMIX_INFO_LOAD(&jsinfo, PMIX_JOB_SIZE, &jsize, PMIX_UINT32);
+        PMIX_LOAD_NSPACE(ns, LEGACY_NSPACE);
+        rc = PMIx_server_register_nspace(ns, 2, &jsinfo, 1, NULL, NULL);
+        PMIX_INFO_DESTRUCT(&jsinfo);
+        if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
+            fprintf(stderr, "register_nspace: %s\n", PMIx_Error_string(rc));
+            return CHILD_SETUP;
+        }
+        for (r = 0; r < 2; r++) {
+            PMIX_LOAD_PROCID(&proc, LEGACY_NSPACE, r);
+            rc = PMIx_server_register_client(&proc, getuid(), getgid(), NULL, NULL, NULL);
+            if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
+                fprintf(stderr, "register_client: %s\n", PMIx_Error_string(rc));
+                return CHILD_SETUP;
+            }
+        }
+        if (TOKEN_NONE != lc->token) {
+            PMIX_LOAD_PROCID(&proc, LEGACY_NSPACE, (TOKEN_RIGHT == lc->token) ? 0 : 1);
+            rc = PMIx_server_setup_fork(&proc, &env);
+            if (PMIX_SUCCESS != rc) {
+                fprintf(stderr, "setup_fork: %s\n", PMIx_Error_string(rc));
+                return CHILD_SETUP;
+            }
+        }
+    }
+    if (NULL == pmix_ptl_base.listener.uri ||
+        NULL == (p = strrchr(pmix_ptl_base.listener.uri, ':'))) {
+        return CHILD_SETUP;
+    }
+    snprintf(portstr, sizeof(portstr), "%d", atoi(p + 1));
+    if (0 != pipe(pfd)) {
+        return CHILD_SETUP;
+    }
+    if (0 != pipe(gfd)) {
+        return CHILD_SETUP;
+    }
+    snprintf(fdstr, sizeof(fdstr), "%d", pfd[1]);
+    snprintf(gostr, sizeof(gostr), "%d", gfd[0]);
+    client = fork();
+    if (0 > client) {
+        return CHILD_SETUP;
+    }
+    if (0 == client) {
+        close(pfd[0]);
+        close(gfd[1]);
+        execve(self, args, env);
+        _exit(CHILD_SETUP);
+    }
+    close(pfd[1]);
+    close(gfd[0]);
+    if (sizeof(answer) != read(pfd[0], &answer, sizeof(answer))) {
+        close(gfd[1]);
+        (void) waitpid(client, &status, 0);
+        fprintf(stderr, "the connecting process did not report\n");
+        return CHILD_SETUP;
+    }
+    if (lc->reconnect && PMIX_SUCCESS == (pmix_status_t) answer) {
+        pmix_status_t later, again;
+
+        pmix_util_proc_start_test_shift = 1;
+        later = next_answer(gfd[1], pfd[0]);
+        pmix_util_proc_start_test_shift = 0;
+        again = next_answer(gfd[1], pfd[0]);
+        if (PMIX_ERR_INVALID_CRED != later || PMIX_SUCCESS != again) {
+            fprintf(stderr, "connecting again as a later process was answered %s, and as "
+                            "itself %s\n",
+                    PMIx_Error_string(later), PMIx_Error_string(again));
+            close(gfd[1]);
+            (void) waitpid(client, &status, 0);
+            return CHILD_FAIL;
+        }
+    }
+    close(gfd[1]);
+    (void) waitpid(client, &status, 0);
+    if (lc->again && PMIX_SUCCESS == (pmix_status_t) answer) {
+        int32_t again = INT32_MIN;
+        int wfd[2];
+
+        /* the first process closed its end of the pipe as it reported, so
+         * the second has a pipe of its own */
+        if (0 != pipe(wfd)) {
+            return CHILD_SETUP;
+        }
+        snprintf(fdstr, sizeof(fdstr), "%d", wfd[1]);
+        second = fork();
+        if (0 > second) {
+            return CHILD_SETUP;
+        }
+        if (0 == second) {
+            close(wfd[0]);
+            execve(self, args, env);
+            _exit(CHILD_SETUP);
+        }
+        close(wfd[1]);
+        if (sizeof(again) != read(wfd[0], &again, sizeof(again))) {
+            (void) waitpid(second, &status, 0);
+            fprintf(stderr, "the second connecting process did not report\n");
+            return CHILD_SETUP;
+        }
+        (void) waitpid(second, &status, 0);
+        if (PMIX_ERR_INVALID_CRED != (pmix_status_t) again) {
+            fprintf(stderr, "a second process with the rank's token was answered %s, "
+                            "expected %s\n",
+                    PMIx_Error_string((pmix_status_t) again),
+                    PMIx_Error_string(PMIX_ERR_INVALID_CRED));
+            return CHILD_FAIL;
+        }
+    }
+    PMIx_Argv_free(env);
+
+    if (INT32_MIN == answer) {
+        fprintf(stderr, "closed without a status\n");
         return CHILD_FAIL;
     }
-    reply = ntohl(reply);
-    if (PMIX_SUCCESS != (pmix_status_t) reply) {
-        fprintf(stderr, "legacy connect-ack answered %s\n",
-                PMIx_Error_string((pmix_status_t) reply));
+    if (lc->expect != (pmix_status_t) answer) {
+        fprintf(stderr, "answered %s, expected %s\n", PMIx_Error_string((pmix_status_t) answer),
+                PMIx_Error_string(lc->expect));
         return CHILD_FAIL;
+    }
+    if (PMIX_SUCCESS == lc->expect && lc->denied) {
+        if (0 != host_pid) {
+            fprintf(stderr, "the host was given pid %ld, which the server could not have "
+                            "found\n",
+                    (long) host_pid);
+            return CHILD_FAIL;
+        }
+    } else if (PMIX_SUCCESS == lc->expect) {
+        if (host_pid != client) {
+            fprintf(stderr, "the host was given pid %ld, not %ld\n", (long) host_pid,
+                    (long) client);
+            return CHILD_FAIL;
+        }
+        if (!lc->tool && !host_version) {
+            fprintf(stderr, "the host was not given the client's release\n");
+            return CHILD_FAIL;
+        }
     }
     /* no finalize: the server would wait on a peer this test never runs */
     return CHILD_PASS;
@@ -260,13 +507,13 @@ static bool logged_error(const char *path)
     return found;
 }
 
-static void run_case(const char *name, const char *quiet, bool tool)
+static void run_case(const char *name, const char *quiet, const legacy_case_t *lc)
 {
     pid_t pid;
     int status, fd;
     char detail[64], errpath[300];
 
-    snprintf(errpath, sizeof(errpath), "%s/%s.stderr", scratch, tool ? "tool" : "client");
+    snprintf(errpath, sizeof(errpath), "%s/%s.stderr", scratch, lc->tool ? "tool" : "client");
     fflush(stdout);
     fflush(stderr);
     pid = fork();
@@ -277,7 +524,7 @@ static void run_case(const char *name, const char *quiet, bool tool)
             dup2(fd, STDERR_FILENO);
             close(fd);
         }
-        _exit(legacy_child(tool));
+        _exit(legacy_child(lc));
     }
     if (0 > pid || pid != waitpid(pid, &status, 0)) {
         report(name, 0, "fork/wait failed");
@@ -287,8 +534,12 @@ static void run_case(const char *name, const char *quiet, bool tool)
     } else if (CHILD_SETUP == WEXITSTATUS(status)) {
         report(name, 0, "test setup failed");
     } else {
-        report(name, CHILD_PASS == WEXITSTATUS(status), "connection refused");
-        report(quiet, !logged_error(errpath), "the server logged an error");
+        bool logged = logged_error(errpath);
+
+        report(name, CHILD_PASS == WEXITSTATUS(status), "see above");
+        if (NULL != quiet) {
+            report(quiet, !logged, "the server logged an error");
+        }
     }
 }
 
@@ -325,7 +576,32 @@ static bool scratch_start(void)
 
 int main(int argc, char **argv)
 {
-    PMIX_HIDE_UNUSED_PARAMS(argc, argv);
+    static const legacy_case_t padded_client = {false, TOKEN_RIGHT, LEGACY_BFROPS, PMIX_SUCCESS,
+                                                false, false, false};
+    static const legacy_case_t bound_client = {false, TOKEN_RIGHT, LEGACY_BFROPS, PMIX_SUCCESS,
+                                               true, false, false};
+    static const legacy_case_t padded_tool = {true, TOKEN_NONE, LEGACY_BFROPS, PMIX_SUCCESS,
+                                              false, false, false};
+    static const legacy_case_t no_token = {false, TOKEN_NONE, LEGACY_BFROPS,
+                                           PMIX_ERR_INVALID_CRED, false, false, false};
+    static const legacy_case_t other_token = {false, TOKEN_OTHER_RANK, LEGACY_BFROPS,
+                                              PMIX_ERR_INVALID_CRED, false, false, false};
+    static const legacy_case_t client_v70 = {false, TOKEN_RIGHT, "v70", PMIX_ERR_NOT_SUPPORTED,
+                                             false, false, false};
+    static const legacy_case_t tool_v70 = {true, TOKEN_NONE, "v70", PMIX_ERR_NOT_SUPPORTED,
+                                           false, false, false};
+    static const legacy_case_t denied_tool = {true, TOKEN_NONE, LEGACY_BFROPS, PMIX_SUCCESS,
+                                              false, true, false};
+    static const legacy_case_t denied_client = {false, TOKEN_RIGHT, LEGACY_BFROPS,
+                                                PMIX_ERR_INVALID_CRED, false, true, false};
+    static const legacy_case_t restarted_client = {false, TOKEN_RIGHT, LEGACY_BFROPS,
+                                                   PMIX_SUCCESS, false, false, true};
+
+    if (8 == argc && 0 == strcmp(argv[1], "--legacy-client")) {
+        return legacy_client(atoi(argv[2]), atoi(argv[3]), 0 != atoi(argv[4]), argv[5],
+                             atoi(argv[6]), atoi(argv[7]));
+    }
+    self = argv[0];
 #if PMIX_ENABLE_LEGACY_CLIENTS
     /* these cases are about the TCP listener, which a server opens for
      * clients and tools of earlier releases */
@@ -335,16 +611,36 @@ int main(int argc, char **argv)
                     "server has no TCP listener for these cases\n");
     return 77;
 #endif
+#if !PMIX_UTIL_HAVE_GETPID_TCP
+    fprintf(stdout, "a server here cannot find the process holding a TCP connection, so it "
+                    "takes no client or tool of an earlier release\n");
+    return 77;
+#endif
     if (!scratch_start()) {
         fprintf(stderr, "could not make a scratch directory\n");
         return 1;
     }
 
     fprintf(stdout, "\n=== v4.1-shaped connect-ack unit tests ===\n\n");
-    run_case("a v4.1 client's padded connect-ack connects",
-             "...and the server logs no error for it", false);
-    run_case("a v4.1 tool's padded connect-ack connects",
-             "...and the server logs no error for it", true);
+    run_case("a v4.1 client's padded connect-ack connects, and the host is given its pid "
+             "and release",
+             "...and the server logs no error for it", &padded_client);
+    run_case("a v4.1 tool's padded connect-ack connects, and the host is given its pid",
+             "...and the server logs no error for it", &padded_tool);
+
+    fprintf(stdout, "\n=== identifying a client of an earlier release ===\n\n");
+    run_case("a client started without its rank's token is refused", NULL, &no_token);
+    run_case("a client started with another rank's token is refused", NULL, &other_token);
+    run_case("a client declaring v4.1 and naming v70 is refused", NULL, &client_v70);
+    run_case("a second process with the token the first bound is refused", NULL, &bound_client);
+    run_case("the first process connects again, but not as one that took its pid later",
+             NULL, &restarted_client);
+    run_case("a tool declaring v4.1 and naming v70 is refused", NULL, &tool_v70);
+
+    fprintf(stdout, "\n=== a peer whose owner's processes the server may not look at ===\n\n");
+    run_case("a tool that names no rank is taken, and the host is given no pid", NULL,
+             &denied_tool);
+    run_case("a client is refused", NULL, &denied_client);
     fprintf(stdout, "\n%d passed, %d failed\n", npass, nfail);
     return (0 == nfail) ? 0 : 1;
 }

@@ -583,6 +583,10 @@ typedef struct pmix_rank_info_t {
     int peerid; // peer object index into the local clients array on the server
     pmix_name_t pname;
     pid_t pid;
+    /* the pid is the one the kernel reported for the connection - over
+     * the local socket, or found by pmix_util_getpid_tcp() for a client
+     * of an earlier release - not one the peer's library sent */
+    bool pid_from_kernel;
     uid_t realuid;
     uid_t uid;
     gid_t realgid;

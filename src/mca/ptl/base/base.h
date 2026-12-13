@@ -648,20 +648,35 @@ PMIX_EXPORT pmix_status_t pmix_ptl_base_check_token(const char *nspace, pmix_ran
                                                     const char *given);
 /* The same, for a connection whose far end the kernel reports as process
  * `pid` (0 if it reports none). A rank's token bound to a pid is taken
- * only from that pid: from another one it is PMIX_ERR_INVALID_CRED. A pid
- * of 0 is not compared */
+ * only from that pid, and - where its start time was read as it was
+ * bound - only while that pid is held by the process that started then:
+ * otherwise it is PMIX_ERR_INVALID_CRED, or PMIX_ERR_OUT_OF_RESOURCE when
+ * this process could not read the start time for want of descriptors or
+ * memory. A pid of 0 is not compared */
 PMIX_EXPORT pmix_status_t pmix_ptl_base_check_token_from(const char *nspace, pmix_rank_t rank,
                                                          const char *given, pid_t pid);
 /* Bind the rank's token to `pid` - the kernel's pid for the first client
- * connection accepted with it over the local socket - if `given` is still
- * the rank's token and it is not bound yet. Nothing is done for a pid of 0 */
+ * connection accepted with it, or the process found holding the TCP
+ * connection of a client of an earlier release - and to `*start`, when
+ * that process started as pmix_util_proc_start() read it when the pid was
+ * learned - for a client of an earlier release; NULL if it was not, as
+ * for a client of this release: then the pid alone is compared - if `given`
+ * is still the rank's token and it is not bound yet. Nothing is done for
+ * a pid of 0 */
 PMIX_EXPORT void pmix_ptl_base_bind_token(const char *nspace, pmix_rank_t rank,
-                                          const char *given, pid_t pid);
+                                          const char *given, pid_t pid, const uint64_t *start);
 /* Leave the rank's token, but no longer bound to any pid */
 PMIX_EXPORT void pmix_ptl_base_unbind_token(const char *nspace, pmix_rank_t rank);
 /* The pid the rank's token is bound to, or 0 if it is not bound or the
  * rank has no token */
 PMIX_EXPORT pid_t pmix_ptl_base_token_pid(const char *nspace, pmix_rank_t rank);
+/* Whether the rank has a token - it was registered or prepared */
+PMIX_EXPORT bool pmix_ptl_base_rank_has_token(const char *nspace, pmix_rank_t rank);
+/* The token in a PMIX_PTL_TOKEN_ENV value - "<server nspace>.<server
+ * rank>;<hex>" - if that names the server nspace.rank, else NULL. The
+ * answer points into `value` */
+PMIX_EXPORT const char *pmix_ptl_base_token_for(const char *value, const char *nspace,
+                                                pmix_rank_t rank);
 /* Zero a token held as a string, or every token in an info array, before
  * it is freed */
 PMIX_EXPORT void pmix_ptl_base_wipe(void *p, size_t len);
