@@ -68,7 +68,11 @@ The pieces
      - Unwinds a connection and the server state that depends on it.
 
 There is no listener thread. Accepting, reading a connection request,
-and every check after it run on the PMIx progress thread.
+and every check after it run on the PMIx progress thread - but for the
+search for the process of a client or tool of an earlier release, which
+a server that takes them does on a thread of its own (see
+:ref:`clients of earlier releases <label-conn-earlier-clients>`
+below).
 
 
 Rules the connection path follows
@@ -158,6 +162,22 @@ host that asks for connections from other hosts
    on (``ptl_base_legacy_clients``, or the host's
    ``PMIX_SERVER_LEGACY_PEERS``), or update the clients along with their
    servers.
+
+Taking them has a cost a server pays for no peer of this release: each
+one's process is looked for among those the server may look at, on a
+thread the server starts only when it takes legacy clients, one search
+at a time, and within ``ptl_base_legacy_search_max_fds`` open
+descriptors. On macOS, finding the connection's owner is a search too,
+and is done on the progress thread itself. See "Clients and Tools of
+Earlier Releases" in :doc:`authentication/native`.
+
+.. note:: This search applies only to clients and tools of releases
+   before v7.0, and only in a build configured with
+   ``--enable-legacy-clients`` with legacy clients turned on. A client or
+   tool of v7.0 or later connects over the local socket, where the kernel
+   identifies it at no cost; none of these searches, limits or delays
+   apply to it. They are not part of how PMIx connects its own peers, and
+   they go away entirely once a site no longer runs earlier releases.
 
 The other direction needs only a build option. In a PMIx configured
 ``--enable-legacy-servers``, a client or tool of this release started by
@@ -307,7 +327,10 @@ connection arrives:
    waiting, a further tool is refused with ``PMIX_ERR_OUT_OF_RESOURCE``.
    A user other than the server's, root and the host's ``PMIX_USERID``
    may have at most a quarter of that number waiting (at least one); a
-   further tool of that user is refused the same way.
+   further tool of that user is refused the same way. Clients of earlier
+   releases waiting for the search for their process have a limit of
+   their own, the same number: once that many wait, a further one is
+   refused the same way.
 #. Allocate a connection's request buffer as its bytes arrive: 4 KB at
    first, doubling up to the length the request names. If the buffers of
    all pending connections would then pass ``ptl_base_max_pending_bytes``
@@ -508,7 +531,11 @@ uid and gid it found and what it expected.
 
 Over TCP, the kernel names the owner of the server's end of the
 connection when the server is on the same host, from its table of TCP
-connections - a user, but no group. A process applies the same rule by
+connections - a user, but no group. On macOS, whose table shows a
+process that is not root only its own connections, the owner is the user
+the process holding the server's end runs as, and a process that is not
+root finds that only among its own user's processes: a server of another
+user is not found there. A process applies the same rule by
 user alone: a server running as its own user, as root, or as a user
 ``ptl_base_server_access`` names. A server the table does not show is
 refused (``PMIX_ERR_INVALID_CRED``), and so is one the process could not
@@ -531,8 +558,9 @@ A server the kernel cannot name
 The kernel's answer is used whenever it names a real user. It cannot in
 three cases:
 
-* **TCP with no table of connections.** Linux, macOS and FreeBSD 12 and
-  later have one. Any other platform has none.
+* **TCP with no table of connections.** Linux and FreeBSD 12 and later
+  have one, and macOS answers through the process holding the
+  connection. Any other platform has none.
 * **TCP with a table that cannot be read**, such as ``/proc`` mounted
   with ``hidepid``, or restricted in a container, where neither the
   ``sock_diag`` netlink interface nor ``/proc/net/tcp`` answers.
@@ -733,9 +761,10 @@ The kinds of peer:
      - a scheduler
      - uid, gid, namespace, rank
 
-The information field carries, from a client, its pid
+The information field carries, from a client of this release, its pid
 (``PMIX_PROC_PID``, which the client's PMIx library obtains with
-``getpid()``) and command line (``PMIX_CMD_LINE``). From a tool it
+``getpid()``) and command line (``PMIX_CMD_LINE``); a client of an
+earlier release sends none. From a tool it
 carries its pid, real and effective uid and gid, its roles
 (``PMIX_LAUNCHER``, ``PMIX_SERVER_SCHEDULER``,
 ``PMIX_SERVER_SYS_CONTROLLER``), its command line, and any directives it
@@ -747,9 +776,8 @@ The credential
 Each ``psec`` component makes its own credential:
 
 * **native** sends the peer's effective uid and gid. The server takes
-  the uid from its kernel instead where it can, and takes the claim only
-  where its kernel keeps no table of TCP connections and it takes legacy
-  peers: see :doc:`authentication/native`.
+  the uid from its kernel instead, and refuses a TCP peer whose owner its
+  kernel cannot name: see :doc:`authentication/native`.
 * **munge** sends a credential encoded by the MUNGE daemon. It carries
   no payload: the server refuses a ``munge`` credential that does. On
   the local socket, where the kernel names the server's uid, the
@@ -857,13 +885,20 @@ Checks for a client
    client of this release that names the rank must present it, on
    whichever socket it comes, or is refused with
    ``PMIX_ERR_INVALID_CRED`` before the host is asked - so until the
-   rank is prepared, no client is taken for it. A rank neither
+   rank is prepared, no client is taken for it. The first client
+   accepted with it binds it to its pid: from then on a client
+   presenting it from another pid |mdash| or, for a client of an earlier
+   release, from a process given that pid after the first ended |mdash| is
+   refused the same way (see :doc:`/hosts/connections`). A rank neither
    registered nor prepared has none, and nothing is asked of it; nor is
    anything asked of the singleton a server was started for
    (``PMIX_SINGLETON``), which no host prepared. A client of an earlier
-   release presents none, and is not asked for one: with legacy clients, a
-   connection over TCP that declares an earlier release is taken without
-   a token.
+   release presents none: with legacy clients, the server finds the
+   process holding a connection over TCP that declares an earlier
+   release, and reads the rank's token from the environment that process
+   was started with, binding it to that process as it binds a token a
+   client of this release presents. See "Clients and
+   Tools of Earlier Releases" in :doc:`authentication/native`.
 #. **Its wire format must match its job's.** All clients of one job use
    one wire format, set by the first to connect. This is checked once
    the client's identity and token have been, and a client that differs
@@ -916,8 +951,7 @@ depends on the component:
   who owns the peer's end of the connection, which gives the uid; a peer
   the table does not show is refused. A peer at an address that is not
   this host's never reaches it (see above). On a platform with no table
-  to ask, a TCP peer is accepted on its claim: the server has a TCP
-  listener only when it takes legacy clients. A table the server could
+  to ask, a TCP peer is refused. A table the server could
   not read - it is out of descriptors or memory, say -
   is no answer, and the peer is refused. See
   :doc:`authentication/native`.
@@ -989,11 +1023,15 @@ receives:
      - the name of the security component that settled them
      - the server
    * - ``PMIX_PROC_PID``
-     - the client's process ID
-     - the client's PMIx library, which calls ``getpid()``. The kernel
-       does not report the pid of a TCP peer. A client in a container
-       with its own process-ID namespace sends its pid within that
-       namespace, which is not the pid the host sees.
+     - the client's process ID, in the host's process-ID namespace
+     - the kernel: on the local socket, the pid it reports for the
+       connection; over TCP, for a client of an earlier release, the
+       process the server found holding the connection (see
+       :doc:`authentication/native`). Absent where the kernel names none
+   * - ``PMIX_VERSION_INFO``
+     - the client's PMIx version
+     - the client's PMIx library, in its connection request; given only
+       for a client of an earlier release
    * - ``PMIX_REALUID``, ``PMIX_REALGID``
      - the client's real uid and gid, if it sent them
      - the client's PMIx library
@@ -1031,10 +1069,14 @@ information field, with these set by the server:
      - the server's ``ptl_base_handshake_wait_time``, less what the peer
        has waited for this reply already; absent when that is 0
 
-The rest is passed on as the tool sent it: ``PMIX_PROC_PID``,
-``PMIX_REALUID`` and ``PMIX_REALGID``, which the tool's PMIx library
-obtains from the operating system; ``PMIX_CMD_LINE``; and the roles the
-tool asked for.
+``PMIX_PROC_PID`` and ``PMIX_REQUESTOR_PID`` are the pid the kernel
+names for the tool - on the local socket the one it reports for the
+connection, and over TCP the process the server found holding it - in
+place of the pid the tool sent; where the kernel names none, the host is
+given no pid. The rest is passed on as the tool
+sent it: ``PMIX_REALUID`` and ``PMIX_REALGID``, which the tool's PMIx
+library obtains from the operating system; ``PMIX_CMD_LINE``; and the
+roles the tool asked for.
 
 If the host provides neither connection up-call, a client is accepted,
 and so is a tool that brought its own identity. A tool that needs an

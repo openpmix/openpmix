@@ -79,7 +79,13 @@ with an older PMIx release behaves this way under a default v7
 server. Either set the server up to take earlier releases, or update
 the PMIx library in the container.
 
-Once a server takes them, earlier releases need nothing more. A server
+Once a server takes them, earlier releases need no change of their own,
+but the server identifies each one by finding its process, which it can
+do only on Linux and macOS, for processes its user may look at, and for
+a client started with its rank's connection token in its environment, as
+the host's ``PMIx_server_setup_fork`` puts it there (see "Clients and
+Tools of Earlier Releases" in
+:doc:`/how-things-work/authentication/native`). A server
 tells each process it starts which security mechanisms and datastores
 it has, and an earlier release fails its init, or prints an error, over
 one it does not have. So the server gives earlier releases only
