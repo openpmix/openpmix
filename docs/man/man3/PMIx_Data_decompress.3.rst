@@ -89,8 +89,9 @@ initialized and with a non-``NULL`` ``inbytes`` pointer; no output is produced
 otherwise.
 
 Data whose recorded uncompressed length is larger than the
-``pcompress_base_max_size`` MCA parameter (default 536870912 bytes, 512 MiB)
-is not decompressed: the function returns ``false`` and no output buffer is
+``pcompress_base_max_size`` MCA parameter (default 4294967295 bytes, 4 GiB
+less one |mdash| the largest length compressed data can record) is not
+decompressed: the function returns ``false`` and no output buffer is
 allocated.
 
 Because the compressed representation is implementation dependent, the data

@@ -339,7 +339,7 @@ New and changed parameters
        no limit. Set one on a server run as root, sized from the
        largest modex (see `Shared systems`_).
    * - ``pcompress_base_max_size``
-     - 512 MiB
+     - 4 GiB less one
      - Largest decompressed size accepted, for one compressed item and
        for everything one message decompresses to.
    * - ``plog_base_max_suppressed``
