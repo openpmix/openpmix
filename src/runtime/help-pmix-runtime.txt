@@ -85,9 +85,9 @@ for while unpacking it:
   Expansion limit:   %u
   Size limit:        %lu bytes (0 = none)
 
-Unpacking one message may allocate at most the expansion limit times
-the number of bytes it was unpacked from and, if a size limit is set,
-no more than that many bytes in all. The default expansion limit
+One call to unpack may allocate at most the expansion limit times the
+number of bytes still unread when it began and, if a size limit is
+set, no more than that many bytes in all. The default expansion limit
 admits every well-formed message, so a message refused at the defaults
 names the same bytes more than once and the message is not usable. If
 you have lowered the expansion limit with the

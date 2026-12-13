@@ -159,6 +159,42 @@ its own user or as root. To let users' tools reach a DVM run by a
 service account, name that account in ``ptl_base_server_access``
 (``users=<list>,groups=<list>``) in the users' parameter file.
 
+**Set a ceiling on unpacking for a server run as root.** A server
+bounds the memory it allocates to read what it is sent: at most 140
+times the bytes being read (``bfrops_base_max_unpack_expansion``),
+which admits every well-formed message but still grows with the
+message. ``bfrops_base_max_unpack_size`` caps it outright, and is 0
+(no cap) by default. A server run as root, which reads what every
+user's processes send it, should set one.
+
+The ceiling applies to each call that unpacks data in the process
+that reads it - PMIx's own, and the host's through
+``PMIx_Data_unpack``. The largest such call on most systems is the
+release of a fence that collects data: the gathered modex of every
+process in the job, which a host may unpack as one block. PRRTE
+does: each daemon unpacks the whole modex in one call. So size the
+ceiling from the largest modex the system will run:
+
+* **Estimate the modex.** Processes in the largest job, times the
+  entries each process contributes, times the size of an entry. A
+  million processes of 64 entries of 256 bytes is about 15 GiB;
+  100,000 processes of 32 entries of 128 bytes is about 400 MiB.
+* **Set the ceiling to twice that**, for the framing around each entry
+  and for headroom, and to no less than 1 GiB. A message between PMIx
+  processes is at most ``ptl_base_max_msg_size`` (32 MiB by default),
+  and one would unpack to more than 1 GiB only if it were made almost
+  entirely of small info structures. For the examples above, 32 GiB
+  and 1 GiB.
+* **Set it where the server reads it** - the parameter file or
+  environment of the host's daemons (``PMIX_MCA_bfrops_base_max_unpack_size``,
+  in bytes). A client or tool that reads the same setting is held to
+  it too, which at these sizes costs it nothing.
+
+An unpack refused at the ceiling fails, and the process prints the
+sizes involved and names the parameter - for a fence, the fence fails
+and the job with it. Raise the ceiling, or set it to 0, if that
+happens for a job that should run.
+
 **Output files belong to the job's owner.** Files from ``--output
 file=`` or ``dir=`` are created as the job's owner. A server that
 cannot act as that user - a DVM run by a service account - has the
@@ -297,6 +333,11 @@ New and changed parameters
    * - ``ptl_base_max_msg_size``
      - 32
      - Largest message accepted, in megabytes. 0 means no limit.
+   * - ``bfrops_base_max_unpack_size``
+     - 0
+     - Most memory, in bytes, one call to unpack may allocate. 0 means
+       no limit. Set one on a server run as root, sized from the
+       largest modex (see `Shared systems`_).
    * - ``pcompress_base_max_size``
      - 512 MiB
      - Largest decompressed size accepted, for one compressed item and
