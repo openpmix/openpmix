@@ -682,12 +682,62 @@ static pmix_status_t unpack_legacy_info_array(pmix_pointer_array_t *regtypes,
     return PMIX_SUCCESS;
 }
 
+/* The struct a value of this type holds by pointer, which unpack_val()
+ * allocates before it unpacks into it - or 0 for a type held in the
+ * union itself. No count from the wire sizes it, so it is charged
+ * against the unpack's budget here rather than by a count check. A new
+ * pointer member of the value union belongs here. */
+static size_t held_by_pointer(pmix_data_type_t type)
+{
+    switch (type) {
+    case PMIX_PROC:
+    case PMIX_PROC_NSPACE:
+        return sizeof(pmix_proc_t);
+    case PMIX_PROC_INFO:
+        return sizeof(pmix_proc_info_t);
+    case PMIX_DATA_ARRAY:
+    case PMIX_BFROP_LEGACY_INFO_ARRAY:
+        return sizeof(pmix_data_array_t);
+    case PMIX_REGATTR:
+        return sizeof(pmix_regattr_t);
+    case PMIX_COORD:
+        return sizeof(pmix_coord_t);
+    case PMIX_TOPO:
+        return sizeof(pmix_topology_t);
+    case PMIX_PROC_CPUSET:
+        return sizeof(pmix_cpuset_t);
+    case PMIX_GEOMETRY:
+        return sizeof(pmix_geometry_t);
+    case PMIX_DEVICE:
+        return sizeof(pmix_device_t);
+    case PMIX_RESOURCE_UNIT:
+        return sizeof(pmix_resource_unit_t);
+    case PMIX_DEVICE_DIST:
+        return sizeof(pmix_device_distance_t);
+    case PMIX_ENDPOINT:
+        return sizeof(pmix_endpoint_t);
+    case PMIX_DATA_BUFFER:
+        return sizeof(pmix_data_buffer_t);
+    case PMIX_NODE_PID:
+        return sizeof(pmix_node_pid_t);
+    case PMIX_REGEX2:
+        return sizeof(pmix_regex2_t);
+    default:
+        return 0;
+    }
+}
+
 static pmix_status_t unpack_val(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
                                pmix_value_t *val)
 {
     int m;
+    size_t held;
     pmix_status_t ret = PMIX_SUCCESS;
 
+    held = held_by_pointer(val->type);
+    if (0 < held && !pmix_bfrop_alloc_fits(held, val->type)) {
+        return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+    }
     m = 1;
     switch (val->type) {
         case PMIX_UNDEF:
@@ -1312,7 +1362,11 @@ pmix_status_t pmix_bfrops_base_unpack_kval(pmix_pointer_array_t *regtypes, pmix_
         if (PMIX_SUCCESS != ret) {
             return ret;
         }
-        /* allocate the space */
+        /* allocate the space - a fixed size, but held for as long as
+         * the kval is, so charged like anything else the unpack holds */
+        if (!pmix_bfrop_alloc_fits(sizeof(pmix_value_t), PMIX_VALUE)) {
+            return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
+        }
         ptr[i].value = (pmix_value_t *) pmix_calloc(1, sizeof(pmix_value_t));
         if (NULL == ptr[i].value) {
             return PMIX_ERR_NOMEM;

@@ -1210,6 +1210,11 @@ bool pmix_bfrop_bytes_fit(pmix_buffer_t *buffer, size_t count, size_t esize,
     return budget_charge(count, esize, type);
 }
 
+bool pmix_bfrop_alloc_fits(size_t size, pmix_data_type_t type)
+{
+    return budget_charge(1, size, type);
+}
+
 pmix_status_t pmix_bfrop_store_data_type(pmix_pointer_array_t *regtypes, pmix_buffer_t *buffer,
                                          pmix_data_type_t type)
 {
