@@ -25,6 +25,19 @@ A process owned by uid %lu asked to connect to this PMIx server as a
 tool, claiming group id %lu. That user does not belong to that group, so
 the request was refused.
 #
+[search-limit]
+A process at %s using a release of PMIx earlier than v7.0 asked to
+connect to this PMIx server, which takes such processes because legacy
+clients are enabled. Such a process connects over TCP, and the
+"native" security mechanism identifies it by finding the process that
+holds the connection. The server reached its limit on the open
+descriptors it looks at (%lu, ptl_base_legacy_search_max_fds) without
+finding it, so the request was refused, as is every other one that
+meets the same limit.
+
+If the processes this server may look at hold that many descriptors
+between them, raise ptl_base_legacy_search_max_fds (0 is no limit), or
+rebuild the application against PMIx v7.0 or later.
 #
 [no-tcp-table]
 A process at %s using a release of PMIx earlier than v7.0 asked to

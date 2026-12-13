@@ -799,6 +799,26 @@ static pmix_status_t read_pcblist(const char *name, char **bufp, size_t *lenp)
 }
 #endif
 
+/* The most descriptors one search for the process holding a connection
+ * reads, 0 for no limit - which it is but in a server taking legacy
+ * peers. A search is given a count of what is left (NULL: no limit), and
+ * spends one for each descriptor it looks at */
+size_t pmix_util_tcp_search_max_fds = 0;
+
+#if PMIX_HAVE_LIBPROC || (defined(__linux__) && PMIX_ENABLE_LEGACY_CLIENTS)
+static bool spend_fd(size_t *left)
+{
+    if (NULL == left) {
+        return true;
+    }
+    if (0 == *left) {
+        return false;
+    }
+    --*left;
+    return true;
+}
+#endif
+
 #if PMIX_HAVE_LIBPROC
 /* Whether a socket proc_pidfdinfo() describes is the far end of the
  * connection: its own address and port are our peer's, its foreign ones
@@ -830,9 +850,10 @@ static bool fdinfo_matches(const struct socket_fdinfo *si, const tcp_tuple_t *t)
 }
 
 /* Whether `pid` holds the far end of the connection: SUCCESS, NOT_FOUND,
- * or NO_PERMISSIONS when its descriptors cannot be listed - another
- * user's process, to one that is not root */
-static pmix_status_t pid_holds_tuple(pid_t pid, const tcp_tuple_t *t)
+ * NO_PERMISSIONS when its descriptors cannot be listed - another user's
+ * process, to one that is not root - or RESOURCE_BUSY when the search
+ * has no descriptors left to look at (`left`) */
+static pmix_status_t pid_holds_tuple(pid_t pid, const tcp_tuple_t *t, size_t *left)
 {
     struct proc_fdinfo *fds;
     struct socket_fdinfo si;
@@ -861,6 +882,10 @@ static pmix_status_t pid_holds_tuple(pid_t pid, const tcp_tuple_t *t)
     }
     nfds = size / (int) sizeof(struct proc_fdinfo);
     for (n = 0; n < nfds; n++) {
+        if (!spend_fd(left)) {
+            rc = PMIX_ERR_RESOURCE_BUSY;
+            break;
+        }
         if (PROX_FDTYPE_SOCKET != fds[n].proc_fdtype) {
             continue;
         }
@@ -918,7 +943,7 @@ static pmix_status_t list_pids(uint32_t type, uint32_t typeinfo, pid_t **pids, i
  * only one, else - more than one, none of them claimed - none (*holder
  * is 0). `holder` may be NULL */
 static pmix_status_t lookup_libproc(const tcp_tuple_t *t, pid_t claimed, uid_t *uid,
-                                    pid_t *holder)
+                                    pid_t *holder, size_t *left)
 {
     struct proc_bsdshortinfo bsd;
     pid_t *pids, first = 0;
@@ -935,8 +960,8 @@ static pmix_status_t lookup_libproc(const tcp_tuple_t *t, pid_t claimed, uid_t *
         if (0 >= pids[n]) {
             continue;
         }
-        rc = pid_holds_tuple(pids[n], t);
-        if (PMIX_ERR_NOMEM == rc) {
+        rc = pid_holds_tuple(pids[n], t, left);
+        if (PMIX_ERR_NOMEM == rc || PMIX_ERR_RESOURCE_BUSY == rc) {
             free(pids);
             return rc;
         }
@@ -1074,7 +1099,7 @@ uid_t pmix_util_getid_test_owner = (uid_t) -1;
  * socket too, and names it in *holder (see lookup_libproc()); elsewhere
  * *holder is 0. `holder` may be NULL */
 static pmix_status_t tcp_owner(const tcp_tuple_t *t, pid_t claimed, uid_t *owner,
-                               unsigned long *ino, pid_t *holder)
+                               unsigned long *ino, pid_t *holder, size_t *left)
 {
     pmix_status_t rc;
 
@@ -1114,7 +1139,7 @@ static pmix_status_t tcp_owner(const tcp_tuple_t *t, pid_t claimed, uid_t *owner
 #elif PMIX_HAVE_PROC_NET_TCP
     rc = lookup_proc_net(t, owner, ino);
 #elif PMIX_HAVE_LIBPROC
-    rc = lookup_libproc(t, claimed, owner, holder);
+    rc = lookup_libproc(t, claimed, owner, holder, left);
 #elif PMIX_HAVE_XTCPCB
     rc = lookup_xtcpcb(t, owner);
 #else
@@ -1122,9 +1147,16 @@ static pmix_status_t tcp_owner(const tcp_tuple_t *t, pid_t claimed, uid_t *owner
     rc = PMIX_ERR_NOT_SUPPORTED;
 #endif
 #if !PMIX_HAVE_LIBPROC
-    PMIX_HIDE_UNUSED_PARAMS(claimed);
+    PMIX_HIDE_UNUSED_PARAMS(claimed, left);
 #endif
     return rc;
+}
+
+/* a search's count of descriptors left, in *left: NULL for no limit */
+static size_t *search_budget(size_t *left)
+{
+    *left = pmix_util_tcp_search_max_fds;
+    return (0 == *left) ? NULL : left;
 }
 
 pmix_status_t pmix_util_getid_tcp(int sd, uid_t *uid)
@@ -1133,12 +1165,13 @@ pmix_status_t pmix_util_getid_tcp(int sd, uid_t *uid)
     pmix_status_t rc;
     uid_t owner = (uid_t) -1;
     unsigned long ino;
+    size_t left;
 
     rc = get_tuple(sd, &t);
     if (PMIX_SUCCESS != rc) {
         return rc;
     }
-    rc = tcp_owner(&t, 0, &owner, &ino, NULL);
+    rc = tcp_owner(&t, 0, &owner, &ino, NULL, search_budget(&left));
     if (PMIX_SUCCESS == rc && (uid_t) -1 != pmix_util_getid_test_owner) {
         owner = pmix_util_getid_test_owner;
     }
@@ -1334,9 +1367,10 @@ pmix_status_t pmix_util_proc_start(pid_t pid, uint64_t *start)
 
 #    if PMIX_HAVE_PROC_FD
 /* Whether `pid` holds the socket whose inode is `ino`: SUCCESS, NOT_FOUND,
- * or NO_PERMISSIONS when its descriptors cannot be read - another user's
- * process, or one made non-dumpable */
-static pmix_status_t pid_holds_inode(pid_t pid, unsigned long ino)
+ * NO_PERMISSIONS when its descriptors cannot be read - another user's
+ * process, or one made non-dumpable - or RESOURCE_BUSY when the search
+ * has no descriptors left to look at (`left`) */
+static pmix_status_t pid_holds_inode(pid_t pid, unsigned long ino, size_t *left)
 {
     char path[64], link[64], want[64];
     struct dirent *ent;
@@ -1359,6 +1393,10 @@ static pmix_status_t pid_holds_inode(pid_t pid, unsigned long ino)
     while (NULL != (ent = readdir(dir))) {
         if ('.' == ent->d_name[0]) {
             continue;
+        }
+        if (!spend_fd(left)) {
+            rc = PMIX_ERR_RESOURCE_BUSY;
+            break;
         }
         /* a descriptor's number - a name that does not fit is none */
         if (sizeof(path) <= (size_t) snprintf(path, sizeof(path), "/proc/%ld/fd/%s", (long) pid,
@@ -1395,7 +1433,7 @@ static bool may_hold(pid_t pid, uid_t uid)
 }
 
 static pmix_status_t find_holder(const tcp_tuple_t *t, uid_t owner, unsigned long ino,
-                                 pid_t claimed, pid_t *pid)
+                                 pid_t claimed, pid_t *pid, size_t *left)
 {
     struct dirent *ent;
     DIR *dir;
@@ -1412,12 +1450,12 @@ static pmix_status_t find_holder(const tcp_tuple_t *t, uid_t owner, unsigned lon
     /* the process the peer named, first: in this pid namespace it is the
      * one, and nothing else has to be looked at */
     if (0 < claimed && may_hold(claimed, owner)) {
-        rc = pid_holds_inode(claimed, ino);
+        rc = pid_holds_inode(claimed, ino, left);
         if (PMIX_SUCCESS == rc) {
             *pid = claimed;
             return PMIX_SUCCESS;
         }
-        if (PMIX_ERR_OUT_OF_RESOURCE == rc) {
+        if (PMIX_ERR_OUT_OF_RESOURCE == rc || PMIX_ERR_RESOURCE_BUSY == rc) {
             return rc;
         }
         denied = (PMIX_ERR_NO_PERMISSIONS == rc);
@@ -1441,7 +1479,7 @@ static pmix_status_t find_holder(const tcp_tuple_t *t, uid_t owner, unsigned lon
         if (cand == claimed || !may_hold(cand, owner)) {
             continue;
         }
-        rc = pid_holds_inode(cand, ino);
+        rc = pid_holds_inode(cand, ino, left);
         if (PMIX_SUCCESS == rc) {
             if (0 != found) {
                 twice = true;
@@ -1450,7 +1488,7 @@ static pmix_status_t find_holder(const tcp_tuple_t *t, uid_t owner, unsigned lon
             found = cand;
         } else if (PMIX_ERR_NO_PERMISSIONS == rc) {
             denied = true;
-        } else if (PMIX_ERR_OUT_OF_RESOURCE == rc) {
+        } else if (PMIX_ERR_OUT_OF_RESOURCE == rc || PMIX_ERR_RESOURCE_BUSY == rc) {
             closedir(dir);
             return rc;
         }
@@ -1478,6 +1516,7 @@ pmix_status_t pmix_util_getpid_tcp(int sd, pid_t claimed, pid_t *pid)
     uid_t owner = (uid_t) -1;
     unsigned long ino = 0;
     pid_t holder = 0;
+    size_t left, *lp = search_budget(&left);
 
     rc = get_tuple(sd, &t);
     if (PMIX_SUCCESS != rc) {
@@ -1486,11 +1525,11 @@ pmix_status_t pmix_util_getpid_tcp(int sd, pid_t claimed, pid_t *pid)
     if (pmix_util_getpid_test_denied) {
         return PMIX_ERR_NO_PERMISSIONS;
     }
-    rc = tcp_owner(&t, claimed, &owner, &ino, &holder);
+    rc = tcp_owner(&t, claimed, &owner, &ino, &holder, lp);
     if (PMIX_SUCCESS == rc) {
 #    if PMIX_HAVE_PROC_FD
         PMIX_HIDE_UNUSED_PARAMS(holder);
-        rc = find_holder(&t, owner, ino, claimed, pid);
+        rc = find_holder(&t, owner, ino, claimed, pid, lp);
 #    elif PMIX_HAVE_LIBPROC
         /* the search for the owner found it */
         if (0 < holder) {
@@ -1521,6 +1560,7 @@ pmix_status_t pmix_util_pid_holds_tcp(int sd, pid_t pid)
 {
     tcp_tuple_t t;
     pmix_status_t rc;
+    size_t left, *lp = search_budget(&left);
 
     if (0 >= pid) {
         return PMIX_ERR_BAD_PARAM;
@@ -1534,14 +1574,15 @@ pmix_status_t pmix_util_pid_holds_tcp(int sd, pid_t pid)
         uid_t owner = (uid_t) -1;
         unsigned long ino = 0;
 
-        rc = tcp_owner(&t, 0, &owner, &ino, NULL);
+        rc = tcp_owner(&t, 0, &owner, &ino, NULL, lp);
         if (PMIX_SUCCESS == rc) {
-            rc = (0 == ino) ? PMIX_ERR_NOT_FOUND : pid_holds_inode(pid, ino);
+            rc = (0 == ino) ? PMIX_ERR_NOT_FOUND : pid_holds_inode(pid, ino, lp);
         }
     }
 #    elif PMIX_HAVE_LIBPROC
-    rc = pid_holds_tuple(pid, &t);
+    rc = pid_holds_tuple(pid, &t, lp);
 #    else
+    PMIX_HIDE_UNUSED_PARAMS(lp);
     rc = PMIX_ERR_NOT_SUPPORTED;
 #    endif
     return rc;
