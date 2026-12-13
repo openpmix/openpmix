@@ -253,6 +253,10 @@ struct pmix_ptl_base_t {
     bool legacy_servers_param;
     bool legacy_peers_param;
     bool legacy_clients;
+    /* ptl_base_legacy_search_max_fds: the most descriptors the search for
+     * a legacy peer's process looks at, which the server puts in effect
+     * when it starts the search thread (0 = no limit) */
+    size_t legacy_search_max_fds;
     bool system_tool;
     bool allow_foreign_tools;
     /* the user the host named to PMIx_server_init (PMIX_USERID), and
@@ -290,7 +294,8 @@ struct pmix_ptl_base_t {
     int connect_ack_timeout;
     /* the most connections pending_connections may hold, and separately
      * the most tools that may wait on the host (tool_queue and
-     * tool_asking), as the max_pending_connections parameter gives it,
+     * tool_asking), and the most legacy clients that may wait to be
+     * looked for, as the max_pending_connections parameter gives it,
      * and as pmix_ptl_base_start_listening works it out from that - 0
      * there means no limit. A uid other than the server's and root's may
      * have at most a quarter of the waiting tools (at least one). See
@@ -804,6 +809,20 @@ PMIX_EXPORT pmix_status_t pmix_ptl_base_recv_blocking(int sd, char *data, size_t
 PMIX_EXPORT pmix_status_t pmix_ptl_base_connect(struct sockaddr_storage *addr, pmix_socklen_t len,
                                                 int *fd);
 PMIX_EXPORT void pmix_ptl_base_connection_handler(int sd, short args, void *cbdata);
+#if PMIX_ENABLE_LEGACY_CLIENTS
+/* The thread that looks for the process holding the connection of a
+ * client or tool of an earlier release, so the progress thread does not
+ * wait on the search. It runs only in a server that takes such peers:
+ * started with the TCP listener, and stopped - every search still under
+ * way dropped, its peer told PMIX_ERR_UNREACH - with the listeners.
+ * Stopping one never started does nothing */
+#    define PMIX_PTL_LEGACY_SEARCH_THREAD "PMIX-LEGACY-SEARCH"
+PMIX_EXPORT pmix_status_t pmix_ptl_base_start_legacy_search(void);
+PMIX_EXPORT void pmix_ptl_base_stop_legacy_search(void);
+/* For the unit tests alone, and nothing outside a test's own code sets
+ * it: microseconds each search waits before it starts */
+PMIX_EXPORT extern unsigned int pmix_ptl_base_legacy_search_test_delay;
+#endif
 PMIX_EXPORT pmix_status_t pmix_ptl_base_setup_listener(pmix_info_t info[], size_t ninfo);
 PMIX_EXPORT bool pmix_ptl_base_peer_is_earlier(pmix_peer_t *peer, uint8_t major, uint8_t minor,
                                                uint8_t release);

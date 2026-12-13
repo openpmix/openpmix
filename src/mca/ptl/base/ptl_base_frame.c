@@ -128,6 +128,7 @@ pmix_ptl_base_t pmix_ptl_base = {
     .legacy_servers_param = false,
     .legacy_peers_param = false,
     .legacy_clients = false,
+    .legacy_search_max_fds = 262144,
     .system_tool = false,
     .allow_foreign_tools = false,
     .host_uid_given = false,
@@ -362,6 +363,16 @@ static int pmix_ptl_register(pmix_mca_base_register_flag_t flags)
                                       PMIX_MCA_BASE_VAR_TYPE_BOOL,
                                       &pmix_ptl_base.legacy_clients_param);
 
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    (void) pmix_mca_base_var_register("pmix", "ptl", "base", "legacy_search_max_fds",
+                                      "Most open descriptors a server looks at to find the "
+                                      "process holding the connection of a client or tool of a "
+                                      "release before v7.0, before it gives up and refuses the "
+                                      "peer (0 = no limit)",
+                                      PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
+                                      &pmix_ptl_base.legacy_search_max_fds);
+#endif
+
     (void) pmix_mca_base_var_register("pmix", "ptl", "base", "legacy_servers",
                                       "Whether a client or tool told no server to connect to also "
                                       "looks for servers of PMIx releases before v7.0 where they "
@@ -396,12 +407,14 @@ static int pmix_ptl_register(pmix_mca_base_register_flag_t flags)
     (void) pmix_mca_base_var_register("pmix", "ptl", "base", "max_pending_connections",
                                       "Most connections a server holds while their connection "
                                       "requests are still arriving, and separately the most tools "
-                                      "it holds while the host decides on them; at the first "
+                                      "it holds while the host decides on them, and separately "
+                                      "the most clients of releases before v7.0 it holds while "
+                                      "it looks for their processes; at the first "
                                       "limit, the oldest request still arriving is dropped to "
-                                      "make room for a new one, and at the second a further tool "
-                                      "is refused - as is a tool of a uid other than the "
-                                      "server's and root's that has a quarter of the second "
-                                      "limit waiting (0 = an eighth of the descriptor limit the "
+                                      "make room for a new one, and at the others a further "
+                                      "tool or client is refused - as is a tool of a uid other "
+                                      "than the server's and root's that has a quarter of the "
+                                      "tools' limit waiting (0 = an eighth of the descriptor limit the "
                                       "server starts with, for each; -1 = no limit)",
                                       PMIX_MCA_BASE_VAR_TYPE_INT,
                                       &pmix_ptl_base.max_pending_connections);
