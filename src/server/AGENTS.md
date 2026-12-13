@@ -3637,8 +3637,11 @@ misbehave by design).
   `pmix_server_add_requester_id()` (in `pmix_server_ops.c`) does the
   second half: exactly one `PMIX_USERID` and one `PMIX_GRPID`, always the
   ones in `peer->info`, and `PMIX_REQUESTOR_PID` when
-  `pmix_server_verified_pid()` says the pid on record is the kernel's (the
-  local transport only - over TCP it is whatever the peer's library sent).
+  `pmix_server_verified_pid()` says the pid on record is the kernel's
+  (`pmix_rank_info_t::pid_from_kernel`: on the local transport where the
+  kernel reports one, and over TCP for a peer of an earlier release whose
+  process the server found holding the connection - never a pid the
+  peer's library sent).
   Whatever the requester said about itself is dropped, except the group it
   asks to have the work charged to - many sites charge work to a group,
   and a user may ask for a request to be charged to one other than the one

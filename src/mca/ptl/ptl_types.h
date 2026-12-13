@@ -416,8 +416,16 @@ typedef struct {
     /* the connect-ack's trailing info, kept until it can be read */
     char *blob;
     size_t bloblen;
-    /* what a client's info said: its pid, and its real ids */
+    /* what a client's info said: its pid, and its real ids. The pid is
+     * replaced by the kernel's wherever the kernel reports one, and then
+     * pid_from_kernel is set */
     pid_t pid;
+    bool pid_from_kernel;
+    /* when the process of that pid started, read as the pid was learned
+     * for a client whose token it is to be bound to - pid_start_known is
+     * false if it was not read, or could not be */
+    uint64_t pid_start;
+    bool pid_start_known;
     uint32_t realuid;
     uint32_t realgid;
     bool realuid_given;

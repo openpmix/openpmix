@@ -44,6 +44,7 @@
 #include "src/util/pmix_error.h"
 #include "src/util/pmix_getid.h"
 #include "src/util/pmix_net.h"
+#include "src/util/pmix_printf.h"
 #include "src/util/pmix_show_help.h"
 #include "src/util/pmix_strnlen.h"
 
@@ -468,6 +469,179 @@ static bool wire_format_fits(pmix_pending_connection_t *pnd, pmix_namespace_t *n
     }
     return true;
 }
+
+#if PMIX_ENABLE_LEGACY_CLIENTS
+/* A peer of an earlier release names the release it is and the wire
+ * format it speaks, and nothing else ties the one to the other. A wire
+ * format of a later major release than the one it declares is not one
+ * its library has - in particular this release's own, which a peer
+ * declaring an earlier release in order to skip the connection token
+ * would otherwise name. Only the major release is compared: a v5.0 peer
+ * speaks "v41" and a v6.1 one "v61", but no release names a format of a
+ * later major one. A component's name is "v" and the release that
+ * introduced it, one digit of major and an optional digit of minor */
+static bool wire_format_predates(pmix_pending_connection_t *pnd)
+{
+    pmix_bfrops_module_t *bfrops = (pmix_bfrops_module_t *) pnd->bfropsmod;
+    const char *ptr;
+
+    if (PMIX_PTL_LOCAL_MAJOR <= pnd->proc_type.major || NULL == bfrops) {
+        return true;
+    }
+    ptr = (NULL == bfrops->version) ? NULL : strrchr(bfrops->version, 'v');
+    if (NULL != ptr && '0' <= ptr[1] && '9' >= ptr[1] &&
+        (unsigned) (ptr[1] - '0') <= (unsigned) pnd->proc_type.major) {
+        return true;
+    }
+    pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                        "ptl:base: refusing a peer of release %s that names wire format %s",
+                        pnd->version, (NULL == bfrops->version) ? "(none)" : bfrops->version);
+    return false;
+}
+
+/* Say once, for the first connection that meets it, why a peer of an
+ * earlier release could not be identified - usually a property of the
+ * server's setup, not of the peer, and later ones meet it too. A server
+ * that ran out of descriptors could not ask, which says nothing of the
+ * next connection: that is not the one said. `pid` is the process found
+ * holding the connection, when the failure is in its environment */
+static void report_unidentified(pmix_pending_connection_t *pnd, pmix_status_t rc, pid_t pid)
+{
+    static bool warned = false;
+    char *reason = NULL;
+    int n = 0;
+
+    pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                        "ptl:base: could not identify the process of a peer of release %s: %s",
+                        pnd->version, PMIx_Error_string(rc));
+    if (warned || PMIX_ERR_OUT_OF_RESOURCE == rc) {
+        return;
+    }
+    warned = true;
+    if (0 < pid && PMIX_ERR_NOT_FOUND == rc) {
+        n = pmix_asprintf(&reason,
+                          "process %ld holds the connection, but there is no connection "
+                          "token in the environment it was started with",
+                          (long) pid);
+    } else if (0 < pid) {
+        n = pmix_asprintf(&reason,
+                          "this server may not read the environment of process %ld, which "
+                          "holds the connection",
+                          (long) pid);
+    } else if (PMIX_ERR_NOT_SUPPORTED == rc) {
+        reason = strdup("this platform offers no way to find it");
+    } else if (PMIX_ERR_NO_PERMISSIONS == rc) {
+        reason = strdup("this server may not look at the processes of the connection's owner");
+    } else if (PMIX_ERR_NOT_FOUND == rc) {
+        reason = strdup("no single process this server may look at holds it");
+    } else {
+        reason = strdup(PMIx_Error_string(rc));
+    }
+    if (0 > n) {
+        reason = NULL;
+    }
+    pmix_show_help("help-ptl-base.txt", "legacy-peer-unidentified", true, pmix_globals.hostname,
+                   pmix_fd_get_peer_name(pnd->sd), (NULL == reason) ? "unknown" : reason);
+    free(reason);
+}
+
+/* A client or tool of an earlier release connects over TCP and presents
+ * no connection token; a tool names its own pid, and a client none. So
+ * the kernel is asked instead which process is at the far end of the
+ * connection, and that pid replaces any it named. When it connects as a rank that has a
+ * token, the token must be in the environment that process was started
+ * with: PMIx_server_setup_fork put it there, whatever release the
+ * process turned out to be. The token is then bound to that pid, as for a
+ * client of this release. `named` is false for a tool that asked to be
+ * given an identity, which has no rank to check.
+ *
+ * This is slow - it looks through the descriptors of the owner's
+ * processes, and reads one process's environment - and is done for
+ * nothing but a peer of an earlier release. A peer the server cannot
+ * identify is refused - but for a tool that names no rank, whose owner's
+ * processes the server may not look at: that one is taken with no pid.
+ *
+ * A client's token is checked against the pid it may be bound to, and is
+ * bound to this one at acceptance. A tool's is checked alone - its
+ * caller compares the bound pid and binds nothing - as for a tool of this
+ * release */
+static pmix_status_t legacy_identity(pmix_pending_connection_t *pnd, const char *nspace,
+                                     pmix_rank_t rank, bool named, bool client)
+{
+    pid_t kpid = 0;
+    char *value = NULL;
+    const char *hex;
+    pmix_status_t rc;
+
+    rc = pmix_util_getpid_tcp(pnd->sd, pnd->pid, &kpid);
+    if (PMIX_ERR_NOMEM == rc) {
+        return rc;
+    }
+    if (PMIX_ERR_NO_PERMISSIONS == rc && !named) {
+        /* a tool that asked to be given an identity has no token to
+         * check, and its process is needed only for the pid the host is
+         * given. One of a user whose processes this server may not look
+         * at is taken without one, on the owner the TCP table gave */
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base: taking a tool of release %s that names no rank "
+                            "with no pid - this server may not look at its owner's processes",
+                            pnd->version);
+        pnd->pid = 0;
+        pnd->pid_from_kernel = false;
+        return PMIX_SUCCESS;
+    }
+    if (PMIX_SUCCESS != rc) {
+        report_unidentified(pnd, rc, 0);
+        return PMIX_ERR_INVALID_CRED;
+    }
+    pnd->pid = kpid;
+    pnd->pid_from_kernel = true;
+    if (!named || !pmix_ptl_base_rank_has_token(nspace, rank)) {
+        return PMIX_SUCCESS;
+    }
+
+    rc = pmix_util_proc_getenv(kpid, PMIX_PTL_TOKEN_ENV, &value);
+    if (PMIX_ERR_NOMEM == rc) {
+        return rc;
+    }
+    if (PMIX_SUCCESS != rc) {
+        report_unidentified(pnd, rc, kpid);
+        return PMIX_ERR_INVALID_CRED;
+    }
+    /* the token setup_fork made for this rank, and for this server */
+    hex = pmix_ptl_base_token_for(value, pmix_globals.myid.nspace, pmix_globals.myid.rank);
+    rc = pmix_ptl_base_check_token_from(nspace, rank, hex, client ? kpid : 0);
+    if (PMIX_SUCCESS == rc && PMIX_SUCCESS != pmix_util_pid_holds_tcp(pnd->sd, kpid)) {
+        /* the process found has gone since, and the environment read may
+         * be that of another that took its pid */
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "refusing %s:%u - process %ld no longer holds the connection",
+                            nspace, rank, (long) kpid);
+        rc = PMIX_ERR_INVALID_CRED;
+    } else if (PMIX_SUCCESS == rc) {
+        if (NULL != pnd->token) {
+            pmix_ptl_base_wipe_token(pnd->token);
+            free(pnd->token);
+        }
+        pnd->token = strdup(hex);
+        if (NULL == pnd->token) {
+            rc = PMIX_ERR_NOMEM;
+        } else {
+            pnd->token_checked = true;
+        }
+    } else {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "refusing %s:%u - process %ld, of release %s, was not started "
+                            "with the rank's token, or the token is bound to another process",
+                            nspace, rank, (long) kpid, pnd->version);
+    }
+    if (NULL != value) {
+        pmix_ptl_base_wipe_token(value);
+        free(value);
+    }
+    return rc;
+}
+#endif
 
 /* An accepted peer joins its namespace's wire format, which the first of
  * its peers sets and no later one replaces */
@@ -1537,6 +1711,12 @@ static void accept_client(pmix_pending_connection_t *pnd)
         refuse(pnd, PMIX_ERR_NOT_SUPPORTED);
         return;
     }
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    if (!wire_format_predates(pnd)) {
+        refuse(pnd, PMIX_ERR_NOT_SUPPORTED);
+        return;
+    }
+#endif
 
     nptr = find_nspace(pnd->proc.nspace);
     if (NULL == nptr) {
@@ -1686,7 +1866,6 @@ static void client_settled(pmix_pending_connection_t *pnd, pmix_status_t status)
     pmix_proc_t proc;
     void *ilist;
     pmix_data_array_t darray;
-    pid_t kpid;
     int tmo;
     pmix_status_t rc;
 
@@ -1707,22 +1886,34 @@ static void client_settled(pmix_pending_connection_t *pnd, pmix_status_t status)
     }
 
     /* The process's pid, as the kernel reports it for this socket, is the
-     * one this host can act on - it is in our pid namespace. On the local
-     * transport it is the only one: a client whose kernel gives none has
-     * none. Over TCP the pid the client's library sent is used */
+     * one this host can act on - it is in our pid namespace - and the
+     * only one used: a client whose kernel gives none has none. Over TCP,
+     * where only a client of an earlier release connects, the kernel is
+     * asked which process holds the connection, and the rank's token is
+     * looked for in that process's environment */
     if (local_peer(pnd)) {
         pnd->pid = kernel_pid(pnd);
-    } else if (PMIX_SUCCESS == pmix_util_getpid(pnd->sd, &kpid)) {
-        pnd->pid = kpid;
+        pnd->pid_from_kernel = (0 < pnd->pid);
+    } else {
+#if PMIX_ENABLE_LEGACY_CLIENTS
+        rc = legacy_identity(pnd, info->pname.nspace, info->pname.rank, true, true);
+        if (PMIX_SUCCESS != rc) {
+            refuse(pnd, rc);
+            return;
+        }
+#else
+        pnd->pid = 0;
+#endif
     }
 
     /* A process its host prepared with PMIx_server_setup_fork was given a
      * token for its rank, which a client of this release presents - an
-     * earlier release has none to present. Once a client connection over
-     * the local socket has been accepted with it, the token is taken from
-     * a client only from that connection's pid. Only the kernel's pid is
-     * compared: over TCP, and on the local socket where the kernel reports
-     * none, the token alone is checked */
+     * earlier release has none to present, and legacy_identity() read it
+     * from its process's environment above. Once a client connection has
+     * been accepted with it, the token is taken from a client only from
+     * that connection's process. Only the kernel's pid is compared: on the
+     * local socket where the kernel reports none, the token alone is
+     * checked */
     if (PMIX_PTL_LOCAL_MAJOR <= pnd->proc_type.major) {
         rc = pmix_ptl_base_check_token_from(info->pname.nspace, info->pname.rank, pnd->token,
                                             local_peer(pnd) ? pnd->pid : 0);
@@ -1735,6 +1926,15 @@ static void client_settled(pmix_pending_connection_t *pnd, pmix_status_t status)
             return;
         }
         pnd->token_checked = true;
+    }
+    /* the start of the process a token not yet bound is to be bound to,
+     * read now - as close as can be to when its pid was found. Only for a
+     * client of an earlier release, which keeps the token in its
+     * environment for as long as it runs: one of this release takes it
+     * out as it initializes, and its token is bound to the pid alone */
+    if (!local_peer(pnd) && pnd->token_checked && pnd->pid_from_kernel &&
+        0 == pmix_ptl_base_token_pid(info->pname.nspace, info->pname.rank)) {
+        pnd->pid_start_known = (PMIX_SUCCESS == pmix_util_proc_start(pnd->pid, &pnd->pid_start));
     }
 
     /* its namespace's wire format, if a peer of it has set one */
@@ -1766,6 +1966,14 @@ static void client_settled(pmix_pending_connection_t *pnd, pmix_status_t status)
     if (0 < pnd->pid) {
         PMIx_Info_list_add(ilist, PMIX_PROC_PID, &pnd->pid, PMIX_PID);
     }
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    /* a client of an earlier release is named as one, so the host can tell
+     * it apart: it was identified by its pid and environment, not by a
+     * token it presented */
+    if (PMIX_PTL_LOCAL_MAJOR > pnd->proc_type.major) {
+        PMIx_Info_list_add(ilist, PMIX_VERSION_INFO, pnd->version, PMIX_STRING);
+    }
+#endif
     PMIx_Info_list_add(ilist, PMIX_USERID, &peer->info->uid, PMIX_UINT32);
     PMIx_Info_list_add(ilist, PMIX_GRPID, &peer->info->gid, PMIX_UINT32);
     /* the security module that settled them */
@@ -1922,11 +2130,14 @@ static void client_answered(int sd, short args, void *cbdata)
     pnd->rinfo = NULL;
     adopt_modules(pnd, peer, nptr);
     info->pid = pnd->pid;
-    /* the first client connection accepted with the rank's token over the
-     * local socket binds the token to its pid - a tool's connection never
-     * does */
-    if (pnd->token_checked && local_peer(pnd)) {
-        pmix_ptl_base_bind_token(info->pname.nspace, info->pname.rank, pnd->token, pnd->pid);
+    info->pid_from_kernel = pnd->pid_from_kernel;
+    /* the first client connection accepted with the rank's token binds the
+     * token to its pid, when the kernel named it - over the local socket,
+     * or found for a client of an earlier release. A tool's connection
+     * never does */
+    if (pnd->token_checked && pnd->pid_from_kernel) {
+        pmix_ptl_base_bind_token(info->pname.nspace, info->pname.rank, pnd->token, pnd->pid,
+                                 pnd->pid_start_known ? &pnd->pid_start : NULL);
     }
     if (pnd->realuid_given) {
         info->realuid = pnd->realuid;
@@ -1984,6 +2195,12 @@ static void accept_tool(pmix_pending_connection_t *pnd)
         refuse(pnd, PMIX_ERR_NOT_AVAILABLE);
         return;
     }
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    if (!wire_format_predates(pnd)) {
+        refuse(pnd, PMIX_ERR_NOT_SUPPORTED);
+        return;
+    }
+#endif
 chosen:
     pnd->peer = scratch_peer(pnd, pnd->proc.nspace, pnd->proc.rank, pnd->uid, pnd->gid, false);
     if (NULL == pnd->peer) {
@@ -2226,11 +2443,14 @@ static pmix_status_t read_tool_info(pmix_pending_connection_t *pnd, void *ilist)
             continue;
         }
         if (PMIx_Check_key(iptr[n].key, PMIX_PROC_PID)) {
-            /* on the local transport the kernel's pid is the only one */
-            if (havepid || PMIX_PID != iptr[n].value.type || local_peer(pnd)) {
-                continue;
+            /* the host is given only a pid the kernel names. Over TCP
+             * the pid the tool names is where the kernel is asked first
+             * for the process of a tool of an earlier release */
+            if (!havepid && PMIX_PID == iptr[n].value.type && !local_peer(pnd)) {
+                havepid = true;
+                pnd->pid = iptr[n].value.data.pid;
             }
-            havepid = true;
+            continue;
         }
         PMIx_Info_list_xfer(ilist, &iptr[n]);
     }
@@ -2570,6 +2790,20 @@ static void ask_about_tool(pmix_pending_connection_t *pnd)
         refuse(pnd, rc);
         return;
     }
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    /* A tool of an earlier release - over TCP - is identified as a client
+     * of one is: its pid by the kernel, and the token of a rank it names
+     * from its environment */
+    if (!local_peer(pnd)) {
+        rc = legacy_identity(pnd, pnd->proc.nspace, pnd->proc.rank, !host_names_tool(pnd),
+                             false);
+        if (PMIX_SUCCESS != rc) {
+            PMIx_Info_list_release(ilist);
+            refuse(pnd, rc);
+            return;
+        }
+    }
+#endif
     /* A tool of this release that names a rank its host prepared a process
      * for with PMIx_server_setup_fork - one started on a client's rank -
      * presents that rank's token. Once a client's connection has bound the
@@ -2578,7 +2812,9 @@ static void ask_about_tool(pmix_pending_connection_t *pnd)
      * PMIX_ERR_EXISTS, as it is while the rank is connected, so one that
      * took the rank from its environment connects again with an identity
      * of its own. A token bound to no pid is checked alone, and a tool's
-     * connection binds nothing */
+     * connection binds nothing. A tool of an earlier release had its token
+     * checked from its environment, above, and is held to the bound pid
+     * the same way */
     if (PMIX_PTL_LOCAL_MAJOR <= pnd->proc_type.major && !host_names_tool(pnd)) {
         rc = pmix_ptl_base_check_token(pnd->proc.nspace, pnd->proc.rank, pnd->token);
         if (PMIX_SUCCESS != rc) {
@@ -2589,15 +2825,26 @@ static void ask_about_tool(pmix_pending_connection_t *pnd)
             refuse(pnd, rc);
             return;
         }
+        pnd->token_checked = true;
+    }
+    if (pnd->token_checked) {
+        /* the token was just checked, so a failure here is the binding: to
+         * another pid, or to a process that had this one before */
         bpid = pmix_ptl_base_token_pid(pnd->proc.nspace, pnd->proc.rank);
-        kpid = local_peer(pnd) ? kernel_pid(pnd) : 0;
-        if (0 < bpid && 0 < kpid && bpid != kpid) {
-            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                                "refusing a tool as %s:%u - the rank's token is bound to pid "
-                                "%ld, not pid %ld",
-                                pnd->proc.nspace, pnd->proc.rank, (long) bpid, (long) kpid);
+        kpid = local_peer(pnd) ? kernel_pid(pnd) : (pnd->pid_from_kernel ? pnd->pid : 0);
+        rc = pmix_ptl_base_check_token_from(pnd->proc.nspace, pnd->proc.rank, pnd->token, kpid);
+        if (PMIX_SUCCESS != rc) {
+            if (PMIX_ERR_OUT_OF_RESOURCE != rc) {
+                pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                    "refusing a tool as %s:%u - the rank's token is bound to "
+                                    "%s pid %ld",
+                                    pnd->proc.nspace, pnd->proc.rank,
+                                    (bpid == kpid) ? "the process that had" : "the process of",
+                                    (long) bpid);
+                rc = PMIX_ERR_EXISTS;
+            }
             PMIx_Info_list_release(ilist);
-            refuse(pnd, PMIX_ERR_EXISTS);
+            refuse(pnd, rc);
             return;
         }
     }
@@ -2608,14 +2855,16 @@ static void ask_about_tool(pmix_pending_connection_t *pnd)
      * info was dropped as it was read */
     PMIx_Info_list_add_unique(ilist, PMIX_VERSION_INFO, pnd->version, PMIX_STRING, true);
     PMIx_Info_list_add_unique(ilist, PMIX_USERID, &pnd->uid, PMIX_UINT32, true);
+    kpid = 0;
     if (local_peer(pnd)) {
         kpid = kernel_pid(pnd);
-        if (0 < kpid) {
-            PMIx_Info_list_add_unique(ilist, PMIX_PROC_PID, &kpid, PMIX_PID, true);
-            PMIx_Info_list_add_unique(ilist, PMIX_REQUESTOR_PID, &kpid, PMIX_PID, true);
-        }
-    } else if (PMIX_SUCCESS == pmix_util_getpid(pnd->sd, &kpid)) {
+    } else if (pnd->pid_from_kernel) {
+        kpid = pnd->pid;
+    }
+    if (0 < kpid) {
         PMIx_Info_list_add_unique(ilist, PMIX_PROC_PID, &kpid, PMIX_PID, true);
+        PMIx_Info_list_add_unique(ilist, PMIX_REQUESTOR_PID, &kpid, PMIX_PID, true);
+        pnd->pid_from_kernel = true;
     }
     PMIx_Info_list_add_unique(ilist, PMIX_GRPID, &pnd->gid, PMIX_UINT32, true);
     /* the security module that settled them */
@@ -2640,7 +2889,9 @@ static void ask_about_tool(pmix_pending_connection_t *pnd)
     }
     pnd->info = (pmix_info_t *) darray.array;
     pnd->ninfo = darray.size;
-    /* the tool's pid: the kernel's, else the one the tool's library sent */
+    /* the tool's pid: the kernel's, the only one the list carries - or
+     * none */
+    pnd->pid = 0;
     for (n = 0; n < pnd->ninfo; n++) {
         if (PMIx_Check_key(pnd->info[n].key, PMIX_PROC_PID) &&
             PMIX_PID == pnd->info[n].value.type) {
@@ -3054,6 +3305,7 @@ static void tool_answered(int sd, short args, void *cbdata)
     peer->info = info;
     info->peerid = peer->index;
     info->pid = pnd->pid;
+    info->pid_from_kernel = pnd->pid_from_kernel;
     /* a live process on the rank - the count every departure gives back,
      * and the one a reconnect's tombstone reclaim waits on */
     info->proc_cnt++;

@@ -46,8 +46,9 @@
  * namespace nor duplicates a rank entry.
  *
  * What the host is given: the security module that settled the identity
- * (PMIX_CRED_TYPE) for a client and a tool, and the pid a client's library
- * sent. A uid or gid in a client's own info is ignored - the identity is
+ * (PMIX_CRED_TYPE) for a client and a tool, and the pid the kernel names
+ * - never one the peer sent; a tool whose process the server may not look
+ * for is given none. A uid or gid in a client's own info is ignored - the identity is
  * the one the module settled.
  *
  * A process on the local transport has its groups, as the kernel reports
@@ -1053,6 +1054,8 @@ static bool omit_tool_support = false;
  * own, removed when the test ends */
 static char scratch[256];
 
+static void env_token(const char *full);
+
 static pmix_status_t start_server(pmix_server_module_t *module, bool client, uid_t uid)
 {
     pmix_status_t rc;
@@ -1119,10 +1122,29 @@ static pmix_status_t start_server(pmix_server_module_t *module, bool client, uid
             rc = PMIX_ERROR;
         } else {
             ac_token = strdup(strrchr(token, ';') + 1);
+            env_token(token);
         }
     }
     PMIx_Argv_free(env);
     return rc;
+}
+
+/* A peer of an earlier release presents no token: the server reads it
+ * from the environment of the process holding the connection, which for a
+ * connect-ack sent from this test is this process. Put `full` - a
+ * PMIX_PTL_TOKEN_ENV value - there, or take it away for NULL */
+static void env_token(const char *full)
+{
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    pmix_util_proc_getenv_test_current = true;
+    if (NULL == full) {
+        unsetenv(PMIX_PTL_TOKEN_ENV);
+    } else {
+        setenv(PMIX_PTL_TOKEN_ENV, full, 1);
+    }
+#else
+    PMIX_HIDE_UNUSED_PARAMS(full);
+#endif
 }
 
 /* ---- the cases, each in a server of its own ---- */
@@ -2705,14 +2727,20 @@ static int run_nameless_launcher(void)
  *       socket;
  *   6 - ...and one presenting it, the same;
  *   7 - a client of an earlier release over TCP, which has none to
- *       present, is taken;
+ *       present, is taken with the token in the environment of the
+ *       process holding its connection;
  *   8 - a tool of this release on the client's rank over TCP, the same
  *       as 5;
  *   9 - a client naming a rank registered but not yet prepared is
  *       refused, the host not asked;
  *  10 - a client declaring an earlier release on the local socket - which
  *       no earlier release uses - is refused, the host not asked, though
- *       the server takes clients of earlier releases over TCP */
+ *       the server takes clients of earlier releases over TCP;
+ *  11 - a client of an earlier release over TCP whose process has no
+ *       token in its environment is refused, the host not asked;
+ *  12 - ...and one whose process has the rank's token there, but under
+ *       another server's name, is refused the same way;
+ *  13 - ...and one whose process has another token there */
 static int case_token(int how)
 {
     pmix_byte_object_t blob = {NULL, 0};
@@ -2725,7 +2753,7 @@ static int case_token(int how)
     /* the token is checked on whichever socket the connection comes */
     ack_local = (5 > how || 9 == how || 10 == how);
     ack_tcp_current = (5 == how || 6 == how || 8 == how);
-    if (7 == how || 10 == how) {
+    if (7 == how || 10 == how || 11 <= how) {
         ack_version = AC_TCP_VERSION;
         ack_bfrops = AC_TCP_BFROPS;
     }
@@ -2751,6 +2779,21 @@ static int case_token(int how)
         }
         if (1 == how && !build_blob_token(&blob, wrong)) {
             return CHILD_SETUP;
+        }
+        if (7 == how) {
+            env_token(pmix_getenv(PMIX_PTL_TOKEN_ENV, env));
+        } else if (11 == how) {
+            env_token(NULL);
+        } else if (12 == how || 13 == how) {
+            char *named = NULL;
+
+            if (0 > asprintf(&named, "%s.%u;%s", (12 == how) ? "another.server" :
+                             pmix_globals.myid.nspace, (12 == how) ? 0 : pmix_globals.myid.rank,
+                             (12 == how) ? token : wrong)) {
+                return CHILD_SETUP;
+            }
+            env_token(named);
+            free(named);
         }
         PMIx_Argv_free(env);
     }
@@ -2781,7 +2824,8 @@ static int case_token(int how)
     if (5 == how || 6 == how || 8 == how) {
         return expect_status("this release over TCP", reply, PMIX_ERR_LOCAL_URI_REQUIRED);
     }
-    return expect_status((1 == how) ? "presenting another token" : "presenting none", reply,
+    return expect_status((1 == how || 13 == how) ? "presenting another token" :
+                         (12 == how) ? "another server's token" : "presenting none", reply,
                          PMIX_ERR_INVALID_CRED);
 }
 static int run_token_right(void)
@@ -2820,6 +2864,20 @@ static int run_token_tcp_earlier(void)
 {
     return case_token(7);
 }
+#if PMIX_ENABLE_LEGACY_CLIENTS
+static int run_token_tcp_earlier_none(void)
+{
+    return case_token(11);
+}
+static int run_token_tcp_earlier_other_server(void)
+{
+    return case_token(12);
+}
+static int run_token_tcp_earlier_wrong(void)
+{
+    return case_token(13);
+}
+#endif
 static int run_token_tcp_tool_none(void)
 {
     return case_token(8);
@@ -3028,7 +3086,13 @@ static char *prepare_again(void)
  *       again, another process connects with the new token, and the old
  *       one is refused;
  *   6 - once the host registers the rank again, another process connects
- *       with the token the rank kept */
+ *       with the token the rank kept;
+ *   7 - the token of a client of this release is bound to its pid alone:
+ *       a process that looks as if it started after the bound one - the
+ *       same pid, given again once the first had gone - connects with it,
+ *       as a client and as a tool. Only a client of an earlier release,
+ *       which keeps the token in its environment, is bound to when its
+ *       process started too (ptl_legacy_ack.c) */
 static int case_token_pid(int how)
 {
     pmix_proc_t proc;
@@ -3150,6 +3214,22 @@ static int case_token_pid(int how)
         reply = pid_connect_child(ac_token, false, NULL);
         return expect_status("another process presenting the token the rank kept", reply,
                              PMIX_SUCCESS);
+
+    case 7:
+        pmix_util_proc_start_test_shift = 1;
+        reply = pid_connect(ac_token, &sd, &index);
+        rc = expect_status("a later process of the bound pid, as a client", reply,
+                           PMIX_SUCCESS);
+        if (CHILD_PASS == rc && !pid_disconnect(sd, index, false)) {
+            rc = CHILD_SETUP;
+        }
+        if (CHILD_PASS == rc) {
+            reply = pid_connect_tool(ac_token, &sd);
+            rc = expect_status("a later process of the bound pid, as a tool", reply,
+                               PMIX_SUCCESS);
+        }
+        pmix_util_proc_start_test_shift = 0;
+        return rc;
     }
     return CHILD_SETUP;
 }
@@ -3180,6 +3260,10 @@ static int run_token_pid_replaced(void)
 static int run_token_pid_registered(void)
 {
     return case_token_pid(6);
+}
+static int run_token_pid_restarted(void)
+{
+    return case_token_pid(7);
 }
 
 /* A tool presenting a rank's token is checked for the token alone, and
@@ -3303,7 +3387,8 @@ static int run_legacy_refused_tool(void)
 /* A tool that names, in its own info, the identity the server sets - the
  * uid, gid, pid, credential type, namespace, version, rank and timeout,
  * twice each - has the host given the server's alone, once each. The pid
- * is the kernel's where it reports one, else the first pid the tool sent */
+ * is the one the kernel names - here, this process, found holding the
+ * connection - and never one the tool sent */
 static int case_tool_dup_keys(void)
 {
     pmix_byte_object_t blob;
@@ -3335,7 +3420,7 @@ static int case_tool_dup_keys(void)
         }
     }
     if ((uint32_t) getuid() != host_uid || (uint32_t) getgid() != host_gid ||
-        (getpid() != host_pid && AC_PID != host_pid) || 0 != strcmp(host_credtype, "native") ||
+        getpid() != host_pid || 0 != strcmp(host_credtype, "native") ||
         0 != strcmp(host_nspace, AC_TOOLNS) || 4242 == host_timeout) {
         fprintf(stdout,
                 "    the host was given uid %u gid %u pid %ld cred %s nspace %s timeout %d\n",
@@ -3344,6 +3429,42 @@ static int case_tool_dup_keys(void)
     }
     return CHILD_PASS;
 }
+
+#if PMIX_ENABLE_LEGACY_CLIENTS
+/* A tool of an earlier release that asks for an identity, and whose
+ * process the server may not look for - as for another user's, under a
+ * server not run as root - is taken, and the host is given no pid: not
+ * the one the tool sent */
+static int case_tool_denied_pid(void)
+{
+    pmix_byte_object_t blob;
+    char *msg;
+    size_t sz;
+    int sd = -1;
+    pmix_status_t reply;
+
+    if (PMIX_SUCCESS != start_server(&mymodule, false, getuid()) ||
+        !build_blob_pid(&blob, AC_PID)) {
+        return CHILD_SETUP;
+    }
+    pmix_util_getpid_test_denied = true;
+    msg = build_ack(PMIX_TOOL_NEEDS_ID, "", 0, "native", &blob, false, &sz);
+    reply = send_ack(msg, sz, &sd);
+    free(msg);
+    free(blob.bytes);
+    if (PMIX_SUCCESS != reply) {
+        fprintf(stdout, "    the tool was refused: %s\n", PMIx_Error_string(reply));
+        return CHILD_FAIL;
+    }
+    /* the status comes once the host has answered */
+    if (1 != ntool_connected || 0 != host_pid) {
+        fprintf(stdout, "    the host was asked %d times, and given pid %ld\n",
+                ntool_connected, (long) host_pid);
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+#endif
 
 /* What the host is given for a client whose info claims another uid and
  * gid, and for a tool */
@@ -3384,9 +3505,10 @@ static int case_host_info(bool tool)
         fprintf(stdout, "    the host was given uid %u gid %u\n", host_uid, host_gid);
         return CHILD_FAIL;
     }
-    /* the kernel names no pid at the far end of a TCP connection, so the
-     * pid is the one the client's library sent */
-    if (!tool && AC_PID != host_pid) {
+    /* over TCP the pid is the one the kernel finds holding the connection
+     * - this process, which sent the connect-ack - not the one the
+     * client's library sent */
+    if (!tool && getpid() != host_pid) {
         fprintf(stdout, "    the host was given pid %d\n", (int) host_pid);
         return CHILD_FAIL;
     }
@@ -3435,6 +3557,7 @@ static int case_tool_rank_dereg(void)
         NULL == (token = strrchr(token, ';')) || !build_blob_token(&blob, token + 1)) {
         return CHILD_SETUP;
     }
+    env_token(pmix_getenv(PMIX_PTL_TOKEN_ENV, env));
     PMIx_Argv_free(env);
     PMIx_Register_event_handler(&code, 1, NULL, 0, lost_handler, NULL, NULL);
     tool_hook = dereg_tc_rank;
@@ -4492,10 +4615,28 @@ static int case_tool_cap_listener(void)
     return CHILD_PASS;
 }
 
-/* Open a tool connection claiming `uid` - over TCP, with no TCP table to
- * name the peer, the server takes the claim - and give the server time to
- * queue it. With `want` other than PMIX_SUCCESS, the reply it is refused
- * with instead */
+/* every user is one whose primary group is this process's: the tools
+ * tool_of() opens for other uids claim this process's group, which over
+ * TCP must be one their user holds */
+static int any_user_pwuid(uid_t uid, struct passwd *pwd, char *buf, size_t len,
+                          struct passwd **result)
+{
+    if (len < sizeof("acuser")) {
+        return ERANGE;
+    }
+    memset(pwd, 0, sizeof(*pwd));
+    snprintf(buf, len, "acuser");
+    pwd->pw_name = buf;
+    pwd->pw_uid = uid;
+    pwd->pw_gid = getgid();
+    *result = pwd;
+    return 0;
+}
+
+/* Open a tool connection of `uid` - over TCP, where the server takes the
+ * owner the kernel's table names, and the test has it name `uid` - and
+ * give the server time to queue it. With `want` other than PMIX_SUCCESS,
+ * the reply it is refused with instead */
 static bool tool_of(uid_t uid, pmix_rank_t rank, pmix_status_t want, int *sd)
 {
     char *msg;
@@ -4505,14 +4646,17 @@ static bool tool_of(uid_t uid, pmix_rank_t rank, pmix_status_t want, int *sd)
     ack_cred_uid = uid;
     msg = build_ack(PMIX_TOOL_GIVEN_ID, AC_TOOLNS, rank, "native", NULL, false, &sz);
     ack_cred_uid = AC_OWN_UID;
+    pmix_util_getid_test_owner = uid;
     if (PMIX_SUCCESS == want) {
         ok = open_ack(msg, sz, sd);
         free(msg);
         usleep(200000);
-        return ok && !closes_within(*sd, 100);
+        ok = ok && !closes_within(*sd, 100);
+    } else {
+        ok = (want == send_ack(msg, sz, sd));
+        free(msg);
     }
-    ok = (want == send_ack(msg, sz, sd));
-    free(msg);
+    pmix_util_getid_test_owner = (uid_t) -1;
     return ok;
 }
 
@@ -4530,11 +4674,11 @@ static int case_tool_uid_share(void)
     pmix_rank_t rank = 0;
     pmix_status_t reply;
 
+    pmix_psec_base_gid_ops.pwuid = any_user_pwuid;
     setenv("PMIX_MCA_ptl_base_max_pending_connections", "8", 1);
     host_mode = HOST_DEFERS_TOOLS;
     max_deferred = NDEFER;
     allow_foreign = true;
-    pmix_util_getid_test_no_tcp_table = true;
     if (0 == me) {
         /* root is the server's own uid: there is no third to try */
         fprintf(stdout, "    (running as root: root's tools are the server's own)\n");
@@ -4647,10 +4791,10 @@ static int case_tool_host_user(void)
     uid_t me = geteuid(), hu, other;
     int sd[3];
 
+    pmix_psec_base_gid_ops.pwuid = any_user_pwuid;
     host_mode = HOST_DEFERS_TOOLS;
     max_deferred = NDEFER;
     allow_foreign = false;
-    pmix_util_getid_test_no_tcp_table = true;
     if (0 == me) {
         hu = 4242;
         other = 4343;
@@ -4704,11 +4848,11 @@ static int case_tool_host_user_share(void)
     int sd[8], n, nsd = 0;
     pmix_rank_t rank = 0;
 
+    pmix_psec_base_gid_ops.pwuid = any_user_pwuid;
     setenv("PMIX_MCA_ptl_base_max_pending_connections", "8", 1);
     host_mode = HOST_DEFERS_TOOLS;
     max_deferred = NDEFER;
     allow_foreign = true;
-    pmix_util_getid_test_no_tcp_table = true;
     if (0 == me) {
         hu = 4242;
         other = 4343;
@@ -5759,6 +5903,11 @@ int main(int argc, char **argv)
                     "server has no TCP listener for these cases\n");
     return 77;
 #endif
+#if !PMIX_UTIL_HAVE_GETPID_TCP
+    fprintf(stdout, "a server here cannot find the process holding a TCP connection, so it "
+                    "takes no client or tool of an earlier release\n");
+    return 77;
+#endif
     if (!scratch_start()) {
         fprintf(stderr, "could not make a scratch directory\n");
         return 1;
@@ -5839,6 +5988,10 @@ int main(int argc, char **argv)
     run_case("a client the server drops is lost at once", case_server_drop_lost);
     run_case("a tool naming the server's keys twice has the host given the server's alone",
              case_tool_dup_keys);
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    run_case("a tool whose process the server may not look for is taken with no pid",
+             case_tool_denied_pid);
+#endif
     run_case("a connect-ack too large to accept is refused with a status", run_limit_size);
     run_case("a connect-ack that does not arrive in time is refused with a status",
              run_limit_time);
@@ -5910,8 +6063,15 @@ int main(int argc, char **argv)
              run_token_tcp_none);
     run_case("...even presenting its token",
              run_token_tcp_right);
-    run_case("a client of an earlier release over TCP, with no token to present, is taken",
+    run_case("a client of an earlier release over TCP, with no token to present, is taken "
+             "with the token in its process's environment",
              run_token_tcp_earlier);
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    run_case("...and refused with none there", run_token_tcp_earlier_none);
+    run_case("...and refused with the token there under another server's name",
+             run_token_tcp_earlier_other_server);
+    run_case("...and refused with another token there", run_token_tcp_earlier_wrong);
+#endif
     run_case("a client declaring an earlier release on the local socket is refused",
              run_earlier_local);
     run_case("a tool of this release on a client's rank over TCP is told the same",
@@ -5936,6 +6096,8 @@ int main(int argc, char **argv)
              run_token_pid_replaced);
     run_case("the rank registered again: another pid connects with the token it kept",
              run_token_pid_registered);
+    run_case("a client of this release is bound by its pid alone, not when it started",
+             run_token_pid_restarted);
     run_case("a server taking no legacy clients refuses a v5.0 client", run_legacy_refused_client);
     run_case("a server taking no legacy clients refuses a v5.0 tool", run_legacy_refused_tool);
     run_case("a nameless v5.0 launcher on a client's rank is named by the host",

@@ -84,8 +84,8 @@ static pmix_server_module_t mymodule = {
     .tool_connected = tool_connected
 };
 
-/* ---- the server: a TCP listener for legacy clients, taking peers the
- * kernel cannot name on their claim ---- */
+/* ---- the server: a TCP listener for legacy clients, whose kernel
+ * names no owner for its peers ---- */
 
 typedef struct {
     pid_t pid;
