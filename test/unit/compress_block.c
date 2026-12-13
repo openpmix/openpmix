@@ -333,9 +333,9 @@ static void test_max_size(void)
     uint32_t claim;
     int idx;
 
-    /* --- the default: 512 MiB, set by the parameter's registration ----- */
-    CHECK((size_t) 536870912 == pmix_compress_base.max_size,
-          "pcompress_base_max_size is %zu, expected the documented default 536870912",
+    /* --- the default: 4 GiB less one, set by the parameter's registration */
+    CHECK((size_t) UINT32_MAX == pmix_compress_base.max_size,
+          "pcompress_base_max_size is %zu, expected the documented default 4294967295",
           pmix_compress_base.max_size);
     idx = pmix_mca_base_var_find("pmix", "pcompress", "base", "max_size");
     CHECK(0 <= idx, "pcompress_base_max_size is not registered");
@@ -349,11 +349,19 @@ static void test_max_size(void)
               (int) source);
     }
 
-    /* at the default, a claim of nearly 4 GiB is refused with nothing
-     * allocated */
-    CHECK(!pmix_compress_base_outbuf_start(&buf, 64, UINT32_MAX - 1),
-          "outbuf_start accepted a claim of %u bytes at the default cap",
+    /* at the default, the largest claim a blob can make is accepted - and
+     * the output buffer is sized from the input, not the claim, so it
+     * costs only a little to start - while the sentinel is still refused
+     * with nothing allocated */
+    CHECK(pmix_compress_base_outbuf_start(&buf, 64, UINT32_MAX - 1),
+          "outbuf_start refused a claim of %u bytes at the default cap",
           (unsigned) (UINT32_MAX - 1));
+    CHECK(NULL != buf.bytes && buf.size < 1024 * 1024,
+          "a claim of %u bytes started with %zu bytes allocated",
+          (unsigned) (UINT32_MAX - 1), buf.size);
+    pmix_compress_base_outbuf_release(&buf);
+    CHECK(!pmix_compress_base_outbuf_start(&buf, 64, UINT32_MAX),
+          "outbuf_start accepted the UINT32_MAX sentinel at the default cap");
     CHECK(NULL == buf.bytes && 0 == buf.size,
           "a refused outbuf_start left %zu bytes allocated", buf.size);
     pmix_compress_base_outbuf_release(&buf);
