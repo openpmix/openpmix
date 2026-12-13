@@ -79,19 +79,26 @@ an array reached through a `pmix_value_t`, because each level of either
 costs the receiver a frame of recursion while costing the sender only a
 few bytes on the wire.
 
-The memory an unpack allocates is bounded too. Unpacking one message may
-allocate at most the ``bfrops_base_max_unpack_expansion`` MCA parameter
-times the number of bytes it was unpacked from |mdash| 140 by default, or
-unlimited if the parameter is set to zero. Arrays are charged their size in
-memory, and strings and byte objects their length. The default admits
+The memory an unpack allocates is bounded too. One call to unpack
+|mdash| `PMIx_Data_unpack`, or one the library makes as it reads a
+message |mdash| may allocate at most the ``bfrops_base_max_unpack_expansion``
+MCA parameter times the number of bytes still unread in the buffer when the
+call begins |mdash| 140 by default, or unlimited if the parameter is set to
+zero. Arrays are charged their size in memory, strings and byte objects
+their length, and the structures a value holds by pointer, and the value
+a `pmix_kval_t` holds, their size. A message unpacked one item per call
+is bounded call by call: each call is limited by the bytes it starts
+from, and what earlier calls allocated is not counted against it. The default admits
 every well-formed message: the element that costs the most memory per byte
 on the wire is a `pmix_info_t` with an empty key and no value, which
 unpacks to about 138 times its packed size.
 
 Because that bound is a ratio, the total still grows with the message.
 The ``bfrops_base_max_unpack_size`` MCA parameter caps the total: when it
-is set, no one unpack may allocate more than that many bytes, whatever the
-size of the message. It is zero (no cap) by default, since any cap also
+is set, no one call to unpack may allocate more than that many bytes,
+whatever the size of the message. It bounds one call, not one message: a
+message read one item per call, as the library reads most of its own, is
+held to it item by item. It is zero (no cap) by default, since any cap also
 refuses a well-formed message that needs more |mdash| a message of a few
 megabytes dense in small `pmix_info_t` structures legitimately unpacks to
 over a gigabyte. A lower value saves memory at

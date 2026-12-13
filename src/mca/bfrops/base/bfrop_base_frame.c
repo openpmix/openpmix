@@ -95,8 +95,9 @@ static int pmix_bfrop_register(pmix_mca_base_register_flag_t flags)
 
     pmix_bfrops_globals.max_unpack_expansion = PMIX_BFROP_DEFAULT_MAX_UNPACK_EXPANSION;
     pmix_mca_base_var_register("pmix", "bfrops", "base", "max_unpack_expansion",
-                               "Maximum memory one unpack may allocate, as a "
-                               "multiple of the bytes it unpacks from. The default admits "
+                               "Maximum memory one call to unpack may allocate, as a "
+                               "multiple of the bytes still unread when it begins. The "
+                               "default admits "
                                "every well-formed message; a lower value saves memory at "
                                "the cost of refusing messages dense in small info "
                                "structures (0 = no limit)",
@@ -105,11 +106,12 @@ static int pmix_bfrop_register(pmix_mca_base_register_flag_t flags)
 
     pmix_bfrops_globals.max_unpack_size = PMIX_BFROP_DEFAULT_MAX_UNPACK_SIZE;
     pmix_mca_base_var_register("pmix", "bfrops", "base", "max_unpack_size",
-                               "Maximum memory, in bytes, one unpack may allocate, whatever "
-                               "the size of the message. bfrops_base_max_unpack_expansion "
-                               "bounds the memory relative to the message; this bounds the "
-                               "total, and refuses a well-formed message that needs more "
-                               "(0 = no limit)",
+                               "Maximum memory, in bytes, one call to unpack may allocate, "
+                               "whatever the size of the message. "
+                               "bfrops_base_max_unpack_expansion bounds the memory relative "
+                               "to the message; this bounds the total for one call - a "
+                               "message unpacked one item per call is held to it item by "
+                               "item - and refuses a call that needs more (0 = no limit)",
                                PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
                                &pmix_bfrops_globals.max_unpack_size);
 

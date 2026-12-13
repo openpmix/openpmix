@@ -112,8 +112,10 @@ PMIX_EXPORT extern pmix_bfrops_globals_t pmix_bfrops_globals;
  * multiple of the unread bytes it starts from. Every array whose size
  * comes off the wire is charged its in-memory size
  * (pmix_bfrop_elem_size()) against that budget before it is allocated,
- * and every string, blob or other allocation sized by a byte count is
- * charged its length.
+ * every string, blob or other allocation sized by a byte count is
+ * charged its length, and every fixed-size struct the unpack allocates -
+ * a kval's value, a struct a value holds by pointer - its size. A budget
+ * covers one call to unpack, not one message read a call at a time.
  *
  * In a well-formed message every byte belongs to exactly one element,
  * so the arrays it holds can never cost more than the largest ratio of
@@ -1210,6 +1212,13 @@ PMIX_EXPORT bool pmix_bfrop_count_fits(pmix_buffer_t *buffer, size_t count,
  * what is being allocated, for the message a refusal prints. */
 PMIX_EXPORT bool pmix_bfrop_bytes_fit(pmix_buffer_t *buffer, size_t count, size_t esize,
                                       pmix_data_type_t type);
+
+/* Charge one allocation of `size` bytes that no count from the wire
+ * sizes - the value a kval points to, the struct a value holds by
+ * pointer - against what is left of the open unpack's budget. True if
+ * it fits, or if no unpack is open. type names what is being
+ * allocated, for the message a refusal prints. */
+PMIX_EXPORT bool pmix_bfrop_alloc_fits(size_t size, pmix_data_type_t type);
 
 /* The fewest bytes one element of a type occupies on the wire, and the
  * bytes one element of an array of them occupies in memory - the
