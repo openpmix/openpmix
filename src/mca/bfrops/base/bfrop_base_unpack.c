@@ -625,8 +625,15 @@ _Static_assert(sizeof(pmix_byte_object_t) <= PMIX_VALUE_UNION_SIZE,
 
 /* How many levels of nesting the unpack running on this thread is
  * inside - data arrays, and the value types that hold values of their
- * own (see value_type_nests()) */
-static PMIX_BFROP_THREAD_LOCAL unsigned int array_depth = 0;
+ * own (see value_type_nests())
+ *
+ * The counter cannot live on the buffer: pmix_buffer_t appears in
+ * installed headers and can be placed in shared memory read by
+ * processes built against a different PMIx, so its layout is not ours
+ * to change. Per-thread is equivalent in practice - a unpack runs to
+ * completion on the thread that started it, and invokes no user code
+ * that could start another */
+static _Thread_local unsigned int array_depth = 0;
 
 /* Value types other than PMIX_DATA_ARRAY whose unpacker unpacks values
  * of its own: a query's qualifiers, a legacy info array's entries. Each
