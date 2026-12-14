@@ -753,15 +753,22 @@ zeroes `pmix_host_server` and copies that many bytes, in whole members,
 never more than our own size. The `PMIx_server_init` *symbol* survives
 for hosts built against earlier headers and is defined as
 `(PMIx_server_init)(...)` so the macro does not expand there; it passes
-`PMIX_SERVER_MODULE_PRE_V7_SIZE` - every member through `resource_block`.
-It used to be `pmix_host_server = *module`, our own size, which read the
-memory past a smaller host's structure as the newer members and called
-whatever was there. `PMIx_tool_set_server_module` has the same pair. So:
-**never copy the module any other way, and give any member appended from
-now on no special handling** - the size covers it. A host built against
-v4.x or v5.0 still has one or two members read past its end through the
-old symbol; nothing tells us its size. `test/unit/server_module_size.c`
-places each module against an unreadable page.
+`PMIX_SERVER_MODULE_UNSIZED` - every member through `client_connected2`,
+which is what a v4.0 host has and so what every pre-v7.0 host has.
+Nothing tells that symbol where the host's structure ends (anywhere from
+`client_connected2` to `resource_block`), so it takes only what all of
+them have, and the first call in a process shows the `unsized-module`
+topic, which names the members left out and says to rebuild. It used to
+take more - first our whole size, then everything through
+`resource_block` - and so read the memory past a v4.x or v5.0 host's
+structure as the newer members and called whatever was there.
+`PMIx_tool_set_server_module` has the same pair. So: **never copy the
+module any other way, and give any member appended from now on no
+special handling in the code** - the size covers it. The one thing an
+appended member needs is a line in the `unsized-module` topic, since the
+old symbols do not take it either. `test/unit/server_module_size.c`
+places each module against an unreadable page, and checks the message is
+shown once per process.
 
 **Two file-scope statics in `pmix_server.c` are worth knowing about.**
 

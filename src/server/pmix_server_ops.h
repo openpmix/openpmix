@@ -982,11 +982,16 @@ PMIX_EXPORT void pmix_server_resnodes_cbfunc(pmix_status_t status, pmix_info_t i
 
 PMIX_EXPORT extern pmix_server_module_t pmix_host_server;
 
-/* The size of the module a host compiled against a release before v7.0
- * can have: every member through resource_block. The original
- * PMIx_server_init and PMIx_tool_set_server_module symbols take this
- * much, since only such a host calls them */
-#define PMIX_SERVER_MODULE_PRE_V7_SIZE offsetof(pmix_server_module_t, tool_connected2)
+/* How much of the module the original PMIx_server_init and
+ * PMIx_tool_set_server_module symbols take: every member through
+ * client_connected2, which is what a host built against v4.0's headers
+ * has. Those symbols are not told the size of the host's structure, and
+ * every release before v7.0 has at least this much of it, so nothing is
+ * read past the end of any of them. A host built against v5.0 or v6.x
+ * headers has more, and the unsized-module message in
+ * help-pmix-server.txt tells it which members are not called and how to
+ * have them called */
+#define PMIX_SERVER_MODULE_UNSIZED offsetof(pmix_server_module_t, session_control)
 
 /* Take the host's module into pmix_host_server: the first modsize bytes
  * of it, in whole members, and NULL for every member past them */

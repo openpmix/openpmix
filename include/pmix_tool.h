@@ -100,9 +100,9 @@ PMIX_EXPORT pmix_status_t PMIx_tool_set_server_module(pmix_server_module_t *modu
 /* The same, given the size of the caller's module - see
  * PMIx_server_init2 in pmix_server.h. The macro below routes every call
  * to PMIx_tool_set_server_module through it; the original symbol is
- * called only by a tool compiled against the headers of a release
- * before v7.0, and takes the members through resource_block. No
- * directives are defined yet. */
+ * called by a tool compiled against the headers of a release before
+ * v7.0, and takes only the members through client_connected2, saying
+ * once which members that leaves out. No directives are defined yet. */
 PMIX_EXPORT pmix_status_t PMIx_tool_set_server_module2(pmix_server_module_t *module,
                                                        size_t modsize,
                                                        pmix_info_t info[], size_t ninfo);

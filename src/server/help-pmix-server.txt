@@ -202,3 +202,30 @@ update can revise. The update was refused (PMIX_ERR_BAD_PARAM) and
 nothing in it was applied. Give PMIX_SESSION_ID when registering the
 namespace; its session values can then be revised in an update or
 through PMIx_server_register_session.
+#
+[unsized-module]
+The host called
+
+  %s
+
+without saying how large its pmix_server_module_t is. That is the
+call a host built against the headers of a PMIx release before v7.0
+makes, and the library cannot tell which release's structure such a
+host has. It therefore uses only the members every such release has -
+those through client_connected2 - and treats the rest as NULL:
+
+  session_control   session control requests are answered
+                    "not supported"
+  resource_block    resource block requests are answered
+                    "not supported"
+  tool_connected2   tool_connected is called in its place
+  log2              log is called in its place
+  abort2            abort is called in its place
+
+To have them called, rebuild the host against the PMIx v7.0 (or later)
+headers; no source change is needed. A host that calls the function
+through a pointer or dlsym() should instead call
+
+  %s
+
+with sizeof(pmix_server_module_t) as its size.
