@@ -163,32 +163,6 @@ PMIX_EXPORT extern pmix_bfrops_globals_t pmix_bfrops_globals;
 #define PMIX_BFROP_LEGACY_INFO_ARRAY 44
 
 /*
- * The recursive array packer and unpacker each track how deep they
- * are. The counter cannot live on the buffer: pmix_buffer_t appears
- * in installed headers and can be placed in shared memory read by
- * processes built against a different PMIx, so its layout is not
- * ours to change. Per-thread is equivalent in practice - a pack or
- * unpack runs to completion on the thread that started it, and
- * invokes no user code that could start another
- */
-#if PMIX_C_HAVE__THREAD_LOCAL
-#    define PMIX_BFROP_THREAD_LOCAL _Thread_local
-#    define PMIX_BFROP_HAVE_THREAD_LOCAL 1
-#elif PMIX_C_HAVE___THREAD
-#    define PMIX_BFROP_THREAD_LOCAL __thread
-#    define PMIX_BFROP_HAVE_THREAD_LOCAL 1
-#else
-/* no thread-local storage: the counter is shared, so concurrent
- * operations may over- or under-count each other. The limit still
- * bounds the recursion of any single operation, which is the point.
- * The unpack budget is not enforced at all: one unpack opening its
- * budget would reset another's, and a shared budget would let two
- * concurrent unpacks refuse each other's valid messages */
-#    define PMIX_BFROP_THREAD_LOCAL
-#    define PMIX_BFROP_HAVE_THREAD_LOCAL 0
-#endif
-
-/*
  * Internal type corresponding to size_t.  Do not use this in
  * interface calls - use PMIX_SIZE instead.
  */

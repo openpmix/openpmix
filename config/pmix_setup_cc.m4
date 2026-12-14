@@ -193,16 +193,22 @@ AC_DEFUN([PMIX_SETUP_CC],[
     if test $pmix_cv_c11_supported = no ; then
         # C11 is a REQUIREMENT, not a preference. There used to be a fallback
         # here that quietly reconfigured the build for C99 and carried on; it
-        # could not work. PMIx uses _Atomic, the atomic convenience types and
-        # <stdatomic.h> unconditionally throughout - see the required-atomics
-        # block in config/pmix.m4 and src/include/pmix_stdatomic.h - so a C99
-        # build got as far as the first translation unit and then failed with
-        # unknown-type errors that named neither C11 nor the compiler.
-        # Refuse here instead, while the message can still be useful.
+        # could not work. PMIx uses _Thread_local, _Atomic, the atomic
+        # convenience types and <stdatomic.h> unconditionally throughout - see
+        # the required-atomics block in config/pmix.m4,
+        # src/include/pmix_stdatomic.h and the per-thread counters in
+        # src/mca/bfrops/base - so a C99 build got as far as the first
+        # translation unit and then failed with unknown-type errors that named
+        # neither C11 nor the compiler. Refuse here instead, while the message
+        # can still be useful. A compiler can reach this point in C11 mode and
+        # still lack one of the features, so the message names them all and
+        # points at the checks that say which one failed.
         AC_MSG_WARN([PMIx requires a C11 (or newer) compiler.])
-        AC_MSG_WARN([C11 support is not optional: the library uses _Atomic,])
-        AC_MSG_WARN([the C11 atomic convenience types and <stdatomic.h>])
+        AC_MSG_WARN([C11 support is not optional: the library uses _Thread_local,])
+        AC_MSG_WARN([_Atomic, the C11 atomic convenience types and <stdatomic.h>])
         AC_MSG_WARN([unconditionally, and has no fallback implementation.])
+        AC_MSG_WARN([The "supports C11" checks above show which of these])
+        AC_MSG_WARN([$CC lacks under each flag that was tried.])
         AC_MSG_WARN([Please select a C11-capable compiler.])
         AC_MSG_ERROR([Cannot continue])
     fi
