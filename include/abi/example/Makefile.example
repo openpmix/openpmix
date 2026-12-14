@@ -1,0 +1,27 @@
+#
+# Copyright (c) 2022      IBM Corporation.  All rights reserved.
+# Copyright (c) 2026      Nanook Consulting  All rights reserved.
+# $COPYRIGHT$
+#
+# Additional copyrights may follow
+#
+# $HEADER$
+#
+# Build the example against the ABI headers in ../include, then run it
+# against a PMIx library:
+#
+#     make
+#     ./abi-query-dlopen /path/to/libpmix.so
+#
+# Some systems keep dlopen() in libc, and need no LDLIBS.
+
+CC ?= cc
+CFLAGS ?= -O2 -g
+PMIX_ABI_INCLUDE ?= ../include
+LDLIBS ?= -ldl
+
+abi-query-dlopen: abi-query-dlopen.c
+	$(CC) -std=c11 $(CFLAGS) -I$(PMIX_ABI_INCLUDE) -o $@ abi-query-dlopen.c $(LDLIBS)
+
+clean:
+	rm -f abi-query-dlopen

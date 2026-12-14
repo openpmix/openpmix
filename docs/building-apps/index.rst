@@ -12,3 +12,4 @@ PMIx "wrapper" compilers.
    extracting-wrapper-flags
    deprecation-warnings
    building-static-apps
+   standard-abi

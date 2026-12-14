@@ -41,6 +41,7 @@ EXTRA_DIST = \
     platform/intel/bend/linux \
     platform/intel/bend/linux.conf \
     check_compat.py \
-    test_check_compat.py
+    test_check_compat.py \
+    latex2rst.py
 
 dist_pmixdata_DATA = pmix-valgrind.supp

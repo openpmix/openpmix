@@ -21,49 +21,68 @@ function |mdash| in accordance with planned changes to the Standard.
 The macro versions have been retained as deprecated (without
 warnings) for backward compatibility.
 
-Departures from the Standard ABI
---------------------------------
+The Standard ABI
+----------------
 
-OpenPMIx |opmix_ver| reports PMIx Standard ABI 1.0, both stable and
-provisional (``PMIX_QUERY_STABLE_ABI_VERSION`` and
-``PMIX_QUERY_PROVISIONAL_ABI_VERSION``). That is the ABI the PMIx
-Standard defines for its v5.0 release, published as a set of headers
-at https://github.com/pmix/pmix-abi. OpenPMIx departs from those
-headers in four places:
+OpenPMIx |opmix_ver| reports stable Standard ABI |abi_stable_ver| and
+provisional Standard ABI |abi_prov_ver|
+(``PMIX_QUERY_STABLE_ABI_VERSION`` and
+``PMIX_QUERY_PROVISIONAL_ABI_VERSION``). Its ABI headers are generated
+from its own headers, so the two cannot differ; see
+:doc:`/building-apps/standard-abi`.
 
-* **Two attribute strings.** In the ABI headers - and in the Standard's
-  text - ``PMIX_JOB_CTRL_CHECKPOINT_TIMEOUT`` has the same string as
-  ``PMIX_JOB_CTRL_CHECKPOINT_SIGNAL`` (``pmix.jctrl.ckptsig``), and
-  ``PMIX_QUERY_SUPPORTED_QUALIFIERS`` the same string as
-  ``PMIX_QUERY_QUALIFIERS`` (``pmix.qry.quals``), so the library cannot
-  tell the two of either pair apart. OpenPMIx gives each its own:
-  ``pmix.jctrl.ckpttime`` and ``pmix.qry.supqual``.
-* **One more attribute string.** The ABI headers give
+.. _exceptions-abi-1-0-label:
+
+Programs built against ABI 1.0
+------------------------------
+
+ABI 1.0 is the set of headers published with the Standard v5.0 at
+https://github.com/pmix/pmix-abi. It did not separate stable from
+provisional definitions. A program built against those headers runs
+against OpenPMIx, except where the headers differ from the Standard's
+text or from the library:
+
+* **Two attribute strings.** In the ABI 1.0 headers - and in the
+  Standard's text - ``PMIX_JOB_CTRL_CHECKPOINT_TIMEOUT`` has the same
+  string as ``PMIX_JOB_CTRL_CHECKPOINT_SIGNAL``
+  (``pmix.jctrl.ckptsig``), and ``PMIX_QUERY_SUPPORTED_QUALIFIERS`` the
+  same string as ``PMIX_QUERY_QUALIFIERS`` (``pmix.qry.quals``), so the
+  library cannot tell the two of either pair apart. OpenPMIx gives each
+  its own: ``pmix.jctrl.ckpttime`` and ``pmix.qry.supqual``.
+* **One more attribute string.** The ABI 1.0 headers give
   ``PMIX_FABRIC_COORDINATES`` and ``PMIX_FABRIC_DEVICE_COORDINATES`` the
   same string, ``pmix.fab.coord``. The Standard's text gives
   ``PMIX_FABRIC_COORDINATES`` the string ``pmix.fab.coords``, and
   OpenPMIx follows the text.
 * **The server module.** ``pmix_server_module_t`` has five members
-  after those the ABI headers define: ``session_control``,
+  after those the ABI 1.0 headers define: ``session_control``,
   ``resource_block``, ``tool_connected2``, ``log2``, and ``abort2``. In
   OpenPMIx, ``PMIx_server_init`` is a macro that passes the size of the
   host's structure to ``PMIx_server_init2``, and the library reads no
-  further. A host built against the ABI headers calls the
+  further. A host built against the ABI 1.0 headers calls the
   ``PMIx_server_init`` symbol, which is not told that size: it reads
   the structure as far as ``resource_block``, two members past the end
-  of the ABI headers' definition. Build a host against the OpenPMIx
-  headers (see :ref:`pmix_server_module_t(5)
+  of the ABI 1.0 headers' definition. Build a host against the OpenPMIx
+  headers or the generated ABI headers (see :ref:`pmix_server_module_t(5)
   <man5-pmix_server_module_t-abi>`).
-* **One return type.** The ABI headers declare
-  ``PMIx_server_deregister_nspace`` as returning ``pmix_status_t``. The
-  Standard's text, and every OpenPMIx release, have it return ``void``;
-  OpenPMIx follows the text.
+* **One function type.** The ABI 1.0 ``pmix_fns.h`` types
+  ``PMIx_server_deregister_nspace`` as returning ``pmix_status_t``. Its
+  ``pmix.h``, the Standard's text, and every OpenPMIx release have it
+  return ``void``. A program that calls the function through that type
+  reads a return value the function does not set.
+* **Two static initializers.** The ABI 1.0
+  ``PMIX_FABRIC_STATIC_INIT`` sets ``index`` to ``0``, and its
+  ``PMIX_DEVICE_DIST_STATIC_INIT`` sets ``mindist`` and ``maxdist`` to
+  ``0``. OpenPMIx sets them to the values its construct functions use:
+  ``SIZE_MAX`` and ``UINT16_MAX``, which mean "not set". A structure
+  initialized with the ABI 1.0 macros claims fabric index 0, or a
+  distance of 0, instead.
 
-A program built against the ABI headers that uses one of the three
+A program built against the ABI 1.0 headers that uses one of the three
 attributes sends the string the headers give it, which OpenPMIx reads
-as the other attribute of its pair. Everything else the ABI headers
-define - every function, constant, and structure layout - is as they
-define it.
+as the other attribute of its pair. Everything else the ABI 1.0
+headers define - every other function, constant, and structure layout
+- is as they define it.
 
 Qualified Values
 ----------------

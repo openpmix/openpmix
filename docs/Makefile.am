@@ -85,7 +85,8 @@ EXTRA_DIST         = \
         $(MARKDOWN_SOURCE_FILES) \
         $(IMAGE_SOURCE_FILES) \
         $(RST_SOURCE_FILES) \
-        $(CODE_SOURCE_FILES)
+        $(CODE_SOURCE_FILES) \
+        standard/baseline.txt
 
 
 ###########################################################################

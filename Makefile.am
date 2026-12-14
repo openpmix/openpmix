@@ -90,8 +90,14 @@ update-dictionary:
 	$(MAKE) -C src/include update-dictionary
 .PHONY: update-dictionary
 
+# The tarball of the PMIx Standard ABI headers, published beside the
+# library's own (see docs/building-apps/standard-abi.rst)
+dist-abi:
+	$(MAKE) -C include/abi dist-abi
+.PHONY: dist-abi
+
 dist-hook:
-	env LS_COLORS= sh "$(top_srcdir)/config/distscript.sh" "$(top_srcdir)" "$(distdir)" "$(PMIX_VERSION)" "$(PMIX_REPO_REV)"
+	env LS_COLORS= PYTHON="$(PYTHON)" sh "$(top_srcdir)/config/distscript.sh" "$(top_srcdir)" "$(distdir)" "$(PMIX_VERSION)" "$(PMIX_REPO_REV)"
 
 pkgconfigdir = $(libdir)/pkgconfig
 pkgconfig_DATA = maint/pmix.pc
