@@ -1647,6 +1647,19 @@ that bite:
     the same way. `max_write` exists for `test/unit/ptl_sendrecv.c`,
     which lowers it to drive the chunking with a small message; it is
     not a tuning knob.
+- **A received message is allocated as its bytes arrive, not from its
+  header.** `nbytes` is what the sender says it will send. `recv_grow`
+  allocates the first `PMIX_PTL_RECV_FIRST` (1 MiB) - or the whole
+  message, if smaller - and doubles the region each time `read_bytes`
+  fills it, up to `nbytes`; `rdalloc` is how much is allocated so far.
+  The payload used to be `malloc`ed and `memset` to the full `nbytes` on
+  the header alone, so a header naming 4 GiB made 4 GiB resident before
+  a byte of it had arrived - which is the only reason a size limit was
+  ever needed to keep memory in step with what is received. The limit
+  (`bfrops_base_max_unpack_size`) is now an optional ceiling and is still
+  checked against `nbytes` before anything is allocated.
+  `test/unit/ptl_sendrecv.c` holds a header naming 64 MiB against the
+  memory its first few MiB cost.
 
 ## The listener
 
@@ -1896,8 +1909,8 @@ Two regimes, described in the framework doc. What matters *here*:
 |------|--------|
 | `test/unit/ptl_uri.c` | URI/version parsing and version comparison, including every malformed input; a version component past 254, 255 itself, and one that is not a number are refused, and `PMIX_SET_PEER_VERSION` reads them as no release |
 | `test/unit/ptl_handshake.c` | the `PUT_*`/`GET_*` pair as a round trip, plus truncated-field rejection |
-| `test/unit/ptl_frame.c` | a released message frees its payload, an oversized `max_msg_size` means no limit, port-list fallback, and role flags reset across an init/finalize cycle |
-| `test/unit/ptl_sendrecv.c` | lost-connection completion per peer, a split header, a sendrecv to a closed peer or to a tool itself, a message too large to frame, writes split by the cap, and `flush_sends` past `FD_SETSIZE` |
+| `test/unit/ptl_frame.c` | a released message frees its payload, an oversized `max_msg_size` means no limit of its own, the message limit follows `bfrops_base_max_unpack_size`, port-list fallback, and role flags reset across an init/finalize cycle |
+| `test/unit/ptl_sendrecv.c` | lost-connection completion per peer, a split header, a sendrecv to a closed peer or to a tool itself, a message too large to frame, writes split by the cap, a message allocated as it arrives rather than from its header, and `flush_sends` past `FD_SETSIZE` |
 | `test/unit/ptl_legacy_ack.c` | a v4.1-shaped connect-ack, pad byte and all, sent by a separate process with its rank's token in its environment, connects as a client and as a tool, and the host is given that process's pid (and, for the client, its release); with no token in its environment, or another rank's, it is refused `PMIX_ERR_INVALID_CRED`; declaring 4.1 and naming `v70` is refused `PMIX_ERR_NOT_SUPPORTED`, client and tool; a second process started with the token the first was accepted with is refused `PMIX_ERR_INVALID_CRED`, the token being bound to the first's pid; the first process connects again, but is refused `PMIX_ERR_INVALID_CRED` while it looks as if it took its pid later (`pmix_util_proc_start_test_shift`); with `pmix_util_getpid_test_denied` (the server may not look at the owner's processes) a tool naming no rank is taken and the host given no pid, and a client is refused; with `ptl_base_legacy_search_max_fds` 1 a client is refused and the server's message names the parameter; with `ptl_base_max_pending_connections` 1 a client connecting while another waits to be looked for is refused `PMIX_ERR_OUT_OF_RESOURCE`, the one waiting is taken, and one connecting after it has gone is taken |
 | `test/unit/ptl_loopback.c` | a server's request to itself reaches its switchyard and is answered once; a loopback reply nobody waits for is not read as a command |
 | `test/unit/ptl_listener.c` | accept out of descriptors pauses the listener and it accepts again; finalize while paused; the retry policy for each kind of accept error; mistyped, out-of-range and empty directives; a directive-named report file is removed; the report file has no group or other write bit |

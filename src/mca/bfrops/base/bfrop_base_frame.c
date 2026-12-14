@@ -40,6 +40,7 @@
 #include "src/mca/bfrops/base/base.h"
 #include "src/mca/bfrops/base/bfrop_base_tma.h"
 #include "src/mca/mca.h"
+#include "src/util/pmix_show_help.h"
 
 /*
  * The following file was created by configure.  It contains extern
@@ -66,8 +67,44 @@ pmix_bfrops_globals_t pmix_bfrops_globals = {
 };
 int pmix_bfrops_base_output = 0;
 
+size_t pmix_bfrop_size_limit(size_t own)
+{
+    size_t cap = pmix_bfrops_globals.max_unpack_size;
+
+    return (0 < cap && cap < own) ? cap : own;
+}
+
+void pmix_bfrop_size_param_deprecated(int idx)
+{
+    /* a registration can run more than once in a process - a framework
+     * registered but never opened is registered again by the next open -
+     * so remember which parameters have been reported */
+    static int said[8];
+    static int nsaid = 0;
+    pmix_mca_base_var_source_t source = PMIX_MCA_BASE_VAR_SOURCE_DEFAULT;
+    const pmix_mca_base_var_t *var = NULL;
+    int n;
+
+    if (0 > idx || PMIX_SUCCESS != pmix_mca_base_var_get_value(idx, NULL, &source, NULL) ||
+        PMIX_MCA_BASE_VAR_SOURCE_DEFAULT == source ||
+        PMIX_SUCCESS != pmix_mca_base_var_get(idx, &var) || NULL == var) {
+        return;
+    }
+    for (n = 0; n < nsaid; n++) {
+        if (said[n] == idx) {
+            return;
+        }
+    }
+    if (nsaid < (int) (sizeof(said) / sizeof(said[0]))) {
+        said[nsaid++] = idx;
+    }
+    pmix_show_help("help-pmix-runtime.txt", "deprecated-size-limit", true, var->mbv_full_name);
+}
+
 static int pmix_bfrop_register(pmix_mca_base_register_flag_t flags)
 {
+    int idx;
+
     PMIX_HIDE_UNUSED_PARAMS(flags);
 
     if (PMIX_MCA_BASE_REGISTER_DEFAULT == flags) {
@@ -94,26 +131,37 @@ static int pmix_bfrop_register(pmix_mca_base_register_flag_t flags)
                                &pmix_bfrops_globals.max_array_depth);
 
     pmix_bfrops_globals.max_unpack_expansion = PMIX_BFROP_DEFAULT_MAX_UNPACK_EXPANSION;
-    pmix_mca_base_var_register("pmix", "bfrops", "base", "max_unpack_expansion",
-                               "Maximum memory one call to unpack may allocate, as a "
-                               "multiple of the bytes still unread when it begins. The "
-                               "default admits "
-                               "every well-formed message; a lower value saves memory at "
-                               "the cost of refusing messages dense in small info "
-                               "structures (0 = no limit)",
-                               PMIX_MCA_BASE_VAR_TYPE_UNSIGNED_INT,
-                               &pmix_bfrops_globals.max_unpack_expansion);
+    idx = pmix_mca_base_var_register("pmix", "bfrops", "base", "max_unpack_expansion",
+                                     "Deprecated: bfrops_base_max_unpack_size is the one "
+                                     "size limit to set. Maximum memory one call to unpack "
+                                     "may allocate, as a multiple of the bytes still unread "
+                                     "when it begins. The default admits every well-formed "
+                                     "message; a lower value saves memory at the cost of "
+                                     "refusing messages dense in small info structures "
+                                     "(0 = no limit)",
+                                     PMIX_MCA_BASE_VAR_TYPE_UNSIGNED_INT,
+                                     &pmix_bfrops_globals.max_unpack_expansion);
+    pmix_bfrop_size_param_deprecated(idx);
 
     pmix_bfrops_globals.max_unpack_size = PMIX_BFROP_DEFAULT_MAX_UNPACK_SIZE;
     pmix_mca_base_var_register("pmix", "bfrops", "base", "max_unpack_size",
-                               "Maximum memory, in bytes, one call to unpack may allocate, "
-                               "whatever the size of the message. "
-                               "bfrops_base_max_unpack_expansion bounds the memory relative "
-                               "to the message; this bounds the total for one call - a "
-                               "message unpacked one item per call is held to it item by "
-                               "item - and refuses a call that needs more (0 = no limit)",
+                               "Optional ceiling on every size read from another "
+                               "process: the most memory one call to unpack may "
+                               "allocate, and the largest client/server message, "
+                               "compressed blob or decompressed total accepted. Not "
+                               "needed for memory to follow what is received - it "
+                               "does without one. Give it with an M or G suffix "
+                               "(e.g., 512M, 32G), not as a bare number: a bare "
+                               "number is bytes, and a setting below 1M is refused "
+                               "(0 = no limit, the default)",
                                PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
                                &pmix_bfrops_globals.max_unpack_size);
+    if (0 < pmix_bfrops_globals.max_unpack_size &&
+        PMIX_BFROP_MIN_UNPACK_SIZE > pmix_bfrops_globals.max_unpack_size) {
+        pmix_show_help("help-pmix-runtime.txt", "size-limit-too-small", true,
+                       (unsigned long) pmix_bfrops_globals.max_unpack_size);
+        return PMIX_ERR_BAD_PARAM;
+    }
 
 #if PMIX_ENABLE_DEBUG
     pmix_bfrops_globals.default_type = PMIX_BFROP_BUFFER_FULLY_DESC;

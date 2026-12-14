@@ -16,6 +16,7 @@
 #include "src/util/pmix_output.h"
 
 #include "src/mca/pcompress/base/base.h"
+#include "src/mca/bfrops/base/base.h"
 
 /* The smallest buffer a decompressor starts with, so a tiny blob is not
  * grown a few bytes at a time. */
@@ -29,7 +30,7 @@
 bool pmix_compress_base_outbuf_start(pmix_compress_base_outbuf_t *buf, size_t inlen,
                                      uint32_t claim)
 {
-    size_t size;
+    size_t size, limit;
 
     memset(buf, 0, sizeof(*buf));
 
@@ -40,13 +41,14 @@ bool pmix_compress_base_outbuf_start(pmix_compress_base_outbuf_t *buf, size_t in
         return false;
     }
 
-    /* A claim larger than pcompress_base_max_size is refused here, before
-     * anything is allocated. */
-    if ((size_t) claim > pmix_compress_base.max_size) {
+    /* A claim larger than the size limit is refused here, before anything
+     * is allocated. */
+    limit = pmix_bfrop_size_limit(pmix_compress_base.max_size);
+    if ((size_t) claim > limit) {
         pmix_output_verbose(2, pmix_pcompress_base_framework.framework_output,
                             "DECOMPRESS: length prefix claims %u bytes, more than the %" PRIsize_t
-                            " bytes pcompress_base_max_size accepts",
-                            claim, pmix_compress_base.max_size);
+                            " bytes the size limit accepts",
+                            claim, limit);
         return false;
     }
 

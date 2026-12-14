@@ -665,8 +665,11 @@ and thread-shift onto the progress thread:
 On the wire side, ``pmix_ptl_base_send_handler`` ``writev``\ s the header
 and payload together when the socket is writable, resuming across partial
 writes and ``EAGAIN``; ``pmix_ptl_base_recv_handler`` reads the header,
-bounds-checks ``nbytes`` against the ``max_msg_size`` MCA parameter,
-allocates and reads the payload, then posts the completed message to
+bounds-checks ``nbytes`` against the size limit (``bfrops_base_max_unpack_size``
+when it is set, and the deprecated ``max_msg_size`` when that is),
+reads the payload into a region it allocates as the bytes arrive - the
+first MiB, doubled each time it fills - rather than from ``nbytes``
+alone, then posts the completed message to
 ``pmix_ptl_base_process_msg``. That function walks the posted-recv list,
 matches on ``(peer, tag)``, and fires the recv's callback; a dynamic-tag
 recv is one-shot and is removed after it fires. A message that matches no
@@ -726,7 +729,8 @@ Configuration
 
 The framework's behavior is tunable through MCA parameters registered in
 ``ptl_base_frame.c`` (all under the ``pmix_ptl_base_`` prefix, most with
-deprecated ``pmix_ptl_tcp_`` synonyms): ``max_msg_size``,
+deprecated ``pmix_ptl_tcp_`` synonyms): ``max_msg_size`` (deprecated in
+favor of ``bfrops_base_max_unpack_size``, but applied when set),
 ``if_include`` / ``if_exclude``, ``ipv4_ports`` / ``ipv6_ports``,
 ``disable_ipv4_family`` / ``disable_ipv6_family``,
 ``connection_wait_time`` / ``max_retries`` (how long and how often to wait
