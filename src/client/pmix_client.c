@@ -589,6 +589,7 @@ pmix_client_globals_t pmix_client_globals = {
     .iof_stderr = PMIX_IOF_SINK_STATIC_INIT(pmix_client_globals.iof_stderr),
     .dirty_local = NULL,
     .dirty_remote = NULL,
+    .dirty_global = NULL,
     .del_local = NULL,
     .del_remote = NULL,
     /* start cumulative: on a second init in the same process the
@@ -606,6 +607,10 @@ void pmix_client_commit_resync(void)
     if (NULL != pmix_client_globals.dirty_remote) {
         PMIx_Argv_free(pmix_client_globals.dirty_remote);
         pmix_client_globals.dirty_remote = NULL;
+    }
+    if (NULL != pmix_client_globals.dirty_global) {
+        PMIx_Argv_free(pmix_client_globals.dirty_global);
+        pmix_client_globals.dirty_global = NULL;
     }
     /* The pending deletions go too, and that is correct rather than
      * lossy: the reasons to resync are that the server we are about to
@@ -657,6 +662,24 @@ static void mark_deleted(pmix_scope_t scope, const char *key)
     }
 }
 
+/* Take a key off one of the dirty-key records, if it is there. A record
+ * left empty is freed, so that an empty record always reads NULL. */
+static void forget_dirty(char ***list, const char *key)
+{
+    int idx, argc;
+
+    idx = PMIx_Argv_idx(*list, key);
+    if (0 > idx) {
+        return;
+    }
+    argc = PMIx_Argv_count(*list);
+    (void) pmix_argv_delete(&argc, list, idx, 1);
+    if (NULL != *list && NULL == (*list)[0]) {
+        PMIx_Argv_free(*list);
+        *list = NULL;
+    }
+}
+
 /* Note that this key now has data the server has not been told about.
  *
  * Runs on the progress thread, from _putfn, and only once the store has
@@ -690,18 +713,40 @@ static void mark_dirty(pmix_scope_t scope, pmix_kval_t *kv)
     }
 
     /* append_unique is what keeps a key that is published repeatedly
-     * between two commits from being sent more than once */
-    if (PMIX_LOCAL == scope || PMIX_GLOBAL == scope) {
-        rc = PMIx_Argv_append_unique_nosize(&pmix_client_globals.dirty_local, kv->key);
+     * between two commits from being sent more than once.
+     *
+     * A key is recorded on one side only - global, or local and/or
+     * remote - so that the commit sends each value once. A global put
+     * supersedes whatever the key owed at either scope: the datastore now
+     * holds the global value at both. A local or remote put after a
+     * global one replaces the value at its own scope only, so the other
+     * scope still owes the global value, and the key moves to the
+     * per-scope record for both. */
+    if (PMIX_GLOBAL == scope) {
+        forget_dirty(&pmix_client_globals.dirty_local, kv->key);
+        forget_dirty(&pmix_client_globals.dirty_remote, kv->key);
+        rc = PMIx_Argv_append_unique_nosize(&pmix_client_globals.dirty_global, kv->key);
+        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+            pmix_client_globals.commit_resync = true;
+        }
+        return;
+    }
+    if (0 <= PMIx_Argv_idx(pmix_client_globals.dirty_global, kv->key)) {
+        forget_dirty(&pmix_client_globals.dirty_global, kv->key);
+        rc = PMIx_Argv_append_unique_nosize((PMIX_LOCAL == scope) ?
+                                                &pmix_client_globals.dirty_remote :
+                                                &pmix_client_globals.dirty_local,
+                                            kv->key);
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
             pmix_client_globals.commit_resync = true;
         }
     }
-    if (PMIX_REMOTE == scope || PMIX_GLOBAL == scope) {
-        rc = PMIx_Argv_append_unique_nosize(&pmix_client_globals.dirty_remote, kv->key);
-        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-            pmix_client_globals.commit_resync = true;
-        }
+    rc = PMIx_Argv_append_unique_nosize((PMIX_LOCAL == scope) ?
+                                            &pmix_client_globals.dirty_local :
+                                            &pmix_client_globals.dirty_remote,
+                                        kv->key);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        pmix_client_globals.commit_resync = true;
     }
 }
 
@@ -2558,10 +2603,20 @@ PMIX_EXPORT pmix_status_t PMIx_Put(pmix_scope_t scope,
  * not a legacy path waiting to be deleted - it is the fallback the delta
  * rests on. "dirty" names the keys published since the last commit;
  * "resync" asks for everything this process has published at this scope,
- * which is what every commit used to do. */
+ * which is what every commit used to do.
+ *
+ * PMIX_GLOBAL is delta-only. The datastore files a global value in both
+ * the local and the remote table, so the cumulative fetch cannot tell it
+ * from a local and a remote value that happen to match; a resync commit
+ * sends global values in the local and remote blocks instead, as every
+ * commit used to. Each global key is fetched from the remote table, where
+ * it is stored once. A key that cannot be found there cannot fall back to
+ * a cumulative fetch of this block, which would label every remote value
+ * global - so *missed is set, nothing is added, and the caller starts the
+ * commit again as a resync. */
 static pmix_status_t pack_commit_scope(pmix_buffer_t *msgout, pmix_cb_t *cb,
                                        pmix_scope_t scope, bool resync,
-                                       char **dirty)
+                                       char **dirty, bool *missed)
 {
     pmix_status_t rc;
     pmix_buffer_t bkt;
@@ -2573,7 +2628,7 @@ static pmix_status_t pack_commit_scope(pmix_buffer_t *msgout, pmix_cb_t *cb,
     PMIX_LIST_DESTRUCT(&cb->kvs);
     PMIX_CONSTRUCT(&cb->kvs, pmix_list_t);
     cb->proc = &pmix_globals.myid;
-    cb->scope = scope;
+    cb->scope = (PMIX_GLOBAL == scope) ? PMIX_REMOTE : scope;
     /* local-scope data only ever reaches another process on this node, so
      * the datastore may hand it back as a connection to its own storage;
      * remote-scope data leaves the node and needs a real copy */
@@ -2594,6 +2649,11 @@ static pmix_status_t pack_commit_scope(pmix_buffer_t *msgout, pmix_cb_t *cb,
                 /* We stored this key ourselves, so a miss means our record
                  * and the datastore disagree. Rather than send a commit
                  * that is quietly short, take everything. */
+                if (PMIX_GLOBAL == scope) {
+                    cb->key = NULL;
+                    *missed = true;
+                    return PMIX_SUCCESS;
+                }
                 resync = true;
                 break;
             }
@@ -2601,6 +2661,10 @@ static pmix_status_t pack_commit_scope(pmix_buffer_t *msgout, pmix_cb_t *cb,
         cb->key = NULL;
     }
 
+    if (resync && PMIX_GLOBAL == scope) {
+        /* see above: the local and remote blocks carry them */
+        return PMIX_SUCCESS;
+    }
     if (resync) {
         PMIX_LIST_DESTRUCT(&cb->kvs);
         PMIX_CONSTRUCT(&cb->kvs, pmix_list_t);
@@ -2702,58 +2766,89 @@ static pmix_status_t pack_delete_scope(pmix_buffer_t *msgout,
     return rc;
 }
 
+/* Build the commit message: the command, the deletions, then what each
+ * scope owes the server - local, remote, and global keys once, in a
+ * block of their own. Runs on the progress thread. On success *out is
+ * the message, which the caller sends or releases; nothing in the
+ * dirty-key record is changed, since only a send makes it stale. */
+pmix_status_t pmix_client_pack_commit(pmix_cb_t *cb, pmix_buffer_t **out)
+{
+    pmix_status_t rc;
+    pmix_buffer_t *msgout;
+    pmix_cmd_t cmd = PMIX_COMMIT_CMD;
+    bool resync, missed = false;
+
+    *out = NULL;
+    /* Read the mode once, so every scope is gathered the same way even
+     * if something below sets the flag again. */
+    resync = pmix_client_globals.commit_resync;
+
+again:
+    msgout = PMIX_NEW(pmix_buffer_t);
+    if (PMIX_UNLIKELY(NULL == msgout)) {
+        return PMIX_ERR_NOMEM;
+    }
+    /* pack the cmd */
+    PMIX_BFROPS_PACK(rc, pmix_client_globals.myserver, msgout, &cmd, 1, PMIX_COMMAND);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        PMIX_ERROR_LOG(rc);
+        goto fail;
+    }
+
+    /* deletions first - see pack_delete_scope() */
+    rc = pack_delete_scope(msgout, PMIX_DEL_LOCAL, pmix_client_globals.del_local);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        goto fail;
+    }
+    rc = pack_delete_scope(msgout, PMIX_DEL_REMOTE, pmix_client_globals.del_remote);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        goto fail;
+    }
+
+    rc = pack_commit_scope(msgout, cb, PMIX_LOCAL, resync,
+                           pmix_client_globals.dirty_local, &missed);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        goto fail;
+    }
+    rc = pack_commit_scope(msgout, cb, PMIX_REMOTE, resync,
+                           pmix_client_globals.dirty_remote, &missed);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        goto fail;
+    }
+    rc = pack_commit_scope(msgout, cb, PMIX_GLOBAL, resync,
+                           pmix_client_globals.dirty_global, &missed);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        goto fail;
+    }
+    if (missed) {
+        /* a global key our record holds is not in the datastore - see
+         * pack_commit_scope() */
+        PMIX_RELEASE(msgout);
+        resync = true;
+        missed = false;
+        goto again;
+    }
+    *out = msgout;
+    return PMIX_SUCCESS;
+
+fail:
+    PMIX_RELEASE(msgout);
+    return rc;
+}
+
 static void _commitfn(int sd, short args, void *cbdata)
 {
     pmix_cb_t *cb = (pmix_cb_t *) cbdata;
     pmix_status_t rc;
     pmix_buffer_t *msgout;
-    pmix_cmd_t cmd = PMIX_COMMIT_CMD;
-    bool resync;
 
     /* need to acquire the cb object from its originating thread */
     PMIX_ACQUIRE_OBJECT(cb);
 
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
-    msgout = PMIX_NEW(pmix_buffer_t);
-    if (PMIX_UNLIKELY(NULL == msgout)) {
-        rc = PMIX_ERR_NOMEM;
-        goto error;
-    }
-    /* pack the cmd */
-    PMIX_BFROPS_PACK(rc, pmix_client_globals.myserver, msgout, &cmd, 1, PMIX_COMMAND);
-    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-        PMIX_ERROR_LOG(rc);
-        PMIX_RELEASE(msgout);
-        goto error;
-    }
-
-    /* Read the mode once, so both scopes are gathered the same way even
-     * if something below sets the flag again. */
-    resync = pmix_client_globals.commit_resync;
-
-    /* deletions first - see pack_delete_scope() */
-    rc = pack_delete_scope(msgout, PMIX_DEL_LOCAL, pmix_client_globals.del_local);
-    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-        PMIX_RELEASE(msgout);
-        goto error;
-    }
-    rc = pack_delete_scope(msgout, PMIX_DEL_REMOTE, pmix_client_globals.del_remote);
-    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-        PMIX_RELEASE(msgout);
-        goto error;
-    }
-
-    rc = pack_commit_scope(msgout, cb, PMIX_LOCAL, resync,
-                           pmix_client_globals.dirty_local);
-    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-        PMIX_RELEASE(msgout);
-        goto error;
-    }
-    rc = pack_commit_scope(msgout, cb, PMIX_REMOTE, resync,
-                           pmix_client_globals.dirty_remote);
-    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-        PMIX_RELEASE(msgout);
+    rc = pmix_client_pack_commit(cb, &msgout);
+    if (PMIX_SUCCESS != rc) {
         goto error;
     }
 
@@ -2776,6 +2871,10 @@ static void _commitfn(int sd, short args, void *cbdata)
         if (NULL != pmix_client_globals.dirty_remote) {
             PMIx_Argv_free(pmix_client_globals.dirty_remote);
             pmix_client_globals.dirty_remote = NULL;
+        }
+        if (NULL != pmix_client_globals.dirty_global) {
+            PMIx_Argv_free(pmix_client_globals.dirty_global);
+            pmix_client_globals.dirty_global = NULL;
         }
         if (NULL != pmix_client_globals.del_local) {
             PMIx_Argv_free(pmix_client_globals.del_local);
