@@ -97,20 +97,30 @@ server, for the commit below to pick up.
 Transmission: ``PMIx_Commit``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-``_commitfn`` reads the process's own contributions back out of the
-datastore — once for ``PMIX_LOCAL`` scope and once for ``PMIX_REMOTE``
-— and packs each set into a sub-buffer preceded by its scope::
+``pmix_client_pack_commit`` reads the process's own contributions back
+out of the datastore and packs each scope's into a sub-buffer preceded
+by its scope::
 
     PMIX_COMMAND (PMIX_COMMIT_CMD)
     PMIX_SCOPE (PMIX_LOCAL)   PMIX_BUFFER < kval, kval, ... >
     PMIX_SCOPE (PMIX_REMOTE)  PMIX_BUFFER < kval, kval, ... >
+    PMIX_SCOPE (PMIX_GLOBAL)  PMIX_BUFFER < kval, kval, ... >
+
+**A global value travels once**, in the ``PMIX_GLOBAL`` block, which the
+server files at both scopes - as every server back to v3.2 does - rather
+than once in the local block and again in the remote one. The client
+datastore holds a global value in both its local and its remote table,
+so the block is filled from the remote table, where it is stored once.
 
 The message is sent even when the process contributed nothing, so the
 server always learns that this client has finished contributing.
 
 **Only what has changed is sent.** ``PMIx_Put`` records each key it
-stores against the scopes it stored it at, and the commit fetches just
-those keys. A key published several times before one commit is recorded
+stores against the scope it stored it at, and the commit fetches just
+those keys. A key is recorded as global, or as local and/or remote,
+never both: a global put supersedes what the key owed at either scope,
+and a local or remote put after a global one leaves the other scope
+still owing the global value, so the key is then owed at both. A key published several times before one commit is recorded
 once, because the datastore replaces such a value in place — so the
 commit owes the server one copy of it, not one per ``PMIx_Put``.
 
@@ -121,7 +131,12 @@ release, and it remains the fallback for the cases a per-key record
 cannot express — a qualified value (which has no key a later fetch could
 ask for it back by), a tool that has repointed at a different server, or
 the first commit after ``PMIx_Init``. The two paths are selected by
-``pmix_client_globals.commit_resync``.
+``pmix_client_globals.commit_resync``. The cumulative fetch cannot tell a
+global value from a local and a remote value that happen to match, so a
+resync commit carries no global block and sends global values in both
+the local and the remote block, as every commit used to. A global key
+the record holds but the datastore does not restarts the commit as a
+resync, since this block has no cumulative fallback of its own.
 
 **The record is kept whether or not there is a server to send to**, which
 matters for the process that initializes as a singleton and connects
