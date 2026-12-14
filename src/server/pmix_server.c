@@ -1661,17 +1661,27 @@ PMIX_EXPORT pmix_status_t PMIx_server_init2(pmix_server_module_t *module, size_t
     return server_init(module, modsize, info, ninfo);
 }
 
-/* Only a host compiled against the headers of a release before v7.0
- * reaches this symbol - from v7.0 on, pmix_server.h routes every call to
- * PMIx_server_init to PMIx_server_init2 with the size of the host's
- * structure. Such a host has at most the members through resource_block,
- * so that is all we take: reading our own size read the memory past its
- * structure as tool_connected2, log2 and abort2, and called whatever was
- * there. The parentheses keep the macro from expanding here. */
+/* Set once this process has said that a module came without its size */
+static bool unsized_init_reported = false;
+
+/* Only a host that is not told the size of its structure reaches this
+ * symbol - from v7.0 on, pmix_server.h routes every call to
+ * PMIx_server_init to PMIx_server_init2 with that size. That is a host
+ * compiled against the headers of an earlier release, or one that calls
+ * the symbol through a pointer or dlsym(). Its structure may end anywhere
+ * from client_connected2 (v4.0) to resource_block (v6.x), and nothing
+ * says where, so we take only what all of them have and say once which
+ * members that leaves out. Taking more read the memory past a smaller
+ * host's structure as the newer members, and called whatever was there.
+ * The parentheses keep the macro from expanding here. */
 PMIX_EXPORT pmix_status_t (PMIx_server_init)(pmix_server_module_t *module,
                                              pmix_info_t info[], size_t ninfo)
 {
-    return server_init(module, PMIX_SERVER_MODULE_PRE_V7_SIZE, info, ninfo);
+    if (!pmix_atomic_test_and_set(&unsized_init_reported)) {
+        pmix_show_help("help-pmix-server.txt", "unsized-module", true,
+                       "PMIx_server_init", "PMIx_server_init2");
+    }
+    return server_init(module, PMIX_SERVER_MODULE_UNSIZED, info, ninfo);
 }
 
 PMIX_EXPORT pmix_status_t PMIx_server_finalize(void)
