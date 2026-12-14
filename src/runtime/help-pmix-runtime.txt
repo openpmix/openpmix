@@ -57,8 +57,33 @@ A received msg header indicates a size that is too large:
   Requested size:  %lu
   Size limit:      %lu
 
-If you believe this msg is legitimate, please increase the
-max msg size via the ptl_base_max_msg_size parameter.
+The limit is bfrops_base_max_unpack_size, when it is set. If you
+believe this msg is legitimate, raise that parameter (0 removes the
+limit). The deprecated ptl_base_max_msg_size, if set, applies too.
+#
+[deprecated-size-limit]
+The %s parameter is deprecated. One parameter,
+bfrops_base_max_unpack_size, now bounds every size PMIx reads from
+another process: the memory one unpack may allocate, the largest
+message, and what compressed data may expand to.
+
+The deprecated parameter is still applied, alongside
+bfrops_base_max_unpack_size, but it may be removed in a future
+release. Most systems need no limit at all - memory for a message
+is allocated as its bytes arrive - so consider removing the setting.
+To keep a ceiling, set bfrops_base_max_unpack_size instead, with an
+M or G suffix rather than a bare number: a ptl_base_max_msg_size of
+100 (MBytes) is bfrops_base_max_unpack_size=100M.
+#
+[size-limit-too-small]
+The bfrops_base_max_unpack_size parameter is set to %lu bytes. The
+smallest setting accepted is 1M (1048576 bytes): a smaller one would
+refuse ordinary messages, and is most likely a size meant in MBytes
+or GBytes that was given as a bare number.
+
+Give the size with an M or G suffix - for example, 512M or 32G - or
+set 0 for no limit. Most systems need no limit at all: memory for a
+message is allocated as its bytes arrive.
 #
 [bfrops:array_depth]
 Data is nested more deeply than this PMIx library is willing to %s.
@@ -90,9 +115,9 @@ number of bytes still unread when it began and, if a size limit is
 set, no more than that many bytes in all. The default expansion limit
 admits every well-formed message, so a message refused at the defaults
 names the same bytes more than once and the message is not usable. If
-you have lowered the expansion limit with the
-bfrops_base_max_unpack_expansion parameter, or set a size limit with
-bfrops_base_max_unpack_size, raise it again (0 removes either limit).
+you have set a size limit with bfrops_base_max_unpack_size, raise it
+(0 removes the limit). The deprecated
+bfrops_base_max_unpack_expansion, if lowered, applies too.
 #
 [bfrops:decompress_budget]
 A message carries more compressed data than this PMIx library will
@@ -102,9 +127,11 @@ decompress while unpacking it:
   Decompressed size remaining:  %lu bytes
   Limit per message:            %lu bytes
 
-The pcompress_base_max_size parameter bounds the total that one message
-may decompress to, across every compressed value it carries. If the
-message is expected to be this large, raise that parameter.
+The limit is bfrops_base_max_unpack_size, when it is set, and bounds
+the total that one message may decompress to, across every compressed
+value it carries. If the message is expected to be this large, raise
+that parameter (0 removes the limit). The deprecated
+pcompress_base_max_size, if set, applies too.
 #
 [tool:no-server]
 A call was made to PMIx_tool_connect_to_server, but no information

@@ -55,6 +55,7 @@
 #include "src/util/pmix_environ.h"
 #include "src/util/pmix_parse_options.h"
 #include "src/util/pmix_show_help.h"
+#include "src/mca/bfrops/base/base.h"
 
 #include "src/mca/ptl/base/base.h"
 #include "src/mca/ptl/ptl_types.h"
@@ -169,7 +170,7 @@ pmix_ptl_api_t pmix_ptl = {
     .connect_to_peer_nb = NULL
 };
 
-static size_t max_msg_size = 32;
+static size_t max_msg_size = 0;
 static char *dyn_port_string;
 #if PMIX_ENABLE_IPV6
 static char *dyn_port_string6;
@@ -214,19 +215,25 @@ static int pmix_ptl_register(pmix_mca_base_register_flag_t flags)
     free(pmix_ptl_base_framework.framework_selection);
     pmix_ptl_base_framework.framework_selection = NULL;
 
-    pmix_mca_base_var_register("pmix", "ptl", "base", "max_msg_size",
-                               "Max size (in Mbytes) of a client/server msg",
-                               PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
-                               &max_msg_size);
-    /* a zero value means "no limit" - we still need a ceiling to bound
-     * the allocation an inbound header can ask for, so use the taint
-     * limit. Note that the working value must always be assigned: leaving
-     * it at its static zero would reject every message carrying a payload.
-     * A value too large to express in bytes means "no limit" too - the
-     * multiplication would otherwise wrap, and a 4096 MB limit on a 32-bit
-     * size_t wraps to exactly that zero */
-    if (0 == max_msg_size || (PMIX_TAINT_SIZE_LIMIT) / (1024 * 1024) < max_msg_size) {
-        pmix_ptl_base.max_msg_size = PMIX_TAINT_SIZE_LIMIT;
+    idx = pmix_mca_base_var_register("pmix", "ptl", "base", "max_msg_size",
+                                     "Deprecated: bfrops_base_max_unpack_size is the one "
+                                     "size limit, and it bounds a message too (give it as, "
+                                     "e.g., 100M for a setting of 100 here). Max size (in "
+                                     "Mbytes) of a client/server msg (0 = no limit of its "
+                                     "own)",
+                                     PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
+                                     &max_msg_size);
+    pmix_bfrop_size_param_deprecated(idx);
+    /* This is the transport's own bound; the one a message is checked
+     * against is pmix_bfrop_size_limit() of it. A header carries a length
+     * in 32 bits, so nothing larger can arrive, and that is the bound when
+     * the parameter is not set. The working value must always be
+     * assigned: leaving it at its static zero would reject every message
+     * carrying a payload. A value too large to express in bytes means no
+     * bound of its own too - the multiplication would otherwise wrap, and
+     * a 4096 MB limit on a 32-bit size_t wraps to exactly that zero */
+    if (0 == max_msg_size || (size_t) UINT32_MAX / (1024 * 1024) < max_msg_size) {
+        pmix_ptl_base.max_msg_size = (size_t) UINT32_MAX;
     } else {
         pmix_ptl_base.max_msg_size = max_msg_size * 1024 * 1024;
     }
@@ -953,6 +960,7 @@ static void rcon(pmix_ptl_recv_t *p)
     p->hdr_recvd = false;
     p->rdptr = NULL;
     p->rdbytes = 0;
+    p->rdalloc = 0;
     p->loopback = PMIX_PTL_LOOPBACK_NONE;
 }
 static void rdes(pmix_ptl_recv_t *p)

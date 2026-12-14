@@ -369,8 +369,8 @@ All under the `pmix_bfrops_base_` prefix:
 | `initial_size` | starting allocation of a new buffer (default 128 bytes) |
 | `threshold_size` | size at which `buffer_extend` switches from doubling to additive growth (default 1024) |
 | `max_array_depth` | how deeply data may nest before pack and unpack refuse - data arrays, and query and legacy info-array values that hold values of their own type; 0 disables the cap |
-| `max_unpack_expansion` | the most one call to unpack may allocate, as a multiple of the bytes still unread when it starts; 0 disables the ratio. The default admits every well-formed message (see [`base/AGENTS.md`](base/AGENTS.md)) |
-| `max_unpack_size` | a ceiling, in bytes, on what one call to unpack may allocate whatever the size of the message - per call, not per message; 0 (the default) sets none |
+| `max_unpack_expansion` | **deprecated** (applied when set): the most one call to unpack may allocate, as a multiple of the bytes still unread when it starts; 0 disables the ratio. The default admits every well-formed message (see [`base/AGENTS.md`](base/AGENTS.md)) |
+| `max_unpack_size` | **the one size limit**: a ceiling, in bytes, on what one call to unpack may allocate whatever the size of the message - per call, not per message - and on every other size read off the wire (see "One size limit" in [`base/AGENTS.md`](base/AGENTS.md)); 0 (the default) sets none; a setting below 1M fails init |
 | `default_type` | default `pmix_bfrop_buffer_type_t` for new buffers (described vs. non-described) |
 
 ## Threading

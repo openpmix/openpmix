@@ -45,8 +45,9 @@ extern "C" {
  * gathered modex of a few hundred MiB, compressed by the host that
  * broadcasts it, failed to decompress on every daemon that received it.
  * The same value bounds the total one unpack decompresses (see
- * bfrop_base_fns.c), where 4 GiB still bounds what a message no larger
- * than ptl_base_max_msg_size can expand to. */
+ * bfrop_base_fns.c). The parameter is deprecated: what is checked is
+ * pmix_bfrop_size_limit() of it, so bfrops_base_max_unpack_size, the one
+ * size limit, bounds both when it is set lower. */
 #define PMIX_COMPRESS_BASE_MAX_SIZE_DEFAULT ((size_t) UINT32_MAX)
 
 typedef struct {
