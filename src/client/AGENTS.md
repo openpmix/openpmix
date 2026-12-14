@@ -203,8 +203,22 @@ gone — see [openpmix#4059][i4059].)
 on every call — two `PMIX_GDS_FETCH_KV`s with a `NULL` key — so one new
 `PMIx_Put` re-sent everything and n put/commit cycles moved O(n²) bytes
 (openpmix#4087). `_putfn` now records which keys each scope owes the
-server in `pmix_client_globals.dirty_local`/`dirty_remote`, and
-`_commitfn` fetches only those.
+server in `pmix_client_globals.dirty_local`/`dirty_remote`/`dirty_global`,
+and `pmix_client_pack_commit` (called by `_commitfn`, and by
+`test/unit/client_commit.c` to read the message back) fetches only those.
+
+**A global value is sent once.** A `PMIX_GLOBAL` put is recorded in
+`dirty_global` only, and goes out in a `PMIX_GLOBAL` block that every
+server back to v3.2 files at both scopes. `mark_dirty` keeps a key on one
+side - global, or local and/or remote: a global put takes it off the
+other two, and a local or remote put after a global one moves it to
+both, because the other scope still owes the global value. The block is
+filled from the remote table, where the datastore stores a global value
+once; it has no cumulative fallback, since a cumulative fetch cannot
+tell a global value from a matching local and remote pair. A resync
+commit therefore carries no global block and sends global values in
+both of the others, and a global key that misses restarts the whole
+commit as a resync (`*missed`).
 
 **The cumulative fetch is still there and must stay.** It is not a legacy
 path: `pmix_client_globals.commit_resync` selects it, and it is the only

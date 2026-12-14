@@ -50,6 +50,8 @@
 
 #include "include/pmix.h"
 #include "src/client/pmix_client_ops.h"
+#include "src/mca/bfrops/bfrops.h"
+#include "src/threads/pmix_threads.h"
 #include "src/include/pmix_globals.h"
 #include "src/util/pmix_argv.h"
 
@@ -116,9 +118,9 @@ static void clear_record(void)
     pmix_client_globals.commit_resync = false;
 }
 
-/* A put is recorded against the scopes it was actually stored at, and
- * that has to mirror the datastore: gds/hash files PMIX_GLOBAL into both
- * the local and the remote table, so a commit owes it to both. */
+/* A put is recorded against the scope it was stored at. A PMIX_GLOBAL
+ * put is recorded once, as global - the commit sends it once, in a block
+ * the server files at both scopes - and never also as local or remote. */
 static void test_scope_routing(void)
 {
     fprintf(stdout, "\n-- which scopes a put is recorded against --\n");
@@ -145,10 +147,40 @@ static void test_scope_routing(void)
     if (!put_key("cc.global", PMIX_GLOBAL, 3)) {
         return;
     }
-    report("a global put is recorded local",
-           1 == count_in(pmix_client_globals.dirty_local, "cc.global"));
-    report("a global put is recorded remote",
-           1 == count_in(pmix_client_globals.dirty_remote, "cc.global"));
+    report("a global put is recorded global",
+           1 == count_in(pmix_client_globals.dirty_global, "cc.global"));
+    report("a global put is recorded neither local nor remote",
+           0 == count_in(pmix_client_globals.dirty_local, "cc.global")
+               && 0 == count_in(pmix_client_globals.dirty_remote, "cc.global"));
+
+    /* a global put supersedes what the key owed at either scope */
+    clear_record();
+    if (!put_key("cc.l2g", PMIX_LOCAL, 5) || !put_key("cc.l2g", PMIX_GLOBAL, 6)) {
+        return;
+    }
+    report("a local put then a global one is recorded global only",
+           1 == count_in(pmix_client_globals.dirty_global, "cc.l2g")
+               && 0 == count_in(pmix_client_globals.dirty_local, "cc.l2g")
+               && 0 == count_in(pmix_client_globals.dirty_remote, "cc.l2g"));
+
+    /* a local put after a global one changes the local value only, so the
+     * remote side still owes the global value */
+    clear_record();
+    if (!put_key("cc.g2l", PMIX_GLOBAL, 7) || !put_key("cc.g2l", PMIX_LOCAL, 8)) {
+        return;
+    }
+    report("a global put then a local one is recorded local and remote",
+           0 == count_in(pmix_client_globals.dirty_global, "cc.g2l")
+               && 1 == count_in(pmix_client_globals.dirty_local, "cc.g2l")
+               && 1 == count_in(pmix_client_globals.dirty_remote, "cc.g2l"));
+    clear_record();
+    if (!put_key("cc.g2r", PMIX_GLOBAL, 9) || !put_key("cc.g2r", PMIX_REMOTE, 10)) {
+        return;
+    }
+    report("a global put then a remote one is recorded local and remote",
+           0 == count_in(pmix_client_globals.dirty_global, "cc.g2r")
+               && 1 == count_in(pmix_client_globals.dirty_local, "cc.g2r")
+               && 1 == count_in(pmix_client_globals.dirty_remote, "cc.g2r"));
 
     /* internal data never leaves the process, so a commit must not carry
      * it - it was not in the old cumulative fetch either, which asked for
@@ -238,7 +270,7 @@ static void test_resync_drops_the_record(void)
     if (!put_key("cc.dropme", PMIX_GLOBAL, 7)) {
         return;
     }
-    if (0 == count_in(pmix_client_globals.dirty_local, "cc.dropme")) {
+    if (0 == count_in(pmix_client_globals.dirty_global, "cc.dropme")) {
         report("resync precondition: the key was recorded", false);
         return;
     }
@@ -246,6 +278,7 @@ static void test_resync_drops_the_record(void)
     pmix_client_commit_resync();
     report("resync clears the local record", NULL == pmix_client_globals.dirty_local);
     report("resync clears the remote record", NULL == pmix_client_globals.dirty_remote);
+    report("resync clears the global record", NULL == pmix_client_globals.dirty_global);
     report("resync asks for a cumulative commit", pmix_client_globals.commit_resync);
 }
 
@@ -360,6 +393,155 @@ static void test_delete_is_recorded_for_the_commit(void)
                && 0 == count_in(pmix_client_globals.del_remote, "cc.rec.internal"));
 }
 
+/* What a commit message carries: for each key, how many times it
+ * appears, and under which scope it last appeared. */
+typedef struct {
+    const char *key;
+    int count;
+    pmix_scope_t scope;
+} seen_t;
+
+static void count_commit(pmix_buffer_t *msg, seen_t *seen, size_t nseen, bool *ok)
+{
+    pmix_cmd_t cmd;
+    pmix_scope_t scope;
+    pmix_buffer_t bkt;
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+    int32_t cnt;
+    size_t n;
+
+    *ok = false;
+    cnt = 1;
+    PMIX_BFROPS_UNPACK(rc, pmix_client_globals.myserver, msg, &cmd, &cnt, PMIX_COMMAND);
+    if (PMIX_SUCCESS != rc || PMIX_COMMIT_CMD != cmd) {
+        return;
+    }
+    while (1) {
+        cnt = 1;
+        PMIX_BFROPS_UNPACK(rc, pmix_client_globals.myserver, msg, &scope, &cnt, PMIX_SCOPE);
+        if (PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER == rc) {
+            break;
+        }
+        if (PMIX_SUCCESS != rc) {
+            return;
+        }
+        cnt = 1;
+        PMIX_CONSTRUCT(&bkt, pmix_buffer_t);
+        PMIX_BFROPS_UNPACK(rc, pmix_client_globals.myserver, msg, &bkt, &cnt, PMIX_BUFFER);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_DESTRUCT(&bkt);
+            return;
+        }
+        while (1) {
+            kv = PMIX_NEW(pmix_kval_t);
+            cnt = 1;
+            PMIX_BFROPS_UNPACK(rc, pmix_client_globals.myserver, &bkt, kv, &cnt, PMIX_KVAL);
+            if (PMIX_SUCCESS != rc) {
+                PMIX_RELEASE(kv);
+                break;
+            }
+            for (n = 0; n < nseen; n++) {
+                if (NULL != kv->key && 0 == strcmp(kv->key, seen[n].key)) {
+                    seen[n].count++;
+                    seen[n].scope = scope;
+                }
+            }
+            PMIX_RELEASE(kv);
+        }
+        PMIX_DESTRUCT(&bkt);
+        if (PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER != rc) {
+            return;
+        }
+    }
+    *ok = true;
+}
+
+typedef struct {
+    pmix_lock_t lock;
+    bool resync;
+    seen_t *seen;
+    size_t nseen;
+    bool ok;
+} pack_case_t;
+
+static void pack_on_progress(int sd, short args, void *cbdata)
+{
+    pmix_cb_t *cb = (pmix_cb_t *) cbdata;
+    pack_case_t *pc = (pack_case_t *) cb->cbdata;
+    pmix_buffer_t *msg = NULL;
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    pmix_client_globals.commit_resync = pc->resync;
+    pc->ok = (PMIX_SUCCESS == pmix_client_pack_commit(cb, &msg) && NULL != msg);
+    if (pc->ok) {
+        count_commit(msg, pc->seen, pc->nseen, &pc->ok);
+    }
+    if (NULL != msg) {
+        PMIX_RELEASE(msg);
+    }
+    PMIX_WAKEUP_THREAD(&pc->lock);
+}
+
+/* build the commit message, on the progress thread as PMIx_Commit does */
+static bool pack_and_count(bool resync, seen_t *seen, size_t nseen)
+{
+    pmix_cb_t *cb = PMIX_NEW(pmix_cb_t);
+    pack_case_t pc;
+
+    PMIX_CONSTRUCT_LOCK(&pc.lock);
+    pc.resync = resync;
+    pc.seen = seen;
+    pc.nseen = nseen;
+    pc.ok = false;
+    cb->cbdata = &pc;
+    PMIX_THREADSHIFT(cb, pack_on_progress);
+    PMIX_WAIT_THREAD(&pc.lock);
+    PMIX_DESTRUCT_LOCK(&pc.lock);
+    PMIX_RELEASE(cb);
+    return pc.ok;
+}
+
+/* The message itself: a global value travels once, in a PMIX_GLOBAL
+ * block, where it used to travel in both the local and the remote block.
+ * A resync commit cannot tell a global value from a matching local and
+ * remote pair, and sends it in both, as every commit used to. */
+static void test_commit_sends_global_once(void)
+{
+    seen_t seen[3];
+    bool ok;
+
+    fprintf(stdout, "\n-- what a commit message carries --\n");
+
+    clear_record();
+    if (!put_key("cc.msg.local", PMIX_LOCAL, 1) || !put_key("cc.msg.remote", PMIX_REMOTE, 2) ||
+        !put_key("cc.msg.global", PMIX_GLOBAL, 3)) {
+        return;
+    }
+    memset(seen, 0, sizeof(seen));
+    seen[0].key = "cc.msg.local";
+    seen[1].key = "cc.msg.remote";
+    seen[2].key = "cc.msg.global";
+    ok = pack_and_count(false, seen, 3);
+    report("the commit message is built and reads back", ok);
+    report("a local value travels once, as local",
+           ok && 1 == seen[0].count && PMIX_LOCAL == seen[0].scope);
+    report("a remote value travels once, as remote",
+           ok && 1 == seen[1].count && PMIX_REMOTE == seen[1].scope);
+    report("a global value travels once, as global",
+           ok && 1 == seen[2].count && PMIX_GLOBAL == seen[2].scope);
+
+    memset(seen, 0, sizeof(seen));
+    seen[0].key = "cc.msg.local";
+    seen[1].key = "cc.msg.remote";
+    seen[2].key = "cc.msg.global";
+    ok = pack_and_count(true, seen, 3);
+    report("a resync commit sends every value it holds",
+           ok && 1 == seen[0].count && 1 == seen[1].count && 2 == seen[2].count);
+    report("...and no global block", ok && PMIX_GLOBAL != seen[2].scope);
+    clear_record();
+}
+
 int main(int argc, char **argv)
 {
     pmix_status_t rc;
@@ -393,6 +575,7 @@ int main(int argc, char **argv)
     test_resync_drops_the_record();
     test_delete_removes_the_key();
     test_delete_is_recorded_for_the_commit();
+    test_commit_sends_global_once();
 
     PMIx_Finalize(NULL, 0);
 
