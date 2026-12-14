@@ -80,8 +80,11 @@ acts as a server.
 |mdash| the size of the structure the tool was compiled with |mdash| and the
 library reads no more of ``module`` than that: a member past it is taken to
 be ``NULL``. A tool built against an earlier release's headers calls the
-``PMIx_tool_set_server_module`` symbol instead, which takes the members
-through ``resource_block``, the most such a tool can have.
+``PMIx_tool_set_server_module`` symbol instead, which is not told the size,
+and takes only the members every such tool has |mdash| those through
+``client_connected2``. Its first call in a process says so on stderr, names
+the members left out, and says how to have them called: rebuild the tool
+against the v7.0 headers.
 ``PMIX_CAP_SERVER_MODULE_SIZE`` in ``pmix_version.h`` marks a library that
 provides it. See the ABI STABILITY section of
 :ref:`pmix_server_module_t(5) <man5-pmix_server_module_t-abi>`.

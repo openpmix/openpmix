@@ -292,21 +292,25 @@ does this.
 
 The original ``PMIx_server_init`` and ``PMIx_tool_set_server_module``
 symbols remain, for hosts built against an earlier release's headers.
-Nothing tells the library how large such a host's structure is, so it
-takes the members through ``resource_block`` |mdash| the most a host
-built before v7.0 can have |mdash| and treats ``tool_connected2``,
-``log2``, and ``abort2`` as ``NULL``. Two consequences:
+Nothing tells the library how large such a host's structure is: it may
+end anywhere from ``client_connected2`` (v4.x) to ``resource_block``
+(v6.x). So the library takes only the members every such host has,
+those through ``client_connected2``, and treats the rest as ``NULL``:
 
-* A host built against the v4.x or v5.0 headers has a smaller structure
-  still, ending at ``client_connected2`` or ``session_control``, and
-  still has the one or two pointers' worth of memory after it read as
-  ``session_control`` and ``resource_block``. That is one reason the
-  same-major-version requirement above still applies.
-* A host built against v7.0 pre-release headers that predate the
-  macros calls the original symbol with a whole v7.0 structure. Its
-  ``tool_connected2``, ``log2``, and ``abort2`` are not called |mdash|
-  the library falls back to ``tool_connected``, ``log``, and ``abort``
-  |mdash| until it is rebuilt against the release's headers.
+* ``session_control`` and ``resource_block`` are not called, and the
+  requests they would answer are answered ``PMIX_ERR_NOT_SUPPORTED``;
+* ``tool_connected2``, ``log2``, and ``abort2`` are not called, and the
+  library falls back to ``tool_connected``, ``log``, and ``abort``.
+
+The first call to either symbol in a process says so on stderr, names
+the members it left out, and says how to have them called: rebuild the
+host against the v7.0 (or later) headers, which needs no change to its
+source. The same applies to a host built against these headers that
+reaches the original symbol another way |mdash| through a function
+pointer, or ``dlsym()`` |mdash| and to one built against v7.0
+pre-release headers that predate the macros. Such a host should call
+``PMIx_server_init2`` or ``PMIx_tool_set_server_module2`` with
+``sizeof(pmix_server_module_t)`` instead.
 
 The frozen order is what lets a release add members without breaking
 hosts that are rebuilt against it, and what keeps a positional

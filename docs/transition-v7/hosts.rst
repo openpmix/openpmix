@@ -33,8 +33,12 @@ Building
 * **Build the host against the PMIx major release it runs with.** A
   host built against an earlier release's headers calls the original
   ``PMIx_server_init`` or ``PMIx_tool_set_server_module`` symbol, which
-  cannot tell which release's ``pmix_server_module_t`` the host has; it
-  takes the members through ``resource_block`` and none after.
+  cannot tell which release's ``pmix_server_module_t`` the host has. It
+  takes only the members every such host has, through
+  ``client_connected2``, and says once on stderr that
+  ``session_control``, ``resource_block``, ``tool_connected2``,
+  ``log2``, and ``abort2`` will not be called until the host is
+  rebuilt.
 * **The library knows the size of the host's module.** In the v7.0
   headers ``PMIx_server_init`` and ``PMIx_tool_set_server_module`` are
   macros that pass ``sizeof(pmix_server_module_t)`` to
@@ -42,7 +46,7 @@ Building
   library reads no further than that. Nothing changes in the host's
   source; rebuilding is what makes it pass the size. A host that takes
   the function's address, or finds it with ``dlsym``, gets the original
-  symbol, and with it only the members through ``resource_block``. See
+  symbol, and with it only the members through ``client_connected2``. See
   :ref:`pmix_server_module_t(5) <man5-pmix_server_module_t-abi>`.
 * **New module entries since v5.0:** ``tool_connected2``, ``log2``,
   ``abort2``, and ``resource_block``. The older ``tool_connected``,

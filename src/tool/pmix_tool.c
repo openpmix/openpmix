@@ -1734,13 +1734,20 @@ pmix_status_t PMIx_tool_set_server_module2(pmix_server_module_t *module, size_t 
     return set_server_module(module, modsize);
 }
 
-/* Only a tool compiled against the headers of a release before v7.0
- * reaches this symbol - see PMIx_server_init in pmix_server.c, whose
- * reasoning this follows. The parentheses keep the macro in pmix_tool.h
- * from expanding here. */
+/* Set once this process has said that a module came without its size */
+static bool unsized_module_reported = false;
+
+/* Only a tool that is not told the size of its structure reaches this
+ * symbol - see PMIx_server_init in pmix_server.c, whose reasoning this
+ * follows. The parentheses keep the macro in pmix_tool.h from expanding
+ * here. */
 pmix_status_t (PMIx_tool_set_server_module)(pmix_server_module_t *module)
 {
-    return set_server_module(module, PMIX_SERVER_MODULE_PRE_V7_SIZE);
+    if (!pmix_atomic_test_and_set(&unsized_module_reported)) {
+        pmix_show_help("help-pmix-server.txt", "unsized-module", true,
+                       "PMIx_tool_set_server_module", "PMIx_tool_set_server_module2");
+    }
+    return set_server_module(module, PMIX_SERVER_MODULE_UNSIZED);
 }
 
 typedef struct {
