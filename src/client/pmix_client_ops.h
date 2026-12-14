@@ -85,9 +85,13 @@ typedef struct {
      * have data the server has not been told about, and commit fetches
      * only those.
      *
-     * These are the keys dirty at each scope; a PMIX_GLOBAL put lands in
-     * both, mirroring the datastore, and a PMIX_INTERNAL put in neither
-     * because it never leaves the process. They are recorded whether or
+     * These are the keys dirty at each scope. A PMIX_GLOBAL put is
+     * recorded once, in dirty_global, and the commit sends it once, in a
+     * PMIX_GLOBAL block that the server files at both scopes - every
+     * server back to v3.2 does - rather than once in each of the local
+     * and remote blocks. A key is on one side only: dirty_global, or
+     * dirty_local and/or dirty_remote (see mark_dirty). A PMIX_INTERNAL
+     * put is in none, because it never leaves the process. They are recorded whether or
      * not we are currently connected - a singleton that later connects
      * (see the re-entrant branch of PMIx_Init) must still ship what it
      * published beforehand.
@@ -98,6 +102,7 @@ typedef struct {
      * inferred here; see pmix_client_commit_resync(). */
     char **dirty_local;
     char **dirty_remote;
+    char **dirty_global;
     bool commit_resync;
     /* Keys deleted since the last commit, per scope a delete targets.
      *
@@ -121,6 +126,11 @@ PMIX_EXPORT void pmix_parse_localquery(int sd, short args, void *cbdata);
  * committing to may not have seen what we already sent - the tool role
  * repointing pmix_client_globals.myserver is the case that matters. */
 PMIX_EXPORT void pmix_client_commit_resync(void);
+
+/* Build the PMIX_COMMIT_CMD message PMIx_Commit sends, from the dirty-key
+ * record, without sending it or clearing the record. Progress thread
+ * only. Exported for test/unit/client_commit.c. */
+PMIX_EXPORT pmix_status_t pmix_client_pack_commit(pmix_cb_t *cb, pmix_buffer_t **out);
 
 /* the status a server's reply to a finalize request carries - what a
  * client's or tool's finalize returns */
