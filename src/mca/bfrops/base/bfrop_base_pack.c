@@ -920,8 +920,15 @@ static pmix_status_t pack_darray(pmix_pointer_array_t *regtypes, pmix_buffer_t *
 
 /* How many levels of nesting the pack running on this thread is inside -
  * data arrays, and the value types that hold values of their own (see
- * value_type_nests()) */
-static PMIX_BFROP_THREAD_LOCAL unsigned int array_depth = 0;
+ * value_type_nests())
+ *
+ * The counter cannot live on the buffer: pmix_buffer_t appears in
+ * installed headers and can be placed in shared memory read by
+ * processes built against a different PMIx, so its layout is not ours
+ * to change. Per-thread is equivalent in practice - a pack runs to
+ * completion on the thread that started it, and invokes no user code
+ * that could start another */
+static _Thread_local unsigned int array_depth = 0;
 
 /* An array may hold arrays, so packing one recurses - both directly,
  * when the element type is PMIX_DATA_ARRAY, and through the value and

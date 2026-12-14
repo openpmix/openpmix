@@ -1085,22 +1085,18 @@ size_t pmix_bfrop_elem_size(pmix_data_type_t type)
  *
  * It lives per thread, like the depth counters in the pack and unpack
  * files, because pmix_buffer_t's layout cannot change and an unpack
- * runs to completion on the thread that started it. Without
- * thread-local storage it is not enforced: see base.h.
+ * runs to completion on the thread that started it.
  */
-#if PMIX_BFROP_HAVE_THREAD_LOCAL
-static PMIX_BFROP_THREAD_LOCAL unsigned int budget_depth = 0;
-static PMIX_BFROP_THREAD_LOCAL bool budget_limited = false;
-static PMIX_BFROP_THREAD_LOCAL size_t budget_left = 0;
+static _Thread_local unsigned int budget_depth = 0;
+static _Thread_local bool budget_limited = false;
+static _Thread_local size_t budget_left = 0;
 /* What the same unpack may still decompress. pcompress_base_max_size
  * bounds one compressed blob, but a message can carry many, and each
  * may expand a thousandfold - so the bound is applied to their total. */
-static PMIX_BFROP_THREAD_LOCAL size_t inflate_left = 0;
-#endif
+static _Thread_local size_t inflate_left = 0;
 
 void pmix_bfrop_unpack_budget_open(pmix_buffer_t *buffer)
 {
-#if PMIX_BFROP_HAVE_THREAD_LOCAL
     size_t unread;
     size_t k = pmix_bfrops_globals.max_unpack_expansion;
     size_t cap = pmix_bfrops_globals.max_unpack_size;
@@ -1129,20 +1125,15 @@ void pmix_bfrop_unpack_budget_open(pmix_buffer_t *buffer)
     if (0 < cap && cap < budget_left) {
         budget_left = cap;
     }
-#else
-    PMIX_HIDE_UNUSED_PARAMS(buffer);
-#endif
 }
 
 void pmix_bfrop_unpack_budget_close(void)
 {
-#if PMIX_BFROP_HAVE_THREAD_LOCAL
     if (0 < budget_depth && 0 == --budget_depth) {
         budget_limited = false;
         budget_left = 0;
         inflate_left = 0;
     }
-#endif
 }
 
 /* Charge count items of esize bytes each, allocated as type, against
@@ -1151,7 +1142,6 @@ void pmix_bfrop_unpack_budget_close(void)
  * allocation at a time, and the byte check bounds it */
 static bool budget_charge(size_t count, size_t esize, pmix_data_type_t type)
 {
-#if PMIX_BFROP_HAVE_THREAD_LOCAL
     size_t cost;
 
     if (0 == budget_depth || !budget_limited) {
@@ -1171,10 +1161,6 @@ static bool budget_charge(size_t count, size_t esize, pmix_data_type_t type)
     }
     budget_left -= cost;
     return true;
-#else
-    PMIX_HIDE_UNUSED_PARAMS(count, esize, type);
-    return true;
-#endif
 }
 
 bool pmix_bfrop_count_fits(pmix_buffer_t *buffer, size_t count, pmix_data_type_t type)
@@ -1674,7 +1660,6 @@ size_t pmix_bfrop_decompressed_strlen(const pmix_byte_object_t *bo)
 
 bool pmix_bfrop_decompress_charge(size_t bytes)
 {
-#if PMIX_BFROP_HAVE_THREAD_LOCAL
     if (0 == budget_depth) {
         return true;
     }
@@ -1686,10 +1671,6 @@ bool pmix_bfrop_decompress_charge(size_t bytes)
     }
     inflate_left -= bytes;
     return true;
-#else
-    PMIX_HIDE_UNUSED_PARAMS(bytes);
-    return true;
-#endif
 }
 
 static pmix_status_t get_darray_size(pmix_data_array_t *array,

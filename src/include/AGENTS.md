@@ -288,9 +288,10 @@ wanted. Two places in `configure` enforce that, and both abort:
 
 1. [`config/pmix_setup_cc.m4`](../../config/pmix_setup_cc.m4) —
    `PMIX_SETUP_CC` aborts when `PMIX_PROG_CC_C11` cannot get the compiler
-   into C11 mode. It used to fall back to C99 and carry on; that could
-   never work, and the build failed later with unknown-type errors naming
-   neither C11 nor the compiler. The fallback is gone.
+   into a C11 mode that has `_Thread_local`, the atomic convenience types
+   and `atomic_fetch_xor_explicit`. It used to fall back to C99 and carry
+   on; that could never work, and the build failed later with unknown-type
+   errors naming neither C11 nor the compiler. The fallback is gone.
 2. [`config/pmix.m4`](../../config/pmix.m4) — the *Check required
    atomics* block, built on the file-scope helper `PMIX_REQUIRE_ATOMIC`.
    It compile-tests **eleven** primitives, each fatal and each named in

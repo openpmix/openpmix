@@ -303,10 +303,11 @@ checks all three over every array element type:
 is the end-to-end form of the same promise - it fails at 130.
 
 The budget lives per thread beside the depth counters, for the same
-reason they do (the buffer's layout cannot change). Where the compiler
-has no thread-local storage it is **not enforced** rather than shared:
-a shared budget would let two concurrent unpacks reset or exhaust each
-other's and refuse valid messages.
+reason they do (the buffer's layout cannot change). All of them are
+declared `_Thread_local` directly: `configure` refuses a compiler
+without it, so there is no shared fallback. Do not add one - a shared
+budget would let two concurrent unpacks reset or exhaust each other's
+and refuse valid messages.
 
 Allocations sized by a *byte* count - a string, a byte object, an
 endpoint, a data buffer, and the pointer arrays of a query's keys or a
