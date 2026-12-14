@@ -294,7 +294,9 @@ later; a hard error triggers `lost_connection`.
 
 **Receiving.** When the socket is readable,
 `pmix_ptl_base_recv_handler` reads the fixed-size header first, bounds-
-checks `nbytes` against `pmix_ptl_base.max_msg_size`, allocates the data
+checks `nbytes` against the size limit -
+`pmix_bfrop_size_limit(pmix_ptl_base.max_msg_size)`, see "One size limit"
+in [`../bfrops/base/AGENTS.md`](../bfrops/base/AGENTS.md) - allocates the data
 region, reads the payload (resuming across `EAGAIN`), then
 `PMIX_ACTIVATE_POST_MSG` posts the completed `pmix_ptl_recv_t` to
 `pmix_ptl_base_process_msg`.
@@ -578,7 +580,7 @@ names are already those synonyms.
 
 | Parameter | Meaning |
 |-----------|---------|
-| `max_msg_size` | cap (MB) on an inbound message; 0 → no practical limit |
+| `max_msg_size` | **deprecated**; cap (MB) on an inbound message, applied when set alongside `bfrops_base_max_unpack_size`; 0 (the default) → the header's own bound, 4 GiB less one |
 | `if_include` / `if_exclude` | interface selection (mutually exclusive) |
 | `ipv4_ports` / `ipv6_ports` | ports to try when binding the listener |
 | `disable_ipv4_family` / `disable_ipv6_family` | skip a whole address family (IPv6 disabled by default) |

@@ -385,7 +385,7 @@ refusing the second level, does not. Their partners are the two
 per wire byte there is (empty-keyed `pmix_info_t`, 138:1) flat and
 nested, and must unpack: they are the guard against a default set too
 low. Both halves can be checked without rebuilding, through the
-parameter - `PMIX_MCA_bfrops_base_max_unpack_expansion=0` fails exactly
+parameter (deprecated, but still applied) - `PMIX_MCA_bfrops_base_max_unpack_expansion=0` fails exactly
 the two refusal cases, and `=130` fails exactly the two densest ones.
 Keep it that way if you change either.
 

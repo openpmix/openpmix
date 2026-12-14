@@ -288,6 +288,7 @@ typedef struct {
     bool hdr_recvd;
     char *rdptr;
     size_t rdbytes;
+    size_t rdalloc;   // bytes allocated at data so far - see recv_grow()
     pmix_ptl_loopback_t loopback;
 } pmix_ptl_recv_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_ptl_recv_t);

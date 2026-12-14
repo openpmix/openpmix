@@ -134,15 +134,25 @@ PMIX_EXPORT extern pmix_bfrops_globals_t pmix_bfrops_globals;
 
 /*
  * The default ceiling, in bytes, on what one unpack may allocate,
- * whatever the size of the message. The expansion limit above bounds
- * the ratio, so the total still grows with the message - 140 times a
- * 32 MiB message is over 4 GB. This caps the total. It is off by
+ * whatever the size of the message - and, as the one size limit, on every
+ * other size read off the wire (pmix_bfrop_size_limit). The expansion
+ * limit above bounds the ratio, so the total still grows with the
+ * message - 140 times a 32 MiB message is over 4 GB. This caps the total. It is off by
  * default because a cap is a choice about how large a well-formed
  * message may be: a 12 MiB message dense in small info structures
  * legitimately unpacks to over a gigabyte.
  * Zero means "no limit"
  */
 #define PMIX_BFROP_DEFAULT_MAX_UNPACK_SIZE 0
+
+/*
+ * The smallest non-zero setting of bfrops_base_max_unpack_size accepted:
+ * 1M. A smaller one is almost always a count meant in MBytes or GBytes and
+ * given bare - the parameter it replaces, ptl_base_max_msg_size, was in
+ * MBytes - and would refuse ordinary startup messages, so it is reported
+ * and initialization fails rather than run with it.
+ */
+#define PMIX_BFROP_MIN_UNPACK_SIZE ((size_t) 1 << 20)
 
 /*
  * PMIX_MODEX left the public header with v3, but the v21 and v3
@@ -1215,6 +1225,21 @@ PMIX_EXPORT bool pmix_bfrop_alloc_fits(size_t size, pmix_data_type_t type);
  * zero for a type it cannot allocate */
 PMIX_EXPORT size_t pmix_bfrop_min_packed_size(pmix_data_type_t type);
 PMIX_EXPORT size_t pmix_bfrop_elem_size(pmix_data_type_t type);
+
+/* The one size limit - see "One size limit" in src/mca/bfrops/base/AGENTS.md.
+ * Every bound on a size read off the wire - a client/server message, what a
+ * compressed blob claims, what one unpack decompresses, what one unpack
+ * allocates - follows bfrops_base_max_unpack_size. pmix_bfrop_size_limit()
+ * gives the bound for a path whose own is `own`: the most its format can
+ * carry, or a deprecated parameter of its own when a site has set one. The
+ * smaller of the two wins; 0 in bfrops_base_max_unpack_size means no limit
+ * beyond the path's own. */
+PMIX_EXPORT size_t pmix_bfrop_size_limit(size_t own);
+
+/* Say, once per process, that the deprecated size parameter registered as
+ * `idx` was set - it is still applied - and that bfrops_base_max_unpack_size
+ * is the one to set. Nothing is said for a parameter at its default. */
+PMIX_EXPORT void pmix_bfrop_size_param_deprecated(int idx);
 
 /* Bracket one unpack with its allocation budget. Only the outermost
  * open on a thread sets the budget - K times the bytes then unread in

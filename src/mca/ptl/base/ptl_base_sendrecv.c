@@ -51,6 +51,7 @@
 #include "src/util/pmix_show_help.h"
 
 #include "src/mca/ptl/base/base.h"
+#include "src/mca/bfrops/base/base.h"
 
 /* How long pmix_ptl_base_flush_sends() is willing to wait on a peer that is
  * not draining its socket: at most MAX_RETRIES waits of RETRY_USEC each.
@@ -647,6 +648,45 @@ void pmix_ptl_base_flush_sends(pmix_peer_t *peer)
     }
 }
 
+/* Make room for more of the message being read, and point the read at it.
+ *
+ * The length in a header is what the sender says it will send, not bytes
+ * that have arrived, so nothing is allocated on its strength alone. The
+ * region starts at PMIX_PTL_RECV_FIRST bytes - or the whole message, if
+ * that is smaller - and doubles each time it fills, up to the length.
+ * Memory then follows what has actually been received: a header naming
+ * 4 GiB costs a MiB until the bytes to fill it arrive. Growing copies at
+ * most once more than the message holds, and glibc extends a block this
+ * large with mremap, so it usually copies nothing. Nothing is zeroed: every
+ * byte is read before anything looks at it.
+ *
+ * On failure the region already allocated is still the message's, and is
+ * released with it. */
+#define PMIX_PTL_RECV_FIRST ((size_t) 1 << 20)
+
+static bool recv_grow(pmix_ptl_recv_t *msg)
+{
+    size_t total = msg->hdr.nbytes, have = msg->rdalloc, want;
+    char *p;
+
+    if (0 == have) {
+        want = (total < PMIX_PTL_RECV_FIRST) ? total : PMIX_PTL_RECV_FIRST;
+    } else if (have > total / 2) {
+        want = total;
+    } else {
+        want = 2 * have;
+    }
+    p = (char *) realloc(msg->data, want);
+    if (NULL == p) {
+        return false;
+    }
+    msg->data = p;
+    msg->rdptr = p + have;
+    msg->rdbytes = want - have;
+    msg->rdalloc = want;
+    return true;
+}
+
 static pmix_status_t read_bytes(int sd, char **buf, size_t *remain)
 {
     pmix_status_t ret = PMIX_SUCCESS;
@@ -784,6 +824,7 @@ void pmix_ptl_base_recv_handler(int sd, short flags, void *cbdata)
     pmix_status_t rc;
     pmix_peer_t *peer = (pmix_peer_t *) cbdata;
     pmix_ptl_recv_t *msg = NULL;
+    size_t limit;
     PMIX_HIDE_UNUSED_PARAMS(flags);
 
     /* acquire the object */
@@ -857,30 +898,26 @@ void pmix_ptl_base_recv_handler(int sd, short flags, void *cbdata)
                 pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                                     "ptl:base:recv:handler allocate data region of size %lu",
                                     (unsigned long) peer->recv_msg->hdr.nbytes);
-                /* allocate the data region */
-                if (pmix_ptl_base.max_msg_size < peer->recv_msg->hdr.nbytes) {
+                /* allocate the data region - after checking it against the
+                 * size limit, which is this transport's own bound unless
+                 * bfrops_base_max_unpack_size is set lower */
+                limit = pmix_bfrop_size_limit(pmix_ptl_base.max_msg_size);
+                if (limit < peer->recv_msg->hdr.nbytes) {
                     pmix_show_help("help-pmix-runtime.txt", "ptl:msg_size", true,
                                    (unsigned long) peer->recv_msg->hdr.nbytes,
-                                   (unsigned long) pmix_ptl_base.max_msg_size);
+                                   (unsigned long) limit);
                     goto err_close;
                 }
-                /* The size asked for came off the wire. It is bounded by
-                 * max_msg_size above, but that ceiling is the taint limit
-                 * when the parameter says "no limit", so this can still
-                 * be a request for as much as a uint32_t can name - and
-                 * an allocation that large is entitled to fail. */
-                peer->recv_msg->data = (char *) malloc(peer->recv_msg->hdr.nbytes);
-                if (NULL == peer->recv_msg->data) {
-                    pmix_output(0, "ptl:base:recv_handler: cannot allocate %lu bytes "
-                                "for a message from %s",
+                /* The length came off the wire: it is what the sender says
+                 * it will send, so only the first part of it is allocated
+                 * now and the rest as it arrives (recv_grow) */
+                if (!recv_grow(peer->recv_msg)) {
+                    pmix_output(0, "ptl:base:recv_handler: cannot allocate room for "
+                                "a %lu-byte message from %s",
                                 (unsigned long) peer->recv_msg->hdr.nbytes,
                                 PMIX_PNAME_PRINT(&peer->info->pname));
                     goto err_close;
                 }
-                memset(peer->recv_msg->data, 0, peer->recv_msg->hdr.nbytes);
-                /* point to it */
-                peer->recv_msg->rdptr = peer->recv_msg->data;
-                peer->recv_msg->rdbytes = peer->recv_msg->hdr.nbytes;
             }
             /* fall thru and attempt to read the data */
         } else if (PMIX_ERR_RESOURCE_BUSY == rc || PMIX_ERR_WOULD_BLOCK == rc) {
@@ -903,7 +940,18 @@ void pmix_ptl_base_recv_handler(int sd, short flags, void *cbdata)
          * wherever we left off, which could be at the
          * beginning or somewhere in the message
          */
-        if (PMIX_SUCCESS == (rc = read_bytes(peer->sd, &msg->rdptr, &msg->rdbytes))) {
+        while (PMIX_SUCCESS == (rc = read_bytes(peer->sd, &msg->rdptr, &msg->rdbytes)) &&
+               msg->rdalloc < msg->hdr.nbytes) {
+            /* filled what is allocated so far, and more is coming */
+            if (!recv_grow(msg)) {
+                pmix_output(0, "ptl:base:recv_handler: cannot allocate room for "
+                            "a %lu-byte message from %s",
+                            (unsigned long) msg->hdr.nbytes,
+                            PMIX_PNAME_PRINT(&peer->info->pname));
+                goto err_close;
+            }
+        }
+        if (PMIX_SUCCESS == rc) {
             /* we recvd all of the message */
             pmix_output_verbose(
                 2, pmix_ptl_base_framework.framework_output,

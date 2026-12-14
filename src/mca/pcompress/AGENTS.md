@@ -174,7 +174,7 @@ instantiated as the exported global **`pmix_compress_base`**:
 | Field | Purpose |
 |-------|---------|
 | `compress_limit` | size threshold (bytes); inputs smaller than this are never compressed |
-| `max_size` | largest decompressed size (bytes) accepted; checked by `pmix_compress_base_outbuf_start()` |
+| `max_size` | the deprecated parameter's value; the largest decompressed size accepted is `pmix_bfrop_size_limit()` of it, checked by `pmix_compress_base_outbuf_start()` |
 | `selected` | guards `pmix_compress_base_select` against running twice |
 | `silent` | suppresses the "no compression library" warning (also the MCA flag) |
 
@@ -184,7 +184,7 @@ Three MCA parameters are registered in `pcompress_base_frame.c`
 | Parameter | Type / default | Meaning |
 |-----------|----------------|---------|
 | `pcompress_base_limit` | size_t, **256** | value written into `compress_limit`; the byte threshold below which data is left uncompressed |
-| `pcompress_base_max_size` | size_t, **4294967295** (4 GiB less one) | value written into `max_size`; a blob whose 4-byte length prefix names more bytes than this is refused by `pmix_compress_base_outbuf_start()` before anything is allocated, so `decompress`/`decompress_string` return `false` and the `PMIX_COMPRESSED_STRING` arm of value unpack returns `PMIX_ERR_UNPACK_FAILURE`. The refusal is logged at verbose level 2 on the framework output. bfrops also applies it to the **total** one unpack decompresses - see "The two places unpack does not hand back the type it was given" in [`../bfrops/base/AGENTS.md`](../bfrops/base/AGENTS.md) |
+| `pcompress_base_max_size` | size_t, **4294967295** (4 GiB less one) | **deprecated** - `bfrops_base_max_unpack_size` is the one size limit, and the bound is the smaller of the two (see "One size limit" in [`../bfrops/base/AGENTS.md`](../bfrops/base/AGENTS.md)). Value written into `max_size`; a blob whose 4-byte length prefix names more bytes than this is refused by `pmix_compress_base_outbuf_start()` before anything is allocated, so `decompress`/`decompress_string` return `false` and the `PMIX_COMPRESSED_STRING` arm of value unpack returns `PMIX_ERR_UNPACK_FAILURE`. The refusal is logged at verbose level 2 on the framework output. bfrops also applies it to the **total** one unpack decompresses - see "The two places unpack does not hand back the type it was given" in [`../bfrops/base/AGENTS.md`](../bfrops/base/AGENTS.md) |
 | `pcompress_base_silence_warning` | bool, **false** | value written into `silent`; suppresses the base default's "unavailable" warning |
 
 The `pcompress_base_max_size` default is the largest length a blob's
@@ -195,8 +195,9 @@ compresses another decompresses. It was 512 MiB, and that refused blobs
 a peer had every right to produce: a host that compresses a gathered
 modex of a few hundred MiB before broadcasting it - PRRTE does, below
 4 GiB - had it refused by `PMIx_Data_decompress` on every daemon that
-received it. A site may still lower it; the bound on the total one
-unpack decompresses goes down with it.
+received it. A site may still lower it, though the parameter is
+deprecated; the bound on the total one unpack decompresses goes down
+with it.
 
 ### Choosing `compress_limit`
 

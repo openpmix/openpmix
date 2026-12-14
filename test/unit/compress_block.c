@@ -30,6 +30,7 @@
 #include <string.h>
 
 #include "src/mca/base/pmix_mca_base_var.h"
+#include "src/mca/bfrops/base/base.h"
 #include "src/mca/pcompress/base/base.h"
 #include "src/mca/pcompress/pcompress.h"
 
@@ -384,6 +385,25 @@ static void test_max_size(void)
     pmix_compress_base_outbuf_release(&buf);
     pmix_compress_base.max_size = saved_max;
 
+    /* --- the same bound through the one size limit: with
+     * pcompress_base_max_size at its default, bfrops_base_max_unpack_size
+     * bounds a claim just as the deprecated parameter does */
+    pmix_bfrops_globals.max_unpack_size = 1000;
+    CHECK(!pmix_compress_base_outbuf_start(&buf, 16, 1001),
+          "outbuf_start accepted a claim one byte above bfrops_base_max_unpack_size");
+    pmix_compress_base_outbuf_release(&buf);
+    CHECK(pmix_compress_base_outbuf_start(&buf, 16, 1000),
+          "outbuf_start refused a claim equal to bfrops_base_max_unpack_size");
+    pmix_compress_base_outbuf_release(&buf);
+    /* the smaller of the two wins */
+    pmix_compress_base.max_size = 500;
+    CHECK(!pmix_compress_base_outbuf_start(&buf, 16, 501),
+          "outbuf_start accepted a claim above a pcompress_base_max_size lower than "
+          "bfrops_base_max_unpack_size");
+    pmix_compress_base_outbuf_release(&buf);
+    pmix_compress_base.max_size = saved_max;
+    pmix_bfrops_globals.max_unpack_size = 0;
+
     /* --- real blobs, with the cap at their true length and one below --- */
     raw = (uint8_t *) malloc(len + 1);
     if (NULL == raw) {
@@ -457,6 +477,24 @@ static void test_max_size(void)
                                  "one byte above pcompress_base_max_size");
     }
 
+    /* and one byte more than bfrops_base_max_unpack_size: refused too */
+    pmix_compress_base.max_size = saved_max;
+    pmix_bfrops_globals.max_unpack_size = len - 1;
+    back = (uint8_t *) 0x1;
+    backlen = 1;
+    if (PMIx_Data_decompress(zip, ziplen, &back, &backlen)) {
+        CHECK(false, "decompress accepted a blob claiming one byte more than "
+              "bfrops_base_max_unpack_size");
+        free(back);
+    }
+    pmix_bfrops_globals.max_unpack_size = len;
+    back = NULL;
+    backlen = 0;
+    CHECK(PMIx_Data_decompress(zip, ziplen, &back, &backlen),
+          "decompress refused a blob whose claim equals bfrops_base_max_unpack_size");
+    free(back);
+    pmix_bfrops_globals.max_unpack_size = 0;
+
     pmix_compress_base.max_size = saved_max;
     free(strzip);
     free(zip);
@@ -504,7 +542,9 @@ static pmix_status_t unpack_compressed_infos(const uint8_t *zip, size_t ziplen,
  * not only each blob it carries: blobs that each fit are refused once
  * their total does not. The bound is per unpack, so the same blobs
  * unpacked one call at a time all succeed. */
-static void test_max_size_per_message(void)
+/* through_ceiling: set the bound with bfrops_base_max_unpack_size, the one
+ * size limit, rather than the deprecated pcompress_base_max_size */
+static void test_max_size_per_message(bool through_ceiling)
 {
     size_t len = 64 * 1024, saved_max = pmix_compress_base.max_size, ziplen = 0, i;
     uint8_t *zip = NULL;
@@ -534,7 +574,11 @@ static void test_max_size_per_message(void)
     }
 
     /* room for two and a half strings */
-    pmix_compress_base.max_size = 2 * len + len / 2;
+    if (through_ceiling) {
+        pmix_bfrops_globals.max_unpack_size = 2 * len + len / 2;
+    } else {
+        pmix_compress_base.max_size = 2 * len + len / 2;
+    }
 
     rc = unpack_compressed_infos(zip, ziplen, str, 2);
     CHECK(PMIX_SUCCESS == rc, "two compressed strings within pcompress_base_max_size in all "
@@ -552,6 +596,7 @@ static void test_max_size_per_message(void)
     }
 
     pmix_compress_base.max_size = saved_max;
+    pmix_bfrops_globals.max_unpack_size = 0;
     free(zip);
     free(str);
 }
@@ -642,7 +687,8 @@ int main(int argc, char **argv)
     test_outbuf_policy();
     test_claims();
     test_max_size();
-    test_max_size_per_message();
+    test_max_size_per_message(false);
+    test_max_size_per_message(true);
 
     /* --- below the limit: must decline --------------------------------- */
     if (0 < pmix_compress_base.compress_limit) {

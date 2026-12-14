@@ -1045,7 +1045,9 @@ it therefore cannot reach:
   against every inbound header before the payload is allocated. Nothing
   in the tree sets that parameter, so the case where somebody does was
   never run — and "0 means no limit" used to leave the ceiling at zero,
-  which refuses every message carrying a payload.
+  which refuses every message carrying a payload. The parameter is
+  deprecated in favor of `bfrops_base_max_unpack_size`, but still
+  applied when set, which is what these cases exercise.
 
 ### The cases
 

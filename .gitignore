@@ -376,6 +376,7 @@ test/unit/data_pack_peer
 test/unit/get_perf
 test/unit/ptl_uri
 test/unit/ptl_search
+test/unit/bfrops_size_floor
 test/unit/ptl_frame
 test/unit/ptl_sendrecv
 test/unit/ptl_listener

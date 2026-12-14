@@ -43,6 +43,13 @@
  *    checks that a message split across many writes arrives intact -
  *    which is what the chunking arithmetic has to get right.
  *
+ *  - a message was allocated, and zeroed, to the full length its header
+ *    named before a byte of it had arrived, so memory followed what a
+ *    sender said rather than what it sent. It is now allocated as the
+ *    bytes arrive: a header naming 64 MiB followed by 3 MiB costs a few
+ *    MiB, and a message larger than the first allocation still arrives
+ *    whole.
+ *
  *  - pmix_ptl_base_flush_sends, draining a peer that is not reading, put
  *    its socket in an fd_set whatever the descriptor's number. Past
  *    FD_SETSIZE that writes beyond the set, on the stack. This case runs
@@ -93,7 +100,20 @@ typedef struct {
     volatile int calls;
     size_t nbytes;
     char data[16];
+    uint64_t sum;
 } probe_t;
+
+/* a checksum that notices a byte out of place, not only a byte wrong */
+static uint64_t checksum(const unsigned char *p, size_t n)
+{
+    uint64_t h = 1469598103934665603ULL;
+    size_t i;
+
+    for (i = 0; i < n; i++) {
+        h = (h ^ p[i]) * 1099511628211ULL;
+    }
+    return h;
+}
 
 static void probe_cb(struct pmix_peer_t *peer, pmix_ptl_hdr_t *hdr, pmix_buffer_t *buf,
                      void *cbdata)
@@ -106,6 +126,7 @@ static void probe_cb(struct pmix_peer_t *peer, pmix_ptl_hdr_t *hdr, pmix_buffer_
     if (0 < buf->bytes_used && buf->bytes_used < sizeof(p->data)) {
         memcpy(p->data, buf->base_ptr, buf->bytes_used);
     }
+    p->sum = checksum((const unsigned char *) buf->base_ptr, buf->bytes_used);
     ++p->calls;
 }
 
@@ -436,6 +457,100 @@ static void test_too_big(void)
 }
 #endif
 
+typedef struct {
+    pmix_peer_t *peer;
+    bool reading;
+    size_t alloc;
+} inspect_t;
+
+static void inspect_recv(void *arg)
+{
+    inspect_t *i = (inspect_t *) arg;
+
+    i->reading = (NULL != i->peer->recv_msg && i->peer->recv_msg->hdr_recvd);
+    i->alloc = i->reading ? i->peer->recv_msg->rdalloc : 0;
+}
+
+/* write a header naming claim bytes, then the first send bytes of a
+ * pattern; answer whether it all went */
+static bool write_claim(int fd, pmix_ptl_tag_t tag, uint32_t claim, size_t send)
+{
+    pmix_ptl_hdr_t hdr;
+    unsigned char *payload;
+    size_t i, done = 0;
+    ssize_t n;
+
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.pindex = htonl(0);
+    hdr.tag = htonl(tag);
+    hdr.nbytes = htonl(claim);
+    if ((ssize_t) sizeof(hdr) != write(fd, &hdr, sizeof(hdr))) {
+        return false;
+    }
+    payload = (unsigned char *) malloc(send);
+    for (i = 0; i < send; i++) {
+        payload[i] = (unsigned char) (i * 131 + 7);
+    }
+    /* blocking, and drained by the progress thread as it goes */
+    while (done < send && 0 < (n = write(fd, payload + done, send - done))) {
+        done += (size_t) n;
+    }
+    free(payload);
+    return done == send;
+}
+
+#define GROW_CLAIM ((uint32_t) 64 << 20)
+#define GROW_SENT ((size_t) 3 << 20)
+#define GROW_WHOLE (((size_t) 5 << 20) + 3)
+
+static void test_grow_as_received(void)
+{
+    fake_t e = {NULL, -1, "server.e"}, f = {NULL, -1, "server.f"};
+    probe_t whole;
+    inspect_t in;
+    struct timeval tv = {5, 0};
+    unsigned char *expect;
+    uint64_t want;
+    size_t i;
+    bool sent;
+    char detail[160];
+
+    /* ---- a header naming far more than has arrived costs what arrived ---- */
+    on_progress_thread(make_peer, &e);
+    setsockopt(e.far, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    sent = write_claim(e.far, PMIX_PTL_TAG_DYNAMIC + 7, GROW_CLAIM, GROW_SENT);
+    pause_ms(300);
+    in.peer = e.peer;
+    on_progress_thread(inspect_recv, &in);
+    snprintf(detail, sizeof(detail), "%s, %s, %lu bytes allocated for a 64 MiB claim after 3 MiB",
+             sent ? "all written" : "write stalled", in.reading ? "still reading" : "not reading",
+             (unsigned long) in.alloc);
+    report("a message is allocated as its bytes arrive, not from its header",
+           sent && in.reading && GROW_SENT / 2 <= in.alloc && in.alloc <= 2 * GROW_SENT, detail);
+    on_progress_thread(release_peer, &e);
+    close(e.far);
+
+    /* ---- and a message past the first allocation arrives whole ---- */
+    on_progress_thread(make_peer, &f);
+    setsockopt(f.far, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    post(&whole, f.peer, PMIX_PTL_TAG_DYNAMIC + 8);
+    sent = write_claim(f.far, PMIX_PTL_TAG_DYNAMIC + 8, (uint32_t) GROW_WHOLE, GROW_WHOLE);
+    wait_calls(&whole, 1);
+    expect = (unsigned char *) malloc(GROW_WHOLE);
+    for (i = 0; i < GROW_WHOLE; i++) {
+        expect[i] = (unsigned char) (i * 131 + 7);
+    }
+    want = checksum(expect, GROW_WHOLE);
+    free(expect);
+    snprintf(detail, sizeof(detail), "%s, %d calls, %lu bytes, %s",
+             sent ? "all written" : "write stalled", whole.calls, (unsigned long) whole.nbytes,
+             (want == whole.sum) ? "content intact" : "content differs");
+    report("a message larger than the first allocation arrives whole",
+           sent && 1 == whole.calls && GROW_WHOLE == whole.nbytes && want == whole.sum, detail);
+    on_progress_thread(release_peer, &f);
+    close(f.far);
+}
+
 #define HIGH_FD 4000
 
 typedef struct {
@@ -605,6 +720,7 @@ int main(int argc, char **argv)
     PMIX_RELEASE(b.peer);
 
     test_chunked_write();
+    test_grow_as_received();
 #if SIZEOF_SIZE_T > 4
     test_too_big();
 #endif
