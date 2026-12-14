@@ -94,8 +94,12 @@ each operation by invoking the callback function supplied to them.
 of the structure the host was compiled with |mdash| and the library reads no
 more of ``module`` than that: a member past it is taken to be ``NULL``, as a
 member the host left ``NULL`` is. A host built against an earlier release's
-headers calls the ``PMIx_server_init`` symbol instead, which takes the
-members through ``resource_block``, the most such a host can have. A host
+headers calls the ``PMIx_server_init`` symbol instead, which is not told the
+size, and takes only the members every such host has |mdash| those through
+``client_connected2``. Its first call in a process says so on stderr, names
+the members left out (``session_control``, ``resource_block``,
+``tool_connected2``, ``log2``, and ``abort2``), and says how to have them
+called: rebuild the host against the v7.0 headers. A host
 calls ``PMIx_server_init`` as it always has; it has no reason to call
 ``PMIx_server_init2`` by name. ``PMIX_CAP_SERVER_MODULE_SIZE`` in
 ``pmix_version.h`` marks a library that provides it. See the ABI STABILITY

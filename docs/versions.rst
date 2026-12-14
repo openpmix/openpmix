@@ -180,8 +180,10 @@ Two kinds of program are exceptions:
   be built against the PMIx major release they run with. A host built
   against an earlier release's headers calls the original
   ``PMIx_server_init`` symbol, which is not told how large the host's
-  ``pmix_server_module_t`` is: the library reads it as far as
-  ``resource_block``, past the end of a v4.x or v5.0 host's structure.
+  ``pmix_server_module_t`` is: the library takes only the members
+  through ``client_connected2``, which every such host has, so
+  ``session_control``, ``resource_block`` and the members v6.1 and v7.0
+  added are not called. It says so on stderr.
   A host built against the v7.0 headers passes its structure's size.
   See :doc:`/hosts/partnership` and :ref:`pmix_server_module_t(5)
   <man5-pmix_server_module_t-abi>`.

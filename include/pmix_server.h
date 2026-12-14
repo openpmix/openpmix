@@ -595,8 +595,8 @@ typedef pmix_status_t (*pmix_server_resource_block_fn_t)(const pmix_proc_t *requ
  * below), and the library reads no further than that: a member a host
  * does not have is NULL. A host compiled against an earlier release
  * calls the original symbols, which take the members through
- * resource_block. See the ABI STABILITY section of
- * pmix_server_module_t(5).
+ * client_connected2 and say once which members that leaves out. See the
+ * ABI STABILITY section of pmix_server_module_t(5).
  *
  * v6.1.0 shipped with tool_connected2 and log2 inserted ahead of
  * session_control and resource_block, moving both away from the slots
@@ -644,6 +644,9 @@ typedef struct pmix_server_module_4_0_0_t {
     pmix_server_log2_fn_t               log2;
     /* v7x interfaces */
     pmix_server_abort2_fn_t             abort2;
+    /* a member appended here is one the original PMIx_server_init and
+     * PMIx_tool_set_server_module symbols do not take: name it in the
+     * unsized-module topic of src/server/help-pmix-server.txt */
 } pmix_server_module_t;
 
 /****    HOST RM FUNCTIONS FOR INTERFACE TO PMIX SERVER    ****/
@@ -669,9 +672,11 @@ PMIX_EXPORT pmix_status_t PMIx_server_init(pmix_server_module_t *module,
  * A host does not call this by name. The macro below routes every call
  * to PMIx_server_init through it, giving the size of the structure the
  * host was compiled with. The PMIx_server_init symbol itself is called
- * only by a host compiled against the headers of a release before v7.0,
- * and takes the members through resource_block - the most such a host
- * can have. */
+ * by a host compiled against the headers of a release before v7.0 - or
+ * one that calls it through a pointer - and takes only the members
+ * through client_connected2, which every such host has. It says once,
+ * on stderr, which members that leaves out and how to have them
+ * called. */
 PMIX_EXPORT pmix_status_t PMIx_server_init2(pmix_server_module_t *module, size_t modsize,
                                             pmix_info_t info[], size_t ninfo);
 

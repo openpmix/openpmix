@@ -36,10 +36,12 @@ The reason: a host gives the PMIx server library a table of functions
 (its ``pmix_server_module_t``). The table grows as PMIx adds
 operations. A host built against the v7.0 headers tells the library
 how large its table is. One built against an earlier release's headers
-does not, and the library reads its table as far as the largest one an
-earlier release defined - past the end of a v4.x or v5.0 host's
-table. Either way, the library takes the table to be laid out as its
-own headers define it. See :doc:`/hosts/partnership`.
+does not, so the library uses only the part of its table that every
+earlier release had, and says on stderr which operations that leaves
+out: session control, resource blocks, and the newer forms of the tool
+connection, log and abort calls. Either way, the library takes the
+table to be laid out as its own headers define it. See
+:doc:`/hosts/partnership`.
 
 PRRTE is a host environment, and is tied more closely still: see
 :doc:`prrte`.
