@@ -81,10 +81,10 @@ few bytes on the wire.
 
 The memory an unpack allocates is bounded too. One call to unpack
 |mdash| `PMIx_Data_unpack`, or one the library makes as it reads a
-message |mdash| may allocate at most the ``bfrops_base_max_unpack_expansion``
-MCA parameter times the number of bytes still unread in the buffer when the
-call begins |mdash| 140 by default, or unlimited if the parameter is set to
-zero. Arrays are charged their size in memory, strings and byte objects
+message |mdash| may allocate at most 140 times the number of bytes still
+unread in the buffer when the call begins. (The deprecated
+``bfrops_base_max_unpack_expansion`` MCA parameter changes that multiple,
+or removes it at zero.) Arrays are charged their size in memory, strings and byte objects
 their length, and the structures a value holds by pointer, and the value
 a `pmix_kval_t` holds, their size. A message unpacked one item per call
 is bounded call by call: each call is limited by the bytes it starts
@@ -102,7 +102,9 @@ held to it item by item. It is zero (no cap) by default, since any cap also
 refuses a well-formed message that needs more |mdash| a message of a few
 megabytes dense in small `pmix_info_t` structures legitimately unpacks to
 over a gigabyte. A lower value saves memory at
-the cost of refusing messages dense in small `pmix_info_t` structures. An
+the cost of refusing messages dense in small `pmix_info_t` structures. The
+same parameter bounds the largest message a process accepts and what
+compressed data may expand to. An
 array whose element type is ``PMIX_DATA_ARRAY`` counts against the bound
 like any other, including the empty elements that follow its first
 untyped element, which are not packed.

@@ -19,7 +19,12 @@
  *  - ptl_base_max_msg_size is given in megabytes and converted to bytes.
  *    A value too large for that conversion wrapped instead of meaning "no
  *    limit" - 2^44 MB wraps to exactly zero on a 64-bit size_t, and a zero
- *    limit rejects every message that carries a payload.
+ *    limit rejects every message that carries a payload. The parameter is
+ *    deprecated now, but still applied when it is set.
+ *
+ *  - The size limit a message is held to follows bfrops_base_max_unpack_size,
+ *    the one size limit: unset, a message may be as large as the header
+ *    can say; set, it may be no larger than that.
  *
  *  - A port list the parser cannot read, and the "-1" wildcard, both fall
  *    back to the ephemeral port. This runs as two init/finalize cycles, so
@@ -39,6 +44,7 @@
 #include "include/pmix_server.h"
 #include "src/include/pmix_globals.h"
 #include "src/mca/ptl/base/base.h"
+#include "src/mca/bfrops/base/base.h"
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -124,8 +130,31 @@ static void test_max_msg_size_no_wrap(void)
 
     snprintf(detail, sizeof(detail), "max_msg_size is %lu",
              (unsigned long) pmix_ptl_base.max_msg_size);
-    report("oversized max_msg_size means no limit",
-           PMIX_TAINT_SIZE_LIMIT == pmix_ptl_base.max_msg_size, detail);
+    report("oversized max_msg_size means no limit of its own",
+           (size_t) UINT32_MAX == pmix_ptl_base.max_msg_size, detail);
+}
+
+/* the limit a received header is checked against */
+static void test_msg_limit_follows_ceiling(void)
+{
+    char detail[160];
+    size_t saved = pmix_bfrops_globals.max_unpack_size;
+    size_t none, low, high;
+
+    pmix_bfrops_globals.max_unpack_size = 0;
+    none = pmix_bfrop_size_limit(pmix_ptl_base.max_msg_size);
+    pmix_bfrops_globals.max_unpack_size = 1024 * 1024;
+    low = pmix_bfrop_size_limit(pmix_ptl_base.max_msg_size);
+    /* a ceiling above what the header can say leaves the header's bound */
+    pmix_bfrops_globals.max_unpack_size = SIZE_MAX;
+    high = pmix_bfrop_size_limit(pmix_ptl_base.max_msg_size);
+    pmix_bfrops_globals.max_unpack_size = saved;
+
+    snprintf(detail, sizeof(detail), "no ceiling %lu, a 1 MiB ceiling %lu, a huge one %lu",
+             (unsigned long) none, (unsigned long) low, (unsigned long) high);
+    report("the message limit follows bfrops_base_max_unpack_size",
+           (size_t) UINT32_MAX == none && 1024 * 1024 == low && (size_t) UINT32_MAX == high,
+           detail);
 }
 
 static void test_ports_fallback(const char *spec)
@@ -172,6 +201,7 @@ static int cycle(const char *spec, bool first)
     }
     test_ports_fallback(spec);
     test_max_msg_size_no_wrap();
+    test_msg_limit_follows_ceiling();
     if (first) {
         test_recv_payload_released();
     } else {

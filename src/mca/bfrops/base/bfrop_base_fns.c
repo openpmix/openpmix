@@ -1090,9 +1090,9 @@ size_t pmix_bfrop_elem_size(pmix_data_type_t type)
 static _Thread_local unsigned int budget_depth = 0;
 static _Thread_local bool budget_limited = false;
 static _Thread_local size_t budget_left = 0;
-/* What the same unpack may still decompress. pcompress_base_max_size
- * bounds one compressed blob, but a message can carry many, and each
- * may expand a thousandfold - so the bound is applied to their total. */
+/* What the same unpack may still decompress. The size limit bounds one
+ * compressed blob, but a message can carry many, and each may expand a
+ * thousandfold - so the bound is applied to their total. */
 static _Thread_local size_t inflate_left = 0;
 
 void pmix_bfrop_unpack_budget_open(pmix_buffer_t *buffer)
@@ -1105,7 +1105,7 @@ void pmix_bfrop_unpack_budget_open(pmix_buffer_t *buffer)
         /* a re-entry is charged against the unpack that started it */
         return;
     }
-    inflate_left = pmix_compress_base.max_size;
+    inflate_left = pmix_bfrop_size_limit(pmix_compress_base.max_size);
     budget_limited = (0 < k || 0 < cap);
     if (!budget_limited) {
         return;
@@ -1706,7 +1706,7 @@ bool pmix_bfrop_decompress_charge(size_t bytes)
     if (bytes > inflate_left) {
         pmix_show_help("help-pmix-runtime.txt", "bfrops:decompress_budget", true,
                        (unsigned long) bytes, (unsigned long) inflate_left,
-                       (unsigned long) pmix_compress_base.max_size);
+                       (unsigned long) pmix_bfrop_size_limit(pmix_compress_base.max_size));
         return false;
     }
     inflate_left -= bytes;

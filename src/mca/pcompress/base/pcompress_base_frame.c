@@ -25,6 +25,7 @@
 #include "src/mca/pcompress/base/static-components.h"
 #include "src/mca/ptl/ptl_types.h"
 #include "src/util/pmix_show_help.h"
+#include "src/mca/bfrops/base/base.h"
 
 /*
  * Globals
@@ -134,6 +135,8 @@ pmix_compress_base_t pmix_compress_base = {
 
 static int pmix_compress_base_register(pmix_mca_base_register_flag_t flags)
 {
+    int idx;
+
     (void) flags;
     /* Inputs below this size are never offered to the compressor. The
      * floor exists to keep us from spending CPU where there is nothing
@@ -158,17 +161,20 @@ static int pmix_compress_base_register(pmix_mca_base_register_flag_t flags)
      * decompressed. bfrops applies the same bound to the total that one
      * unpack decompresses, across every compressed value it carries. */
     pmix_compress_base.max_size = PMIX_COMPRESS_BASE_MAX_SIZE_DEFAULT;
-    (void) pmix_mca_base_var_register("pmix", "pcompress", "base", "max_size",
-                                      "Largest decompressed size, in bytes, that is accepted. "
-                                      "Compressed data whose recorded uncompressed length is "
-                                      "larger than this is not decompressed, and the operation "
-                                      "fails. It also bounds the total that one message "
-                                      "decompresses to while it is unpacked. The default, "
-                                      "4294967295 (4 GiB less one), is the largest length "
-                                      "compressed data can record, so it refuses nothing "
-                                      "another PMIx process can have compressed",
-                                      PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
-                                      &pmix_compress_base.max_size);
+    idx = pmix_mca_base_var_register("pmix", "pcompress", "base", "max_size",
+                                     "Deprecated: bfrops_base_max_unpack_size is the one size "
+                                     "limit, and it bounds decompression too. Largest "
+                                     "decompressed size, in bytes, that is accepted. "
+                                     "Compressed data whose recorded uncompressed length is "
+                                     "larger than this is not decompressed, and the operation "
+                                     "fails. It also bounds the total that one message "
+                                     "decompresses to while it is unpacked. The default, "
+                                     "4294967295 (4 GiB less one), is the largest length "
+                                     "compressed data can record, so it refuses nothing "
+                                     "another PMIx process can have compressed",
+                                     PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
+                                     &pmix_compress_base.max_size);
+    pmix_bfrop_size_param_deprecated(idx);
 
     pmix_compress_base.silent = false;
     (void) pmix_mca_base_var_register("pmix", "pcompress", "base", "silence_warning",

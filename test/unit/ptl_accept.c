@@ -2507,14 +2507,17 @@ static int case_tool_lost(void)
     return CHILD_PASS;
 }
 
-/* A client the server drops - here for a message past ptl_base_max_msg_size
- * - is lost at once, though its process runs on */
-static int case_server_drop_lost(void)
+/* A client the server drops - here for a message past the size limit - is
+ * lost at once, though its process runs on. The limit is set either way a
+ * site can set it: through bfrops_base_max_unpack_size, the one size
+ * limit, which bounds a message as well as an unpack, or through the
+ * deprecated ptl_base_max_msg_size, which still applies */
+static int server_drop_lost(const char *param, const char *value)
 {
     pmix_ptl_hdr_t hdr;
     int sd = -1;
 
-    setenv("PMIX_MCA_ptl_base_max_msg_size", "1", 1);
+    setenv(param, value, 1);
     if (PMIX_SUCCESS != start_server(&mymodule, true, getuid())) {
         return CHILD_SETUP;
     }
@@ -2533,6 +2536,16 @@ static int case_server_drop_lost(void)
         return CHILD_FAIL;
     }
     return CHILD_PASS;
+}
+
+static int case_server_drop_lost(void)
+{
+    return server_drop_lost("PMIX_MCA_ptl_base_max_msg_size", "1");
+}
+
+static int case_ceiling_drop_lost(void)
+{
+    return server_drop_lost("PMIX_MCA_bfrops_base_max_unpack_size", "1048576");
 }
 
 /* A client whose connection over the local socket closes while its
@@ -6249,6 +6262,8 @@ int main(int argc, char **argv)
              case_live_local_tcp_pid);
     run_case("a tool that disconnects is lost at once", case_tool_lost);
     run_case("a client the server drops is lost at once", case_server_drop_lost);
+    run_case("a message past bfrops_base_max_unpack_size is refused by the transport",
+             case_ceiling_drop_lost);
     run_case("a tool naming the server's keys twice has the host given the server's alone",
              case_tool_dup_keys);
 #if PMIX_ENABLE_LEGACY_CLIENTS

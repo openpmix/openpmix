@@ -387,16 +387,71 @@ own size (`test_modex_under_default_limits`, which can be run at a
 million processes through `BFROPS_MODEX_PROCS`, `_ENTRIES` and
 `_BYTES`).
 
+### One size limit
+
+`bfrops_base_max_unpack_size` is the only size parameter, and it is
+optional: memory already follows what is received without it - a
+message is allocated as its bytes arrive (`recv_grow` in
+`ptl_base_sendrecv.c`), decompression grows its output as it goes, and
+an unpack is held to a multiple of the bytes still unread. A site sets
+it only to put a hard ceiling on top. It is read in bytes, so it is
+documented everywhere with an `M` or `G` suffix (`512M`, `32G`), and
+`pmix_bfrop_register()` refuses a setting from 1 to 1M - 1 with the
+`size-limit-too-small` topic and fails the framework's registration,
+and with it init: such a value is almost always MBytes given bare, the
+unit of the `ptl_base_max_msg_size` it replaces, and would refuse
+ordinary startup messages. `test/unit/bfrops_size_floor.c` covers it.
+
+Every bound on a size read off the wire follows it through
+`pmix_bfrop_size_limit(own)`, which returns the smaller of it (when it
+is set) and `own`, the path's own bound:
+
+| Bound | `own` | Checked in |
+|-------|-------|------------|
+| one call to unpack allocates | none: the ratio below | `pmix_bfrop_unpack_budget_open()` |
+| a client/server message | 4 GiB less one, what the header can carry - or the deprecated `ptl_base_max_msg_size` when set | `pmix_ptl_base_recv_handler()` |
+| what a compressed blob claims | 4 GiB less one, what its prefix can carry - or the deprecated `pcompress_base_max_size` | `pmix_compress_base_outbuf_start()` |
+| what one unpack decompresses in all | the same as a blob | `pmix_bfrop_unpack_budget_open()` |
+
+So with nothing set, every path takes as much as its format can carry,
+and one setting bounds them all - one number for an admin to size, and
+no way for the transport to accept a message its own unpack is certain
+to refuse.
+
+- **The deprecated parameters still apply.** `ptl_base_max_msg_size`,
+  `pcompress_base_max_size` and `bfrops_base_max_unpack_expansion` are
+  registered as before, and a value a site sets is honored - the smaller
+  bound wins. `pmix_bfrop_size_param_deprecated()`, called right after
+  each registration, says once per process that it is deprecated; a
+  parameter at its default says nothing. PMIx's own synonym deprecation
+  cannot do this: it maps an old name to a new one with the same
+  meaning, and these do not have one.
+- **The limit is per call, and a message is checked whole.** A message
+  larger than the limit is refused on arrival even though, read one item
+  per call, each call would have fitted. Sized as
+  `docs/transition-v7/admins.rst` advises - twice the largest modex - no
+  message reaches it.
+- **Read it when checking, not when registering.** The frameworks
+  register in an order that is not this file's to choose, so a bound
+  derived at registration could read the ceiling before bfrops had set
+  it. `pmix_bfrop_size_limit()` reads `pmix_bfrops_globals` each time.
+
+`test_msg_limit_follows_ceiling` in
+[`test/unit/ptl_frame.c`](../../../../test/unit/ptl_frame.c), the
+ceiling cases of `test_max_size` in
+[`test/unit/compress_block.c`](../../../../test/unit/compress_block.c),
+and `case_ceiling_drop_lost` in
+[`test/unit/ptl_accept.c`](../../../../test/unit/ptl_accept.c) hold
+each path to it.
+
 **The ratio bounds amplification, not the total.** At the default, a
-message at `ptl_base_max_msg_size` (32 MiB) can still unpack to over
-4 GB. `bfrops_base_max_unpack_size` caps the budget at a fixed number
+large message can still unpack to many times its size. `bfrops_base_max_unpack_size` caps the budget at a fixed number
 of bytes whatever the message; the budget is then the smaller of the
 two, and either may be set without the other. It is 0 (no cap) by
 default, because a cap is a statement about how large a well-formed
 message may be: a 12 MiB message of small info structures unpacks to
 over a gigabyte, and the host's own buffers passed to
-`PMIx_Data_unpack()` are not bounded by `ptl_base_max_msg_size` at
-all. `test_size_cap_bounds_the_total` in
+`PMIx_Data_unpack()` are not bounded by any message limit at all. `test_size_cap_bounds_the_total` in
 [`test/unit/bfrops_malformed.c`](../../../../test/unit/bfrops_malformed.c)
 holds arrays, strings and blobs to it, with the ratio on and off.
 
@@ -452,12 +507,13 @@ Three things follow:
   `pmix_byte_object_t`.
 
 **The expansion is charged against one bound per unpack.**
-`pcompress_base_max_size` bounds a single compressed blob, but a message
+The size limit bounds a single compressed blob, but a message
 can carry any number of them and each can expand a thousandfold, so a
 message of a few megabytes could decompress to many times that bound.
 So the unpack budget (see "One unpack gets one allocation budget"
-above) carries a second allowance: `pcompress_base_max_size` bytes of
-decompressed output for the whole unpack. Each string is charged the
+above) carries a second allowance: the size limit's worth of
+decompressed output for the whole unpack (`pmix_bfrop_size_limit()` of
+the deprecated `pcompress_base_max_size`, see "One size limit"). Each string is charged the
 length its blob claims - the quantity the per-blob bound applies to,
 so a lone blob at exactly the limit still expands - before anything is
 allocated; the decompressor then holds the blob to that length
@@ -835,8 +891,8 @@ Registered in `bfrop_base_frame.c`, all under `pmix_bfrops_base_`:
 | `initial_size` | starting allocation of a new buffer |
 | `threshold_size` | size at which `buffer_extend` stops doubling and grows additively |
 | `max_array_depth` | how deeply data may nest before pack and unpack refuse; 0 disables the cap. A level is a data array (charged in `pmix_bfrops_base_[un]pack_darray()`), or a value whose type nests without one - `PMIX_QUERY` and the legacy `PMIX_INFO_ARRAY` (charged in `pmix_bfrops_base_[un]pack_val()`, listed in `value_type_nests()`). A new value type whose unpacker reaches the info or value unpackers must be added to that list in both files. Each nesting level is a couple of bytes of message and one stack frame to unpack, so this cap is what bounds unpack's stack depth — see the depth tests in [`test/unit/nested_darray.c`](../../../../test/unit/nested_darray.c) |
-| `max_unpack_expansion` | the most one call to unpack may allocate, as a multiple of the bytes still unread when it starts; 0 disables the ratio. The default (140) admits every well-formed message - see "One unpack gets one allocation budget" above |
-| `max_unpack_size` | a ceiling, in bytes, on what one call to unpack may allocate whatever the size of the message - per call, not per message; 0 (the default) sets none. Either limit applies without the other |
+| `max_unpack_expansion` | **deprecated**, applied when set: the most one call to unpack may allocate, as a multiple of the bytes still unread when it starts; 0 disables the ratio. The default (140) admits every well-formed message - see "One unpack gets one allocation budget" above |
+| `max_unpack_size` | **the one size limit** (see "One size limit" above): a ceiling, in bytes, on what one call to unpack may allocate whatever the size of the message - per call, not per message - and on every other size read off the wire; 0 (the default) sets none, and a setting below 1M fails init. Either it or the ratio applies without the other |
 | `default_type` | described vs. non-described for new buffers; described is the default in `PMIX_ENABLE_DEBUG` builds |
 
 ## Threading

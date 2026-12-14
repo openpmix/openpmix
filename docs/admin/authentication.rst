@@ -186,9 +186,15 @@ These MCA parameters adjust the checks PMIx makes on connections:
        doubles as its bytes arrive, up to the length it names; a request
        whose buffer cannot grow within the limit is closed. 0 means no
        limit.
-   * - ``ptl_base_max_msg_size``
-     - 32
-     - Largest message accepted, in megabytes. 0 means no limit.
+   * - ``bfrops_base_max_unpack_size``
+     - 0
+     - Optional ceiling on every size read from another process: the
+       most memory one call to unpack may allocate, and the largest
+       message and decompressed size accepted. 0 means no limit beyond
+       what each format can carry. Give it with an ``M`` or ``G`` suffix
+       (``512M``, ``32G``), not a bare number; a setting below ``1M`` is
+       refused. It replaces the deprecated ``ptl_base_max_msg_size``
+       (in MBytes: 100 there is ``100M`` here).
    * - ``ptl_base_server_access``
      - none
      - Servers a client or tool will talk to on its host besides one

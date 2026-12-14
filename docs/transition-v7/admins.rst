@@ -159,41 +159,50 @@ its own user or as root. To let users' tools reach a DVM run by a
 service account, name that account in ``ptl_base_server_access``
 (``users=<list>,groups=<list>``) in the users' parameter file.
 
-**Set a ceiling on unpacking for a server run as root.** A server
-bounds the memory it allocates to read what it is sent: at most 140
-times the bytes being read (``bfrops_base_max_unpack_expansion``),
-which admits every well-formed message but still grows with the
-message. ``bfrops_base_max_unpack_size`` caps it outright, and is 0
-(no cap) by default. A server run as root, which reads what every
-user's processes send it, should set one.
+**A size limit is optional.** A process allocates a message as its
+bytes arrive, and decompresses and unpacks it in proportion to what
+was received, so its memory follows what it is actually sent and no
+setting is needed for that. One parameter, ``bfrops_base_max_unpack_size``,
+puts a hard ceiling on every size a process reads from another - the
+memory one call to unpack may allocate, the largest message it
+accepts, and what compressed data may expand to - for a site that
+wants one. It is 0 (no limit) by default, so each accepts as much as
+its format can carry - a message between a server and its clients,
+for example, up to 4 GiB less one, where v5.0 stopped at 32 MiB.
 
-The ceiling applies to each call that unpacks data in the process
-that reads it - PMIx's own, and the host's through
-``PMIx_Data_unpack``. The largest such call on most systems is the
-release of a fence that collects data: the gathered modex of every
-process in the job, which a host may unpack as one block. PRRTE
-does: each daemon unpacks the whole modex in one call. So size the
-ceiling from the largest modex the system will run:
+Give it with an ``M`` or ``G`` suffix - ``512M``, ``32G`` - and not as a
+bare number. A bare number is read as bytes, and a setting below
+``1M`` is refused: the process reports it and fails to start, since
+a limit that small would refuse ordinary startup messages and is
+almost always a size meant in MBytes or GBytes.
 
-* **Estimate the modex.** Processes in the largest job, times the
-  entries each process contributes, times the size of an entry. A
-  million processes of 64 entries of 256 bytes is about 15 GiB;
-  100,000 processes of 32 entries of 128 bytes is about 400 MiB.
-* **Set the ceiling to twice that**, for the framing around each entry
-  and for headroom, and to no less than 1 GiB. A message between PMIx
-  processes is at most ``ptl_base_max_msg_size`` (32 MiB by default),
-  and one would unpack to more than 1 GiB only if it were made almost
-  entirely of small info structures. For the examples above, 32 GiB
-  and 1 GiB.
-* **Set it where the server reads it** - the parameter file or
-  environment of the host's daemons (``PMIX_MCA_bfrops_base_max_unpack_size``,
-  in bytes). A client or tool that reads the same setting is held to
-  it too, which at these sizes costs it nothing.
+A ceiling has to admit the largest thing the system legitimately
+sends, which on most systems is the release of a fence that collects
+data: the gathered modex of every process in the job, which a host may
+unpack as one block. PRRTE does: each daemon unpacks the whole modex
+in one call, and holds the messages between its daemons to the same
+limit. So if you set one, set it well above the largest modex the
+system will run - processes in the largest job, times the entries each
+contributes, times the size of an entry, doubled for framing (a
+million processes of 64 entries of 256 bytes is about 15 GiB, so
+``32G``) - and to no less than ``1G``, for messages made mostly of small
+info structures, which unpack to many times their size. Set it where
+the server reads it - the parameter file or environment of the host's
+daemons (``PMIX_MCA_bfrops_base_max_unpack_size=32G``). A client or
+tool that reads the same setting is held to it too.
 
-An unpack refused at the ceiling fails, and the process prints the
-sizes involved and names the parameter - for a fence, the fence fails
-and the job with it. Raise the ceiling, or set it to 0, if that
-happens for a job that should run.
+An unpack or a message refused at the limit fails, and the process
+prints the sizes involved and names the parameter - for a fence, the
+fence fails and the job with it. Raise the limit, or remove it, if
+that happens for a job that should run.
+
+**The other size parameters are deprecated.** ``ptl_base_max_msg_size``,
+``pcompress_base_max_size`` and ``bfrops_base_max_unpack_expansion``
+still apply when they are set, alongside ``bfrops_base_max_unpack_size``,
+and a process that reads one says once that it is deprecated. Remove
+the setting, or move it to ``bfrops_base_max_unpack_size`` with a
+suffix: a ``ptl_base_max_msg_size`` of 100 (MBytes) is
+``bfrops_base_max_unpack_size=100M``.
 
 **Output files belong to the job's owner.** Files from ``--output
 file=`` or ``dir=`` are created as the job's owner. A server that
@@ -330,18 +339,16 @@ New and changed parameters
    * - ``ptl_base_max_pending_bytes``
      - 16 MiB
      - Total buffer allocated to connection requests still arriving.
-   * - ``ptl_base_max_msg_size``
-     - 32
-     - Largest message accepted, in megabytes. 0 means no limit.
    * - ``bfrops_base_max_unpack_size``
      - 0
-     - Most memory, in bytes, one call to unpack may allocate. 0 means
-       no limit. Set one on a server run as root, sized from the
-       largest modex (see `Shared systems`_).
-   * - ``pcompress_base_max_size``
-     - 4 GiB less one
-     - Largest decompressed size accepted, for one compressed item and
-       for everything one message decompresses to.
+     - Optional ceiling on every size read from another process: the
+       most memory one call to unpack may allocate, and the largest
+       message and decompressed size accepted. 0 means no limit beyond
+       what each format can carry. Give it with an ``M`` or ``G`` suffix
+       (``32G``), not a bare number; below ``1M`` is refused (see
+       `Shared systems`_). ``ptl_base_max_msg_size``,
+       ``pcompress_base_max_size`` and
+       ``bfrops_base_max_unpack_expansion`` are deprecated.
    * - ``plog_base_max_suppressed``
      - 1024
      - Distinct log messages remembered for duplicate suppression.
