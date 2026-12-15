@@ -636,6 +636,114 @@ static void test_group_arrays(void)
     PMIX_INFO_DESTRUCT(&info[0]);
 }
 
+/* Endpoint data the host hands back at the end of a group construct
+ * covers every member, this server's own clients included. What a client
+ * of ours committed is already in our store - and may be newer than the
+ * copy the host collected - so the host's copy of it is not stored over
+ * it. A member hosted elsewhere is stored as the host gave it. */
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    pmix_proc_t proc;
+    const char *key;
+    const char *value;
+    pmix_status_t status;
+} own_store_t;
+
+static void own_store(int sd, short args, void *cbdata)
+{
+    own_store_t *os = (own_store_t *) cbdata;
+    pmix_kval_t kv;
+    pmix_value_t v;
+
+    (void) sd;
+    (void) args;
+    PMIX_VALUE_LOAD(&v, os->value, PMIX_STRING);
+    kv.key = (char *) os->key;
+    kv.value = &v;
+    PMIX_GDS_STORE_KV(os->status, pmix_globals.mypeer, &os->proc, PMIX_REMOTE, &kv);
+    PMIX_VALUE_DESTRUCT(&v);
+    PMIX_WAKEUP_THREAD(&os->lock);
+}
+
+static bool remote_value_is(const pmix_proc_t *proc, const char *key, const char *want)
+{
+    pmix_info_t info[2];
+    pmix_scope_t sc = PMIX_REMOTE;
+    bool optional = true;
+    pmix_value_t *val = NULL;
+    pmix_status_t rc;
+    bool match;
+
+    PMIX_INFO_LOAD(&info[0], PMIX_OPTIONAL, &optional, PMIX_BOOL);
+    PMIX_INFO_LOAD(&info[1], PMIX_DATA_SCOPE, &sc, PMIX_SCOPE);
+    rc = PMIx_Get(proc, key, info, 2, &val);
+    PMIX_INFO_DESTRUCT(&info[0]);
+    PMIX_INFO_DESTRUCT(&info[1]);
+    match = PMIX_SUCCESS == rc && NULL != val && PMIX_STRING == val->type &&
+            NULL != val->data.string && 0 == strcmp(val->data.string, want);
+    if (NULL != val) {
+        PMIX_VALUE_RELEASE(val);
+    }
+    return match;
+}
+
+static void load_endpt(pmix_info_t *dest, const pmix_proc_t *proc, const char *key,
+                       const char *value)
+{
+    pmix_data_array_t darray;
+    pmix_info_t *iptr;
+    pmix_scope_t scope = PMIX_REMOTE;
+
+    PMIX_DATA_ARRAY_CONSTRUCT(&darray, 3, PMIX_INFO);
+    iptr = (pmix_info_t *) darray.array;
+    PMIX_INFO_LOAD(&iptr[0], PMIX_PROCID, proc, PMIX_PROC);
+    PMIX_INFO_LOAD(&iptr[1], PMIX_DATA_SCOPE, &scope, PMIX_SCOPE);
+    PMIX_INFO_LOAD(&iptr[2], key, value, PMIX_STRING);
+    PMIX_INFO_LOAD(dest, PMIX_GROUP_ENDPT_DATA, &darray, PMIX_DATA_ARRAY);
+    PMIX_DATA_ARRAY_DESTRUCT(&darray);
+}
+
+static void test_own_endpts(void)
+{
+    const char *key = "pmix.test.setup.ownendpt";
+    pmix_proc_t mine, other;
+    pmix_info_t info[2];
+    own_store_t *os;
+    pmix_status_t rc;
+
+    /* rank 1 is a client of ours, rank 0 is not */
+    PMIX_LOAD_PROCID(&mine, SUT_NSPACE, 1);
+    PMIX_LOAD_PROCID(&other, SUT_NSPACE, 0);
+    rc = PMIx_server_register_client(&mine, geteuid(), getegid(), NULL, NULL, NULL);
+    report("own endpoints: a client is registered", ok(rc));
+
+    /* what the client committed */
+    os = (own_store_t *) calloc(1, sizeof(*os));
+    PMIX_CONSTRUCT_LOCK(&os->lock);
+    os->proc = mine;
+    os->key = key;
+    os->value = "committed";
+    PMIX_THREADSHIFT(os, own_store);
+    PMIX_WAIT_THREAD(&os->lock);
+    rc = os->status;
+    PMIX_DESTRUCT_LOCK(&os->lock);
+    free(os);
+    report("own endpoints: the client's commit is stored", ok(rc));
+
+    load_endpt(&info[0], &mine, key, "host-copy");
+    load_endpt(&info[1], &other, key, "host-other");
+    rc = PMIx_server_register_resources(info, 2, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&info[0]);
+    PMIX_INFO_DESTRUCT(&info[1]);
+    report("own endpoints: the host's endpoint data is accepted", ok(rc));
+    report("own endpoints: our client's commit is not replaced by the host's copy",
+           remote_value_is(&mine, key, "committed"));
+    report("own endpoints: a member hosted elsewhere is stored as given",
+           remote_value_is(&other, key, "host-other"));
+    PMIx_server_deregister_client(&mine, NULL, NULL);
+}
+
 /* PMIx_server_setup_fork is blocking, has no callback, and reads library
  * state the progress thread writes - the pnet and pgpu per-namespace envar
  * caches and the local datastore. It therefore
@@ -1019,6 +1127,7 @@ int main(int argc, char **argv)
     test_retraction();
     test_job_info();
     test_group_arrays();
+    test_own_endpts();
     test_setup_fork_reentry();
 
     PMIx_server_finalize();

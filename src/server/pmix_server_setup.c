@@ -53,6 +53,27 @@
 
 #include "pmix_server_ops.h"
 
+/* Is "proc" a client this server hosts? */
+static bool is_my_client(const pmix_proc_t *proc)
+{
+    pmix_namespace_t *nptr;
+    pmix_rank_info_t *info;
+
+    PMIX_LIST_FOREACH (nptr, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (!PMIX_CHECK_NSPACE(nptr->nspace, proc->nspace)) {
+            continue;
+        }
+        PMIX_LIST_FOREACH (info, &nptr->ranks, pmix_rank_info_t) {
+            if (info->pname.rank == proc->rank) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+
 static void _register_resources(int sd, short args, void *cbdata)
 {
     pmix_setup_caddy_t *cd = (pmix_setup_caddy_t *) cbdata;
@@ -356,6 +377,15 @@ cache_it:
             }
             proc = pinfo[0].value.data.proc;
             scope = pinfo[1].value.data.scope;
+            /* The host hands every server every member's data, our own
+             * clients' included. What they committed is already in our
+             * store, and it is the copy we answer gets and build later
+             * contributions from - a commit made while the operation was
+             * in flight is newer than the one the host is returning - so
+             * the host's copy of it is not stored. */
+            if (is_my_client(proc)) {
+                continue;
+            }
             // rest of the array contains endpts
             for (m=2; m < npinfo; m++) {
                 kp.key = pinfo[m].key;
