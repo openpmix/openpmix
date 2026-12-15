@@ -28,6 +28,8 @@
  *                         it; any other requester is asked about again;
  *                         refresh and resolve do not answer from it for a
  *                         requester not approved
+ *   naming no rank     -> not found at once; the host is not asked,
+ *                         as nothing says which server holds the key
  *   the holder         -> answers a requester the rule allows, and one of
  *                         the job's own processes; refuses anyone else;
  *                         answers a request naming no one, and the older
@@ -470,6 +472,28 @@ static void test_scope_not_forwarded(pmix_peer_t *a0)
            r.fired && PMIX_ERR_NOT_FOUND == r.status);
 }
 
+/* A key asked for with PMIX_RANK_UNDEF names no process, so nothing says
+ * which server holds it and the host has nowhere to send an up-call. A
+ * server that does not hold it says it is not found, at once. */
+static void test_undef_not_forwarded(pmix_peer_t *a0)
+{
+    getres_t r;
+    pmix_status_t rc;
+
+    /* a job we know nothing of */
+    ncalls = 0;
+    rc = do_get(a0, "dmx-nowhere", PMIX_RANK_UNDEF, &r);
+    report("a get naming no rank, for a job we know nothing of, is not found",
+           PMIX_ERR_NOT_FOUND == rc);
+    report("and does not go to the host", 0 == ncalls);
+    /* a job hosted elsewhere whose key we fetched earlier for rank 1: the
+     * copy we hold answers, and nothing goes up */
+    ncalls = 0;
+    rc = do_get(a0, NS_REMOTE, PMIX_RANK_UNDEF, &r);
+    report("a get naming no rank finds a copy we hold",
+           PMIX_SUCCESS == rc && r.fired && PMIX_SUCCESS == r.status && 0 == ncalls);
+}
+
 static pmix_status_t dm_status;
 static bool dm_fired;
 static size_t dm_size;
@@ -566,6 +590,7 @@ int main(int argc, char **argv)
 
     test_requesting(a0, a1, b0);
     test_scope_not_forwarded(a0);
+    test_undef_not_forwarded(a0);
     test_holder();
 
     PMIX_RELEASE(a0);

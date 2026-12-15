@@ -243,9 +243,18 @@ posted at ``PMIX_REMOTE`` only on other nodes.
 
 A ``PMIX_DATA_SCOPE`` directive narrows the search: ``PMIX_LOCAL`` searches
 only the processes on the caller's node, and ``PMIX_REMOTE`` only those on
-other nodes. If no process has posted the key yet, the request waits for it,
-subject to ``PMIX_TIMEOUT``, unless ``PMIX_OPTIONAL`` or ``PMIX_IMMEDIATE`` is
-given.
+other nodes.
+
+The search covers the data the caller's server holds. A key that names no
+process cannot be fetched from another node, because nothing says which
+process posted it and so which server to ask. A key posted on another node
+must therefore have been circulated |mdash| typically by a
+:ref:`PMIx_Fence(3) <man3-PMIx_Fence>` that collects data |mdash| before it
+can be found this way; if the server does not hold it, the result is
+``PMIX_ERR_NOT_FOUND`` at once. Only when every process of the namespace is
+on the caller's node does a request for a key no process has posted yet wait
+for it, subject to ``PMIX_TIMEOUT``, unless ``PMIX_OPTIONAL`` or
+``PMIX_IMMEDIATE`` is given.
 
 ``PMIX_RANK_WILDCARD`` is not a substitute: it reads job-level information
 only, and a key posted with ``PMIx_Put`` is never found that way.
