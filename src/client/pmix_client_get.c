@@ -2008,18 +2008,30 @@ doget:
              * server shares our tables, so there it is one store. */
             pmix_cb_t mine;
             pmix_kval_t *mkv, *mnext, *have;
-            bool dup;
+            pmix_list_item_t *last;
+            bool dup, theirs;
 
             PMIX_CONSTRUCT(&mine, pmix_cb_t);
             mine.proc = cb->proc;
-            mine.scope = PMIX_INTERNAL;
+            /* no scope: everything we put, a key put at two scopes
+             * twice - see fetch_tables() in gds/hash */
+            mine.scope = PMIX_SCOPE_UNDEF;
             PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &mine);
+            /* compare against the server's entries only: what we put
+             * may hold one key twice, and both are ours to return */
+            theirs = !pmix_list_is_empty(&cb->kvs);
+            last = pmix_list_get_last(&cb->kvs);
             PMIX_LIST_FOREACH_SAFE (mkv, mnext, &mine.kvs, pmix_kval_t) {
                 dup = false;
-                PMIX_LIST_FOREACH (have, &cb->kvs, pmix_kval_t) {
-                    if (PMIx_Check_key(have->key, mkv->key)) {
-                        dup = true;
-                        break;
+                if (theirs) {
+                    PMIX_LIST_FOREACH (have, &cb->kvs, pmix_kval_t) {
+                        if (PMIx_Check_key(have->key, mkv->key)) {
+                            dup = true;
+                            break;
+                        }
+                        if (&have->super == last) {
+                            break;
+                        }
                     }
                 }
                 if (!dup) {
@@ -2069,6 +2081,13 @@ doget:
             goto done;
         }
         DRAIN_KVS(cb);
+        if (PMIX_ERR_EXISTS_OUTSIDE_SCOPE == rc && cb->get_visibility) {
+            /* as for the server's store above: what this process put
+             * itself is held here, and a key it put only for the other
+             * side of the node boundary is one it may not see */
+            cb->status = PMIX_ERR_NOT_FOUND;
+            goto done;
+        }
     }
 
     /* Note what is deliberately NOT here: a retry of the two fetches

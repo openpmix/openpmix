@@ -174,15 +174,44 @@ buff
       └── PMIX_BYTE_OBJECT   the rank-level block (pmix_compress if flagged)
            ├── byte     the collect flag for that node
            └── PMIX_BYTE_OBJECT   one per contributing proc
-                └── pmix_proc_t followed by that proc's pmix_kval_t's
+                ├── pmix_proc_t
+                ├── uint8   the blob's flags (PMIX_GDS_MODEX_COMPLETE)
+                └── that proc's pmix_kval_t's
 ```
 
 The walker decompresses where flagged, checks the collect flag is the same
 across servers (otherwise the `collection-mismatch` topic in
 `help-pmix-server.txt` fires and it returns `PMIX_ERR_BAD_PARAM`), calls
-`cb_fn(&proc, &pbkt, kind)` once per proc blob, and finally calls
-`cb_fn(&proc, NULL, kind)` once per **nspace** that appeared, to signal
+`cb_fn(&proc, &pbkt, kind, flags)` once per proc blob, and finally calls
+`cb_fn(&proc, NULL, kind, 0)` once per **nspace** that appeared, to signal
 "done".
+
+### The per-blob flags
+
+- **`PMIX_GDS_MODEX_COMPLETE`** (on the wire): the blob is everything the
+  process now holds, because the sender had dropped a tombstone this
+  participant set was never sent. The receiver must take out every key it
+  holds for that rank that the blob does not carry.
+  `pmix_gds_base_modex_stale()` finds them: it collects the blob's keys
+  (restoring the unpack pointer, so the caller still reads the blob) and
+  returns the held keys not among them, each once, in linear time. Only
+  plain keys count on either side. The log never tombstones a qualified
+  value, and one held for the rank may not be its commit at all -
+  `pmix_server_process_grpinfo` stores a group's construct data under the
+  member's rank, qualified by context id - so counting qualified values by
+  their inner key dropped that data on the first complete fence, and let a
+  qualified K in the blob keep a deleted plain K. A complete blob must name
+  a valid rank (WILDCARD or UNDEF is `PMIX_ERR_BAD_PARAM`), and a bit the
+  walker does not know is refused too, for the reason the collect byte is
+  screened.
+- **`PMIX_GDS_MODEX_OWN`** (set by the walker, never sent): the rank is
+  this server's own - it holds a modex log for it (`modex_next_id > 0`).
+  Its newest values are already in our datastore and may be newer than
+  the blob, so `gds/hash` does not store it. The test is a binary search
+  over a sorted array of the nspace's ranks, built once per nspace per
+  walk; it is made only when the walker runs in a server. If the array
+  cannot be allocated the walk fails with `PMIX_ERR_NOMEM`: storing every
+  blob instead would put a fence result over our own ranks.
 
 ### The flag byte is screened before it is compared
 

@@ -414,6 +414,8 @@ static void info_con(pmix_rank_info_t *info)
     PMIX_CONSTRUCT(&info->modex_log, pmix_list_t);
     PMIX_CONSTRUCT(&info->modex_keys, pmix_hash_table_t);
     info->modex_next_id = 0;
+    info->modex_ntomb = 0;
+    info->modex_dropped = false;
     PMIX_CONSTRUCT(&info->modex_marks, pmix_list_t);
     info->grow_epoch = 0;
 }
@@ -435,10 +437,13 @@ PMIX_EXPORT PMIX_CLASS_INSTANCE(pmix_rank_info_t,
 static void mecon(pmix_modex_entry_t *e)
 {
     e->id = 0;
+    e->key = NULL;
+    e->deleted = false;
     e->kv = NULL;
 }
 static void medes(pmix_modex_entry_t *e)
 {
+    free(e->key);
     if (NULL != e->kv) {
         PMIX_RELEASE(e->kv);
     }
@@ -728,6 +733,7 @@ static void cbcon(pmix_cb_t *p)
      * has not, so no caller can forget and no fetch computes it twice */
     p->realm = PMIX_REALM_UNDEF;
     p->get_visibility = false;
+    p->scope_exact = false;
     p->lg = NULL;
     p->timer_running = false;
     p->fabric = NULL;

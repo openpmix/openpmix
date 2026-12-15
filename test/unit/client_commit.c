@@ -503,9 +503,9 @@ static bool pack_and_count(bool resync, seen_t *seen, size_t nseen)
 }
 
 /* The message itself: a global value travels once, in a PMIX_GLOBAL
- * block, where it used to travel in both the local and the remote block.
- * A resync commit cannot tell a global value from a matching local and
- * remote pair, and sends it in both, as every commit used to. */
+ * block, where it used to travel in both the local and the remote block -
+ * on a resync commit as on a delta, since the datastore holds it once, in
+ * its own table. */
 static void test_commit_sends_global_once(void)
 {
     seen_t seen[3];
@@ -536,9 +536,27 @@ static void test_commit_sends_global_once(void)
     seen[1].key = "cc.msg.remote";
     seen[2].key = "cc.msg.global";
     ok = pack_and_count(true, seen, 3);
-    report("a resync commit sends every value it holds",
-           ok && 1 == seen[0].count && 1 == seen[1].count && 2 == seen[2].count);
-    report("...and no global block", ok && PMIX_GLOBAL != seen[2].scope);
+    report("a resync commit sends every value it holds, each once",
+           ok && 1 == seen[0].count && 1 == seen[1].count && 1 == seen[2].count);
+    report("...a global value as global", ok && PMIX_GLOBAL == seen[2].scope);
+
+    /* a later put at one scope replaces a global value for that scope
+     * only: what the rest of the job read stays, at the other scope */
+    clear_record();
+    if (!put_key("cc.msg.over", PMIX_GLOBAL, 4) || !put_key("cc.msg.over", PMIX_LOCAL, 5)) {
+        return;
+    }
+    memset(seen, 0, sizeof(seen));
+    seen[0].key = "cc.msg.over";
+    ok = pack_and_count(true, seen, 1);
+    report("a global value overridden locally travels twice on a resync",
+           ok && 2 == seen[0].count);
+    report("...last as remote, the local one ahead of it",
+           ok && PMIX_REMOTE == seen[0].scope);
+    memset(seen, 0, sizeof(seen));
+    seen[0].key = "cc.msg.over";
+    ok = pack_and_count(false, seen, 1);
+    report("...and twice on a delta commit", ok && 2 == seen[0].count);
     clear_record();
 }
 

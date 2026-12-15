@@ -112,7 +112,20 @@ PMIX_EXPORT pmix_status_t pmix_hash_fetch_lowest_rank_if(pmix_hash_table_t *tabl
  * of this and the job's size. */
 PMIX_EXPORT pmix_rank_t pmix_hash_rank_bound(pmix_hash_table_t *table);
 
+/* The ranks that any of "tables" holds data for, ascending and each once,
+ * in a malloc'd array the caller frees (NULL and 0 when there are none).
+ * NULL entries in "tables" are skipped, and the pseudo-ranks are not
+ * included. A walk over a job's ranks visits these and no others: a rank
+ * that holds nothing contributes nothing, so walking every rank below the
+ * job's size costs one lookup per rank of the job however few of them
+ * this process holds anything for. */
+PMIX_EXPORT pmix_status_t pmix_hash_stored_ranks(pmix_hash_table_t **tables, size_t ntables,
+                                                 pmix_rank_t **ranks, size_t *nranks);
+
 /* remove the specified key-value from the given hash_table.
+ * A named key removes the rank's unqualified value for it - the one a
+ * fetch of that key with no qualifiers returns - and leaves any value
+ * stored under the key with qualifiers (PMIX_QUALIFIED_VALUE).
  * A NULL key will result in removal of all data for the
  * given rank. A rank of PMIX_RANK_WILDCARD indicates that
  * the specified key  is to be removed from the data for all
@@ -123,6 +136,25 @@ PMIX_EXPORT pmix_status_t pmix_hash_remove_data(pmix_hash_table_t *table,
                                                 pmix_rank_t rank,
                                                 const char *key,
                                                 pmix_keyindex_t *kidx);
+
+/* Remove from one rank the value stored under exactly "key" and these
+ * qualifiers: with none, the unqualified value; with some, the value
+ * stored under that same set of qualifiers (not one that has more).
+ * "rank" names one entry of the table - PMIX_RANK_WILDCARD and
+ * PMIX_RANK_UNDEF are entries, not searches. Removing a value that is not
+ * there succeeds. */
+PMIX_EXPORT pmix_status_t pmix_hash_remove_value(pmix_hash_table_t *table,
+                                                 pmix_rank_t rank, const char *key,
+                                                 pmix_info_t *qualifiers, size_t nquals,
+                                                 pmix_keyindex_t *kidx);
+
+/* Move the value stored under exactly "key" and these qualifiers for
+ * "rank" from one table to another, as pmix_hash_remove_value() names it.
+ * Nothing to move succeeds; a failed store leaves it where it was. */
+PMIX_EXPORT pmix_status_t pmix_hash_move_value(pmix_hash_table_t *from, pmix_hash_table_t *to,
+                                               pmix_rank_t rank, const char *key,
+                                               pmix_info_t *qualifiers, size_t nquals,
+                                               pmix_keyindex_t *kidx);
 
 PMIX_EXPORT void pmix_hash_register_key(uint32_t inid,
                                         pmix_regattr_input_t *ptr,

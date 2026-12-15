@@ -556,15 +556,24 @@ typedef struct {
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_envar_list_item_t);
 
 
-/* One entry in a rank's modex log: a committed kval, or a tombstone
- * whose value is PMIX_UNDEF, stamped with a monotonic per-rank id.
+/* One entry in a rank's modex log: a key the rank committed, or a
+ * tombstone for one it deleted, stamped with a monotonic per-rank id.
  * An id rather than a list position because callers remember where they
  * have read to, and an id stays meaningful whatever else happens to the
- * list. */
+ * list.
+ *
+ * The entry holds no value. The value is in the server's own datastore
+ * (the remote table of pmix_globals.mypeer's module), where
+ * pmix_server_commit stores it, and is read from there whenever it is
+ * sent. The one exception is a PMIX_QUALIFIED_VALUE: the datastore cannot
+ * hand one back by key, so its kval rides on the entry ("kv"), and "key"
+ * is NULL. */
 typedef struct {
     pmix_list_item_t super;
     uint64_t id;
-    pmix_kval_t *kv;
+    char *key;           // the committed key; NULL for a qualified value
+    bool deleted;        // a tombstone: the newest commit deleted the key
+    pmix_kval_t *kv;     // a qualified value only
 } pmix_modex_entry_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_modex_entry_t);
 
@@ -621,13 +630,15 @@ typedef struct pmix_rank_info_t {
     bool registered_by_host;
     /* Modex bookkeeping, server side - see pmix_server_collect_data.
      *
-     * modex_log holds every PMIX_REMOTE/GLOBAL kval this rank has
+     * modex_log holds every PMIX_REMOTE/GLOBAL key this rank has
      * committed, in the order it committed them, each stamped with an id
-     * from modex_next_id. A deletion is an entry too, carrying the key
-     * with a PMIX_UNDEF value, which the receiving datastore reads as
-     * "this key is gone" - a removal has to be *said*, because the
-     * exchange is additive and a contribution that merely stops naming a
-     * key removes nothing at the far end.
+     * from modex_next_id. It holds keys, not values: a value is read from
+     * the server's datastore when it is sent (see pmix_modex_entry_t). A
+     * deletion is an entry too - a tombstone - sent as the key with a
+     * PMIX_UNDEF value, which the receiving datastore reads as "this key
+     * is gone": a removal has to be *said*, because the exchange is
+     * additive and a contribution that merely stops naming a key removes
+     * nothing at the far end.
      *
      * The log is the whole of a fence contribution, and pmix_server_commit
      * is its only writer - so it holds what the client has *committed*,
@@ -642,8 +653,8 @@ typedef struct pmix_rank_info_t {
      * so a per-peer log would contribute that rank twice; and the modex
      * is keyed on the rank, which is what a contribution's blob names.
      *
-     * It holds one entry per key: the key's newest value, or a
-     * tombstone if its newest commit deleted it. (A qualified value is
+     * It holds one entry per key: the key, or a tombstone if its newest
+     * commit deleted it. (A qualified value is
      * identified by its key and qualifiers together, not by the
      * PMIX_QUALIFIED_VALUE they all travel under - see modex_log_index
      * in pmix_server_fence.c.) Committing a key again,
@@ -654,13 +665,22 @@ typedef struct pmix_rank_info_t {
      * it is still sent the key, and the receiving datastore keeps the
      * last value it is sent for a key, so it never needed the
      * superseded one. A set that never had the value is sent a tombstone
-     * for a key it does not hold, which the receiver ignores. So the log
-     * is bounded by the number of distinct keys the rank has committed,
-     * and a set with no mark yet - which can appear at any time - is
-     * sent the rank's data as it now stands. Before this, every commit
-     * appended and nothing was reclaimed, so a client that kept
-     * re-committing one key grew the log, and this server, without
-     * limit.
+     * for a key it does not hold, which the receiver ignores. A set with
+     * no mark yet - which can appear at any time - is sent the rank's
+     * data as it now stands.
+     *
+     * Tombstones do not stay forever. One is dropped once every mark the
+     * rank holds has passed it (with no marks at all, at once), and the
+     * rank may hold no more of them than it has live keys, with a floor
+     * of PMIX_MODEX_MIN_TOMBSTONES: past that, the mark furthest behind
+     * is dropped, and the tombstones only it was holding go with it. So
+     * the log is bounded by the rank's live keys, however many distinct
+     * keys it commits and deletes. modex_ntomb counts the tombstones on
+     * the log. Once one has been dropped (modex_dropped), a set with no
+     * mark can no longer be told every deletion, so its contribution is
+     * flagged complete and the receiver drops whatever it holds for the
+     * rank that the contribution does not carry - see
+     * pmix_server_collect_data.
      *
      * modex_keys indexes the log by key, so finding the entry a commit
      * replaces costs a hash lookup rather than a walk of the log. It
@@ -680,12 +700,20 @@ typedef struct pmix_rank_info_t {
      * set is sent the whole log again, which costs a resend and never
      * loses data, since the log is one entry per key.
      *
+     * A server stores no fence result over a rank of its own that has an
+     * entry here: its data is already in our datastore, at its newest,
+     * and a result packed before a later commit would put an older value
+     * back over it - one that the next contribution would then send,
+     * since it reads the datastore. See PMIX_GDS_MODEX_OWN.
+     *
      * How far a particular fence packed this rank is not kept here: it
      * belongs to that fence, and lives on its caddy (modex_upto) until
      * the fence completes. */
     pmix_list_t modex_log;
     pmix_hash_table_t modex_keys;
     uint64_t modex_next_id;
+    size_t modex_ntomb;
+    bool modex_dropped;
     pmix_list_t modex_marks;
     /* A server's: the growth of its namespace that added this rank to the
      * count of local procs - pmix_server_globals.grow_epoch at the time -
@@ -1150,6 +1178,9 @@ typedef struct {
      * direct modex for another node, a connect or group contribution -
      * read a scope's table exactly as stored. Only the get paths set it. */
     bool get_visibility;
+    /* Read only what was put at exactly cb->scope - see the "exact"
+     * parameter of the gds fetch. False by default. */
+    bool scope_exact;
     pmix_get_logic_t *lg;
     bool timer_running;
     pmix_fabric_t *fabric;

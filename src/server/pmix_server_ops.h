@@ -1069,9 +1069,10 @@ PMIX_EXPORT pmix_status_t pmix_server_build_proc_info(pmix_rank_info_t *info,
                                                       pmix_info_t *xfer,
                                                       bool *have_data);
 
-/* Force this proc's next fence contribution to be cumulative. Call it
- * wherever remote-scope data reaches our datastore for a local proc by
- * some route other than pmix_server_commit. */
+/* The fewest tombstones a rank's modex log may hold, however few live
+ * keys it has: past max(live keys, this), the participant-set mark
+ * furthest behind is dropped (see pmix_rank_info_t). */
+#define PMIX_MODEX_MIN_TOMBSTONES 64
 
 /* Tell our local clients that a key has been deleted so their cached
  * copies go too. "skip" is the peer that asked for the deletion and has
