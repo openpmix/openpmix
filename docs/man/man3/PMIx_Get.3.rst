@@ -206,11 +206,25 @@ instead, and the result is ``PMIX_ERR_TIMEOUT``.
 
 Two processes share a node when the target's ``PMIX_HOSTNAME`` |mdash| given
 by the host environment or derived from the node and process maps |mdash| is
-the caller's hostname or one of its aliases. Node IDs are not compared. When
-the target's hostname is not known, these rules are not applied. The rules
-apply to data a process posted with ``PMIx_Put``. They do not apply to the
-reserved keys the host environment provides, which are the same for every
-caller, nor to a caller reading its own data.
+the caller's hostname or one of its aliases. Node IDs are not compared. The
+rules apply to data a process posted with ``PMIx_Put``. They do not apply to
+the reserved keys the host environment provides, which are the same for every
+caller.
+
+A caller reading its own data is on its own node, so it is answered as any
+process on that node would be: a key it posted at both ``PMIX_LOCAL`` and
+``PMIX_REMOTE`` scope returns its ``PMIX_LOCAL`` value, and a key it posted only
+at ``PMIX_REMOTE`` scope is not found. To check what it posted at a particular
+scope, a caller names that scope: a ``PMIX_DATA_SCOPE`` of ``PMIX_LOCAL`` or
+``PMIX_REMOTE`` on a get of its own data returns the value it posted at that
+scope. A ``NULL`` key on a get of its own data returns everything it posted,
+whatever the scope, so a key posted at two scopes appears twice.
+
+When the target's hostname is not known, the library cannot tell which of its
+values the caller may see. A key the target posted at only one of
+``PMIX_LOCAL`` and ``PMIX_REMOTE`` is returned. A key it posted at both returns
+``PMIX_ERR_DUPLICATE_KEY`` rather than a value that may be the wrong one; a
+``PMIX_DATA_SCOPE`` saying where the target is picks between them.
 
 
 KEYS THAT NAME NO PROCESS
@@ -446,6 +460,9 @@ final status and value are delivered to ``cbfunc``.
   posted in a scope that does not include the requester. A key another process
   posted with :ref:`PMIx_Put(3) <man3-PMIx_Put>` that the caller may not see is
   reported as ``PMIX_ERR_NOT_FOUND`` instead (see `DATA SCOPE`_).
+* ``PMIX_ERR_DUPLICATE_KEY`` |mdash| the target posted the key at both
+  ``PMIX_LOCAL`` and ``PMIX_REMOTE`` scope, and its node is not known, so the
+  library cannot tell which value the caller may see (see `DATA SCOPE`_).
 * ``PMIX_ERR_NO_PERMISSIONS`` |mdash| the caller's user may not access the job
   the data belongs to. See :doc:`/hosts/access-control`.
 * ``PMIX_ERR_BAD_PARAM`` |mdash| an invalid argument was supplied |mdash| for

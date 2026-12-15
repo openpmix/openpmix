@@ -71,7 +71,8 @@ static pmix_status_t hash_store_modex(pmix_buffer_t *buff,
 
 static pmix_status_t _hash_store_modex(pmix_proc_t *proc,
                                        pmix_buffer_t *pbkt,
-                                       uint8_t kind);
+                                       uint8_t kind,
+                                       uint8_t flags);
 
 static pmix_status_t setup_fork(const pmix_proc_t *peer, char ***env);
 
@@ -1107,7 +1108,8 @@ static pmix_status_t register_info(pmix_peer_t *peer,
     size_t ninfo, n;
     pmix_kval_t kv, *kvptr;
     pmix_buffer_t buf;
-    pmix_rank_t rank, bound;
+    pmix_rank_t rank, *ranks;
+    size_t nranks, ri;
     pmix_list_t results;
     char *hname;
     pmix_nodeinfo_t *nd;
@@ -1263,18 +1265,20 @@ static pmix_status_t register_info(pmix_peer_t *peer,
         return rc;
     }
 
-    /* get the proc-level data for each proc in the job. A host that
-     * shrinks a running job lowers its size without renumbering the
-     * ranks that remain, so walk every rank the table holds as well as
-     * every rank below the size */
-    bound = pmix_hash_rank_bound(ht);
-    if (bound < ns->nprocs) {
-        bound = ns->nprocs;
+    /* get the proc-level data for each proc in the job - each rank the
+     * table holds data for, which is not bounded by the job's size: a host
+     * that shrinks a running job lowers it without renumbering the ranks
+     * that remain */
+    rc = pmix_hash_stored_ranks(&ht, 1, &ranks, &nranks);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        return rc;
     }
     pmix_output_verbose(2, pmix_gds_base_framework.framework_output,
-                        "FETCHING PROC INFO FOR NSPACE %s NPROCS %u BOUND %u",
-                        ns->nspace, ns->nprocs, bound);
-    for (rank = 0; rank < bound; rank++) {
+                        "FETCHING PROC INFO FOR NSPACE %s NPROCS %u RANKS HELD %lu",
+                        ns->nspace, ns->nprocs, (unsigned long) nranks);
+    for (ri = 0; ri < nranks; ri++) {
+        rank = ranks[ri];
         pmix_output_verbose(2, pmix_gds_base_framework.framework_output,
                             "FETCHING PROC INFO FOR RANK %s", PMIX_RANK_PRINT(rank));
         PMIX_CONSTRUCT(&values, pmix_list_t);
@@ -1282,6 +1286,7 @@ static pmix_status_t register_info(pmix_peer_t *peer,
         if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
             PMIX_ERROR_LOG(rc);
             PMIX_LIST_DESTRUCT(&values);
+            free(ranks);
             return rc;
         }
         if (0 == pmix_list_get_size(&values)) {
@@ -1301,6 +1306,7 @@ static pmix_status_t register_info(pmix_peer_t *peer,
         if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
             PMIX_DESTRUCT(&buf);
+            free(ranks);
             return rc;
         }
         kv.key = PMIX_PROC_BLOB;
@@ -1316,9 +1322,11 @@ static pmix_status_t register_info(pmix_peer_t *peer,
              * fail the registration rather than truncate the job
              * description for all of them - see the note above */
             PMIX_ERROR_LOG(rc);
+            free(ranks);
             return rc;
         }
     }
+    free(ranks);
 
     /* Reaching here means the whole reply packed: every real failure
      * above returns directly.
@@ -1867,6 +1875,156 @@ static pmix_status_t hash_store_job_info(const char *nspace, pmix_buffer_t *buf)
     return rc;
 }
 
+/* One value - plain, or qualified (a PMIX_QUALIFIED_VALUE kval) - in one
+ * table. */
+static pmix_status_t store_value(pmix_hash_table_t *ht, pmix_rank_t rank,
+                                 pmix_kval_t *kv)
+{
+    if (PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE)) {
+        return pmix_gds_hash_store_qualified(ht, rank, kv->value);
+    }
+    return pmix_hash_store(ht, rank, kv, NULL, 0, NULL);
+}
+
+/* The key and qualifiers that name kv's value. For a qualified value the
+ * qualifiers are copied out of its array and marked, which is how
+ * pmix_hash_store() and pmix_hash_fetch() take them; free them with
+ * PMIX_INFO_FREE(*quals, *nquals). */
+static pmix_status_t value_name(pmix_kval_t *kv, const char **key,
+                                pmix_info_t **quals, size_t *nquals)
+{
+    pmix_info_t *iptr;
+    size_t sz, n;
+
+    *quals = NULL;
+    *nquals = 0;
+    if (!PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE)) {
+        *key = kv->key;
+        return PMIX_SUCCESS;
+    }
+    if (!pmix_gds_base_info_array(kv->value, &iptr, &sz) || 0 == sz) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    *key = iptr[0].key;
+    if (1 < sz) {
+        PMIX_INFO_CREATE(*quals, sz - 1);
+        if (NULL == *quals) {
+            return PMIX_ERR_NOMEM;
+        }
+        for (n = 1; n < sz; n++) {
+            PMIX_INFO_XFER(&(*quals)[n - 1], &iptr[n]);
+            PMIX_INFO_SET_QUALIFIER(&(*quals)[n - 1]);
+        }
+        *nquals = sz - 1;
+    }
+    return PMIX_SUCCESS;
+}
+
+/* Move the value named exactly key + quals for "rank" from one table to
+ * another, if "from" holds it. Only for an entry of its own: a
+ * PMIX_RANK_UNDEF store (a direct-modex reply filed under no rank) is
+ * not any rank's put, and a search for it would take another rank's
+ * value. */
+static pmix_status_t move_value(pmix_hash_table_t *from, pmix_hash_table_t *to,
+                                pmix_rank_t rank, const char *key,
+                                pmix_info_t *quals, size_t nquals)
+{
+    return pmix_hash_move_value(from, to, rank, key, quals, nquals, NULL);
+}
+
+/* Store or delete a process's put data so that each value is held once.
+ *
+ * A key is in the table for the scope it was last put at: "local",
+ * "remote" or "global". A key in "global" is in neither of the others for
+ * that rank, so a reader on this node reads local + global and one
+ * elsewhere remote + global, and both see exactly what the puts said:
+ *
+ *  - a PMIX_GLOBAL put replaces the value at both scopes, so it takes the
+ *    key out of "local" and "remote";
+ *  - a PMIX_LOCAL put of a key held in "global" replaces it for this node
+ *    only: the global value moves to "remote", where it still answers
+ *    readers elsewhere, and the new one goes in "local". PMIX_REMOTE is
+ *    the mirror image;
+ *  - PMIX_DEL_LOCAL of a key held in "global" leaves it for readers
+ *    elsewhere: it moves to "remote". PMIX_DEL_REMOTE is the mirror
+ *    image, and PMIX_DEL_GLOBAL takes it out of every table.
+ *
+ * A value is named by its key and exactly its qualifiers. A delete names
+ * only the key, and takes out the plain value for it. */
+static pmix_status_t store_scoped(pmix_job_t *trk, pmix_rank_t rank,
+                                  pmix_scope_t scope, pmix_kval_t *kv)
+{
+    pmix_hash_table_t *mine = NULL, *other = NULL;
+    pmix_info_t *quals = NULL;
+    size_t nquals = 0;
+    const char *key;
+    pmix_status_t rc;
+
+    if (PMIX_DEL_GLOBAL == scope) {
+        rc = pmix_hash_remove_value(&trk->local, rank, kv->key, NULL, 0, NULL);
+        if (PMIX_SUCCESS == rc) {
+            rc = pmix_hash_remove_value(&trk->remote, rank, kv->key, NULL, 0, NULL);
+        }
+        if (PMIX_SUCCESS == rc) {
+            rc = pmix_hash_remove_value(&trk->global, rank, kv->key, NULL, 0, NULL);
+        }
+        return rc;
+    }
+    if (PMIX_DEL_LOCAL == scope || PMIX_DEL_REMOTE == scope) {
+        mine = (PMIX_DEL_LOCAL == scope) ? &trk->local : &trk->remote;
+        other = (PMIX_DEL_LOCAL == scope) ? &trk->remote : &trk->local;
+        rc = pmix_hash_remove_value(mine, rank, kv->key, NULL, 0, NULL);
+        if (PMIX_SUCCESS == rc) {
+            rc = move_value(&trk->global, other, rank, kv->key, NULL, 0);
+        }
+        return rc;
+    }
+
+    rc = value_name(kv, &key, &quals, &nquals);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    if (PMIX_GLOBAL == scope) {
+        rc = store_value(&trk->global, rank, kv);
+        if (PMIX_SUCCESS == rc) {
+            rc = pmix_hash_remove_value(&trk->local, rank, key, quals, nquals, NULL);
+        }
+        if (PMIX_SUCCESS == rc) {
+            rc = pmix_hash_remove_value(&trk->remote, rank, key, quals, nquals, NULL);
+        }
+    } else {
+        mine = (PMIX_LOCAL == scope) ? &trk->local : &trk->remote;
+        other = (PMIX_LOCAL == scope) ? &trk->remote : &trk->local;
+        /* store first: a failed store then changes nothing, and a failed
+         * move takes the new value back out, so readers at this scope
+         * still see the global one */
+        rc = store_value(mine, rank, kv);
+        if (PMIX_SUCCESS == rc) {
+            rc = move_value(&trk->global, other, rank, key, quals, nquals);
+            if (PMIX_SUCCESS != rc) {
+                (void) pmix_hash_remove_value(mine, rank, key, quals, nquals, NULL);
+            }
+        }
+    }
+    if (NULL != quals) {
+        PMIX_INFO_FREE(quals, nquals);
+    }
+    return rc;
+}
+
+/* A value from a fence result: a rank of another server's, which reaches
+ * us as that server's contribution - its remote view. It goes in
+ * "remote". Nothing else stores a plain value for another server's rank
+ * in "global": a group construct stores its members' data qualified by
+ * the group's context ID, which a plain value never matches, and the
+ * endpoint data a host hands us at the end of a construct carries the
+ * scope it is to be stored at (PMIX_REMOTE). So there is no other copy
+ * to replace. */
+static pmix_status_t store_modex_value(pmix_job_t *trk, pmix_rank_t rank, pmix_kval_t *kv)
+{
+    return store_value(&trk->remote, rank, kv);
+}
+
 pmix_status_t pmix_gds_hash_store(const pmix_proc_t *proc,
                                   pmix_scope_t scope,
                                   pmix_kval_t *kv)
@@ -1911,28 +2069,15 @@ pmix_status_t pmix_gds_hash_store(const pmix_proc_t *proc,
         if (PMIX_DEL_INTERNAL == scope) {
             rc = pmix_hash_remove_data(&trk->internal, proc->rank, kv->key, NULL);
         } else {
-            if (PMIX_DEL_LOCAL == scope || PMIX_DEL_GLOBAL == scope) {
-                rc = pmix_hash_remove_data(&trk->local, proc->rank, kv->key, NULL);
-                if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
-                    return rc;
-                }
+            rc = store_scoped(trk, proc->rank, scope, kv);
+            if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
+                return rc;
             }
-            if (PMIX_DEL_REMOTE == scope || PMIX_DEL_GLOBAL == scope) {
-                rc = pmix_hash_remove_data(&trk->remote, proc->rank, kv->key, NULL);
-                if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
-                    return rc;
-                }
-            }
-            /* And the internal table, unconditionally rather than only
-             * for our own rank. It holds two things that look alike from
-             * here: the copy of our own data kept to simplify retrieval,
-             * and - on a client - whatever we have *read* about another
-             * process, which accept_kvs_resp() stores at PMIX_INTERNAL
-             * under that process's rank. The second is the whole reason a
-             * server tells its clients about a removal at all, so
-             * skipping it when the rank is not ours left the cached copy
-             * of a peer's deleted key in place and the delete looked
-             * like it had done nothing. */
+            /* And the internal table. On a client it holds whatever we
+             * have *read* about another process - accept_kvs_resp()
+             * stores it at PMIX_INTERNAL under that process's rank - and
+             * that copy is the whole reason a server tells its clients
+             * about a removal at all, so it has to go too. */
             rc = pmix_hash_remove_data(&trk->internal, proc->rank, kv->key, NULL);
         }
         if (PMIX_ERR_NOT_FOUND == rc) {
@@ -1953,25 +2098,6 @@ pmix_status_t pmix_gds_hash_store(const pmix_proc_t *proc,
         return rc;
     } else if (PMIX_CHECK_KEY(kv, PMIX_JOB_INFO_ARRAY)) {
         return PMIX_ERR_NOT_SUPPORTED;
-    }
-
-    /* see if the proc is me - cannot use CHECK_PROCID as
-     * we don't want rank=wildcard to match */
-    if (proc->rank == pmix_globals.myid.rank &&
-        PMIX_CHECK_NSPACE(proc->nspace, pmix_globals.myid.nspace)) {
-        if (PMIX_INTERNAL != scope) {
-            /* always maintain a copy of my own info here to simplify
-             * later retrieval */
-            if (PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE)) {
-                rc = pmix_gds_hash_store_qualified(&trk->internal, proc->rank, kv->value);
-            } else {
-                rc = pmix_hash_store(&trk->internal, proc->rank, kv, NULL, 0, NULL);
-            }
-            if (PMIX_SUCCESS != rc) {
-                PMIX_ERROR_LOG(rc);
-                return rc;
-            }
-        }
     }
 
     /* if the number of procs for the nspace object is new, then update it */
@@ -2034,42 +2160,9 @@ pmix_status_t pmix_gds_hash_store(const pmix_proc_t *proc,
             PMIX_ERROR_LOG(rc);
             return rc;
         }
-    } else if (PMIX_REMOTE == scope) {
-        if (PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE)) {
-            rc = pmix_gds_hash_store_qualified(&trk->remote, proc->rank, kv->value);
-        } else {
-            rc = pmix_hash_store(&trk->remote, proc->rank, kv, NULL, 0, NULL);
-        }
-        if (PMIX_SUCCESS != rc) {
-            PMIX_ERROR_LOG(rc);
-            return rc;
-        }
-    } else if (PMIX_LOCAL == scope) {
-        if (PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE)) {
-            rc = pmix_gds_hash_store_qualified(&trk->local, proc->rank, kv->value);
-        } else {
-            rc = pmix_hash_store(&trk->local, proc->rank, kv, NULL, 0, NULL);
-        }
-        if (PMIX_SUCCESS != rc) {
-            PMIX_ERROR_LOG(rc);
-            return rc;
-        }
-    } else if (PMIX_GLOBAL == scope) {
-        if (PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE)) {
-            rc = pmix_gds_hash_store_qualified(&trk->remote, proc->rank, kv->value);
-            if (PMIX_SUCCESS != rc) {
-                PMIX_ERROR_LOG(rc);
-                return rc;
-            }
-            rc = pmix_gds_hash_store_qualified(&trk->local, proc->rank, kv->value);
-        } else {
-            rc = pmix_hash_store(&trk->remote, proc->rank, kv, NULL, 0, NULL);
-            if (PMIX_SUCCESS != rc) {
-                PMIX_ERROR_LOG(rc);
-                return rc;
-            }
-            rc = pmix_hash_store(&trk->local, proc->rank, kv, NULL, 0, NULL);
-        }
+    } else if (PMIX_REMOTE == scope || PMIX_LOCAL == scope ||
+               PMIX_GLOBAL == scope) {
+        rc = store_scoped(trk, proc->rank, scope, kv);
         if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
             return rc;
@@ -2092,9 +2185,49 @@ static pmix_status_t hash_store_modex(pmix_buffer_t *buf,
     return pmix_gds_base_store_modex(buf, nspace, _hash_store_modex, cbdata);
 }
 
+/* A blob flagged PMIX_GDS_MODEX_COMPLETE is all of the process's data:
+ * take out whatever we hold for it in the remote table that the blob does
+ * not carry, exactly as a tombstone for each such key would. */
+static pmix_status_t drop_stale(pmix_job_t *trk, pmix_proc_t *proc, pmix_rank_t drank,
+                                pmix_buffer_t *pbkt)
+{
+    pmix_list_t held;
+    char **stale = NULL;
+    pmix_proc_t dproc;
+    pmix_status_t rc;
+    int n;
+
+    PMIX_CONSTRUCT(&held, pmix_list_t);
+    rc = pmix_hash_fetch(&trk->remote, drank, NULL, NULL, 0, &held, NULL);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_LIST_DESTRUCT(&held);
+        /* nothing held for it, so nothing to drop */
+        return (PMIX_ERR_NOT_FOUND == rc) ? PMIX_SUCCESS : rc;
+    }
+    rc = pmix_gds_base_modex_stale(pbkt, &held, &stale);
+    PMIX_LIST_DESTRUCT(&held);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    PMIX_LOAD_PROCID(&dproc, proc->nspace, drank);
+    for (n = 0; NULL != stale && NULL != stale[n]; n++) {
+        rc = pmix_hash_remove_data(&trk->remote, drank, stale[n], NULL);
+        if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
+            break;
+        }
+        rc = PMIX_SUCCESS;
+        if (PMIX_PEER_IS_SERVER(pmix_globals.mypeer)) {
+            pmix_server_notify_deleted(&dproc, PMIX_DEL_REMOTE, stale[n], NULL);
+        }
+    }
+    PMIx_Argv_free(stale);
+    return rc;
+}
+
 static pmix_status_t _hash_store_modex(pmix_proc_t *proc,
                                        pmix_buffer_t *pbkt,
-                                       uint8_t kind)
+                                       uint8_t kind,
+                                       uint8_t flags)
 {
     pmix_job_t *trk;
     pmix_status_t rc = PMIX_SUCCESS;
@@ -2108,6 +2241,14 @@ static pmix_status_t _hash_store_modex(pmix_proc_t *proc,
     PMIX_HIDE_UNUSED_PARAMS(kind);
 
     if (NULL == pbkt) {
+        return PMIX_SUCCESS;
+    }
+    /* A client of ours that committed to us: what we hold for it came
+     * from its commits, at its newest, and this blob - packed before any
+     * later commit - could only put an older value back. The next fence
+     * contribution reads our store, so that older value would be sent
+     * on, and the newer one lost. */
+    if (0 != (flags & PMIX_GDS_MODEX_OWN)) {
         return PMIX_SUCCESS;
     }
 
@@ -2127,6 +2268,13 @@ static pmix_status_t _hash_store_modex(pmix_proc_t *proc,
      * REMOTE/GLOBAL data. The byte object contains
      * the pmix_kval_t's published by the given proc
      */
+    if (0 != (flags & PMIX_GDS_MODEX_COMPLETE)) {
+        rc = drop_stale(trk, proc, (PMIX_RANK_UNDEF == proc->rank) ? 0 : proc->rank, pbkt);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_ERROR_LOG(rc);
+            return rc;
+        }
+    }
 
     /* unpack the values until we hit the end of the buffer */
     PMIX_CONSTRUCT(&kv, pmix_kval_t);
@@ -2178,32 +2326,13 @@ static pmix_status_t _hash_store_modex(pmix_proc_t *proc,
             PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, pbkt, &kv, &cnt, PMIX_KVAL);
             continue;
         }
-        if (PMIX_RANK_UNDEF == proc->rank) {
-            /* if the rank is undefined, then we store it on the
-             * remote table of rank=0 as we know that rank must
-             * always exist */
-            if (PMIX_CHECK_KEY(&kv, PMIX_QUALIFIED_VALUE)) {
-                rc = pmix_gds_hash_store_qualified(&trk->remote, 0, kv.value);
-            } else {
-                rc = pmix_hash_store(&trk->remote, 0, &kv, NULL, 0, NULL);
-            }
-            if (PMIX_SUCCESS != rc) {
-                PMIX_ERROR_LOG(rc);
-                PMIX_DESTRUCT(&kv);
-                return rc;
-            }
-        } else {
-            /* store this in the hash table */
-            if (PMIX_CHECK_KEY(&kv, PMIX_QUALIFIED_VALUE)) {
-                rc = pmix_gds_hash_store_qualified(&trk->remote, proc->rank, kv.value);
-            } else {
-                rc = pmix_hash_store(&trk->remote, proc->rank, &kv, NULL, 0, NULL);
-            }
-            if (PMIX_SUCCESS != rc) {
-                PMIX_ERROR_LOG(rc);
-                PMIX_DESTRUCT(&kv);
-                return rc;
-            }
+        /* if the rank is undefined, then we store it on the remote
+         * table of rank=0 as we know that rank must always exist */
+        rc = store_modex_value(trk, (PMIX_RANK_UNDEF == proc->rank) ? 0 : proc->rank, &kv);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_ERROR_LOG(rc);
+            PMIX_DESTRUCT(&kv);
+            return rc;
         }
         PMIX_DESTRUCT(&kv);
         /* continue along */

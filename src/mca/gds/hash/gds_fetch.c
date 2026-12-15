@@ -550,18 +550,36 @@ pmix_status_t pmix_gds_hash_fetch_appinfo(pmix_peer_t *peer,
 /* The PMIx_Get visibility rule - see the "visibility" parameter of the
  * fetch in src/mca/gds/gds.h, and docs/how-things-work/data_scope.rst.
  *
- * This module keeps a process's data in two tables: "local", what it put
- * at PMIX_LOCAL scope, and "remote", what it put at PMIX_REMOTE scope -
- * a PMIX_GLOBAL put is stored in both. So the rule comes down to which
- * table a get may read: "local" for a target on this node, "remote" for
- * one on another node, and never the other. A PMIX_DATA_SCOPE that names
- * the location the target is not at reads neither. A target whose node
- * this module cannot tell reads both, local first, as before the rule. */
+ * This module keeps a process's data in three tables: "local", what it
+ * put at PMIX_LOCAL scope, "remote", what it put at PMIX_REMOTE scope,
+ * and "global", what it put at PMIX_GLOBAL scope - each value in one of
+ * them (see store_scoped() in gds_hash.c). So the rule comes down to
+ * which table a get may read besides "global", which every reader may:
+ * "local" for a target on this node, "remote" for one on another node,
+ * and never the other. A PMIX_DATA_SCOPE that names the location the
+ * target is not at reads none of them. A process is on its own node, so
+ * it reads its own data as a same-node peer would. A target whose node
+ * this module cannot tell reads all three - and a key it holds at both
+ * PMIX_LOCAL and PMIX_REMOTE is then PMIX_ERR_DUPLICATE_KEY, as there is
+ * no telling which of the two the reader may see. */
+
+/* Is this a read of this process's own data, by this process? A server
+ * never applies the rule to its own gets (get_applies_visibility() in
+ * pmix_client_get.c), so in a server a fetch under the rule is answering
+ * one of its clients - and the server's own puts are another process's
+ * data to that reader. */
+static bool own_read(const pmix_proc_t *proc)
+{
+    return !PMIX_PEER_IS_SERVER(pmix_globals.mypeer) && pmix_gds_base_is_me(proc);
+}
 
 /* Does the rule govern this request at all? Job-level data (a wildcard
- * rank), a reserved key (the host's data about the job), a PMIX_INTERNAL
- * scope, and this process's own data are not anybody else's put data,
- * and are answered as before. */
+ * rank), a reserved key (the host's data about the job) and a
+ * PMIX_INTERNAL scope are not anybody's put data, and are answered as
+ * stored. A process reading its own data is a peer on its own node -
+ * except that a scope it names shows it what it put at that scope, so
+ * that it can check its own data, and a request for everything (a NULL
+ * key) gets everything it put. */
 static bool visibility_applies(const pmix_proc_t *proc, pmix_scope_t scope, const char *key)
 {
     if (PMIX_SCOPE_UNDEF != scope && PMIX_LOCAL != scope &&
@@ -577,7 +595,10 @@ static bool visibility_applies(const pmix_proc_t *proc, pmix_scope_t scope, cons
     if (!PMIX_RANK_IS_VALID(proc->rank)) {
         return false;
     }
-    return !pmix_gds_base_is_me(proc);
+    if (own_read(proc)) {
+        return NULL != key && PMIX_LOCAL != scope && PMIX_REMOTE != scope;
+    }
+    return true;
 }
 
 /* Where a rank of this job is, relative to us: its PMIX_HOSTNAME, which
@@ -599,17 +620,72 @@ static pmix_gds_base_locality_t rank_locality(pmix_job_t *trk, pmix_rank_t rank)
     return loc;
 }
 
+/* Everything this process holds for its own rank: what the host said
+ * about it (if "internal" is set), then everything it put, at every
+ * scope. A key put at more than one scope appears once for each - a
+ * process that asks for all of its data gets all of it. */
+static pmix_status_t fetch_own_all(pmix_job_t *trk, pmix_rank_t rank, bool internal,
+                                   pmix_list_t *kvs)
+{
+    pmix_hash_table_t *tables[3] = {&trk->local, &trk->global, &trk->remote};
+    const size_t mark = pmix_list_get_size(kvs);
+    pmix_status_t rc;
+    int t;
+
+    if (internal) {
+        rc = pmix_hash_fetch(&trk->internal, rank, NULL, NULL, 0, kvs, NULL);
+        if (PMIX_ERR_NOMEM == rc) {
+            return rc;
+        }
+    }
+    for (t = 0; t < 3; t++) {
+        rc = pmix_hash_fetch(tables[t], rank, NULL, NULL, 0, kvs, NULL);
+        if (PMIX_ERR_NOMEM == rc) {
+            return rc;
+        }
+    }
+    return (pmix_list_get_size(kvs) > mark) ? PMIX_SUCCESS : PMIX_ERR_NOT_FOUND;
+}
+
+/* Where a target is under the rule: this process is on its own node -
+ * and so is a server, to the clients it answers - whatever the maps say
+ * or fail to say; any other rank is where its hostname puts it. */
+static pmix_gds_base_locality_t target_locality(pmix_job_t *trk, pmix_rank_t rank)
+{
+    pmix_proc_t p;
+
+    if (rank == pmix_globals.myid.rank) {
+        PMIX_LOAD_PROCID(&p, trk->ns, rank);
+        if (pmix_gds_base_is_me(&p)) {
+            return PMIX_GDS_LOC_LOCAL;
+        }
+    }
+    return rank_locality(trk, rank);
+}
+
+/* Drop what a fetch appended past "mark". */
+static void drop_after(pmix_list_t *kvs, size_t mark)
+{
+    pmix_list_item_t *item;
+
+    while (pmix_list_get_size(kvs) > mark) {
+        item = pmix_list_remove_last(kvs);
+        PMIX_RELEASE(item);
+    }
+}
+
 /* one named rank */
 static pmix_status_t fetch_visible_rank(pmix_job_t *trk, pmix_rank_t rank,
                                         pmix_scope_t scope, const char *key,
                                         pmix_info_t *qualifiers, size_t nqual,
                                         pmix_list_t *kvs)
 {
-    const pmix_gds_base_locality_t loc = pmix_gds_base_locality_or_scope(rank_locality(trk, rank),
+    const pmix_gds_base_locality_t loc = pmix_gds_base_locality_or_scope(target_locality(trk, rank),
                                                                           scope);
     const size_t mark = pmix_list_get_size(kvs);
-    pmix_hash_table_t *tables[2];
+    pmix_hash_table_t *tables[3];
     size_t ntables = 0, n;
+    int hits = 0;
     pmix_list_t scratch;
     pmix_status_t rc;
     bool exists;
@@ -626,24 +702,39 @@ static pmix_status_t fetch_visible_rank(pmix_job_t *trk, pmix_rank_t rank,
     if (PMIX_GDS_LOC_LOCAL != loc) {
         tables[ntables++] = &trk->remote;
     }
+    tables[ntables++] = &trk->global;
 
-    if (PMIX_SCOPE_UNDEF == scope || PMIX_GLOBAL == scope) {
-        /* what the host told us about this rank lives here */
-        rc = pmix_hash_fetch(&trk->internal, rank, key, qualifiers, nqual, kvs, NULL);
-        if (PMIX_ERR_NOMEM == rc) {
-            return rc;
-        }
-        if (PMIX_SUCCESS == rc && NULL != key) {
-            return PMIX_SUCCESS;
-        }
-    }
     for (n = 0; n < ntables; n++) {
+        const size_t before = pmix_list_get_size(kvs);
+
         rc = pmix_hash_fetch(tables[n], rank, key, qualifiers, nqual, kvs, NULL);
         if (PMIX_ERR_NOMEM == rc) {
             return rc;
         }
-        if (NULL != key && pmix_list_get_size(kvs) > mark) {
-            return PMIX_SUCCESS;
+        if (NULL != key && pmix_list_get_size(kvs) > before) {
+            if (PMIX_GDS_LOC_UNKNOWN != loc) {
+                return PMIX_SUCCESS;
+            }
+            /* where the target is decides which copy we may see, and we
+             * cannot tell - so look at every table */
+            ++hits;
+        }
+    }
+    if (1 < hits) {
+        drop_after(kvs, mark);
+        return PMIX_ERR_DUPLICATE_KEY;
+    }
+    if (1 == hits) {
+        return PMIX_SUCCESS;
+    }
+    if (PMIX_SCOPE_UNDEF == scope || PMIX_GLOBAL == scope) {
+        /* what the host told us about this rank, and - on a client - what
+         * it has read about it before. A value the rank put answers
+         * first: the same key held here as well is read here only by a
+         * get that asks for PMIX_INTERNAL */
+        rc = pmix_hash_fetch(&trk->internal, rank, key, qualifiers, nqual, kvs, NULL);
+        if (PMIX_ERR_NOMEM == rc) {
+            return rc;
         }
     }
     if (pmix_list_get_size(kvs) > mark) {
@@ -669,38 +760,52 @@ static pmix_status_t fetch_visible_rank(pmix_job_t *trk, pmix_rank_t rank,
 }
 
 /* The filters a PMIX_RANK_UNDEF search hands pmix_hash_fetch_lowest_rank_if():
- * a rank whose node is unknown passes both, as it reads both tables. */
+ * a rank whose node is unknown passes both, as it reads both tables.
+ * This process's own rank is on its own node (target_locality()). keep_me()
+ * picks out that rank for an aggregate, which gathers everything this
+ * process put when it is reading its own data (see own_read()). */
+typedef struct {
+    pmix_job_t *trk;
+} keep_ctx_t;
+
+static bool keep_me(pmix_rank_t rank, keep_ctx_t *k)
+{
+    pmix_proc_t p;
+
+    if (rank != pmix_globals.myid.rank) {
+        return false;
+    }
+    PMIX_LOAD_PROCID(&p, k->trk->ns, rank);
+    return own_read(&p);
+}
+
 static bool keep_local(pmix_rank_t rank, void *ctx)
 {
-    return PMIX_GDS_LOC_REMOTE != rank_locality((pmix_job_t *) ctx, rank);
+    keep_ctx_t *k = (keep_ctx_t *) ctx;
+    return PMIX_GDS_LOC_REMOTE != target_locality(k->trk, rank);
 }
 
 static bool keep_remote(pmix_rank_t rank, void *ctx)
 {
-    return PMIX_GDS_LOC_LOCAL != rank_locality((pmix_job_t *) ctx, rank);
+    keep_ctx_t *k = (keep_ctx_t *) ctx;
+    return PMIX_GDS_LOC_LOCAL != target_locality(k->trk, rank);
 }
 
-/* Where a walk over a job's ranks has to stop: one past the highest
- * rank either table holds, or the job's size if that is larger. The
- * size alone is not enough - a host that shrinks a running job lowers
- * PMIX_JOB_SIZE without renumbering the ranks that remain, so a live
- * rank can sit at or above it. "t2" may be NULL. */
-static pmix_rank_t job_rank_bound(pmix_job_t *trk, pmix_hash_table_t *t1,
-                                  pmix_hash_table_t *t2)
+/* the lowest rank of a keyed search, or PMIX_RANK_INVALID if none */
+static pmix_rank_t lower_rank(pmix_status_t rc, pmix_rank_t rank)
 {
-    pmix_rank_t bound = trk->nptr->nprocs, r;
+    return (PMIX_SUCCESS == rc) ? rank : PMIX_RANK_INVALID;
+}
 
-    r = pmix_hash_rank_bound(t1);
-    if (bound < r) {
-        bound = r;
-    }
-    if (NULL != t2) {
-        r = pmix_hash_rank_bound(t2);
-        if (bound < r) {
-            bound = r;
-        }
-    }
-    return bound;
+/* The ranks a walk over a job visits: those the tables hold, ascending
+ * (see pmix_hash_stored_ranks()). t2..t4 may be NULL. */
+static pmix_status_t job_ranks(pmix_hash_table_t *t1, pmix_hash_table_t *t2,
+                               pmix_hash_table_t *t3, pmix_hash_table_t *t4,
+                               pmix_rank_t **ranks, size_t *nranks)
+{
+    pmix_hash_table_t *t[4] = {t1, t2, t3, t4};
+
+    return pmix_hash_stored_ranks(t, 4, ranks, nranks);
 }
 
 /* PMIX_RANK_UNDEF: any rank of the namespace. The rule is applied rank by
@@ -715,29 +820,39 @@ static pmix_status_t fetch_visible_any(pmix_job_t *trk, pmix_scope_t scope,
     const size_t mark = pmix_list_get_size(kvs);
     pmix_gds_base_locality_t loc;
     pmix_status_t rc;
-    pmix_rank_t rnk, bound;
+    pmix_rank_t rnk;
 
     if (PMIX_SCOPE_UNDEF == scope || PMIX_GLOBAL == scope) {
         /* what the host said about the job, and about each rank */
         if (NULL != key) {
-            rc = pmix_hash_fetch_lowest_rank(&trk->internal, PMIX_RANK_VALID, key,
-                                             qualifiers, nqual, kvs, NULL);
-            if (PMIX_SUCCESS == rc || PMIX_ERR_NOMEM == rc) {
-                return rc;
-            }
+            /* job-level data answers first; the host's word about one
+             * rank is weighed with the rest below */
             rc = pmix_hash_fetch(&trk->internal, PMIX_RANK_WILDCARD, key, qualifiers, nqual,
                                  kvs, NULL);
             if (PMIX_SUCCESS == rc || PMIX_ERR_NOMEM == rc) {
                 return rc;
             }
         } else {
-            bound = job_rank_bound(trk, &trk->internal, NULL);
-            for (rnk = 0; rnk < bound; rnk++) {
-                rc = pmix_hash_fetch(&trk->internal, rnk, NULL, NULL, 0, kvs, NULL);
+            keep_ctx_t kc = {trk};
+            pmix_rank_t *ranks;
+            size_t nranks, i;
+
+            rc = job_ranks(&trk->internal, NULL, NULL, NULL, &ranks, &nranks);
+            if (PMIX_SUCCESS != rc) {
+                return rc;
+            }
+            for (i = 0; i < nranks; i++) {
+                if (keep_me(ranks[i], &kc)) {
+                    /* read with the rest of our own data below */
+                    continue;
+                }
+                rc = pmix_hash_fetch(&trk->internal, ranks[i], NULL, NULL, 0, kvs, NULL);
                 if (PMIX_ERR_NOMEM == rc) {
+                    free(ranks);
                     return rc;
                 }
             }
+            free(ranks);
             rc = pmix_hash_fetch(&trk->internal, PMIX_RANK_WILDCARD, NULL, NULL, 0, kvs, NULL);
             if (PMIX_ERR_NOMEM == rc) {
                 return rc;
@@ -746,41 +861,100 @@ static pmix_status_t fetch_visible_any(pmix_job_t *trk, pmix_scope_t scope,
     }
 
     if (NULL != key) {
-        pmix_list_t lk, rk;
+        pmix_list_t ik, lk, rk, gk, *best = NULL;
         pmix_kval_t *kv;
+        pmix_status_t irc = PMIX_ERR_NOT_FOUND;
         pmix_status_t lrc = PMIX_ERR_NOT_FOUND, rrc = PMIX_ERR_NOT_FOUND;
+        pmix_status_t grc = PMIX_ERR_NOT_FOUND;
+        pmix_rank_t irank = PMIX_RANK_INVALID;
         pmix_rank_t lrank = PMIX_RANK_INVALID, rrank = PMIX_RANK_INVALID;
+        pmix_rank_t grank = PMIX_RANK_INVALID, low = PMIX_RANK_INVALID;
+        keep_ctx_t kc = {trk};
 
-        /* each table gives its lowest visible rank; the lower of the two
-         * answers, so the result does not depend on which table holds it */
+        /* each table gives its lowest visible rank; the lowest of them
+         * answers, so the result does not depend on which table holds it
+         * - "internal" too, which on a client holds what it has read
+         * about other ranks, so the answer does not depend on what has
+         * been read before either. "global" is visible from anywhere, so
+         * a scope that narrows the ranks is the only filter it takes. */
+        PMIX_CONSTRUCT(&ik, pmix_list_t);
         PMIX_CONSTRUCT(&lk, pmix_list_t);
         PMIX_CONSTRUCT(&rk, pmix_list_t);
-        if (PMIX_REMOTE != scope) {
+        PMIX_CONSTRUCT(&gk, pmix_list_t);
+        if (PMIX_SCOPE_UNDEF == scope || PMIX_GLOBAL == scope) {
+            irc = pmix_hash_fetch_lowest_rank_if(&trk->internal, PMIX_RANK_VALID, key,
+                                                 qualifiers, nqual, &ik, NULL, NULL, NULL,
+                                                 &irank);
+        }
+        if (PMIX_ERR_NOMEM != irc && PMIX_REMOTE != scope) {
             lrc = pmix_hash_fetch_lowest_rank_if(&trk->local, PMIX_RANK_VALID, key,
                                                  qualifiers, nqual, &lk, NULL,
-                                                 keep_local, trk, &lrank);
+                                                 keep_local, &kc, &lrank);
         }
         if (PMIX_ERR_NOMEM != lrc && PMIX_LOCAL != scope) {
             rrc = pmix_hash_fetch_lowest_rank_if(&trk->remote, PMIX_RANK_VALID, key,
                                                  qualifiers, nqual, &rk, NULL,
-                                                 keep_remote, trk, &rrank);
+                                                 keep_remote, &kc, &rrank);
         }
-        if (PMIX_ERR_NOMEM == lrc || PMIX_ERR_NOMEM == rrc) {
+        if (PMIX_ERR_NOMEM != lrc && PMIX_ERR_NOMEM != rrc) {
+            grc = pmix_hash_fetch_lowest_rank_if(&trk->global, PMIX_RANK_VALID, key,
+                                                 qualifiers, nqual, &gk, NULL,
+                                                 (PMIX_LOCAL == scope) ? keep_local :
+                                                 (PMIX_REMOTE == scope) ? keep_remote : NULL,
+                                                 &kc, &grank);
+        }
+        if (PMIX_ERR_NOMEM == irc || PMIX_ERR_NOMEM == lrc || PMIX_ERR_NOMEM == rrc ||
+            PMIX_ERR_NOMEM == grc) {
+            PMIX_LIST_DESTRUCT(&ik);
             PMIX_LIST_DESTRUCT(&lk);
             PMIX_LIST_DESTRUCT(&rk);
+            PMIX_LIST_DESTRUCT(&gk);
             return PMIX_ERR_NOMEM;
         }
-        if (PMIX_SUCCESS == lrc && (PMIX_SUCCESS != rrc || lrank <= rrank)) {
-            while (NULL != (kv = (pmix_kval_t *) pmix_list_remove_first(&lk))) {
-                pmix_list_append(kvs, &kv->super);
-            }
-        } else if (PMIX_SUCCESS == rrc) {
-            while (NULL != (kv = (pmix_kval_t *) pmix_list_remove_first(&rk))) {
+        /* ties go to what the rank put - local, then global, then remote,
+         * a rank's put key being in one of local/global or remote/global -
+         * and only then to internal, the host's word about the rank or
+         * what a client has read about it before */
+        irank = lower_rank(irc, irank);
+        lrank = lower_rank(lrc, lrank);
+        rrank = lower_rank(rrc, rrank);
+        grank = lower_rank(grc, grank);
+        if (PMIX_RANK_INVALID != lrank) {
+            best = &lk;
+            low = lrank;
+        }
+        if (PMIX_RANK_INVALID != grank && (NULL == best || grank < low)) {
+            best = &gk;
+            low = grank;
+        }
+        if (PMIX_RANK_INVALID != rrank && (NULL == best || rrank < low)) {
+            best = &rk;
+            low = rrank;
+        }
+        if (PMIX_RANK_INVALID != irank && (NULL == best || irank < low)) {
+            best = &ik;
+            low = irank;
+        }
+        if (PMIX_RANK_INVALID != low && lrank == low && rrank == low) {
+            /* the answering rank holds the key at both scopes, and only a
+             * rank whose node we cannot tell passes both filters - so we
+             * cannot say which copy this reader may see */
+            best = NULL;
+            PMIX_LIST_DESTRUCT(&ik);
+            PMIX_LIST_DESTRUCT(&lk);
+            PMIX_LIST_DESTRUCT(&rk);
+            PMIX_LIST_DESTRUCT(&gk);
+            return PMIX_ERR_DUPLICATE_KEY;
+        }
+        if (NULL != best) {
+            while (NULL != (kv = (pmix_kval_t *) pmix_list_remove_first(best))) {
                 pmix_list_append(kvs, &kv->super);
             }
         }
+        PMIX_LIST_DESTRUCT(&ik);
         PMIX_LIST_DESTRUCT(&lk);
         PMIX_LIST_DESTRUCT(&rk);
+        PMIX_LIST_DESTRUCT(&gk);
         if (pmix_list_get_size(kvs) == mark) {
             /* Nothing we may see. If the key is here all the same, every
              * copy of it is one we may not see - hidden by where its
@@ -789,11 +963,13 @@ static pmix_status_t fetch_visible_any(pmix_job_t *trk, pmix_scope_t scope,
              * that is already here and will never be shown to this
              * reader. A legacy key is unique to the job, so this is the
              * poster's copy. */
+            pmix_hash_table_t *all[3] = {&trk->local, &trk->remote, &trk->global};
+            int t;
+
             PMIX_CONSTRUCT(&lk, pmix_list_t);
-            lrc = pmix_hash_fetch_lowest_rank(&trk->local, PMIX_RANK_VALID, key,
-                                              qualifiers, nqual, &lk, NULL);
-            if (PMIX_SUCCESS != lrc && PMIX_ERR_NOMEM != lrc) {
-                lrc = pmix_hash_fetch_lowest_rank(&trk->remote, PMIX_RANK_VALID, key,
+            lrc = PMIX_ERR_NOT_FOUND;
+            for (t = 0; t < 3 && PMIX_SUCCESS != lrc && PMIX_ERR_NOMEM != lrc; t++) {
+                lrc = pmix_hash_fetch_lowest_rank(all[t], PMIX_RANK_VALID, key,
                                                   qualifiers, nqual, &lk, NULL);
             }
             PMIX_LIST_DESTRUCT(&lk);
@@ -807,9 +983,24 @@ static pmix_status_t fetch_visible_any(pmix_job_t *trk, pmix_scope_t scope,
     } else {
         /* "everything from every rank" is an aggregate: each rank gives
          * what this process may see of it, in rank order */
-        rc = PMIX_SUCCESS;
-        bound = job_rank_bound(trk, &trk->local, &trk->remote);
-        for (rnk = 0; rnk < bound && PMIX_ERR_NOMEM != rc; rnk++) {
+        keep_ctx_t kc = {trk};
+        pmix_rank_t *ranks;
+        size_t nranks, i;
+
+        rc = job_ranks(&trk->local, &trk->remote, &trk->global, &trk->internal, &ranks, &nranks);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+        for (i = 0; i < nranks && PMIX_ERR_NOMEM != rc; i++) {
+            rnk = ranks[i];
+            if (keep_me(rnk, &kc)) {
+                /* our own data, whatever the scope: everything we put -
+                 * and what the host said about us when the scope reads
+                 * that */
+                rc = fetch_own_all(trk, rnk,
+                                   PMIX_SCOPE_UNDEF == scope || PMIX_GLOBAL == scope, kvs);
+                continue;
+            }
             loc = rank_locality(trk, rnk);
             if (pmix_gds_base_scope_contradicts(scope, loc)) {
                 continue;
@@ -820,7 +1011,11 @@ static pmix_status_t fetch_visible_any(pmix_job_t *trk, pmix_scope_t scope,
             if (PMIX_ERR_NOMEM != rc && PMIX_GDS_LOC_LOCAL != loc) {
                 rc = pmix_hash_fetch(&trk->remote, rnk, NULL, NULL, 0, kvs, NULL);
             }
+            if (PMIX_ERR_NOMEM != rc) {
+                rc = pmix_hash_fetch(&trk->global, rnk, NULL, NULL, 0, kvs, NULL);
+            }
         }
+        free(ranks);
         if (PMIX_ERR_NOMEM == rc) {
             return rc;
         }
@@ -828,10 +1023,255 @@ static pmix_status_t fetch_visible_any(pmix_job_t *trk, pmix_scope_t scope,
     return (pmix_list_get_size(kvs) > mark) ? PMIX_SUCCESS : PMIX_ERR_NOT_FOUND;
 }
 
+/* Read one group of tables: the first keyed hit, or everything they hold
+ * for the rank. For PMIX_RANK_UNDEF a keyed read takes the lowest rank
+ * any of the tables has, and a NULL-key read every rank in order. The
+ * internal table also answers for job-level data, filed under
+ * PMIX_RANK_WILDCARD. */
+static pmix_status_t read_group(pmix_job_t *trk, pmix_hash_table_t **grp, int ngrp,
+                                pmix_rank_t rank, const char *key,
+                                pmix_info_t *qualifiers, size_t nqual, pmix_list_t *kvs)
+{
+    const size_t mark = pmix_list_get_size(kvs);
+    pmix_status_t rc = PMIX_ERR_NOT_FOUND;
+    pmix_rank_t got, low = PMIX_RANK_INVALID;
+    pmix_list_t scratch, best;
+    pmix_kval_t *kv;
+    int t;
+
+    if (PMIX_RANK_UNDEF != rank) {
+        for (t = 0; t < ngrp; t++) {
+            rc = pmix_hash_fetch(grp[t], rank, key, qualifiers, nqual, kvs, NULL);
+            if (PMIX_ERR_NOMEM == rc) {
+                return rc;
+            }
+            if (NULL != key && pmix_list_get_size(kvs) > mark) {
+                break;
+            }
+        }
+        return (pmix_list_get_size(kvs) > mark) ? PMIX_SUCCESS : PMIX_ERR_NOT_FOUND;
+    }
+
+    if (NULL != key) {
+        /* Any rank could be the source, so this is a search. Let the
+         * datastore walk the entries it actually holds once, rather than
+         * asking it for every rank the job could have: an un-fenced
+         * client's tables are empty, and probing each of them nprocs
+         * times is where a PMIx_Get(NULL, key) spends its time at scale.
+         * The lowest-numbered match answers. */
+        PMIX_CONSTRUCT(&best, pmix_list_t);
+        for (t = 0; t < ngrp; t++) {
+            PMIX_CONSTRUCT(&scratch, pmix_list_t);
+            rc = pmix_hash_fetch_lowest_rank_if(grp[t], PMIX_RANK_VALID, key, qualifiers,
+                                                nqual, &scratch, NULL, NULL, NULL, &got);
+            if (PMIX_ERR_NOMEM == rc) {
+                PMIX_LIST_DESTRUCT(&scratch);
+                PMIX_LIST_DESTRUCT(&best);
+                return rc;
+            }
+            if (PMIX_SUCCESS == rc && (PMIX_RANK_INVALID == low || got < low)) {
+                low = got;
+                PMIX_LIST_DESTRUCT(&best);
+                PMIX_CONSTRUCT(&best, pmix_list_t);
+                while (NULL != (kv = (pmix_kval_t *) pmix_list_remove_first(&scratch))) {
+                    pmix_list_append(&best, &kv->super);
+                }
+            }
+            PMIX_LIST_DESTRUCT(&scratch);
+        }
+        while (NULL != (kv = (pmix_kval_t *) pmix_list_remove_first(&best))) {
+            pmix_list_append(kvs, &kv->super);
+        }
+        PMIX_LIST_DESTRUCT(&best);
+        if (pmix_list_get_size(kvs) > mark) {
+            return PMIX_SUCCESS;
+        }
+        /* Job-level data is filed under no rank at all - it lives in
+         * "internal" under PMIX_RANK_WILDCARD - so the search above cannot
+         * see it, and an UNDEF rank means "anything in this nspace" rather
+         * than "any rank in this nspace". */
+        if (&trk->internal == grp[0]) {
+            rc = pmix_hash_fetch(&trk->internal, PMIX_RANK_WILDCARD, key, qualifiers, nqual,
+                                 kvs, NULL);
+            if (PMIX_ERR_NOMEM == rc) {
+                return rc;
+            }
+        }
+        return (pmix_list_get_size(kvs) > mark) ? PMIX_SUCCESS : PMIX_ERR_NOT_FOUND;
+    }
+
+    /* "everything from every rank" is an aggregate, not a search: each
+     * rank contributes, and the order they land in the list is visible
+     * to the caller. Collect them in rank order. */
+    {
+        pmix_rank_t *ranks;
+        size_t nranks, i;
+
+        rc = pmix_hash_stored_ranks(grp, (size_t) ngrp, &ranks, &nranks);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+        for (i = 0; i < nranks; i++) {
+            for (t = 0; t < ngrp; t++) {
+                rc = pmix_hash_fetch(grp[t], ranks[i], NULL, NULL, 0, kvs, NULL);
+                if (PMIX_ERR_NOMEM == rc) {
+                    free(ranks);
+                    return rc;
+                }
+            }
+        }
+        free(ranks);
+    }
+    if (&trk->internal == grp[0]) {
+        rc = pmix_hash_fetch(&trk->internal, PMIX_RANK_WILDCARD, NULL, NULL, 0, kvs, NULL);
+        if (PMIX_ERR_NOMEM == rc) {
+            return rc;
+        }
+    }
+    return (pmix_list_get_size(kvs) > mark) ? PMIX_SUCCESS : PMIX_ERR_NOT_FOUND;
+}
+
+/* The fetch of stored tables by scope, without the visibility rule.
+ *
+ * A value is in one table (see store_scoped() in gds_hash.c), so each
+ * scope names the tables it can be in:
+ *  - exact: the one table for the scope;
+ *  - PMIX_INTERNAL, or job-level data at a scope of PMIX_LOCAL or
+ *    PMIX_REMOTE: "internal";
+ *  - PMIX_LOCAL: "local", then "global"; PMIX_REMOTE: "remote", then
+ *    "global";
+ *  - PMIX_SCOPE_UNDEF: the first of "local" + "global", "remote" +
+ *    "global" and "internal" that has anything - so a key put at both
+ *    PMIX_LOCAL and PMIX_REMOTE reads as its PMIX_LOCAL value, and a key
+ *    in "internal" as well as a put scope reads as the put value. A
+ *    reserved key reads "internal" first. A NULL-key read of this
+ *    process's own rank instead gathers all of them: what the host said
+ *    about it and everything it put, a key put at two scopes appearing
+ *    twice (fetch_own_all());
+ *  - PMIX_GLOBAL: everything in all four - except that a search of every
+ *    rank for a key gives one answer, as with no scope. */
+static pmix_status_t fetch_tables(pmix_job_t *trk, const pmix_proc_t *proc,
+                                  pmix_scope_t scope, bool exact, const char *key,
+                                  pmix_info_t *qualifiers, size_t nqual, pmix_list_t *kvs)
+{
+    const size_t mark = pmix_list_get_size(kvs);
+    pmix_hash_table_t *grp[3];
+    pmix_list_t scratch;
+    pmix_status_t rc = PMIX_ERR_NOT_FOUND;
+
+    if (exact) {
+        if (!PMIX_RANK_IS_VALID(proc->rank)) {
+            return PMIX_ERR_BAD_PARAM;
+        }
+        if (PMIX_LOCAL == scope) {
+            grp[0] = &trk->local;
+        } else if (PMIX_REMOTE == scope) {
+            grp[0] = &trk->remote;
+        } else if (PMIX_GLOBAL == scope) {
+            grp[0] = &trk->global;
+        } else if (PMIX_INTERNAL == scope) {
+            grp[0] = &trk->internal;
+        } else {
+            return PMIX_ERR_BAD_PARAM;
+        }
+        return read_group(trk, grp, 1, proc->rank, key, qualifiers, nqual, kvs);
+    }
+
+    if (PMIX_INTERNAL == scope ||
+        (PMIX_RANK_WILDCARD == proc->rank &&
+         (PMIX_LOCAL == scope || PMIX_REMOTE == scope))) {
+        grp[0] = &trk->internal;
+        return read_group(trk, grp, 1, proc->rank, key, qualifiers, nqual, kvs);
+    }
+    if (PMIX_LOCAL == scope || PMIX_REMOTE == scope) {
+        grp[0] = (PMIX_LOCAL == scope) ? &trk->local : &trk->remote;
+        grp[1] = &trk->global;
+        rc = read_group(trk, grp, 2, proc->rank, key, qualifiers, nqual, kvs);
+        if (PMIX_SUCCESS == rc || PMIX_ERR_NOMEM == rc || !PMIX_RANK_IS_VALID(proc->rank)) {
+            return rc;
+        }
+        /* Not here - but is it at the other scope? Say so, so the caller
+         * does not wait for data that will never appear within this
+         * scope. */
+        PMIX_CONSTRUCT(&scratch, pmix_list_t);
+        rc = pmix_hash_fetch((PMIX_LOCAL == scope) ? &trk->remote : &trk->local, proc->rank,
+                             key, qualifiers, nqual, &scratch, NULL);
+        if (PMIX_SUCCESS == rc || 0 < pmix_list_get_size(&scratch)) {
+            rc = PMIX_ERR_EXISTS_OUTSIDE_SCOPE;
+        } else if (PMIX_ERR_NOMEM != rc) {
+            rc = PMIX_ERR_NOT_FOUND;
+        }
+        PMIX_LIST_DESTRUCT(&scratch);
+        return rc;
+    }
+    if (PMIX_GLOBAL == scope && PMIX_RANK_UNDEF == proc->rank && NULL != key) {
+        /* a search: one answer, as with no scope */
+        goto undef_scope;
+    }
+    if (PMIX_GLOBAL == scope) {
+        pmix_hash_table_t *all[4] = {&trk->internal, &trk->local, &trk->global, &trk->remote};
+        int t;
+
+        for (t = 0; t < 4; t++) {
+            rc = read_group(trk, &all[t], 1, proc->rank, key, qualifiers, nqual, kvs);
+            if (PMIX_ERR_NOMEM == rc) {
+                return rc;
+            }
+            /* there is no need to check other scopes for reserved keys */
+            if (PMIX_SUCCESS == rc && NULL != key && PMIX_CHECK_RESERVED_KEY(key)) {
+                break;
+            }
+        }
+        return (pmix_list_get_size(kvs) > mark) ? PMIX_SUCCESS : PMIX_ERR_NOT_FOUND;
+    }
+    if (PMIX_SCOPE_UNDEF != scope) {
+        PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
+        return PMIX_ERR_BAD_PARAM;
+    }
+
+    if (NULL == key && pmix_gds_base_is_me(proc)) {
+        return fetch_own_all(trk, proc->rank, true, kvs);
+    }
+
+undef_scope:
+    /* A reserved key is the host's or the library's, so "internal"
+     * answers first - but not only: group info, which carries reserved
+     * keys such as PMIX_GROUP_LOCAL_CID, is stored qualified at
+     * PMIX_GLOBAL. Anything else answers from what the rank put first:
+     * the same key held in "internal" as well is read there only by a
+     * get that asks for PMIX_INTERNAL. */
+    if (NULL != key && PMIX_CHECK_RESERVED_KEY(key)) {
+        grp[0] = &trk->internal;
+        rc = read_group(trk, grp, 1, proc->rank, key, qualifiers, nqual, kvs);
+        if (PMIX_ERR_NOT_FOUND != rc) {
+            return rc;
+        }
+    }
+    if (NULL == key) {
+        /* everything there is */
+        pmix_hash_table_t *all[4] = {&trk->internal, &trk->local, &trk->global, &trk->remote};
+
+        return read_group(trk, all, 4, proc->rank, NULL, NULL, 0, kvs);
+    }
+    grp[0] = &trk->local;
+    grp[1] = &trk->global;
+    rc = read_group(trk, grp, 2, proc->rank, key, qualifiers, nqual, kvs);
+    if (PMIX_ERR_NOT_FOUND == rc) {
+        grp[0] = &trk->remote;
+        rc = read_group(trk, grp, 2, proc->rank, key, qualifiers, nqual, kvs);
+    }
+    if (PMIX_ERR_NOT_FOUND == rc && !PMIX_CHECK_RESERVED_KEY(key)) {
+        grp[0] = &trk->internal;
+        rc = read_group(trk, grp, 1, proc->rank, key, qualifiers, nqual, kvs);
+    }
+    return rc;
+}
+
 pmix_status_t pmix_gds_hash_fetch(struct pmix_peer_t *pr,
                                   const pmix_proc_t *proc, pmix_scope_t scope, bool copy,
                                   const char *key, pmix_info_t qualifiers[], size_t nqual,
-                                  pmix_realm_t realm, bool visibility, pmix_list_t *kvs)
+                                  pmix_realm_t realm, bool visibility, bool exact,
+                                  pmix_list_t *kvs)
 {
     pmix_peer_t *peer = (pmix_peer_t*)pr;
     pmix_job_t *trk;
@@ -839,8 +1279,8 @@ pmix_status_t pmix_gds_hash_fetch(struct pmix_peer_t *pr,
     pmix_kval_t *kv, *kvptr;
     pmix_info_t *iptr;
     size_t n, ninfo, niptr;
-    pmix_hash_table_t *ht;
-    pmix_rank_t rnk, bound;
+    pmix_rank_t rnk, *ranks;
+    size_t nranks, ri;
     pmix_list_t rkvs;
     bool sessioninfo = false;
     bool nodeinfo = false;
@@ -894,12 +1334,17 @@ pmix_status_t pmix_gds_hash_fetch(struct pmix_peer_t *pr,
             return rc;
         }
         /* finally, we need the job-level info for each rank in the job */
-        bound = job_rank_bound(trk, &trk->internal, NULL);
-        for (rnk = 0; rnk < bound; rnk++) {
+        rc = job_ranks(&trk->internal, NULL, NULL, NULL, &ranks, &nranks);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+        for (ri = 0; ri < nranks; ri++) {
+            rnk = ranks[ri];
             PMIX_CONSTRUCT(&rkvs, pmix_list_t);
             rc = pmix_hash_fetch(&trk->internal, rnk, NULL, NULL, 0, &rkvs, NULL);
             if (PMIX_ERR_NOMEM == rc) {
                 PMIX_LIST_DESTRUCT(&rkvs);
+                free(ranks);
                 return rc;
             }
             if (0 == pmix_list_get_size(&rkvs)) {
@@ -911,6 +1356,7 @@ pmix_status_t pmix_gds_hash_fetch(struct pmix_peer_t *pr,
             PMIX_KVAL_NEW(kv, PMIX_PROC_INFO_ARRAY);
             if (NULL == kv) {
                 PMIX_LIST_DESTRUCT(&rkvs);
+                free(ranks);
                 return PMIX_ERR_NOMEM;
             }
             niptr = ninfo + 1; // need space for the rank
@@ -918,6 +1364,7 @@ pmix_status_t pmix_gds_hash_fetch(struct pmix_peer_t *pr,
             if (NULL == kv->value->data.darray) {
                 PMIX_RELEASE(kv);
                 PMIX_LIST_DESTRUCT(&rkvs);
+                free(ranks);
                 return PMIX_ERR_NOMEM;
             }
             kv->value->type = PMIX_DATA_ARRAY;
@@ -936,6 +1383,7 @@ pmix_status_t pmix_gds_hash_fetch(struct pmix_peer_t *pr,
             /* release the search result */
             PMIX_LIST_DESTRUCT(&rkvs);
         }
+        free(ranks);
         return PMIX_SUCCESS;
     }
 
@@ -959,16 +1407,14 @@ pmix_status_t pmix_gds_hash_fetch(struct pmix_peer_t *pr,
                 PMIX_ERR_NOT_FOUND != rc &&
                 PMIX_RANK_WILDCARD == proc->rank) {
                 /* need to check internal as we might have an older peer */
-                ht = &trk->internal;
-                goto doover;
+                goto readtables;
             }
             return rc;
         } else if (appinfo) {
             rc = pmix_gds_hash_fetch_appinfo(peer, key, &trk->apps, qualifiers, nqual, kvs);
             if (PMIX_SUCCESS != rc && PMIX_RANK_WILDCARD == proc->rank) {
                 /* need to check internal as we might have an older peer */
-                ht = &trk->internal;
-                goto doover;
+                goto readtables;
             }
             return rc;
         }
@@ -983,162 +1429,8 @@ pmix_status_t pmix_gds_hash_fetch(struct pmix_peer_t *pr,
         return fetch_visible_rank(trk, proc->rank, scope, key, qualifiers, nqual, kvs);
     }
 
-    /* fetch from the corresponding hash table - note that
-     * we always provide a copy as we don't support
-     * shared memory */
-    /* PMIX_GLOBAL starts on the internal table and walks outward through
-     * the "doover" logic below, so it belongs to the first arm only -
-     * naming it again on the local arm selects nothing. */
-    if (PMIX_INTERNAL == scope ||
-        PMIX_SCOPE_UNDEF == scope ||
-        PMIX_GLOBAL == scope ||
-        PMIX_RANK_WILDCARD == proc->rank) {
-        ht = &trk->internal;
-    } else if (PMIX_LOCAL == scope) {
-        ht = &trk->local;
-    } else if (PMIX_REMOTE == scope) {
-        ht = &trk->remote;
-    } else {
-        PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
-        return PMIX_ERR_BAD_PARAM;
-    }
-
-doover:
-    /* if rank=PMIX_RANK_UNDEF, then we need to search all
-     * known ranks for this nspace as any one of them could
-     * be the source */
-    if (PMIX_RANK_UNDEF == proc->rank) {
-        if (NULL != key) {
-            /* Any rank could be the source, so this is a search. Let the
-             * datastore walk the entries it actually holds once, rather
-             * than asking it for every rank the job could have: an
-             * un-fenced client's "local" and "remote" tables are empty,
-             * and probing each of them nprocs times is where a
-             * PMIx_Get(NULL, key) spends its time at scale. The helper
-             * returns the lowest-numbered match, which is what the
-             * ascending loop this replaces produced. */
-            rc = pmix_hash_fetch_lowest_rank(ht, PMIX_RANK_VALID, key,
-                                             qualifiers, nqual, kvs, NULL);
-            if (PMIX_ERR_NOMEM == rc) {
-                return rc;
-            }
-            if (PMIX_SUCCESS == rc) {
-                return rc;
-            }
-        } else {
-            /* "everything from every rank" is an aggregate, not a
-             * search: each rank contributes, and the order they land in
-             * the list is visible to the caller. Keep collecting them in
-             * rank order. */
-            bound = job_rank_bound(trk, ht, NULL);
-            for (rnk = 0; rnk < bound; rnk++) {
-                rc = pmix_hash_fetch(ht, rnk, key, qualifiers, nqual, kvs, NULL);
-                if (PMIX_ERR_NOMEM == rc) {
-                    return rc;
-                }
-            }
-        }
-        /* Job-level data is filed under no rank at all - it lives in
-         * "internal" under PMIX_RANK_WILDCARD - so neither pass above can
-         * see it, and an UNDEF rank means "anything in this nspace" rather
-         * than "any rank in this nspace". Ask for it here.
-         *
-         * Only on the pass that is actually reading that table, though.
-         * The doover below returns here for "local" and then "remote",
-         * and job data is in neither; repeating the fetch each time round
-         * would append the same value three times, and the client's
-         * process_values() reads a count above one as "an aggregate of
-         * everything this proc put" - so the application would be handed
-         * a PMIX_DATA_ARRAY of duplicates where it asked for a scalar. */
-        if (ht == &trk->internal) {
-            if (NULL == key) {
-                rc = pmix_hash_fetch(&trk->internal, PMIX_RANK_WILDCARD, NULL,
-                                     NULL, 0, kvs, NULL);
-            } else {
-                rc = pmix_hash_fetch(&trk->internal, PMIX_RANK_WILDCARD, key,
-                                     qualifiers, nqual, kvs, NULL);
-                if (PMIX_SUCCESS == rc) {
-                    return rc;
-                }
-            }
-        } else {
-            rc = PMIX_ERR_NOT_FOUND;
-        }
-    } else {
-        rc = pmix_hash_fetch(ht, proc->rank, key, qualifiers, nqual, kvs, NULL);
-    }
-    if (PMIX_SUCCESS == rc) {
-        if (NULL != key && PMIX_CHECK_RESERVED_KEY(key)) {
-            // there is no need to check other scopes for
-            // reserved keys
-            return PMIX_SUCCESS;
-        }
-        if (PMIX_GLOBAL == scope) {
-            if (ht == &trk->local) {
-                /* need to do this again for the remote data */
-                ht = &trk->remote;
-                goto doover;
-            } else if (ht == &trk->internal) {
-                /* check local */
-                ht = &trk->local;
-               goto doover;
-            }
-        }
-    } else {
-        if (PMIX_GLOBAL == scope || PMIX_SCOPE_UNDEF == scope) {
-            if (ht == &trk->internal) {
-                /* need to also try the local data */
-                ht = &trk->local;
-                goto doover;
-            } else if (ht == &trk->local) {
-                /* need to also try the remote data */
-                ht = &trk->remote;
-                goto doover;
-            }
-        }
-    }
-    if (0 == pmix_list_get_size(kvs)) {
-        /* if we didn't find it and the rank was valid, then
-         * check to see if the data exists in a different scope.
-         * This is done to avoid having the process go into a
-         * timeout wait when the data will never appear within
-         * the specified scope */
-        if (PMIX_RANK_IS_VALID(proc->rank)) {
-            if (PMIX_LOCAL == scope) {
-                /* check the remote scope */
-                rc = pmix_hash_fetch(&trk->remote, proc->rank, key, qualifiers, nqual, kvs, NULL);
-                if (PMIX_SUCCESS == rc || 0 < pmix_list_get_size(kvs)) {
-                    while (NULL != (kv = (pmix_kval_t *) pmix_list_remove_first(kvs))) {
-                        PMIX_RELEASE(kv);
-                    }
-                    rc = PMIX_ERR_EXISTS_OUTSIDE_SCOPE;
-                } else {
-                    rc = PMIX_ERR_NOT_FOUND;
-                }
-            } else if (PMIX_REMOTE == scope) {
-                /* check the local scope */
-                rc = pmix_hash_fetch(&trk->local, proc->rank, key, qualifiers, nqual, kvs, NULL);
-                if (PMIX_SUCCESS == rc || 0 < pmix_list_get_size(kvs)) {
-                    while (NULL != (kv = (pmix_kval_t *) pmix_list_remove_first(kvs))) {
-                        PMIX_RELEASE(kv);
-                    }
-                    rc = PMIX_ERR_EXISTS_OUTSIDE_SCOPE;
-                } else {
-                    rc = PMIX_ERR_NOT_FOUND;
-                }
-            }
-        } else {
-            rc = PMIX_ERR_NOT_FOUND;
-        }
-    } else {
-        // since we found something, the fetch is a success.
-        // We need to set the status here because the fetch on the
-        // last scope we tried might not have succeeded, but
-        // we found things in an earlier scope we tried
-        rc = PMIX_SUCCESS;
-    }
-
-    return rc;
+readtables:
+    return fetch_tables(trk, proc, scope, exact, key, qualifiers, nqual, kvs);
 }
 
 pmix_status_t pmix_gds_hash_fetch_arrays(struct pmix_peer_t *pr, pmix_buffer_t *reply)

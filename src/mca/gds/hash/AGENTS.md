@@ -63,19 +63,62 @@ All state hangs off `pmix_mca_gds_hash_component`, which owns two lists:
 `myjobs` (one `pmix_job_t` per nspace) and `mysessions`. The tracker
 classes, all in `gds_hash.h`:
 
-- **`pmix_job_t`** — per nspace. Holds three `pmix_hash_table_t`s that are
-  the heart of the store: **`internal`** (job-level data and this proc's
-  own data, keyed by `PMIX_RANK_WILDCARD` or rank), **`remote`**, and
-  **`local`**. Also carries `apps` and `nodeinfo` lists, a back
+- **`pmix_job_t`** — per nspace. Holds four `pmix_hash_table_t`s that are
+  the heart of the store: **`internal`** (job-level data, what the host
+  said about each rank, `PMIX_INTERNAL` puts, and on a client what it read
+  about other processes; keyed by `PMIX_RANK_WILDCARD` or rank),
+  **`local`**, **`remote`** and **`global`**. Also carries `apps` and `nodeinfo` lists, a back
   pointer to its `pmix_namespace_t`, and its `session`.
 - **`pmix_session_t`** — `sessioninfo` + `nodeinfo` for a session id.
 - **`pmix_apptrkr_t`** — per-application `appinfo` + `nodeinfo`.
 - **`pmix_nodeinfo_t`** — a node's id, hostname, aliases, and `info` list.
 
-The three hash tables encode PMIx **scope**: `store` routes an
-`INTERNAL`-scope kval to `internal`, `REMOTE` to `remote`, `LOCAL` to
-`local`, and `GLOBAL` to *both* `remote` and `local`; `fetch` then honors
-the requested scope when reading them back. The `PMIX_HASH_*` bitmask flags
+The hash tables encode PMIx **scope**: `store` routes an `INTERNAL`-scope
+kval to `internal`, `REMOTE` to `remote`, `LOCAL` to `local`, and `GLOBAL`
+to `global`; `fetch` then honors the requested scope when reading them
+back.
+
+**Each value is held once.** `store_scoped()` in `gds_hash.c` keeps one
+rule: a key in `global` is in neither `local` nor `remote` for that rank.
+A `GLOBAL` put takes the key out of both. A `LOCAL` put of a key held in
+`global` moves the global value to `remote` - readers elsewhere still see
+it - and stores the new one in `local`; `REMOTE` is the mirror image.
+`DEL_LOCAL` of a global key moves it to `remote`, `DEL_REMOTE` to
+`local`, and `DEL_GLOBAL` takes it out of all three. Qualified values
+follow the same rule. A value is named by its key and **exactly** its
+qualifiers - the same set, not one that includes them - so
+`pmix_hash_remove_value()` and `pmix_hash_move_value()` match entries
+that way, never through `lookup_keyval()`: that one matches a superset,
+which is right for a read and would make a put of `K{host}` move or
+remove `K{host,node}`. Both name one entry of the table, so a value
+filed under `PMIX_RANK_UNDEF` is never a search for another rank's. A
+put stores its own value first and then moves the global one, taking
+the new value back out if the move fails, so a failure never leaves a
+reader at either scope without a value. A fence result's value for a
+rank (`store_modex_value()`) goes in `remote` and replaces a copy of
+the same value in `global` - the group path stores construct data
+there. So a reader on this node reads `local` +
+`global`, one elsewhere `remote` + `global`, and both see exactly what the
+puts said with nothing to merge. A `GLOBAL` value used to be stored in
+both `local` and `remote`, and a process's own puts a third time in
+`internal`; nothing reads `internal` for a process's own put data now.
+
+**Which tables a scope reads** (`fetch_tables()` in `gds_fetch.c`,
+without the visibility rule): `LOCAL` reads `local` then `global`,
+`REMOTE` `remote` then `global`; `INTERNAL` reads `internal`; no scope
+takes the first of `local` + `global`, `remote` + `global` and `internal`
+that answers, so a key put at both `LOCAL` and `REMOTE` reads as its
+`LOCAL` value whatever order the puts came in, and a key held in
+`internal` as well as a put table reads as the put value (a reserved key
+reads `internal` first - group info, stored qualified at `GLOBAL`, carries
+reserved keys too); `GLOBAL` gathers all four. A `NULL`-key read
+with no scope gathers all four too. A `NULL`-key read of the process's
+own rank (`fetch_own_all()`) gathers `internal`, `local`, `global` and
+`remote` with nothing dropped - "everything about me", so a key put at
+two scopes appears twice. The fetch's `exact`
+argument (`pmix_cb_t.scope_exact`) reads only the one table for the scope,
+for a valid rank; the client's commit uses it to send each value in its
+own scope's block. The `PMIX_HASH_*` bitmask flags
 (`JOB_SIZE`, `MAX_PROCS`, `NUM_NODES`, `NODE_MAP`, `PROC_MAP`) track which
 job-defining keys have already been seen while caching, so duplicates
 (e.g. two node maps) are caught as `PMIX_ERR_BAD_PARAM` and so `store_map`
@@ -120,7 +163,14 @@ below.
   above.
 - **`store_modex`** — delegates to `pmix_gds_base_store_modex` (the base
   envelope walker) with `_hash_store_modex` as the per-proc callback, which
-  stores remote-proc kvals into `trk->remote`.
+  stores remote-proc kvals into `trk->remote`. Two blob flags change that
+  (see `src/mca/gds/base/AGENTS.md`): a blob flagged `PMIX_GDS_MODEX_OWN`
+  - a rank of this server's own - is not stored, since this module
+  already holds that rank's committed values (in `remote` and `global`) and they may be newer than the result;
+  the server's modex log reads its contributions from there. A blob
+  flagged `PMIX_GDS_MODEX_COMPLETE` first has `drop_stale()` remove every
+  key held for the rank that the blob does not carry, and announce each
+  removal with `pmix_server_notify_deleted`, as a tombstone's removal is.
 - **`fetch`** (`gds_fetch.c`) — resolves a `(peer, proc, key, scope)`
   request into a list of `pmix_kval_t`, reading the appropriate hash tables
   and the session/node/app lists, formatted for the requesting peer.
@@ -177,12 +227,11 @@ below.
     as "an aggregate of everything this proc put", so the application got
     a `PMIX_DATA_ARRAY` of duplicates where it asked for a scalar.
 
-  **The `doover` loop is why the job-level fetch is guarded on
-  `ht == &trk->internal`.** The `PMIX_RANK_UNDEF` branch asks the
-  job-level table for the key after the per-rank search misses, and the
-  loop comes back through that branch for `local` and then `remote`.
-  Job data is in neither, and repeating the fetch on each pass is exactly
-  the duplicate-answer bug the list had. Regression coverage for all of
+  **That is why `read_group()` asks the job-level table only for the
+  group that starts with `internal`.** A `PMIX_RANK_UNDEF` read asks it
+  for the key after the per-rank search misses, and a read walks several
+  groups of tables. Job data is in none of the others, and repeating the
+  fetch for each group is exactly the duplicate-answer bug the list had. Regression coverage for all of
   it is `test/unit/get_api.c`.
 
   **`gds/shmem3` had the same field and the same shape**, and never
@@ -206,9 +255,9 @@ below.
 - **A `PMIx_Get` reads one of `local` and `remote`, never both.** With the
   fetch's `visibility` set (see "What a `PMIx_Get` may see" in
   [`../AGENTS.md`](../AGENTS.md)), `fetch_visible_rank()` in `gds_fetch.c`
-  reads `internal` (for an unscoped or `PMIX_GLOBAL` get) and then `local`
-  for a target on this node or `remote` for one on another node. A
-  `PMIX_GLOBAL` put is in both tables, so either one gives it.
+  reads `internal` (for an unscoped or `PMIX_GLOBAL` get), then `local`
+  for a target on this node or `remote` for one on another node, and
+  `global` for any target.
 
   **Where the target is comes from its `PMIX_HOSTNAME`** in `internal`
   (stated by the host, or derived by `store_map()`), compared with ours by
@@ -229,9 +278,41 @@ below.
   A `PMIX_RANK_UNDEF` get applies the rule rank by rank
   (`fetch_visible_any()`, through `pmix_hash_fetch_lowest_rank_if()` with
   a locality filter, which is asked only about ranks that hold the key).
-  Each table gives its lowest visible rank and the lower one answers, so
-  the answer does not depend on which table holds it. When nothing
-  visible is found, any copy at all means `PMIX_ERR_EXISTS_OUTSIDE_SCOPE`.
+  Each table gives its lowest visible rank and the lowest answers, so
+  the answer does not depend on which table holds it. With no scope (or
+  `PMIX_GLOBAL`) `internal` is one of those tables: on a client it holds
+  what the client has read about other ranks, so a search must not
+  stop at it, or what was read before would decide the answer. Job-level
+  data (`PMIX_RANK_WILDCARD` in `internal`) answers ahead of every rank.
+  `global` takes only the filter a scope on the get implies. The
+  process's own rank is on its own node (`target_locality()`), so a
+  search never takes its `remote` data. An aggregate (`NULL`-key) read
+  gives its own rank through `fetch_own_all()`. A rank whose node is
+  unknown passes both filters; if the lowest rank in `local` and in
+  `remote` is that one rank, the key is `PMIX_ERR_DUPLICATE_KEY`. When
+  nothing visible is found, any copy at all means
+  `PMIX_ERR_EXISTS_OUTSIDE_SCOPE`.
+
+  **A named rank** (`fetch_visible_rank()`) reads the put tables first:
+  `local` for a target on this node, `remote` for one elsewhere, then
+  `global`. For a target whose node is unknown it reads them all, and a
+  key in more than one is `PMIX_ERR_DUPLICATE_KEY`. Only then, with no
+  scope or `GLOBAL`, does it read `internal`. **A process reading its own
+  data** follows the same rule as a same-node peer, with two exceptions
+  (`visibility_applies()`): a `LOCAL` or `REMOTE` scope reads that table
+  as stored, so it can check what it put, and a `NULL` key reads
+  everything.
+
+  **Walks over a job's ranks** visit the ranks the tables hold
+  (`pmix_hash_stored_ranks()`), not every rank below the job size.
+
+  **"Own data" means a process reading its own, and never a server.**
+  A server does not apply the rule to its own gets
+  (`get_applies_visibility()`), so a fetch under the rule in a server is
+  answering one of its clients, and the server's own puts are another
+  process's data to that reader. `own_read()` makes that test; shmem3's
+  `visibility_applies()` makes the same one. Use `own_read()`, not
+  `pmix_gds_base_is_me()` alone, for any exemption in this path.
 
   Without the flag, the scope picks the tables exactly as described above.
   That is what the server's own fetches for a fence, a direct modex or a
@@ -257,10 +338,16 @@ below.
   `_GLOBAL` reach `store` like any other scope, but the kval carries no
   value - so the delete arm sits above the array-expansion cases and the
   verbose line at the top had to stop dereferencing `kv->value->type`.
-  It removes from the same tables the storing counterpart writes,
-  including the copy of a process's own data kept in `internal`.
-  `pmix_hash_remove_data()` translates through the **non-registering**
-  key lookup, which is what keeps a delete of a key nobody stored from
+  It removes from the tables the storing counterpart writes, under the
+  one-copy rule above, and from `internal`, where a client holds what it
+  read about another process.
+  A delete of a plain key removes the rank's **unqualified** value for it
+  and leaves values stored under that key with qualifiers: those are other
+  values, which a fetch of the key without qualifiers never returns.
+  `pmix_hash_remove_data()` used to remove the first entry with the key,
+  whichever it was, so a delete could take a qualified value and leave the
+  plain one readable. `pmix_hash_remove_data()` translates through the
+  **non-registering** key lookup, which is what keeps a delete of a key nobody stored from
   growing the keyindex with that name; "not found" is success, because
   the caller asked for the key to be absent and it is.
 - **Scope routing is the contract.** The `INTERNAL`/`REMOTE`/`LOCAL`/`GLOBAL`
@@ -268,8 +355,8 @@ below.
   in `fetch`; a change to one without the other silently loses data or
   returns it outside the local/remote scope it was stored under.
 - **`internal` doubles as the job-level table.** Job-wide values live under
-  `PMIX_RANK_WILDCARD` in `trk->internal`, alongside a proc's own copy of
-  its data. Fetches for `rank=WILDCARD` read job-level data; do not assume
+  `PMIX_RANK_WILDCARD` in `trk->internal`, alongside per-rank host data.
+  Fetches for `rank=WILDCARD` read job-level data; do not assume
   `internal` holds only per-rank entries.
 - **What `store_map` derives is a default, and the host always outranks
   it — per rank and per key.** `store_map` works out `PMIX_HOSTNAME`,

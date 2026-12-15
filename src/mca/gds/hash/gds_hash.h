@@ -57,9 +57,18 @@ typedef struct {
     pmix_list_item_t super;
     char *ns;
     pmix_namespace_t *nptr;
+    /* A process's put data is held once, in the table for the scope it
+     * was put at: "local" (PMIX_LOCAL), "remote" (PMIX_REMOTE) or "global"
+     * (PMIX_GLOBAL). A key in "global" is in neither of the others for
+     * that rank - see store_scoped() in gds_hash.c - so a reader on this
+     * node reads local + global, and one elsewhere remote + global, with
+     * nothing to merge. "internal" holds what the host says about the job
+     * and its processes, PMIX_INTERNAL puts, and (on a client) what was
+     * read from the server about other processes. */
     pmix_hash_table_t internal;
     pmix_hash_table_t remote;
     pmix_hash_table_t local;
+    pmix_hash_table_t global;
     bool gdata_added;
     pmix_list_t apps;
     pmix_list_t nodeinfo;
@@ -155,7 +164,7 @@ extern pmix_status_t pmix_gds_hash_store_map(pmix_job_t *trk, char **nodes, char
 extern pmix_status_t pmix_gds_hash_fetch(struct pmix_peer_t *peer,
                                          const pmix_proc_t *proc, pmix_scope_t scope, bool copy,
                                          const char *key, pmix_info_t qualifiers[], size_t nqual,
-                                         pmix_realm_t realm, bool visibility,
+                                         pmix_realm_t realm, bool visibility, bool exact,
                                          pmix_list_t *kvs);
 
 extern pmix_status_t pmix_gds_hash_fetch_sessioninfo(pmix_peer_t *peer,

@@ -86,9 +86,9 @@ Two things about the destination are fixed and worth knowing:
 
 So a ``PMIx_Put`` **always** lands in ``gds/hash``, whatever module the
 namespace otherwise uses. ``pmix_gds_hash_store`` files the value by
-scope into one of three hash tables on the namespace's tracker:
-``internal`` (for ``PMIX_INTERNAL``), ``local``, and ``remote``, with
-``PMIX_GLOBAL`` stored into both ``local`` and ``remote``.
+scope into one of four hash tables on the namespace's tracker:
+``internal`` (for ``PMIX_INTERNAL``), ``local``, ``remote`` and
+``global``, each value in one of them.
 
 The value is *not* sent anywhere yet. ``PMIx_Put`` is purely local; all
 that happens beyond the store is that the key is recorded as owed to the
@@ -108,9 +108,9 @@ by its scope::
 
 **A global value travels once**, in the ``PMIX_GLOBAL`` block, which the
 server files at both scopes - as every server back to v3.2 does - rather
-than once in the local block and again in the remote one. The client
-datastore holds a global value in both its local and its remote table,
-so the block is filled from the remote table, where it is stored once.
+than once in the local block and again in the remote one. The datastore
+holds each value once, in the table for the scope it was put at, and
+each block is read from exactly its own table.
 
 The message is sent even when the process contributed nothing, so the
 server always learns that this client has finished contributing.
@@ -124,19 +124,17 @@ still owing the global value, so the key is then owed at both. A key published s
 once, because the datastore replaces such a value in place — so the
 commit owes the server one copy of it, not one per ``PMIx_Put``.
 
-That record is not the only way a commit is built. Both fetches can also
+That record is not the only way a commit is built. Each fetch can also
 be made with a ``NULL`` key, which returns everything the process has
 published at that scope; that is what every commit did until this
 release, and it remains the fallback for the cases a per-key record
 cannot express — a qualified value (which has no key a later fetch could
 ask for it back by), a tool that has repointed at a different server, or
 the first commit after ``PMIx_Init``. The two paths are selected by
-``pmix_client_globals.commit_resync``. The cumulative fetch cannot tell a
-global value from a local and a remote value that happen to match, so a
-resync commit carries no global block and sends global values in both
-the local and the remote block, as every commit used to. A global key
-the record holds but the datastore does not restarts the commit as a
-resync, since this block has no cumulative fallback of its own.
+``pmix_client_globals.commit_resync``. A resync commit reads each of the
+three tables whole, so it too sends a global value once, in the global
+block. A key the record holds but the datastore does not makes the
+commit a resync.
 
 **The record is kept whether or not there is a server to send to**, which
 matters for the process that initializes as a singleton and connects
@@ -181,9 +179,10 @@ Collection: ``pmix_server_collect_data``
 When a fence carrying ``PMIX_COLLECT_DATA`` has gathered all of its
 local participants, ``pmix_server_collect_data`` builds this server's
 contribution. For each local participant it packs a per-rank blob — the
-``pmix_proc_t`` followed by the ``PMIX_REMOTE`` and ``PMIX_GLOBAL``
-kvals that process has committed since this participant set last
-received them, taken from its modex log (see :ref:`modex-delta`) — then
+``pmix_proc_t``, a flag byte, and then the ``PMIX_REMOTE`` and
+``PMIX_GLOBAL`` kvals that process has committed since this participant
+set last received them, the keys taken from its modex log and the values
+from the datastore (see :ref:`modex-delta`) — then
 wraps the collection, compresses it, and wraps it again.
 
 The result is nested three deep::
@@ -194,7 +193,9 @@ The result is nested three deep::
           └── PMIX_BYTE_OBJECT     the rank-level block
                ├── byte            collect flag (PMIX_COLLECT_YES / _NO)
                └── PMIX_BYTE_OBJECT   one per contributing process
-                    └── pmix_proc_t, then that process's kvals
+                    ├── pmix_proc_t
+                    ├── uint8          flags (PMIX_GDS_MODEX_COMPLETE)
+                    └── that process's kvals
 
 The collect flag is recorded per server so the receiving end can detect
 participants that disagreed about whether data was being collected; a
@@ -325,8 +326,8 @@ scope and location, and where each rule is applied are in
 The part that touches the modex: the rule applies only when a fetch
 answers a ``PMIx_Get``. ``PMIx_server_dmodex_request`` answers *another*
 node and has to read the target's ``PMIX_REMOTE`` data as stored, and a
-fence's contribution comes from each process's modex log (see
-:ref:`modex-delta`), not from the datastore.
+fence's contribution reads each value its modex log names (see
+:ref:`modex-delta`) from the datastore the same way, as stored.
 
 
 The Key Index
@@ -580,7 +581,9 @@ The essential design point is that neither half is "delta only":
    The server needs no such fallback, because its "full" contribution is
    the same thing as its delta from a mark of zero: a participant set it
    has never contributed to is sent the whole of each process's log, which
-   is that process's committed data as it now stands.
+   is that process's committed data as it now stands. Once the process has
+   dropped a tombstone, that contribution is also flagged *complete* (see
+   below).
 
 Two watermarks, at two levels:
 
@@ -615,41 +618,111 @@ recently. Forgetting a mark loses nothing: the forgotten set is sent the
 process's whole log on its next fence, as a new set would be, and the
 receiver keeps the last value it is sent for each key.
 
-**What the server reads is a log, and it holds one entry per key.** Every
-value a process commits at ``PMIX_REMOTE`` or ``PMIX_GLOBAL`` scope goes on
-its ``modex_log``, stamped with an increasing id, and a mark is the highest
-id that set has been sent. A deletion goes on as a *tombstone* — the key
-with a ``PMIX_UNDEF`` value — since the exchange is additive and leaving a
-key out removes nothing at the far end. Committing a key again, or deleting
-it, takes the key's existing entry off the log and appends the new one with
-a fresh id. That is correct for every set at once: the new entry's id is
-above the old one's, so any set that had not been sent the old entry has
-not been sent the new one either, and the receiver keeps the last value it
-is given for a key, so it never needed the one replaced. A set that never
-held the key may be sent a tombstone for it, which the receiver ignores.
+**What the server reads is a log of keys, one entry per key.** Every key a
+process commits at ``PMIX_REMOTE`` or ``PMIX_GLOBAL`` scope goes on its
+``modex_log``, stamped with an increasing id, and a mark is the highest id
+that set has been sent. The entry holds the key, not the value: the value
+is stored once, in the server's own datastore (``mypeer``'s ``gds/hash``
+module, which a read at ``PMIX_REMOTE`` answers from its remote and global
+tables), and a contribution reads it from there
+when it is packed. The one exception is a qualified value, which is
+identified by its key and qualifiers together rather than by the
+``PMIX_QUALIFIED_VALUE`` key they all travel under, and so keeps its value
+on its entry. Distinct qualified values do not replace one another.
 
-So the log is bounded by the number of distinct keys a process has
-committed, and a fence carries each key at most once per process. Neither
-was true when every commit appended: a process re-committing one key grew
-its server without limit, and a set that had fallen behind was sent every
-intervening value. A qualified value is identified by its key and
-qualifiers together, not by the ``PMIX_QUALIFIED_VALUE`` key they all
-travel under, so distinct qualified values do not replace one another.
+A deletion goes on as a *tombstone* — the key, marked deleted — and is
+sent as the key with a ``PMIX_UNDEF`` value, since the exchange is
+additive and leaving a key out removes nothing at the far end. A live
+entry whose key the datastore no longer holds is sent the same way.
+Committing a key again, or deleting it, takes the key's existing entry off
+the log and appends the new one with a fresh id. That is correct for every
+set at once: the new entry's id is above the old one's, so any set that
+had not been sent the old entry has not been sent the new one either, and
+the receiver keeps the last value it is given for a key, so it never
+needed the one replaced. A set that never held the key may be sent a
+tombstone for it, which the receiver ignores.
+
+So a fence carries each key at most once per process, and the log's live
+entries are bounded by the number of distinct keys the process holds.
+
+**A tombstone is dropped once every set has passed it.** Every set with a
+mark at or above a tombstone's id has been sent it. A set with no mark
+needs none: it is sent the process's data as it stands, and once any
+tombstone has gone that contribution is flagged complete (below), which
+removes deleted keys without naming them. So once the lowest mark the
+process holds is past a tombstone — or the process holds no marks, in
+which case a deletion leaves nothing on the log at all — the tombstone is
+taken off the log. A process that deletes keys while some set never fences again
+would still hold its tombstones for that set, so they are also bounded: a
+process holds no more tombstones than it has live keys, or than
+``PMIX_MODEX_MIN_TOMBSTONES`` (64), whichever is larger. Past that, the
+server drops the mark furthest behind and reclaims again, until the
+process is under the bound. A set whose mark is dropped is sent
+everything on its next fence, as a new set would be. A mark dropped while
+its own fence is still in flight is not recreated when that fence
+completes, for the same reason: its tombstones may have gone with it.
+
+**A set sent everything after a tombstone was dropped is told so.** Such a
+set may hold a key that was deleted and whose tombstone it will now never
+see. Each rank's blob therefore carries a flag byte after the proc, and
+the server sets ``PMIX_GDS_MODEX_COMPLETE`` on it when the set has no mark
+and the process has dropped a tombstone. A receiver given a complete blob
+takes out every key it holds for that rank that the blob does not carry
+(``gds/hash`` removes it from its remote table; ``gds/shmem3`` stores a
+tombstone for it in the generation it is building). Only plain keys count,
+on both sides: the log never sends a tombstone for a qualified value, and
+a value held under qualifiers — a group's construct data, for one — need
+not have come from the process's commits. A complete blob must name a
+valid rank. A receiver given a blob without the flag stores it on top of
+what it holds, as before.
 
 Connect and group read the same log for a different audience — peers that
-have seen none of it — and take every entry except the tombstones.
+have seen none of it — and take every live entry, reading the values from
+the datastore the same way.
 
-Nothing on the wire says how much was sent
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+**A server does not store a fence result over its own ranks.** A fence
+result carries every participant's data, this server's own processes
+included. Those processes' values are already in the datastore the log
+reads from, and may be newer than the result: a process can commit again
+while a fence over its earlier data is in flight. The fence-result walker
+sets ``PMIX_GDS_MODEX_OWN`` on the blob of any rank this server holds a
+modex log for, and ``gds/hash`` does not store such a blob. ``gds/shmem3``
+stores it in the segment it publishes to this server's clients, but makes
+no change to the ``gds/hash`` copy the log reads from — it neither stores
+the blob's values there nor removes keys from it — and announces no
+deletion for it.
 
-A contribution does not announce whether it is short or complete, and no
-receiver needs to be told. Generations are read back through the chain,
-so a generation that repeats what an earlier one carried and one that
-does not are stored the same way; and a fence whose participant
-set has no mark yet sends everything, which is a delta against nothing
-rather than a different kind of thing.
+.. note::
 
-The per-server flag byte in the envelope therefore says just what it
+   **A Get in the window is answered by the direct-modex path.** A
+   process's newer value lives only at its own server until a fence
+   carries it. If the process commits during its own in-flight fence (from
+   ``PMIx_Fence_nb``, or from another thread), a peer that reads the key
+   before the next fence is not sent the newer value by the first one.
+   The same holds when the process has two fences in flight over
+   different participant sets and their results reach a peer's server in
+   the other order: a complete blob packed before the commit can take out
+   a key the other fence had just delivered there.
+
+   Nothing is lost at the owning server, which still holds the value: an
+   ordinary ``PMIx_Get`` that misses locally asks it through
+   ``direct_modex``, which reads the value from that server's datastore.
+   A ``PMIx_Get`` given ``PMIX_OPTIONAL`` or ``PMIX_IMMEDIATE`` does not
+   make that request, and reads the key as not found until a later fence
+   delivers it.
+
+What the envelope says
+^^^^^^^^^^^^^^^^^^^^^^
+
+Apart from the complete flag on each rank's blob, a contribution does not
+announce whether it is short or complete. Generations are read back
+through the chain, so a generation that repeats what an earlier one
+carried and one that does not are stored the same way; and a fence whose
+participant set has no mark yet sends everything, which is a delta
+against nothing rather than a different kind of thing. The complete flag
+is needed only to take out keys whose tombstones were dropped.
+
+The per-server flag byte in the envelope says just what it
 always said: whether that server collected. That is a job-wide directive,
 so every server in one fence must agree, and
 ``pmix_gds_base_store_modex`` compares the byte pairwise across the
@@ -665,9 +738,10 @@ ordinary contribution. Regression coverage is
 
 .. note::
 
-   A marker distinguishing the two kinds was carried here for a while,
-   on the theory that ``shmem3`` could drop the previous generation for a
-   complete contribution. Nothing ever acted on it, so it is gone.
+   A per-server marker distinguishing the two kinds was carried here for
+   a while, on the theory that ``shmem3`` could drop the previous
+   generation for a complete contribution. Nothing ever acted on it, so it
+   is gone; the per-rank complete flag above has a different job.
    ``shmem3`` does now replace its chain, but it decides that itself,
    by the chain's length, and builds the generation that replaces it out
    of the chain - so the wire between servers still does not need to
