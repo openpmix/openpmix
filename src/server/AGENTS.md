@@ -1630,9 +1630,21 @@ not be drained.
 
 A server contributes, for each local participant, only what that set of
 participants has not been sent yet, rather than the process's whole
-published set. The source is the rank's **modex log**
-(`pmix_rank_info_t::modex_log`), never the datastore. Four things make
-that sound, and each is easy to undo:
+published set. Which keys to send comes from the rank's **modex log**
+(`pmix_rank_info_t::modex_log`); their values come from the datastore.
+The log holds keys, not values: each value is stored once, in `mypeer`'s
+`gds/hash` module (its remote or global table, which a read at
+`PMIX_REMOTE` answers from), where `pmix_server_commit` put it, and
+`modex_values_get()` reads it from there when the contribution is
+packed. A keyed fetch scans the rank's stored values, so a contribution of
+more than `PMIX_MODEX_BULK_READ` (16) entries fetches everything the rank
+holds once and indexes it by key (`modex_values_start()`); reading each
+entry with its own fetch made a full contribution quadratic in the rank's
+keys (a non-visibility fetch at `PMIX_REMOTE`, as
+`pmix_server_dmodex_answer` does - a visibility fetch refuses a local
+rank's data at that scope). A live entry the datastore no longer holds is
+sent as a tombstone. Only a qualified value keeps its kval on the entry
+(see below). The things that make all this sound are each easy to undo:
 
 - **Each participant set has its own mark.** `modex_marks` holds one
   `pmix_modex_mark_t` per set the rank has contributed to, keyed by the
@@ -1652,9 +1664,12 @@ that sound, and each is easy to undo:
   set is a set with no mark, so it is sent the whole log, which is one
   entry per key; the receiver keeps the last value it is sent for a key,
   so the cost is resending what the set already holds. A fence in flight
-  over a forgotten set is unaffected: how far it packed rides on its
-  caddy, and the completion recreates the mark there. Covered by the
-  mark cases in `test/unit/server_fence.c`.
+  over a forgotten set completes without recreating the mark:
+  `pmix_server_modex_contributed` looks marks up with
+  `modex_mark_find()`, which never creates one. The tombstones the mark
+  held back may have been reclaimed once it went, so the set must start
+  again from nothing. Covered by the mark cases and the in-flight case
+  in `test/unit/server_fence.c`.
 - **The mark moves only once the fence has completed successfully.**
   `pmix_server_modex_contributed` is called from `_mdxcbfunc` when the
   collective's status is `PMIX_SUCCESS`, never from
@@ -1669,11 +1684,38 @@ that sound, and each is easy to undo:
   completion, because one rank can be in two fences over different sets
   at once.
 - **A deletion is an entry, not an absence.** A `PMIX_DEL_REMOTE` or
-  `PMIX_DEL_GLOBAL` commit puts a *tombstone* on the log - the key with a
-  `PMIX_UNDEF` value - because the exchange is additive and a
-  contribution that merely stops naming a key removes nothing at the far
-  end. The receiving `gds/hash` removes the key on reading one, and
-  ignores one for a key it does not hold.
+  `PMIX_DEL_GLOBAL` commit puts a *tombstone* on the log - the key, with
+  `deleted` set - and it is packed as the key with a `PMIX_UNDEF` value,
+  because the exchange is additive and a contribution that merely stops
+  naming a key removes nothing at the far end. The receiving `gds/hash`
+  removes the key on reading one, and ignores one for a key it does not
+  hold.
+- **A tombstone goes once every mark has passed it.**
+  `modex_log_reclaim()` takes off the log every tombstone at or below the
+  lowest mark the rank holds - every such set has been sent it - and all
+  of them when the rank holds no marks. A set with no mark needs none: it
+  is sent the rank's data as it stands, flagged complete once any
+  tombstone has gone. The walk runs only when a mark advances
+  (`pmix_server_modex_contributed`) or is dropped by the bound. Appending
+  a tombstone does not walk: every mark is below the new one, so nothing
+  else can have become droppable, and when the rank holds no marks
+  `modex_log_append()` drops the new tombstone itself. (Walking on every
+  append made a rank deleting D keys over L entries cost D x L.)
+  `modex_ntomb` counts the tombstones on the log, and `modex_dropped`
+  records that one has been dropped.
+- **Tombstones are bounded even when a set stops fencing.**
+  `modex_log_bound()` holds a rank to no more tombstones than
+  max(live keys, `PMIX_MODEX_MIN_TOMBSTONES`), the floor being 64 and
+  fixed: past it, it drops the mark furthest behind and reclaims again.
+  Without it, a rank deleting key after key while one set never fenced
+  again kept every tombstone for that set.
+- **A set sent everything after a tombstone went is told so.** Such a set
+  may hold a deleted key whose tombstone is gone. Each rank blob carries a
+  flag byte after the proc, and `pmix_server_collect_data` sets
+  `PMIX_GDS_MODEX_COMPLETE` on it when the set has no mark and
+  `modex_dropped` is set. The receiver takes out every key it holds for
+  that rank that the blob does not carry (`pmix_gds_base_modex_stale()`
+  finds them; see `src/mca/gds/base/AGENTS.md`).
 - **The log holds one entry per key.** `modex_log_append()` - called only
   from `pmix_server_commit` - takes a key's existing entry off the log
   when the key is committed again or deleted, and appends the new one
@@ -1694,9 +1736,12 @@ that sound, and each is easy to undo:
   outer key would drop values nobody superseded. `modex_log_index()`
   indexes such an entry by its packed value instead - two replace one
   another only when byte-identical. That is stricter than the receiver
-  may be, which can only cost an entry the log could have dropped. A
-  deleted key's tombstone stays until the key is committed again, so the
-  log is bounded by the distinct keys the rank has ever committed.
+  may be, which can only cost an entry the log could have dropped. Its
+  value is not in the datastore under a key of its own, which is why the
+  entry keeps the kval.
+
+  So the log's live entries are bounded by the keys the rank holds, and
+  its tombstones by the rule above.
 
 Only what a client has **committed** belongs in a modex, and
 `pmix_server_commit` is the log's only writer, so that is all it can
@@ -1708,18 +1753,36 @@ not on the log and must not be pulled into a contribution: the host has
 put it where it is needed, and circulating it is the exchange those
 paths exist to avoid.
 
-How much a server sent is not stated on the wire, and no receiver needs
-to be told: the envelope's per-server flag byte says only whether that
-server collected, which is a job-wide directive every server in one fence
-must agree on. A receiver applies what it is given in order, so a short
+Apart from the complete flag, how much a server sent is not stated on the
+wire: the envelope's per-server flag byte says only whether that server
+collected, which is a job-wide directive every server in one fence must
+agree on. A receiver applies what it is given in order, so a short
 contribution and a whole one are stored the same way.
+
+**A fence result is not stored over this server's own ranks.** The result
+carries every participant's blob, our own ranks' included, and the
+datastore those ranks' log reads from may hold newer values: a rank can
+commit while a fence over its earlier data is in flight. Storing the
+result there would put the older value back, and the next contribution
+would send it. The fence-result walker sets `PMIX_GDS_MODEX_OWN` on the
+blob of any rank of ours with a modex log, and `gds/hash` skips it.
+`gds/shmem3` still stores the blob in its segment, but must not touch
+`mypeer`'s hash copy for it: no held-back value stored over it, no key
+removed for a tombstone or a complete blob, and no delete notice. All
+three did, once the log began reading its values from that copy; each
+turned an in-flight commit into a job-wide deletion or an
+older value on the next fence. In
+that window a peer elsewhere holds the older value until the next fence;
+an ordinary `PMIx_Get` that misses goes to `direct_modex`, but one with
+`PMIX_OPTIONAL` or `PMIX_IMMEDIATE` reads not-found. See the note in
+`docs/how-things-work/modex.rst`.
 
 ### Connect and group take the same log, collapsed
 
 `pmix_server_build_proc_info()` builds a process's contribution to a
 connect or group operation from the same `modex_log` a fence reads, as
-the process's data **as it now stands**: every entry except the
-tombstones. The peers being joined by a connect or a group have seen none
+the process's data **as it now stands**: every live entry, its value
+read from the datastore as a fence's is, skipping the tombstones. The peers being joined by a connect or a group have seen none
 of the log and are not applying increments, so a deleted key is simply
 left out - passing its tombstone on would not do, since the receiving
 parsers (`pmix_server_process_grpinfo()` and the client's
@@ -1858,11 +1921,12 @@ bails); when two copies of one loop exist, diff them.
 
 **A tombstone that is not recorded is never announced, and nothing
 re-announces it.** The `PMIX_DEL_REMOTE`/`PMIX_DEL_GLOBAL` arm of
-`pmix_server_commit` builds a `PMIX_UNDEF` entry for the rank's modex log
-so remote servers are *told* the key is gone - the exchange is additive,
-so a contribution that merely stops naming a key removes nothing at the
-far end. Two arms there used to fall out silently on an allocation
-failure. That is not a degraded commit: the key is already gone from this
+`pmix_server_commit` puts a tombstone on the rank's modex log
+(`modex_log_append(..., true)`) so remote servers are *told* the key is
+gone - the exchange is additive, so a contribution that merely stops
+naming a key removes nothing at the far end. Two arms there used to fall
+out silently on an allocation failure, and the append's own failure is
+returned for the same reason. That is not a degraded commit: the key is already gone from this
 server's own store, so no later contribution mentions it, and every
 server on another node serves the stale value for the rest of the job.
 Fail the commit instead - the client is told, and the switchyard packs

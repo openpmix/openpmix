@@ -212,13 +212,16 @@ and `pmix_client_pack_commit` (called by `_commitfn`, and by
 server back to v3.2 files at both scopes. `mark_dirty` keeps a key on one
 side - global, or local and/or remote: a global put takes it off the
 other two, and a local or remote put after a global one moves it to
-both, because the other scope still owes the global value. The block is
-filled from the remote table, where the datastore stores a global value
-once; it has no cumulative fallback, since a cumulative fetch cannot
-tell a global value from a matching local and remote pair. A resync
-commit therefore carries no global block and sends global values in
-both of the others, and a global key that misses restarts the whole
-commit as a resync (`*missed`).
+both, because the other scope still owes the global value - the
+datastore moves the global value to the other scope's table the same
+way (see "Each value is held once" in `src/mca/gds/hash/AGENTS.md`).
+Every fetch the commit makes is exact (`cb->scope_exact`): each block is
+read from its own table only, so a resync commit sends a global value
+once too, in the global block. A key that misses makes the commit a
+resync. A resync used to send global values in both the local and the
+remote block, because the datastore held them in both tables and a
+cumulative read could not tell them from a matching local and remote
+pair; every process's first commit is a resync.
 
 **The cumulative fetch is still there and must stay.** It is not a legacy
 path: `pmix_client_globals.commit_resync` selects it, and it is the only

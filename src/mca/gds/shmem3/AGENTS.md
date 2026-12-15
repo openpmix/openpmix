@@ -888,6 +888,15 @@ per-process modex log (see "A contribution can be a delta" in
 still the only copy of everything it left out, and must stay mapped and
 answerable. Nothing on the wire says how much a contribution carries:
 the flag byte in the envelope says only whether the server collected.
+The exception is a rank blob flagged `PMIX_GDS_MODEX_COMPLETE` - the
+sender had dropped a tombstone this set was never sent.
+`server_store_modex_cb()` then calls `store_stale_tombstones()`, which
+reads what is held for the rank (the chain through
+`pmix_gds_shmem3_modex_held()`, plus the held-back values in `mypeer`'s
+hash store), and stores a `PMIX_UNDEF` tombstone in the generation being
+built for each held key the blob does not carry. It is idempotent, so a
+rebuild that re-walks the payload after `PMIX_ERR_SILENT` stores the same
+tombstones again.
 
 Within a generation a process carries each key at most once, because the
 sending log keeps one entry per key. Every collecting fence publishes a

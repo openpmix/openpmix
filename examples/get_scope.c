@@ -391,7 +391,8 @@ static bool check_all(pmix_rank_t peer, bool local)
 }
 
 /* "Everything I posted": a process sees all of its own keys, whatever
- * their scope, each once - beside whatever the host said about it */
+ * their scope - getscope.dual, posted at two scopes, once for each -
+ * beside whatever the host said about it */
 static bool check_self(void)
 {
     pmix_info_t tinfo;
@@ -423,9 +424,11 @@ static bool check_self(void)
         }
     }
     for (k = 0; k < NKEYS; k++) {
-        if (1 != seen[k]) {
+        const int wanted = (0 == k) ? 2 : 1; // keys[0] is getscope.dual
+
+        if (wanted != seen[k]) {
             fprintf(stderr, "getscope: rank %u NULL-key get of itself: %s appears %d times, "
-                            "expected 1: FAIL\n", myproc.rank, keys[k], seen[k]);
+                            "expected %d: FAIL\n", myproc.rank, keys[k], seen[k], wanted);
             ok = false;
         }
     }
@@ -475,11 +478,13 @@ static int check_legacy(bool local0)
     /* a NULL proc and PMIX_RANK_UNDEF are the same question */
     nbad += !expect("NULL proc", NULL, LEGACY_GLOBAL, -1, true, false, g0);
     nbad += !expect("NULL proc", NULL, LEGACY_LOCAL, -1, true, false, (me || local0) ? l0 : NULL);
-    nbad += !expect("NULL proc", NULL, LEGACY_REMOTE, -1, true, false, (me || !local0) ? r0 : NULL);
+    /* rank 0 is on its own node, so it does not see its own remote-only
+     * key - any more than a peer on its node does */
+    nbad += !expect("NULL proc", NULL, LEGACY_REMOTE, -1, true, false, (!me && !local0) ? r0 : NULL);
     nbad += !expect("any rank", &undef, LEGACY_GLOBAL, -1, true, false, g0);
     nbad += !expect("any rank", &undef, LEGACY_LOCAL, -1, true, false, (me || local0) ? l0 : NULL);
     nbad += !expect("any rank", &undef, LEGACY_REMOTE, -1, true, false,
-                    (me || !local0) ? r0 : NULL);
+                    (!me && !local0) ? r0 : NULL);
     if (!me) {
         /* a scope narrows the ranks searched to one side of the node boundary */
         nbad += !expect("any rank", &undef, LEGACY_GLOBAL, PMIX_LOCAL, true, false,

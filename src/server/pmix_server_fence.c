@@ -96,8 +96,10 @@ static PMIX_CLASS_INSTANCE(rank_blob_t,
                            pmix_list_item_t,
                            bufcon, bufdes);
 
-static pmix_status_t modex_log_append(pmix_rank_info_t *info, pmix_kval_t *kv);
+static pmix_status_t modex_log_append(pmix_rank_info_t *info, pmix_kval_t *kv, bool deleted);
 static pmix_modex_mark_t *modex_mark_get(pmix_rank_info_t *info, uint64_t sig);
+static pmix_modex_mark_t *modex_mark_find(pmix_rank_info_t *info, uint64_t sig);
+static void modex_log_reclaim(pmix_rank_info_t *info);
 
 pmix_status_t pmix_server_commit(pmix_peer_t *peer, pmix_buffer_t *buf)
 {
@@ -252,44 +254,27 @@ pmix_status_t pmix_server_commit(pmix_peer_t *peer, pmix_buffer_t *buf)
                  * removing the key here cannot tell them: the modex is
                  * additive, so a contribution that simply no longer
                  * carries the key removes nothing at the far end. The
-                 * deletion is therefore said out loud, as a log entry
-                 * whose value is PMIX_UNDEF.
+                 * deletion is therefore said out loud, as a tombstone on
+                 * the log, which a contribution sends as the key with a
+                 * PMIX_UNDEF value.
                  *
-                 * The tombstone replaces the key's value on the log
+                 * The tombstone replaces the key's entry on the log
                  * rather than simply removing it, because a participant
                  * set that already holds the key must be told. One whose
                  * mark is still behind the value is sent the tombstone
                  * for a key it never had, which its datastore ignores -
                  * so a single entry answers every set, and the mark
-                 * decides who is sent it. Removing the value without a
+                 * decides who is sent it. Removing the entry without a
                  * tombstone would be the wrong answer for all of them:
-                 * the sets that hold it would never hear. */
-                pmix_kval_t *dk = PMIX_NEW(pmix_kval_t);
-                if (NULL == dk) {
-                    /* Fail the commit rather than drop the tombstone. A
-                     * deletion that is not recorded is never announced,
-                     * and nothing will re-announce it - the key is gone
-                     * from our own store, so no later contribution
-                     * mentions it, and every server on another node goes
-                     * on serving the value forever. The log-append failure
-                     * below is answered exactly this way; these two arms
-                     * used to end in a silent success instead. */
-                    PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
-                    PMIX_RELEASE(kp);
-                    PMIX_DESTRUCT(&b2);
-                    return PMIX_ERR_NOMEM;
-                }
-                dk->key = strdup(kp->key);
-                PMIX_VALUE_CREATE(dk->value, 1); // PMIX_UNDEF: "gone"
-                if (NULL == dk->key || NULL == dk->value) {
-                    PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
-                    PMIX_RELEASE(dk);
-                    PMIX_RELEASE(kp);
-                    PMIX_DESTRUCT(&b2);
-                    return PMIX_ERR_NOMEM;
-                }
-                rc = modex_log_append(info, dk);
-                PMIX_RELEASE(dk);
+                 * the sets that hold it would never hear.
+                 *
+                 * A failure here fails the commit rather than drop the
+                 * tombstone. A deletion that is not recorded is never
+                 * announced, and nothing will re-announce it - the key
+                 * is gone from our own store, so no later contribution
+                 * mentions it, and every server on another node goes on
+                 * serving the value forever. */
+                rc = modex_log_append(info, kp, true);
                 if (PMIX_SUCCESS != rc) {
                     PMIX_ERROR_LOG(rc);
                     PMIX_RELEASE(kp);
@@ -303,7 +288,7 @@ pmix_status_t pmix_server_commit(pmix_peer_t *peer, pmix_buffer_t *buf)
                  * the two error returns above leave the loop with the
                  * kval only partly stored, and those must not reach the
                  * log. */
-                rc = modex_log_append(info, kp);
+                rc = modex_log_append(info, kp, false);
                 if (PMIX_SUCCESS != rc) {
                     PMIX_ERROR_LOG(rc);
                     PMIX_RELEASE(kp);
@@ -1508,9 +1493,13 @@ void pmix_server_notify_gds_update(const char *nspace)
  * order - stricter than the receiver may be, which can only cost an
  * entry the log could have dropped, never a value it needed.
  *
+ * A deletion names a key, never a qualified value, so it is indexed by
+ * its key: pass a NULL value for one.
+ *
  * On success *idx points either at buf (an ordinary key) or at storage
- * the caller frees through *tofree. */
-static pmix_status_t modex_log_index(pmix_kval_t *kv, pmix_key_t buf,
+ * the caller frees through *tofree - so a non-NULL *tofree is also how the
+ * caller learns the entry is a qualified value. */
+static pmix_status_t modex_log_index(const char *key, pmix_value_t *value, pmix_key_t buf,
                                      const void **idx, size_t *len,
                                      char **tofree)
 {
@@ -1520,10 +1509,10 @@ static pmix_status_t modex_log_index(pmix_kval_t *kv, pmix_key_t buf,
     pmix_status_t rc;
 
     *tofree = NULL;
-    if (NULL != kv->value && PMIX_DATA_ARRAY == kv->value->type
-        && PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE)) {
+    if (NULL != value && PMIX_DATA_ARRAY == value->type
+        && PMIx_Check_key(key, PMIX_QUALIFIED_VALUE)) {
         PMIX_CONSTRUCT(&pbuf, pmix_buffer_t);
-        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &pbuf, kv->value, 1, PMIX_VALUE);
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &pbuf, value, 1, PMIX_VALUE);
         if (PMIX_SUCCESS != rc) {
             PMIX_DESTRUCT(&pbuf);
             return rc;
@@ -1542,24 +1531,32 @@ static pmix_status_t modex_log_index(pmix_kval_t *kv, pmix_key_t buf,
         *tofree = bytes;
         return PMIX_SUCCESS;
     }
-    PMIX_LOAD_KEY(buf, kv->key);
+    PMIX_LOAD_KEY(buf, key);
     *idx = buf;
     *len = strlen(buf) + 1;
     return PMIX_SUCCESS;
 }
 
-/* Record one committed kval on a rank's modex log, taking a reference
- * on it. Called only from pmix_server_commit, which is what makes the
- * log a record of what the client has committed rather than of what it
- * has put.
+/* Record one committed key on a rank's modex log - or, with "deleted",
+ * a tombstone for it. Called only from pmix_server_commit, which is what
+ * makes the log a record of what the client has committed rather than of
+ * what it has put.
+ *
+ * The entry holds the key and an id, not the value: the value is in our
+ * datastore, where the commit has just stored it, and is read from there
+ * whenever it is sent. A qualified value is the exception - the datastore
+ * cannot hand it back by key - so the entry takes a reference on its kval.
  *
  * The log holds one entry per key (see modex_log_index for what "key"
  * means here), so an entry the key already has is replaced: taken off
  * the log, and the new one appended under a fresh id. Why that is sound
  * for every participant set at once is on pmix_rank_info_t. The index is
  * updated before the old entry goes, so a failure leaves the log exactly
- * as it was. */
-static pmix_status_t modex_log_append(pmix_rank_info_t *info, pmix_kval_t *kv)
+ * as it was. A new tombstone may then be dropped at once, or push older
+ * ones out - see modex_log_reclaim and modex_log_bound. */
+static void modex_log_bound(pmix_rank_info_t *info);
+
+static pmix_status_t modex_log_append(pmix_rank_info_t *info, pmix_kval_t *kv, bool deleted)
 {
     pmix_modex_entry_t *e, *prev = NULL;
     pmix_key_t keybuf;
@@ -1572,7 +1569,7 @@ static pmix_status_t modex_log_append(pmix_rank_info_t *info, pmix_kval_t *kv)
     if (NULL == info || NULL == kv || NULL == kv->key) {
         return PMIX_ERR_BAD_PARAM;
     }
-    rc = modex_log_index(kv, keybuf, &idx, &len, &tofree);
+    rc = modex_log_index(kv->key, deleted ? NULL : kv->value, keybuf, &idx, &len, &tofree);
     if (PMIX_SUCCESS != rc) {
         return rc;
     }
@@ -1591,24 +1588,140 @@ static pmix_status_t modex_log_append(pmix_rank_info_t *info, pmix_kval_t *kv)
         rc = PMIX_ERR_NOMEM;
         goto done;
     }
+    if (NULL == tofree) {
+        e->key = strdup(kv->key);
+        if (NULL == e->key) {
+            PMIX_RELEASE(e);
+            rc = PMIX_ERR_NOMEM;
+            goto done;
+        }
+    } else {
+        PMIX_RETAIN(kv);
+        e->kv = kv;
+    }
     rc = pmix_hash_table_set_value_ptr(&info->modex_keys, idx, len, e);
     if (PMIX_SUCCESS != rc) {
         PMIX_RELEASE(e);
         goto done;
     }
-    PMIX_RETAIN(kv);
-    e->kv = kv;
+    e->deleted = deleted;
     e->id = ++info->modex_next_id;
     pmix_list_append(&info->modex_log, &e->super);
+    if (deleted) {
+        ++info->modex_ntomb;
+    }
 
     if (NULL != prev) {
+        if (prev->deleted) {
+            --info->modex_ntomb;
+        }
         pmix_list_remove_item(&info->modex_log, &prev->super);
         PMIX_RELEASE(prev);
+    }
+    if (deleted) {
+        /* Only the new tombstone can have become droppable, and only when
+         * the rank holds no marks: every mark is below its id. So there is
+         * no walk here - modex_log_reclaim runs when a mark moves or goes.
+         * (With no marks the log already holds no other tombstone.) */
+        if (0 == pmix_list_get_size(&info->modex_marks)) {
+            (void) pmix_hash_table_remove_value_ptr(&info->modex_keys, idx, len);
+            pmix_list_remove_item(&info->modex_log, &e->super);
+            PMIX_RELEASE(e);
+            --info->modex_ntomb;
+            info->modex_dropped = true;
+        }
+        modex_log_bound(info);
     }
 
 done:
     free(tofree);
     return rc;
+}
+
+/* Drop every tombstone each of the rank's marks has passed - every one,
+ * when it has no marks. A set with a mark at or above a tombstone has
+ * been sent it; a set with no mark is sent the rank's data as it stands,
+ * and once a tombstone has gone that contribution is flagged complete
+ * (modex_dropped) so its receivers drop what it does not carry. Either
+ * way nobody still needs the tombstone. The log is in id order, so the
+ * walk stops at the first entry above the lowest mark. */
+static void modex_log_reclaim(pmix_rank_info_t *info)
+{
+    pmix_modex_entry_t *e, *nxt;
+    pmix_modex_mark_t *m;
+    uint64_t low = UINT64_MAX;
+    pmix_key_t keybuf;
+
+    if (0 == info->modex_ntomb) {
+        return;
+    }
+    PMIX_LIST_FOREACH (m, &info->modex_marks, pmix_modex_mark_t) {
+        if (m->watermark < low) {
+            low = m->watermark;
+        }
+    }
+    PMIX_LIST_FOREACH_SAFE (e, nxt, &info->modex_log, pmix_modex_entry_t) {
+        if (e->id > low) {
+            break;
+        }
+        if (!e->deleted) {
+            continue;
+        }
+        /* a tombstone is always indexed by its plain key */
+        PMIX_LOAD_KEY(keybuf, e->key);
+        (void) pmix_hash_table_remove_value_ptr(&info->modex_keys, keybuf, strlen(keybuf) + 1);
+        pmix_list_remove_item(&info->modex_log, &e->super);
+        PMIX_RELEASE(e);
+        --info->modex_ntomb;
+        info->modex_dropped = true;
+    }
+}
+
+/* Hold the rank to no more tombstones than it has live keys, and never
+ * fewer than PMIX_MODEX_MIN_TOMBSTONES. A set that stops fencing keeps its
+ * mark until enough others push it out, and its mark holds every
+ * tombstone above it, so a rank deleting key after key would otherwise
+ * keep them all. Past the bound the mark furthest behind goes, which
+ * costs that set a complete contribution if it ever fences again, and
+ * the tombstones only it was holding go with it. */
+static void modex_log_bound(pmix_rank_info_t *info)
+{
+    pmix_modex_mark_t *m, *lowest;
+    size_t nlive, cap;
+
+    while (0 < info->modex_ntomb) {
+        nlive = pmix_list_get_size(&info->modex_log) - info->modex_ntomb;
+        cap = (nlive > PMIX_MODEX_MIN_TOMBSTONES) ? nlive : PMIX_MODEX_MIN_TOMBSTONES;
+        if (info->modex_ntomb <= cap) {
+            return;
+        }
+        lowest = NULL;
+        PMIX_LIST_FOREACH (m, &info->modex_marks, pmix_modex_mark_t) {
+            if (NULL == lowest || m->watermark < lowest->watermark) {
+                lowest = m;
+            }
+        }
+        if (NULL != lowest) {
+            pmix_list_remove_item(&info->modex_marks, &lowest->super);
+            PMIX_RELEASE(lowest);
+        }
+        /* with no marks left this drops every tombstone, so the loop
+         * always ends */
+        modex_log_reclaim(info);
+    }
+}
+
+/* The mark for one participant set, or NULL if the rank holds none. */
+static pmix_modex_mark_t *modex_mark_find(pmix_rank_info_t *info, uint64_t sig)
+{
+    pmix_modex_mark_t *m;
+
+    PMIX_LIST_FOREACH (m, &info->modex_marks, pmix_modex_mark_t) {
+        if (m->sig == sig) {
+            return m;
+        }
+    }
+    return NULL;
 }
 
 /* The mark for one participant set, created at watermark 0 - "this set
@@ -1619,9 +1732,12 @@ done:
  * a mark is always sound: a set with no mark is sent the rank's whole log,
  * which is one entry per key, and the receiver keeps the last value it is
  * sent for a key - so the cost is a resend of data that set already has,
- * never a short contribution. Nor does it matter if the set has a fence in
- * flight: how far that fence packed rides on its caddy (modex_upto), and
- * the completion recreates the mark there.
+ * never a short contribution. A tombstone only the forgotten mark was
+ * holding can then go, and that is sound for the same reason: the set's
+ * next contribution starts from nothing, flagged complete. Nor does it matter
+ * if the set has a fence in flight: its completion finds no mark and
+ * leaves it so (pmix_server_modex_contributed), so the set's next fence
+ * starts from nothing too.
  *
  * The mark returned is at the head, so the trim never takes it, and no
  * caller holds one across another call here for the same rank. */
@@ -1629,15 +1745,9 @@ static pmix_modex_mark_t *modex_mark_get(pmix_rank_info_t *info, uint64_t sig)
 {
     pmix_modex_mark_t *m;
     pmix_list_item_t *item;
-    bool found = false;
 
-    PMIX_LIST_FOREACH (m, &info->modex_marks, pmix_modex_mark_t) {
-        if (m->sig == sig) {
-            found = true;
-            break;
-        }
-    }
-    if (found) {
+    m = modex_mark_find(info, sig);
+    if (NULL != m) {
         if (&m->super != pmix_list_get_first(&info->modex_marks)) {
             pmix_list_remove_item(&info->modex_marks, &m->super);
             pmix_list_prepend(&info->modex_marks, &m->super);
@@ -1659,6 +1769,8 @@ static pmix_modex_mark_t *modex_mark_get(pmix_rank_info_t *info, uint64_t sig)
         }
         PMIX_RELEASE(item);
     }
+    /* No reclaim here: the new mark is at 0 and holds every tombstone.
+     * Those the forgotten mark held go when this one advances. */
     return m;
 }
 
@@ -1735,11 +1847,13 @@ void pmix_server_modex_contributed(pmix_server_trkr_t *trk)
         if (NULL == info) {
             continue;
         }
-        mark = modex_mark_get(info, sig);
+        /* Only a mark the collection made, or found, is moved. One that
+         * has been dropped since - pushed out by other sets, or by the
+         * tombstone bound - stays dropped: the tombstones it held may be
+         * gone, so the set's next contribution has to start from nothing
+         * rather than from here. */
+        mark = modex_mark_find(info, sig);
         if (NULL == mark) {
-            /* out of memory - leaving the mark where it is only costs a
-             * repeated contribution next time, never a short one */
-            PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
             continue;
         }
         /* Advance to precisely what collect_data packed, not to the log's
@@ -1747,8 +1861,159 @@ void pmix_server_modex_contributed(pmix_server_trkr_t *trk)
          * stamping it as sent would lose it. */
         if (mark->watermark < scd->modex_upto) {
             mark->watermark = scd->modex_upto;
+            modex_log_reclaim(info);
         }
     }
+}
+
+/* Where a contribution reads its values: our datastore - the remote
+ * table of pmix_globals.mypeer's module, where pmix_server_commit stored
+ * them.
+ *
+ * A keyed fetch scans the rank's stored values, so a contribution of many
+ * entries is read with one fetch of everything the rank holds, indexed by
+ * key; a few entries are read one fetch each, which is cheaper than
+ * copying every value the rank holds. Either way the values stay on
+ * "kvs" until modex_values_done. */
+#define PMIX_MODEX_BULK_READ 16
+
+typedef struct {
+    pmix_rank_info_t *info;
+    pmix_proc_t proc;
+    pmix_list_t kvs;
+    pmix_hash_table_t bykey;
+    bool bulk;
+} modex_values_t;
+
+static pmix_status_t modex_values_start(modex_values_t *mv, pmix_rank_info_t *info,
+                                        size_t nentries)
+{
+    pmix_kval_t *kv;
+    pmix_key_t keybuf;
+    pmix_cb_t cb;
+    pmix_status_t rc;
+
+    mv->info = info;
+    PMIX_LOAD_PROCID(&mv->proc, info->pname.nspace, info->pname.rank);
+    PMIX_CONSTRUCT(&mv->kvs, pmix_list_t);
+    PMIX_CONSTRUCT(&mv->bykey, pmix_hash_table_t);
+    mv->bulk = (PMIX_MODEX_BULK_READ < nentries);
+    if (!mv->bulk) {
+        return PMIX_SUCCESS;
+    }
+    rc = pmix_hash_table_init(&mv->bykey, nentries);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    cb.proc = &mv->proc;
+    cb.key = NULL;
+    cb.scope = PMIX_REMOTE;
+    cb.copy = true;
+    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+    cb.proc = NULL;
+    pmix_list_join(&mv->kvs, pmix_list_get_end(&mv->kvs), &cb.kvs);
+    PMIX_DESTRUCT(&cb);
+    if (PMIX_ERR_NOMEM == rc) {
+        return rc;
+    }
+    /* each plain key once; a qualified value comes back under
+     * PMIX_QUALIFIED_VALUE and is not read from here */
+    PMIX_LIST_FOREACH (kv, &mv->kvs, pmix_kval_t) {
+        if (NULL == kv->key || NULL == kv->value ||
+            PMIx_Check_key(kv->key, PMIX_QUALIFIED_VALUE)) {
+            continue;
+        }
+        PMIX_LOAD_KEY(keybuf, kv->key);
+        rc = pmix_hash_table_set_value_ptr(&mv->bykey, keybuf, strlen(keybuf) + 1, kv);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+    }
+    return PMIX_SUCCESS;
+}
+
+static void modex_values_done(modex_values_t *mv)
+{
+    PMIX_LIST_DESTRUCT(&mv->kvs);
+    PMIX_DESTRUCT(&mv->bykey);
+}
+
+/* The value a live log entry stands for, or PMIX_ERR_NOT_FOUND. */
+static pmix_status_t modex_values_get(modex_values_t *mv, pmix_modex_entry_t *e,
+                                      pmix_kval_t **kv)
+{
+    pmix_key_t keybuf;
+    pmix_cb_t cb;
+    pmix_status_t rc;
+    void *ptr;
+
+    *kv = NULL;
+    if (mv->bulk) {
+        /* both sides as a pmix_key_t, which is how a key is stored */
+        PMIX_LOAD_KEY(keybuf, e->key);
+        if (PMIX_SUCCESS != pmix_hash_table_get_value_ptr(&mv->bykey, keybuf,
+                                                          strlen(keybuf) + 1, &ptr)) {
+            return PMIX_ERR_NOT_FOUND;
+        }
+        *kv = (pmix_kval_t *) ptr;
+        return PMIX_SUCCESS;
+    }
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    cb.proc = &mv->proc;
+    cb.key = e->key;
+    cb.scope = PMIX_REMOTE;
+    cb.copy = true;
+    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+    cb.key = NULL;
+    cb.proc = NULL;
+    if (PMIX_SUCCESS == rc) {
+        *kv = (pmix_kval_t *) pmix_list_get_first(&cb.kvs);
+        if (pmix_list_get_end(&cb.kvs) == (pmix_list_item_t *) *kv || NULL == (*kv)->value) {
+            *kv = NULL;
+            rc = PMIX_ERR_NOT_FOUND;
+        }
+    }
+    /* kept, so the caller may use *kv until modex_values_done */
+    pmix_list_join(&mv->kvs, pmix_list_get_end(&mv->kvs), &cb.kvs);
+    PMIX_DESTRUCT(&cb);
+    return rc;
+}
+
+/* Pack one log entry into a contribution: a qualified value as it was
+ * committed, a live key with its value read from our datastore, and a
+ * tombstone - or a live key the datastore no longer holds - as the key
+ * with a PMIX_UNDEF value, which the receiver reads as "gone". */
+static pmix_status_t modex_entry_pack(modex_values_t *mv, pmix_modex_entry_t *e,
+                                      pmix_buffer_t *buf)
+{
+    pmix_kval_t tomb, *kv;
+    pmix_value_t undef;
+    pmix_status_t rc;
+
+    if (NULL != e->kv) {
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, e->kv, 1, PMIX_KVAL);
+        return rc;
+    }
+    if (!e->deleted) {
+        rc = modex_values_get(mv, e, &kv);
+        if (PMIX_SUCCESS == rc) {
+            PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, kv, 1, PMIX_KVAL);
+            return rc;
+        }
+        if (PMIX_ERR_NOMEM == rc) {
+            return rc;
+        }
+    }
+    PMIX_VALUE_CONSTRUCT(&undef); // PMIX_UNDEF: "gone"
+    PMIX_CONSTRUCT(&tomb, pmix_kval_t);
+    tomb.key = e->key;
+    tomb.value = &undef;
+    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &tomb, 1, PMIX_KVAL);
+    tomb.key = NULL;
+    tomb.value = NULL;
+    PMIX_DESTRUCT(&tomb);
+    return rc;
 }
 
 /* Build one process's contribution to a connect or group operation from
@@ -1765,8 +2030,8 @@ void pmix_server_modex_contributed(pmix_server_trkr_t *trk)
  * receiving parsers store what they are given, and would store it as a
  * value.
  *
- * This reads the log rather than the datastore, so only what the client has
- * committed can be shared. Data staged with PMIx_Put and not yet committed
+ * The log says which keys, and the datastore supplies their values, so only
+ * what the client has committed can be shared. Data staged with PMIx_Put and not yet committed
  * has not been made public, and is not ours to circulate.
  *
  * PMIX_QUALIFIED_VALUE is skipped, matching what the client-side assembly
@@ -1781,6 +2046,8 @@ pmix_status_t pmix_server_build_proc_info(pmix_rank_info_t *info,
                                           bool *have_data)
 {
     pmix_modex_entry_t *e;
+    pmix_kval_t *kv;
+    modex_values_t mv;
     pmix_data_array_t darray;
     pmix_scope_t scope = PMIX_REMOTE;
     pmix_status_t rc;
@@ -1811,26 +2078,39 @@ pmix_status_t pmix_server_build_proc_info(pmix_rank_info_t *info,
         return rc;
     }
 
+    rc = modex_values_start(&mv, info, pmix_list_get_size(&info->modex_log));
+    if (PMIX_SUCCESS != rc) {
+        modex_values_done(&mv);
+        PMIx_Info_list_release(ilist);
+        return rc;
+    }
     PMIX_LIST_FOREACH (e, &info->modex_log, pmix_modex_entry_t) {
-        if (NULL == e->kv || NULL == e->kv->key || NULL == e->kv->value) {
-            continue;
-        }
-        if (PMIx_Check_reserved_key(e->kv->key)) {
-            continue;
-        }
         /* The log holds only the newest entry for each key, so the
          * process's data as it stands is every entry that is not a
-         * tombstone. */
-        if (PMIX_UNDEF == e->kv->value->type) {
+         * tombstone - and a qualified value, the only entry with no key
+         * of its own, is skipped as it always was */
+        if (e->deleted || NULL == e->key || PMIx_Check_reserved_key(e->key)) {
             continue;
         }
-        rc = PMIx_Info_list_add_value_unique(ilist, e->kv->key, e->kv->value, true);
+        rc = modex_values_get(&mv, e, &kv);
         if (PMIX_SUCCESS != rc) {
+            if (PMIX_ERR_NOMEM == rc) {
+                modex_values_done(&mv);
+                PMIx_Info_list_release(ilist);
+                return rc;
+            }
+            /* not in our datastore: nothing to share */
+            continue;
+        }
+        rc = PMIx_Info_list_add_value_unique(ilist, e->key, kv->value, true);
+        if (PMIX_SUCCESS != rc) {
+            modex_values_done(&mv);
             PMIx_Info_list_release(ilist);
             return rc;
         }
         found = true;
     }
+    modex_values_done(&mv);
 
     if (!found) {
         PMIx_Info_list_release(ilist);
@@ -1865,7 +2145,9 @@ pmix_status_t pmix_server_collect_data(pmix_server_trkr_t *trk,
     pmix_status_t rc = PMIX_SUCCESS;
     pmix_list_t rank_blobs;
     rank_blob_t *blob;
-    uint8_t blob_info_byte;
+    uint8_t blob_info_byte, blob_flags;
+    modex_values_t mv;
+    size_t nsend;
     bool compressed;
     pmix_list_t pnames;
     pmix_namelist_t *pn;
@@ -1960,18 +2242,43 @@ pmix_status_t pmix_server_collect_data(pmix_server_trkr_t *trk,
                 PMIX_RELEASE(pbkt);
                 goto cleanup;
             }
+            /* Then how to read it. A set starting from nothing, from a
+             * rank that has dropped a tombstone, cannot be told every key
+             * the rank deleted - so it is told that this is all of the
+             * rank's data, and drops whatever else it holds for it. */
+            blob_flags = (0 == mark->watermark && scd->peer->info->modex_dropped)
+                             ? PMIX_GDS_MODEX_COMPLETE : 0;
+            PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, pbkt, &blob_flags, 1, PMIX_UINT8);
+            if (PMIX_SUCCESS != rc) {
+                PMIX_ERROR_LOG(rc);
+                PMIX_LIST_DESTRUCT(&pnames);
+                PMIX_LIST_DESTRUCT(&rank_blobs);
+                PMIX_RELEASE(pbkt);
+                goto cleanup;
+            }
+            nsend = 0;
             PMIX_LIST_FOREACH (ment, &scd->peer->info->modex_log, pmix_modex_entry_t) {
+                if (ment->id > mark->watermark) {
+                    ++nsend;
+                }
+            }
+            rc = modex_values_start(&mv, scd->peer->info, nsend);
+            PMIX_LIST_FOREACH (ment, &scd->peer->info->modex_log, pmix_modex_entry_t) {
+                if (PMIX_SUCCESS != rc) {
+                    break;
+                }
                 if (ment->id <= mark->watermark) {
                     continue;
                 }
-                PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, pbkt, ment->kv, 1, PMIX_KVAL);
-                if (PMIX_SUCCESS != rc) {
-                    PMIX_ERROR_LOG(rc);
-                    PMIX_LIST_DESTRUCT(&pnames);
-                    PMIX_LIST_DESTRUCT(&rank_blobs);
-                    PMIX_RELEASE(pbkt);
-                    goto cleanup;
-                }
+                rc = modex_entry_pack(&mv, ment, pbkt);
+            }
+            modex_values_done(&mv);
+            if (PMIX_SUCCESS != rc) {
+                PMIX_ERROR_LOG(rc);
+                PMIX_LIST_DESTRUCT(&pnames);
+                PMIX_LIST_DESTRUCT(&rank_blobs);
+                PMIX_RELEASE(pbkt);
+                goto cleanup;
             }
             scd->modex_upto = scd->peer->info->modex_next_id;
             blob = PMIX_NEW(rank_blob_t);

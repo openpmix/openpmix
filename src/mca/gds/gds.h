@@ -478,6 +478,15 @@ typedef pmix_status_t (*pmix_gds_base_module_recv_modex_complete_fn_t)(pmix_buff
  *                When false - every internal caller - the scope selects
  *                the stored tables exactly as described below.
  *
+ * @param exact   true asks for only what the process put at exactly this
+ *                scope - PMIX_LOCAL, PMIX_REMOTE, PMIX_GLOBAL or
+ *                PMIX_INTERNAL - for a valid rank: a PMIX_LOCAL fetch
+ *                then leaves out PMIX_GLOBAL data. The client's commit
+ *                uses it to send each value in the block for its own
+ *                scope. A module that keeps no per-scope record may
+ *                ignore it (gds/shmem3 does; it is never a process's
+ *                own datastore).
+ *
  * @param kvs     pointer to a list that will be populated with the
  *                returned pmix_kval_t data
  *
@@ -494,7 +503,8 @@ typedef pmix_status_t (*pmix_gds_base_module_recv_modex_complete_fn_t)(pmix_buff
  * plus any data that was put to PMIX_GLOBAL scope. Similarly, a scope of
  * PMIX_REMOTE will return data that was "put" to remote scope, plus
  * any data that was put to PMIX_GLOBAL scope. A scope of PMIX_GLOBAL
- * will return LOCAL, REMOTE, and GLOBAL data.
+ * will return LOCAL, REMOTE, and GLOBAL data. A value stored once is
+ * returned once, however many of those scopes it is visible at.
  *
  * Data stored with PMIX_INTERNAL scope can be retrieved with that scope.
  */
@@ -503,7 +513,7 @@ typedef pmix_status_t (*pmix_gds_base_module_fetch_fn_t)(struct pmix_peer_t *pee
                                                          pmix_scope_t scope, bool copy,
                                                          const char *key, pmix_info_t info[],
                                                          size_t ninfo, pmix_realm_t realm,
-                                                         bool visibility,
+                                                         bool visibility, bool exact,
                                                          pmix_list_t *kvs);
 
 /* define a convenience macro for fetch key-val pairs based on peer,
@@ -524,7 +534,7 @@ typedef pmix_status_t (*pmix_gds_base_module_fetch_fn_t)(struct pmix_peer_t *pee
         }                                                                                      \
         (s) = _g->fetch((p), (c)->proc, (c)->scope, (c)->copy, (c)->key,                       \
                         (c)->info, (c)->ninfo, (c)->realm, (c)->get_visibility,          \
-                        &(c)->kvs);                                                            \
+                        (c)->scope_exact, &(c)->kvs);                                                          \
     } while (0)
 
 /**

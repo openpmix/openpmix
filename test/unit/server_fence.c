@@ -112,6 +112,7 @@
 #include "src/include/pmix_globals.h"
 #include "src/mca/bfrops/bfrops.h"
 #include "src/mca/gds/gds.h"
+#include "src/mca/gds/base/base.h"
 #include "src/mca/pcompress/pcompress.h"
 #include "src/mca/ptl/ptl_types.h"
 #include "src/server/pmix_server_ops.h"
@@ -217,8 +218,6 @@ static pmix_status_t stub_fence_nb(const pmix_proc_t procs[], size_t nprocs,
                                    pmix_modex_cbfunc_t cbfunc, void *cbdata)
 {
     (void) procs;
-    (void) data;
-    (void) ndata;
     (void) cbfunc;
 
     fence_fired = true;
@@ -251,10 +250,14 @@ static pmix_status_t stub_fence_nb(const pmix_proc_t procs[], size_t nprocs,
     }
     ++fence_calls;
     fence_cbdata = cbdata;
+    /* the blob is ours from this call on, whatever we answer (see
+     * pmix_server_fencenb_fn_t): keep it, or free it */
     if (fence_accept && fence_collect) {
         free(fence_data);
         fence_data = data;
         fence_ndata = ndata;
+    } else {
+        free(data);
     }
     if (fence_accept) {
         /* take the operation and say nothing more: the tracker is now
@@ -820,6 +823,7 @@ typedef struct {
     int nkey;          /* how many entries carry it, across every blob */
     bool last_undef;   /* the last of them is a tombstone */
     char lastval[64];  /* the last of them, when it is a string */
+    uint8_t flags;     /* every blob's PMIX_GDS_MODEX_* flags, OR'd */
 } delchk_t;
 
 /* unpack one rank blob and look for a key in it: any value when
@@ -833,6 +837,7 @@ static bool blob_has_key(pmix_byte_object_t *bo, const char *key, bool tombstone
     pmix_kval_t *kv;
     pmix_status_t rc;
     int32_t cnt;
+    uint8_t bflags;
     bool found = false;
 
     /* load through copies of the pointer and size: PMIX_LOAD_BUFFER clears
@@ -844,6 +849,11 @@ static bool blob_has_key(pmix_byte_object_t *bo, const char *key, bool tombstone
     PMIX_LOAD_BUFFER(pmix_globals.mypeer, &blob, bytes, size);
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, &blob, &p, &cnt, PMIX_PROC);
+    if (PMIX_SUCCESS == rc) {
+        /* the blob's flags (PMIX_GDS_MODEX_COMPLETE) */
+        cnt = 1;
+        PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, &blob, &bflags, &cnt, PMIX_UINT8);
+    }
     if (PMIX_SUCCESS != rc) {
         blob.base_ptr = NULL;
         PMIX_DESTRUCT(&blob);
@@ -878,6 +888,7 @@ static void blob_count_key(pmix_byte_object_t *bo, delchk_t *d)
     pmix_kval_t *kv;
     pmix_status_t rc;
     int32_t cnt;
+    uint8_t bflags = 0;
     char *bytes = bo->bytes;
     size_t size = bo->size;
 
@@ -885,6 +896,11 @@ static void blob_count_key(pmix_byte_object_t *bo, delchk_t *d)
     PMIX_LOAD_BUFFER(pmix_globals.mypeer, &blob, bytes, size);
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, &blob, &p, &cnt, PMIX_PROC);
+    if (PMIX_SUCCESS == rc) {
+        cnt = 1;
+        PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, &blob, &bflags, &cnt, PMIX_UINT8);
+        d->flags |= bflags;
+    }
     if (PMIX_SUCCESS == rc) {
         kv = PMIX_NEW(pmix_kval_t);
         cnt = 1;
@@ -984,7 +1000,7 @@ static void check_deletion(int sd, short args, void *cbdata)
     pmix_peer_t *peer = NULL;
     pmix_server_trkr_t *trk = NULL;
     pmix_server_caddy_t *cd;
-    pmix_kval_t kvs, *dk;
+    pmix_kval_t kvs;
     pmix_modex_entry_t *ment;
     pmix_value_t v;
     pmix_proc_t p;
@@ -1025,14 +1041,13 @@ static void check_deletion(int sd, short args, void *cbdata)
         goto done;
     }
     /* and record the deletion on the rank's log, as pmix_server_commit
-     * does - a tombstone carrying the key with a PMIX_UNDEF value */
-    dk = PMIX_NEW(pmix_kval_t);
-    dk->key = strdup(DELKEY);
-    PMIX_VALUE_CREATE(dk->value, 1); /* PMIX_UNDEF: "gone" */
+     * does - a tombstone: the key, marked deleted */
     ment = PMIX_NEW(pmix_modex_entry_t);
-    ment->kv = dk;
+    ment->key = strdup(DELKEY);
+    ment->deleted = true;
     ment->id = ++rinfo->modex_next_id;
     pmix_list_append(&rinfo->modex_log, &ment->super);
+    ++rinfo->modex_ntomb;
 
     /* a peer for that rank, and a collecting tracker holding it */
     peer = PMIX_NEW(pmix_peer_t);
@@ -1092,14 +1107,17 @@ typedef struct {
     bool ok;
 } logadd_t;
 
-/* append a committed value to our own rank's modex log, as
- * pmix_server_commit does */
+/* commit a value for our own rank as pmix_server_commit does: stored in
+ * our datastore's remote table, and its key appended to the rank's modex
+ * log */
 static void add_log_entry(int sd, short args, void *cbdata)
 {
     logadd_t *l = (logadd_t *) cbdata;
     pmix_rank_info_t *rinfo = pmix_globals.mypeer->info;
     pmix_modex_entry_t *ment;
-    pmix_kval_t *kv;
+    pmix_kval_t kv;
+    pmix_value_t val;
+    pmix_status_t rc;
     uint32_t v = 42;
 
     (void) sd;
@@ -1107,15 +1125,17 @@ static void add_log_entry(int sd, short args, void *cbdata)
 
     l->ok = false;
     if (NULL != rinfo) {
-        kv = PMIX_NEW(pmix_kval_t);
-        kv->key = strdup(l->key);
-        PMIX_VALUE_CREATE(kv->value, 1);
-        PMIX_VALUE_LOAD(kv->value, &v, PMIX_UINT32);
-        ment = PMIX_NEW(pmix_modex_entry_t);
-        ment->kv = kv;
-        ment->id = ++rinfo->modex_next_id;
-        pmix_list_append(&rinfo->modex_log, &ment->super);
-        l->ok = true;
+        PMIX_VALUE_LOAD(&val, &v, PMIX_UINT32);
+        kv.key = (char *) l->key;
+        kv.value = &val;
+        PMIX_GDS_STORE_KV(rc, pmix_globals.mypeer, &pmix_globals.myid, PMIX_REMOTE, &kv);
+        if (PMIX_SUCCESS == rc) {
+            ment = PMIX_NEW(pmix_modex_entry_t);
+            ment->key = strdup(l->key);
+            ment->id = ++rinfo->modex_next_id;
+            pmix_list_append(&rinfo->modex_log, &ment->super);
+            l->ok = true;
+        }
     }
     PMIX_WAKEUP_THREAD(&l->lock);
 }
@@ -1257,8 +1277,10 @@ static void run_commit(int sd, short args, void *cbdata)
         cb.proc = NULL;
         PMIX_DESTRUCT(&cb);
         PMIX_LIST_FOREACH (ment, &peer->info->modex_log, pmix_modex_entry_t) {
-            if (NULL != ment->kv && NULL != ment->kv->key
-                && 0 == strcmp(ment->kv->key, c->probe[n])) {
+            /* a key, or a qualified value under PMIX_QUALIFIED_VALUE */
+            const char *lk = (NULL != ment->key) ? ment->key
+                             : (NULL != ment->kv) ? ment->kv->key : NULL;
+            if (NULL != lk && 0 == strcmp(lk, c->probe[n])) {
                 c->logged[n] = true;
                 ++c->nlogged[n];
             }
@@ -1334,6 +1356,12 @@ typedef struct {
     bool have_data;     /* the connect/group contribution is not empty */
     char procval[64];   /* ...and REPKEY's value in it, if any */
     size_t nmarks;      /* participant-set marks the rank holds afterwards */
+    const char *key;    /* the key to look for; NULL for REPKEY */
+    size_t nlog;        /* entries on the rank's log afterwards */
+    size_t ntomb;       /* ...of them tombstones */
+    bool dropped;       /* the rank has dropped a tombstone */
+    bool novalues;      /* no entry for a plain key holds a value, and
+                         * every qualified value's entry does */
 } collrun_t;
 
 static void run_collect(int sd, short args, void *cbdata)
@@ -1373,7 +1401,7 @@ static void run_collect(int sd, short args, void *cbdata)
     cd->peer = peer;
     pmix_list_append(&trk->local_cbs, &cd->super);
 
-    c->d.key = REPKEY;
+    c->d.key = (NULL == c->key) ? REPKEY : c->key;
     PMIX_CONSTRUCT(&buf, pmix_buffer_t);
     c->status = pmix_server_collect_data(trk, &buf);
     if (PMIX_SUCCESS == c->status) {
@@ -1385,6 +1413,18 @@ static void run_collect(int sd, short args, void *cbdata)
     PMIX_DESTRUCT(&buf);
     PMIX_RELEASE(trk);
     c->nmarks = pmix_list_get_size(&peer->info->modex_marks);
+    c->nlog = pmix_list_get_size(&peer->info->modex_log);
+    c->ntomb = peer->info->modex_ntomb;
+    c->dropped = peer->info->modex_dropped;
+    c->novalues = true;
+    {
+        pmix_modex_entry_t *e;
+        PMIX_LIST_FOREACH (e, &peer->info->modex_log, pmix_modex_entry_t) {
+            if ((NULL != e->key && NULL != e->kv) || (NULL == e->key && NULL == e->kv)) {
+                c->novalues = false;
+            }
+        }
+    }
 
     /* and what a connect would be handed for this rank */
     PMIX_INFO_CONSTRUCT(&xfer);
@@ -1404,15 +1444,140 @@ static void run_collect(int sd, short args, void *cbdata)
 
 /* width 0 is the committing rank alone, and each step up is a different
  * participant set */
-static void collect_run(collrun_t *c, int width, bool advance)
+static void collect_run_key(collrun_t *c, int width, bool advance, const char *key)
 {
     memset(c, 0, sizeof(*c));
+    c->key = key;
     c->width = width;
     c->advance = advance;
     PMIX_CONSTRUCT_LOCK(&c->lock);
     PMIX_THREADSHIFT(c, run_collect);
     PMIX_WAIT_THREAD(&c->lock);
     PMIX_DESTRUCT_LOCK(&c->lock);
+}
+
+/* A fence over one set is packed, its mark is then pushed out by another
+ * set before the fence completes, and only then does it complete. The
+ * completion must not bring the mark back: the tombstones it held may
+ * have gone with it, so the set has to start again from nothing. */
+static pmix_server_trkr_t *collect_trk(pmix_peer_t *peer, int width)
+{
+    pmix_server_trkr_t *trk;
+    pmix_server_caddy_t *cd;
+    int w;
+
+    trk = PMIX_NEW(pmix_server_trkr_t);
+    trk->type = PMIX_FENCENB_CMD;
+    trk->collect_type = PMIX_COLLECT_YES;
+    trk->nlocal = 1;
+    trk->def_complete = true;
+    trk->npcs = 1 + width;
+    trk->pcs = (pmix_proc_t *) calloc(trk->npcs, sizeof(pmix_proc_t));
+    PMIX_LOAD_PROCID(&trk->pcs[0], CMTNS, 0);
+    for (w = 0; w < width; w++) {
+        PMIX_LOAD_PROCID(&trk->pcs[1 + w], OTHERNS, w);
+    }
+    cd = PMIX_NEW(pmix_server_caddy_t);
+    PMIX_RETAIN(peer);
+    cd->peer = peer;
+    pmix_list_append(&trk->local_cbs, &cd->super);
+    return trk;
+}
+
+static void run_evict_inflight(int sd, short args, void *cbdata)
+{
+    collrun_t *c = (collrun_t *) cbdata;
+    pmix_server_trkr_t *first, *second;
+    pmix_peer_t *peer;
+    pmix_buffer_t buf;
+    size_t cap0 = pmix_server_globals.max_modex_marks;
+
+    (void) sd;
+    (void) args;
+
+    peer = get_commit_peer();
+    if (NULL == peer) {
+        c->status = PMIX_ERR_NOT_FOUND;
+        PMIX_WAKEUP_THREAD(&c->lock);
+        return;
+    }
+    first = collect_trk(peer, c->width);
+    second = collect_trk(peer, c->width + 1);
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    c->status = pmix_server_collect_data(first, &buf);
+    PMIX_DESTRUCT(&buf);
+    /* the second set's mark pushes the first one's out */
+    pmix_server_globals.max_modex_marks = 1;
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    if (PMIX_SUCCESS == c->status) {
+        c->status = pmix_server_collect_data(second, &buf);
+    }
+    PMIX_DESTRUCT(&buf);
+    pmix_server_globals.max_modex_marks = cap0;
+    /* and now the first fence completes */
+    if (PMIX_SUCCESS == c->status) {
+        pmix_server_modex_contributed(first);
+    }
+    PMIX_RELEASE(first);
+    PMIX_RELEASE(second);
+    PMIX_WAKEUP_THREAD(&c->lock);
+}
+
+static void evict_inflight_run(collrun_t *c, int width)
+{
+    memset(c, 0, sizeof(*c));
+    c->width = width;
+    PMIX_CONSTRUCT_LOCK(&c->lock);
+    PMIX_THREADSHIFT(c, run_evict_inflight);
+    PMIX_WAIT_THREAD(&c->lock);
+    PMIX_DESTRUCT_LOCK(&c->lock);
+}
+
+/* the commit rank's tombstone count and log length; "clear" first drops
+ * every mark it holds, as a rank that has never fenced would have none */
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    bool clear;
+    size_t ntomb;
+    size_t nlog;
+    size_t nmarks;
+    bool dropped;
+} rankstate_t;
+
+static void run_rank_state(int sd, short args, void *cbdata)
+{
+    rankstate_t *r = (rankstate_t *) cbdata;
+    pmix_peer_t *peer = get_commit_peer();
+
+    (void) sd;
+    (void) args;
+    if (NULL != peer) {
+        if (r->clear) {
+            PMIX_LIST_DESTRUCT(&peer->info->modex_marks);
+            PMIX_CONSTRUCT(&peer->info->modex_marks, pmix_list_t);
+        }
+        r->ntomb = peer->info->modex_ntomb;
+        r->nlog = pmix_list_get_size(&peer->info->modex_log);
+        r->nmarks = pmix_list_get_size(&peer->info->modex_marks);
+        r->dropped = peer->info->modex_dropped;
+    }
+    PMIX_WAKEUP_THREAD(&r->lock);
+}
+
+static void rank_state(rankstate_t *r, bool clear)
+{
+    memset(r, 0, sizeof(*r));
+    r->clear = clear;
+    PMIX_CONSTRUCT_LOCK(&r->lock);
+    PMIX_THREADSHIFT(r, run_rank_state);
+    PMIX_WAIT_THREAD(&r->lock);
+    PMIX_DESTRUCT_LOCK(&r->lock);
+}
+
+static void collect_run(collrun_t *c, int width, bool advance)
+{
+    collect_run_key(c, width, advance, NULL);
 }
 
 /* commit one key: a string value at PMIX_REMOTE, or - for a NULL value -
@@ -1494,6 +1659,280 @@ static pmix_status_t collecting_fence(pmix_status_t completion, bool *reached)
         PMIX_RELEASE(reply);
     }
     return rc;
+}
+
+/* --------------------------------------------------------------------
+ * How a server stores a fence result (gds/hash).
+ *
+ * A result is built here exactly as pmix_server_collect_data builds a
+ * contribution - [compressed][ [collect byte][rank blob]... ], each blob
+ * [proc][flags][kval]... - and stored through our own module's
+ * store_modex, on the progress thread. */
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    pmix_buffer_t *buf;
+    const char *nspace;
+    pmix_proc_t proc;     /* to read back */
+    const char *key;
+    pmix_status_t status;
+    bool found;
+    char val[64];
+} storerun_t;
+
+static bool build_result(pmix_buffer_t *out, const pmix_proc_t *proc, uint8_t flags,
+                         const char **keys, const char **vals, size_t n)
+{
+    pmix_buffer_t blob, ranklevel, serverlevel;
+    pmix_byte_object_t bo;
+    pmix_kval_t kv;
+    pmix_value_t v;
+    pmix_proc_t p;
+    pmix_status_t rc;
+    uint8_t collect = PMIX_COLLECT_YES;
+    bool compressed = false;
+    size_t i;
+
+    memcpy(&p, proc, sizeof(p));
+    PMIX_CONSTRUCT(&blob, pmix_buffer_t);
+    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &blob, &p, 1, PMIX_PROC);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &blob, &flags, 1, PMIX_UINT8);
+    }
+    for (i = 0; PMIX_SUCCESS == rc && i < n; i++) {
+        if ('?' == keys[i][0]) {
+            /* "?key": a qualified value under "key", PMIX_HOSTNAME = "hostR" */
+            pmix_info_t q[2];
+            pmix_data_array_t qa;
+
+            PMIX_INFO_LOAD(&q[0], keys[i] + 1, vals[i], PMIX_STRING);
+            PMIX_INFO_LOAD(&q[1], PMIX_HOSTNAME, "hostR", PMIX_STRING);
+            PMIX_INFO_SET_QUALIFIER(&q[1]);
+            qa.type = PMIX_INFO;
+            qa.size = 2;
+            qa.array = q;
+            PMIX_VALUE_CONSTRUCT(&v);
+            v.type = PMIX_DATA_ARRAY;
+            v.data.darray = &qa;
+            kv.key = PMIX_QUALIFIED_VALUE;
+            kv.value = &v;
+            PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &blob, &kv, 1, PMIX_KVAL);
+            PMIX_INFO_DESTRUCT(&q[0]);
+            PMIX_INFO_DESTRUCT(&q[1]);
+            continue;
+        }
+        /* a NULL value is a tombstone */
+        if (NULL == vals[i]) {
+            PMIX_VALUE_CONSTRUCT(&v);
+        } else {
+            PMIX_VALUE_LOAD(&v, vals[i], PMIX_STRING);
+        }
+        kv.key = (char *) keys[i];
+        kv.value = &v;
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &blob, &kv, 1, PMIX_KVAL);
+        PMIX_VALUE_DESTRUCT(&v);
+    }
+    PMIX_CONSTRUCT(&ranklevel, pmix_buffer_t);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &ranklevel, &collect, 1, PMIX_BYTE);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_UNLOAD_BUFFER(&blob, bo.bytes, bo.size);
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &ranklevel, &bo, 1, PMIX_BYTE_OBJECT);
+        PMIX_BYTE_OBJECT_DESTRUCT(&bo);
+    }
+    PMIX_DESTRUCT(&blob);
+    PMIX_CONSTRUCT(&serverlevel, pmix_buffer_t);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &serverlevel, &compressed, 1, PMIX_BOOL);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_UNLOAD_BUFFER(&ranklevel, bo.bytes, bo.size);
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &serverlevel, &bo, 1, PMIX_BYTE_OBJECT);
+        PMIX_BYTE_OBJECT_DESTRUCT(&bo);
+    }
+    PMIX_DESTRUCT(&ranklevel);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_UNLOAD_BUFFER(&serverlevel, bo.bytes, bo.size);
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, out, &bo, 1, PMIX_BYTE_OBJECT);
+        PMIX_BYTE_OBJECT_DESTRUCT(&bo);
+    }
+    PMIX_DESTRUCT(&serverlevel);
+    return PMIX_SUCCESS == rc;
+}
+
+static void run_store(int sd, short args, void *cbdata)
+{
+    storerun_t *s = (storerun_t *) cbdata;
+    pmix_server_trkr_t *trk;
+    pmix_kval_t *kv;
+    pmix_cb_t cb;
+    pmix_status_t rc;
+
+    (void) sd;
+    (void) args;
+
+    if (NULL != s->buf) {
+        trk = PMIX_NEW(pmix_server_trkr_t);
+        trk->collect_type = PMIX_COLLECT_YES;
+        PMIX_GDS_STORE_MODEX(s->status, pmix_globals.mypeer, s->nspace, s->buf, trk);
+        PMIX_RELEASE(trk);
+    }
+    /* and read the key back from our own remote table */
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    cb.proc = &s->proc;
+    cb.key = (char *) s->key;
+    cb.scope = PMIX_REMOTE;
+    cb.copy = true;
+    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+    s->found = false;
+    s->val[0] = '\0';
+    if (PMIX_SUCCESS == rc) {
+        PMIX_LIST_FOREACH (kv, &cb.kvs, pmix_kval_t) {
+            if (NULL != kv->value && PMIX_STRING == kv->value->type) {
+                s->found = true;
+                snprintf(s->val, sizeof(s->val), "%s", kv->value->data.string);
+            }
+        }
+    }
+    cb.proc = NULL;
+    cb.key = NULL;
+    PMIX_DESTRUCT(&cb);
+    PMIX_WAKEUP_THREAD(&s->lock);
+}
+
+/* store "n" keys for "proc" as one fence result with "flags" (NULL keys:
+ * store nothing), then read "key" back */
+static void store_result(storerun_t *s, const pmix_proc_t *proc, uint8_t flags,
+                         const char **keys, const char **vals, size_t n, const char *key)
+{
+    pmix_buffer_t *buf = NULL;
+
+    memset(s, 0, sizeof(*s));
+    if (NULL != keys) {
+        buf = PMIX_NEW(pmix_buffer_t);
+        if (!build_result(buf, proc, flags, keys, vals, n)) {
+            PMIX_RELEASE(buf);
+            s->status = PMIX_ERR_PACK_FAILURE;
+            return;
+        }
+    }
+    s->buf = buf;
+    s->nspace = proc->nspace;
+    memcpy(&s->proc, proc, sizeof(s->proc));
+    s->key = key;
+    PMIX_CONSTRUCT_LOCK(&s->lock);
+    PMIX_THREADSHIFT(s, run_store);
+    PMIX_WAIT_THREAD(&s->lock);
+    PMIX_DESTRUCT_LOCK(&s->lock);
+    if (NULL != buf) {
+        PMIX_RELEASE(buf);
+    }
+}
+
+/* Put one value for a process straight into our own datastore's remote
+ * table, or read one back - plain, or qualified by PMIX_HOSTNAME = "host" */
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    pmix_proc_t proc;
+    const char *key;
+    const char *val;   /* NULL: read */
+    const char *host;  /* NULL: unqualified */
+    pmix_status_t status;
+    bool found;
+    char got[64];
+} kvrun_t;
+
+static void run_kv(int sd, short args, void *cbdata)
+{
+    kvrun_t *k = (kvrun_t *) cbdata;
+    pmix_info_t qual[2];
+    pmix_data_array_t qarr;
+    pmix_value_t v;
+    pmix_kval_t kv, *kp;
+    pmix_cb_t cb;
+
+    (void) sd;
+    (void) args;
+
+    if (NULL != k->val) {
+        if (NULL == k->host) {
+            PMIX_VALUE_LOAD(&v, k->val, PMIX_STRING);
+            kv.key = (char *) k->key;
+            kv.value = &v;
+            PMIX_GDS_STORE_KV(k->status, pmix_globals.mypeer, &k->proc, PMIX_REMOTE, &kv);
+            PMIX_VALUE_DESTRUCT(&v);
+        } else {
+            PMIX_INFO_LOAD(&qual[0], k->key, k->val, PMIX_STRING);
+            PMIX_INFO_LOAD(&qual[1], PMIX_HOSTNAME, k->host, PMIX_STRING);
+            PMIX_INFO_SET_QUALIFIER(&qual[1]);
+            qarr.type = PMIX_INFO;
+            qarr.size = 2;
+            qarr.array = qual;
+            PMIX_VALUE_CONSTRUCT(&v);
+            v.type = PMIX_DATA_ARRAY;
+            v.data.darray = &qarr;
+            kv.key = PMIX_QUALIFIED_VALUE;
+            kv.value = &v;
+            PMIX_GDS_STORE_KV(k->status, pmix_globals.mypeer, &k->proc, PMIX_REMOTE, &kv);
+            PMIX_INFO_DESTRUCT(&qual[0]);
+            PMIX_INFO_DESTRUCT(&qual[1]);
+        }
+        PMIX_WAKEUP_THREAD(&k->lock);
+        return;
+    }
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    cb.proc = &k->proc;
+    cb.key = (char *) k->key;
+    cb.scope = PMIX_REMOTE;
+    cb.copy = true;
+    if (NULL != k->host) {
+        PMIX_INFO_LOAD(&qual[0], PMIX_HOSTNAME, k->host, PMIX_STRING);
+        PMIX_INFO_SET_QUALIFIER(&qual[0]);
+        cb.info = qual;
+        cb.ninfo = 1;
+    }
+    PMIX_GDS_FETCH_KV(k->status, pmix_globals.mypeer, &cb);
+    k->found = false;
+    if (PMIX_SUCCESS == k->status) {
+        PMIX_LIST_FOREACH (kp, &cb.kvs, pmix_kval_t) {
+            pmix_value_t *vp = kp->value;
+            /* a qualified value comes back as PMIX_QUALIFIED_VALUE, the
+             * value itself first in its array */
+            if (NULL != vp && PMIX_DATA_ARRAY == vp->type && NULL != vp->data.darray &&
+                PMIX_INFO == vp->data.darray->type && 0 < vp->data.darray->size) {
+                vp = &((pmix_info_t *) vp->data.darray->array)[0].value;
+            }
+            if (NULL != vp && PMIX_STRING == vp->type) {
+                k->found = true;
+                snprintf(k->got, sizeof(k->got), "%s", vp->data.string);
+            }
+        }
+    }
+    if (NULL != k->host) {
+        PMIX_INFO_DESTRUCT(&qual[0]);
+    }
+    cb.info = NULL;
+    cb.ninfo = 0;
+    cb.proc = NULL;
+    cb.key = NULL;
+    PMIX_DESTRUCT(&cb);
+    PMIX_WAKEUP_THREAD(&k->lock);
+}
+
+static void kv_run(kvrun_t *k, const pmix_proc_t *proc, const char *key, const char *val,
+                   const char *host)
+{
+    memset(k, 0, sizeof(*k));
+    memcpy(&k->proc, proc, sizeof(k->proc));
+    k->key = key;
+    k->val = val;
+    k->host = host;
+    PMIX_CONSTRUCT_LOCK(&k->lock);
+    PMIX_THREADSHIFT(k, run_kv);
+    PMIX_WAIT_THREAD(&k->lock);
+    PMIX_DESTRUCT_LOCK(&k->lock);
 }
 
 int main(int argc, char **argv)
@@ -2093,6 +2532,8 @@ int main(int argc, char **argv)
         collect_run(&r, 0, true);
         report("a fence carries the committed value",
                PMIX_SUCCESS == r.status && 1 == r.d.nkey && 0 == strcmp(r.d.lastval, "v1"));
+        report("...not flagged complete, as no tombstone has been dropped",
+               !r.dropped && 0 == (r.d.flags & PMIX_GDS_MODEX_COMPLETE));
 
         commit_one(&c, REPKEY, "v2", repkeys);
         held = (PMIX_SUCCESS == c.status && 1 == c.nlogged[0] && nlog0 == c.nlog);
@@ -2194,11 +2635,236 @@ int main(int argc, char **argv)
                PMIX_SUCCESS == r.status && 1 == r.d.nkey);
         report("...and the rank keeps a mark for all three sets", 3 == r.nmarks);
         pmix_server_globals.max_modex_marks = cap0;
+    }
 
-        if (NULL != commit_peer) {
-            PMIX_RELEASE(commit_peer);
-            commit_peer = NULL;
+    /* --- the log holds keys, not values, and its tombstones are bounded ---
+     *
+     * Every set the rank holds a mark for has to pass a tombstone before
+     * it goes, so the cases below first bring each existing set up to
+     * date: widths 0-2 are the sets the cases above fenced over. */
+    {
+        static const char *bkeys[] = {"bnd.k1", NULL};
+        static const int known[] = {0, 1, 2, 10, 11};
+        commitrun_t c;
+        collrun_t r;
+        size_t n, ntomb0;
+        bool ok, delta, bounded;
+        char key[64];
+        int i;
+
+        commit_one(&c, "bnd.k1", "x1", bkeys);
+        collect_run_key(&r, 10, true, "bnd.k1");
+        report("a fence carries a committed value read from the datastore",
+               PMIX_SUCCESS == r.status && 1 == r.d.nkey && 0 == strcmp(r.d.lastval, "x1"));
+        report("no log entry holds a value but a qualified one", r.novalues);
+        collect_run_key(&r, 11, true, "bnd.k1");
+        for (n = 0; n < sizeof(known) / sizeof(known[0]); n++) {
+            collect_run_key(&r, known[n], true, "bnd.k1");
         }
+        ntomb0 = r.ntomb;
+
+        commit_one(&c, "bnd.k1", NULL, bkeys);
+        ok = true;
+        for (n = 0; n + 1 < sizeof(known) / sizeof(known[0]); n++) {
+            collect_run_key(&r, known[n], true, "bnd.k1");
+            ok = ok && 1 == r.d.nkey && r.d.last_undef;
+        }
+        report("every set but one is sent the tombstone", ok);
+        report("...which stays while that one set is behind it", ntomb0 + 1 == r.ntomb);
+        collect_run_key(&r, 11, true, "bnd.k1");
+        report("...and goes once the last set has been sent it",
+               1 == r.d.nkey && r.d.last_undef && 0 == r.ntomb && r.dropped);
+
+        collect_run_key(&r, 12, false, "bnd.k1");
+        report("a set starting from nothing after that is flagged complete",
+               PMIX_SUCCESS == r.status && 0 != (r.d.flags & PMIX_GDS_MODEX_COMPLETE));
+        report("...and carries no tombstone for the key", 0 == r.d.nkey);
+        collect_run_key(&r, 10, true, "bnd.k1");
+        report("a set with a mark is not flagged complete",
+               PMIX_SUCCESS == r.status && 0 == (r.d.flags & PMIX_GDS_MODEX_COMPLETE));
+
+        /* commit and delete a new key over and over, one set fencing
+         * after each and the others never again */
+        bounded = true;
+        for (i = 0; i < 200; i++) {
+            snprintf(key, sizeof(key), "bnd.churn.%d", i);
+            commit_one(&c, key, "v", NULL);
+            commit_one(&c, key, NULL, NULL);
+            collect_run_key(&r, 13, true, key);
+            /* no more tombstones than live keys, with the floor */
+            bounded = bounded && (r.ntomb <= PMIX_MODEX_MIN_TOMBSTONES ||
+                                  r.ntomb <= r.nlog - r.ntomb);
+        }
+        report("a rank deleting key after key holds no more tombstones than the bound",
+               bounded);
+        collect_run_key(&r, 13, true, key);
+        delta = (PMIX_SUCCESS == r.status && 0 == (r.d.flags & PMIX_GDS_MODEX_COMPLETE));
+        report("...the set that kept fencing keeps its mark and is sent a delta",
+               delta && 1 <= r.nmarks);
+        report("...and the sets that stopped were dropped", r.nmarks < 8);
+
+        /* the rank has dropped tombstones by now, so a set starting from
+         * nothing is flagged complete - and one whose mark was pushed out
+         * while its fence was in flight must start from nothing too */
+        evict_inflight_run(&r, 30);
+        report("a fence whose mark was pushed out in flight completes",
+               PMIX_SUCCESS == r.status);
+        collect_run_key(&r, 30, true, key);
+        report("...and its set's next fence starts from nothing, flagged complete",
+               PMIX_SUCCESS == r.status && 0 != (r.d.flags & PMIX_GDS_MODEX_COMPLETE));
+    }
+
+    /* --- a fence result is not stored over a rank of our own ---
+     *
+     * The rank commits a value, and a result carrying an older one for it
+     * then arrives - as one packed before that commit does. Our store must
+     * keep the newer value, since the next contribution reads it there. */
+    {
+        static const char *okeys[] = {"own.k", NULL};
+        static const char *rk[] = {"own.k"};
+        static const char *rv[] = {"older"};
+        commitrun_t c;
+        storerun_t s;
+        collrun_t r;
+        pmix_proc_t me;
+
+        commit_one(&c, "own.k", "newer", okeys);
+        PMIX_LOAD_PROCID(&me, CMTNS, 0);
+        store_result(&s, &me, 0, rk, rv, 1, "own.k");
+        report("a result carrying an older value for our own rank is taken",
+               PMIX_SUCCESS == s.status);
+        report("...and our store keeps the newer value", s.found && 0 == strcmp(s.val, "newer"));
+        collect_run_key(&r, 14, false, "own.k");
+        report("...which is what the next contribution sends",
+               1 == r.d.nkey && 0 == strcmp(r.d.lastval, "newer"));
+    }
+
+    /* --- a complete blob replaces what we hold for the rank --- */
+    {
+        static const char *k2[] = {"cmp.a", "cmp.b"};
+        static const char *v2[] = {"1", "2"};
+        static const char *k1[] = {"cmp.a"};
+        static const char *v1[] = {"1"};
+        storerun_t s;
+        pmix_proc_t rp;
+
+        PMIX_LOAD_PROCID(&rp, OTHERNS, 5);
+        store_result(&s, &rp, 0, k2, v2, 2, "cmp.b");
+        report("a result for another node's rank is stored",
+               PMIX_SUCCESS == s.status && s.found && 0 == strcmp(s.val, "2"));
+        store_result(&s, &rp, 0, k1, v1, 1, "cmp.b");
+        report("a delta that no longer carries a key leaves it in place",
+               PMIX_SUCCESS == s.status && s.found);
+        store_result(&s, &rp, PMIX_GDS_MODEX_COMPLETE, k1, v1, 1, "cmp.b");
+        report("a complete blob that does not carry a key takes it out",
+               PMIX_SUCCESS == s.status && !s.found);
+        store_result(&s, &rp, 0, NULL, NULL, 0, "cmp.a");
+        report("...and keeps the key it does carry", s.found && 0 == strcmp(s.val, "1"));
+
+        /* A value held under a key with qualifiers - a group's construct
+         * data is stored that way - did not come from the process's
+         * commits, and no tombstone can name it. The qualified one is
+         * stored first, so a removal that takes the first entry with the
+         * key takes it rather than the plain one. */
+        {
+            kvrun_t k;
+
+            kv_run(&k, &rp, "cmp.q", "qualified", "hostQ");
+            report("a qualified value is held for the rank", PMIX_SUCCESS == k.status);
+            kv_run(&k, &rp, "cmp.q", NULL, "hostQ");
+            report("...and reads back with its qualifier",
+                   k.found && 0 == strcmp(k.got, "qualified"));
+            kv_run(&k, &rp, "cmp.q", "plain", NULL);
+            report("...and a plain one under the same key", PMIX_SUCCESS == k.status);
+            store_result(&s, &rp, PMIX_GDS_MODEX_COMPLETE, k1, v1, 1, "cmp.q");
+            report("a complete blob without the key takes the plain value out",
+                   PMIX_SUCCESS == s.status && !s.found);
+            kv_run(&k, &rp, "cmp.q", NULL, "hostQ");
+            report("...and leaves the qualified one",
+                   k.found && 0 == strcmp(k.got, "qualified"));
+        }
+
+        /* and the other way round: a complete blob that carries the key
+         * only as a qualified value does not carry the plain value */
+        {
+            static const char *rk[] = {"?cmp.r"};
+            static const char *rv[] = {"qr"};
+            kvrun_t k;
+
+            kv_run(&k, &rp, "cmp.r", "plain", NULL);
+            store_result(&s, &rp, PMIX_GDS_MODEX_COMPLETE, rk, rv, 1, "cmp.r");
+            report("a complete blob carrying a key only qualified takes the plain value out",
+                   PMIX_SUCCESS == s.status && !s.found);
+        }
+    }
+
+    /* --- a plain delete takes the plain value, not a qualified one --- */
+    {
+        storerun_t s;
+        kvrun_t k;
+        pmix_proc_t rp;
+        static const char *dk[] = {"del.q"};
+        static const char *dv[] = {NULL};
+
+        PMIX_LOAD_PROCID(&rp, OTHERNS, 6);
+        kv_run(&k, &rp, "del.q", "qualified", "hostD");
+        kv_run(&k, &rp, "del.q", "plain", NULL);
+        /* a tombstone for the key arriving in a fence result */
+        store_result(&s, &rp, 0, dk, dv, 1, "del.q");
+        report("a tombstone in a fence result takes the plain value out",
+               PMIX_SUCCESS == s.status && !s.found);
+        kv_run(&k, &rp, "del.q", NULL, "hostD");
+        report("...and leaves the qualified one stored first",
+               k.found && 0 == strcmp(k.got, "qualified"));
+    }
+
+    /* --- a rank with no marks keeps no tombstone ---
+     * Nobody holds a mark that could still need it, so a deletion leaves
+     * nothing on the log; a set fencing later starts from nothing and is
+     * told the contribution is complete. */
+    {
+        commitrun_t c;
+        rankstate_t rs, rs0;
+
+        rank_state(&rs0, true);
+        report("the commit rank holds no marks", 0 == rs0.nmarks);
+        commit_one(&c, "nomark.k", "v", NULL);
+        rank_state(&rs, false);
+        report("a rank with no marks commits a key", rs0.nlog + 1 == rs.nlog);
+        commit_one(&c, "nomark.k", NULL, NULL);
+        rank_state(&rs, false);
+        report("...and deleting it leaves no tombstone",
+               PMIX_SUCCESS == c.status && 0 == rs.ntomb && rs0.nlog == rs.nlog && rs.dropped);
+    }
+
+    /* --- a contribution of many entries reads its values in one fetch ---
+     * and still sends each key's own value */
+    {
+        commitrun_t c;
+        collrun_t r;
+        char key[64], val[64];
+        bool ok = true;
+        int i;
+
+        for (i = 0; i < 40; i++) {
+            snprintf(key, sizeof(key), "bulk.k%d", i);
+            snprintf(val, sizeof(val), "bulk.v%d", i);
+            commit_one(&c, key, val, NULL);
+            ok = ok && PMIX_SUCCESS == c.status;
+        }
+        report("forty keys are committed", ok);
+        for (i = 0; ok && i < 40; i += 13) {
+            snprintf(key, sizeof(key), "bulk.k%d", i);
+            snprintf(val, sizeof(val), "bulk.v%d", i);
+            collect_run_key(&r, 40 + i, false, key);
+            ok = PMIX_SUCCESS == r.status && 1 == r.d.nkey && 0 == strcmp(r.d.lastval, val);
+        }
+        report("a set sent everything is sent each key's own value", ok);
+    }
+
+    if (NULL != commit_peer) {
+        PMIX_RELEASE(commit_peer);
+        commit_peer = NULL;
     }
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
