@@ -269,20 +269,20 @@ key meant for every reader belongs at ``PMIX_GLOBAL``.
 
 These properties hold too:
 
-* **A key not posted yet.** The server parks the request until the key
-  arrives, as it always has. When it does arrive, it is judged with the
-  scope the reader gave, not the scope it arrived at.
+* **A key not posted yet.** When every process of the namespace is on
+  the reader's node, the server parks the request until the key arrives.
+  When it does arrive, it is judged with the scope the reader gave, not
+  the scope it arrived at. Otherwise see "Data that was not collected".
 * **A key the reader may never see.** If the reader's server holds the
   key in a copy the reader may not see - a same-node poster's
   ``PMIX_REMOTE`` copy - it answers NF at once. A key that never reaches
   the reader's server at all - a poster on another node's
-  ``PMIX_LOCAL`` key - looks to that server like one not posted yet, and
-  the request waits. A legacy reader that may look for such a key should
-  bound the wait with ``PMIX_IMMEDIATE`` or ``PMIX_TIMEOUT``.
+  ``PMIX_LOCAL`` key - is NF too.
 * **Data that was not collected.** A get naming no rank has nobody to ask
   on demand, so it finds only what a collecting fence (or the reader's
   own node) brought to the reader's server. Direct modex serves only gets
-  that name the rank.
+  that name the rank: the server answers NF rather than ask its host,
+  which could not tell which of its daemons to send the request to.
 * **Two posters of one "unique" key.** The lowest rank whose copy the
   reader may see answers. ``gds/hash`` and ``gds/shmem3`` search in the
   same order, so the answer does not depend on the datastore.
