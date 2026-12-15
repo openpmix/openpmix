@@ -866,6 +866,14 @@ pmix_status_t pmix_server_get(pmix_buffer_t *buf, pmix_modex_cbfunc_t cbfunc, vo
                         pmix_globals.myid.nspace, pmix_globals.myid.rank);
 
 request:
+    /* A key that names no rank cannot be fetched from elsewhere: nothing
+     * says which process posted it, so the host cannot know which server
+     * to ask. What we do not hold is not found. When every process of the
+     * namespace is ours, "local" is set, and the request is parked below
+     * until one of them commits the key. */
+    if (PMIX_RANK_UNDEF == rank && !local) {
+        return PMIX_ERR_NOT_FOUND;
+    }
     /* setup to handle this remote request, but don't set any timeout as
      * this might create a race condition with our host if they also
      * support the timeout */
