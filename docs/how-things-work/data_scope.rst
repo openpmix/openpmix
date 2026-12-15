@@ -195,14 +195,25 @@ What the rules do not cover:
   not subject to these rules.
 * **Per-process data the host supplied at registration.** The server
   stores it at ``PMIX_GLOBAL``, so every reader sees it.
-* **A process's own data.** A process reading what it posted itself gets
-  it back whatever the scope and whatever rank form it asked with.
 * **The host's own** ``PMIx_Get``. The host environment is not a process
   of the job, and it reads a job's data as stored. Its direct-modex
   check depends on that: it is on the target's node, and is looking for
   the data the target posted for other nodes.
 * **``PMIX_INTERNAL``.** It never leaves the poster, so no other process
   ever sees it.
+
+**A process's own data** follows the rules: a process is on its own
+node. A key it posted at both scopes reads as its ``PMIX_LOCAL`` value,
+and a key it posted only at ``PMIX_REMOTE`` is not found, whichever rank
+form it asks with. Two exceptions let it check what it posted:
+
+* a ``PMIX_LOCAL`` or ``PMIX_REMOTE`` scope on a get of its own data
+  reads what it posted at that scope;
+* a ``NULL`` key on a get of its own data returns everything it posted,
+  so a key posted at two scopes appears twice.
+
+A key held both in ``PMIX_INTERNAL`` and at a scope it was posted at is
+read from ``PMIX_INTERNAL`` only by a get that asks for that scope.
 
 
 Legacy: a key that names no process
@@ -256,7 +267,7 @@ The last row is the only behaviour this form changed. Before the rules
 were enforced, a same-node reader was handed the ``PMIX_REMOTE`` copy. A
 key meant for every reader belongs at ``PMIX_GLOBAL``.
 
-Three more properties hold:
+These properties hold too:
 
 * **A key not posted yet.** The server parks the request until the key
   arrives, as it always has. When it does arrive, it is judged with the
@@ -275,7 +286,8 @@ Three more properties hold:
 * **Two posters of one "unique" key.** The lowest rank whose copy the
   reader may see answers. ``gds/hash`` and ``gds/shmem3`` search in the
   same order, so the answer does not depend on the datastore.
-* **The reader's own key.** It always finds it.
+* **The reader's own key.** It finds it unless it posted the key only at
+  ``PMIX_REMOTE``.
 
 ``PMIX_RANK_WILDCARD`` **is not this form.** A get with
 ``PMIX_RANK_WILDCARD`` asks for the namespace's job-level data, which the
@@ -315,9 +327,11 @@ in every job.
 
 When the target's node is not known, a ``PMIX_LOCAL`` or ``PMIX_REMOTE``
 scope on the get is taken as the reader's word for where the target is.
-With no scope, every copy is searched, local first, as before the rules
-existed. That covers a member of a group whose job data the reader does
-not hold. A rank that is restarted on another node is registered with its
+With no scope, every copy is searched. A key the target holds at only one
+of ``PMIX_LOCAL`` and ``PMIX_REMOTE`` is returned; a key it holds at both
+is ``PMIX_ERR_DUPLICATE_KEY``, since which one the reader may see depends
+on where the target is. That covers a member of a group whose job data
+the reader does not hold. A rank that is restarted on another node is registered with its
 new host, so it stops counting as local on the node it left.
 
 ``pmix_gds_base_host_locality()`` and ``pmix_gds_base_locality_or_scope()``
@@ -370,10 +384,11 @@ The get paths set ``pmix_cb_t.get_visibility``, and ``PMIX_GDS_FETCH_KV``
 hands it to the datastore as the ``visibility`` argument of its fetch
 (``src/mca/gds/gds.h``). Both datastore components honor it:
 
-* **gds/hash** keeps a process's ``PMIX_LOCAL`` data in a ``local`` table
-  and its ``PMIX_REMOTE`` data in a ``remote`` table, with ``PMIX_GLOBAL``
-  in both. A get reads ``local`` for a same-node target and ``remote`` for
-  any other, never both.
+* **gds/hash** keeps a process's ``PMIX_LOCAL`` data in a ``local`` table,
+  its ``PMIX_REMOTE`` data in a ``remote`` table, and its ``PMIX_GLOBAL``
+  data in a ``global`` table, each value in one of them. A get reads
+  ``global`` and ``local`` for a same-node target, ``global`` and
+  ``remote`` for any other, and never ``local`` and ``remote`` both.
 * **gds/shmem3** keeps the same split in shared memory: a **local chain**
   holding the server's own clients' ``PMIX_LOCAL`` and ``PMIX_GLOBAL``
   data, beside the **modex chain** holding every process's

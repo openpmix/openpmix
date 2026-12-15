@@ -165,9 +165,19 @@ static char modex_nspaces[8][PMIX_MAX_NSLEN + 1];
 static pmix_status_t modex_cb_rc = PMIX_SUCCESS;
 static pmix_collect_t modex_last_kind = PMIX_COLLECT_INVALID;
 
-static pmix_status_t modex_cb(pmix_proc_t *proc, pmix_buffer_t *pbkt, uint8_t kind)
+/* the PMIX_GDS_MODEX_* flags every rank blob built here carries - none,
+ * unless a case sets them for the blobs it builds */
+static uint8_t no_blob_flags = 0;
+
+static uint8_t modex_last_flags = 0;
+
+static pmix_status_t modex_cb(pmix_proc_t *proc, pmix_buffer_t *pbkt, uint8_t kind,
+                              uint8_t flags)
 {
     modex_last_kind = (pmix_collect_t) kind;
+    if (NULL != pbkt) {
+        modex_last_flags = flags;
+    }
     if (NULL == pbkt) {
         ++modex_ndone;
         return PMIX_SUCCESS;
@@ -221,6 +231,10 @@ static pmix_status_t build_modex(pmix_buffer_t *out, const char *nspace,
         PMIX_LOAD_PROCID(&proc, nspace, ranks[n]);
         PMIX_CONSTRUCT(&pbkt, pmix_buffer_t);
         PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &pbkt, &proc, 1, PMIX_PROC);
+        if (PMIX_SUCCESS == rc) {
+            /* the blob's flags - none */
+            PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &pbkt, &no_blob_flags, 1, PMIX_UINT8);
+        }
         if (PMIX_SUCCESS != rc) {
             PMIX_DESTRUCT(&pbkt);
             PMIX_DESTRUCT(&ranklevel);
@@ -286,6 +300,9 @@ static pmix_status_t build_modex_kvs(pmix_buffer_t *out, const char *nspace,
         PMIX_LOAD_PROCID(&proc, nspace, ranks[n]);
         PMIX_CONSTRUCT(&pbkt, pmix_buffer_t);
         PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &pbkt, &proc, 1, PMIX_PROC);
+        if (PMIX_SUCCESS == rc) {
+            PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &pbkt, &no_blob_flags, 1, PMIX_UINT8);
+        }
         for (m = 0; PMIX_SUCCESS == rc && m < nkvs; m++) {
             PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &pbkt, &kvs[m], 1, PMIX_KVAL);
         }
@@ -370,6 +387,9 @@ static pmix_status_t build_modex_nkv(pmix_buffer_t *out, const char *nspace,
         PMIX_LOAD_PROCID(&proc, nspace, ranks[n]);
         PMIX_CONSTRUCT(&pbkt, pmix_buffer_t);
         PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &pbkt, &proc, 1, PMIX_PROC);
+        if (PMIX_SUCCESS == rc) {
+            PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &pbkt, &no_blob_flags, 1, PMIX_UINT8);
+        }
         for (k = 0; PMIX_SUCCESS == rc && k < nkeys[n]; k++) {
             snprintf(key, sizeof(key), "gds.modex.k%zu", k);
             value = (uint32_t) k;
@@ -432,6 +452,9 @@ static pmix_status_t build_modex_mixed(pmix_buffer_t *out,
     for (n = 0; n < nprocs; n++) {
         PMIX_CONSTRUCT(&pbkt, pmix_buffer_t);
         PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &pbkt, &procs[n], 1, PMIX_PROC);
+        if (PMIX_SUCCESS == rc) {
+            PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &pbkt, &no_blob_flags, 1, PMIX_UINT8);
+        }
         if (PMIX_SUCCESS != rc) {
             PMIX_DESTRUCT(&pbkt);
             PMIX_DESTRUCT(&ranklevel);
@@ -557,6 +580,113 @@ static void test_store_modex_nspace_filter(void)
  * Note each case asserts the *status*, not the blob count: a walk that
  * stops has usually delivered some blobs already, and how many is not
  * the contract. */
+/* The per-blob flag byte: PMIX_GDS_MODEX_COMPLETE is passed through, a
+ * bit the walker does not know is refused - PMIX_GDS_MODEX_OWN included,
+ * which only the walker may set - a complete blob must name a rank, and
+ * OWN is set exactly for the ranks this server keeps a modex log for. */
+static void walk_one(const char *nspace, pmix_rank_t rank, uint8_t flags,
+                     pmix_status_t *rc)
+{
+    pmix_buffer_t buf;
+    pmix_server_trkr_t trk;
+    pmix_rank_t ranks[1];
+
+    memset(&trk, 0, sizeof(trk));
+    trk.collect_type = PMIX_COLLECT_YES;
+    ranks[0] = rank;
+    modex_nblobs = modex_ndone = 0;
+    modex_last_flags = 0xff;
+    modex_cb_rc = PMIX_SUCCESS;
+    no_blob_flags = flags;
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    *rc = build_modex(&buf, nspace, ranks, 1, PMIX_COLLECT_YES);
+    no_blob_flags = 0;
+    if (PMIX_SUCCESS == *rc) {
+        *rc = pmix_gds_base_store_modex(&buf, NULL, modex_cb, &trk);
+    }
+    PMIX_DESTRUCT(&buf);
+}
+
+static void test_store_modex_blob_flags(void)
+{
+    pmix_namespace_t *nptr, *ns;
+    pmix_rank_info_t *info;
+    pmix_nspace_t nsname;
+    pmix_status_t rc;
+
+    fprintf(stdout, "\n-- modex walker: the per-blob flag byte --\n");
+
+    walk_one("gds-modex-ns", 0, 0, &rc);
+    report("a blob with no flags is handed on with none",
+           PMIX_SUCCESS == rc && 1 == modex_nblobs && 0 == modex_last_flags);
+    walk_one("gds-modex-ns", 0, PMIX_GDS_MODEX_COMPLETE, &rc);
+    report("a complete blob is handed on as complete",
+           PMIX_SUCCESS == rc && PMIX_GDS_MODEX_COMPLETE == modex_last_flags);
+    walk_one("gds-modex-ns", 0, 0x02, &rc);
+    report("a flag no release defines is refused",
+           PMIX_ERR_BAD_PARAM == rc && 0 == modex_nblobs);
+    walk_one("gds-modex-ns", 0, PMIX_GDS_MODEX_OWN, &rc);
+    report("the walker's own-rank flag is refused off the wire",
+           PMIX_ERR_BAD_PARAM == rc && 0 == modex_nblobs);
+    walk_one("gds-modex-ns", PMIX_RANK_WILDCARD, PMIX_GDS_MODEX_COMPLETE, &rc);
+    report("a complete blob for a wildcard rank is refused",
+           PMIX_ERR_BAD_PARAM == rc && 0 == modex_nblobs);
+    walk_one("gds-modex-ns", PMIX_RANK_UNDEF, PMIX_GDS_MODEX_COMPLETE, &rc);
+    report("a complete blob for an undefined rank is refused",
+           PMIX_ERR_BAD_PARAM == rc && 0 == modex_nblobs);
+
+    /* a namespace with a rank that has committed to us */
+    PMIX_LOAD_NSPACE(nsname, "gds-modex-own");
+    {
+        pmix_info_t jinfo;
+        uint32_t jsize = 4;
+
+        PMIX_INFO_LOAD(&jinfo, PMIX_JOB_SIZE, &jsize, PMIX_UINT32);
+        rc = PMIx_server_register_nspace(nsname, 1, &jinfo, 1, NULL, NULL);
+        PMIX_INFO_DESTRUCT(&jinfo);
+    }
+    if (!registered(rc)) {
+        report("a namespace to own a rank of registers", false);
+        fprintf(stdout, "        (register: %s)\n", PMIx_Error_string(rc));
+        return;
+    }
+    nptr = NULL;
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (0 == strcmp(ns->nspace, "gds-modex-own")) {
+            nptr = ns;
+            break;
+        }
+    }
+    if (NULL == nptr) {
+        report("a namespace to own a rank of registers", false);
+        return;
+    }
+    info = PMIX_NEW(pmix_rank_info_t);
+    info->pname.nspace = strdup("gds-modex-own");
+    info->pname.rank = 3;
+    info->modex_next_id = 1;
+    pmix_list_append(&nptr->ranks, &info->super);
+
+    walk_one("gds-modex-own", 3, 0, &rc);
+    report("a rank of ours with a modex log is flagged own",
+           PMIX_SUCCESS == rc && PMIX_GDS_MODEX_OWN == modex_last_flags);
+    walk_one("gds-modex-own", 3, PMIX_GDS_MODEX_COMPLETE, &rc);
+    report("...complete as well, when it is",
+           PMIX_SUCCESS == rc &&
+               (PMIX_GDS_MODEX_OWN | PMIX_GDS_MODEX_COMPLETE) == modex_last_flags);
+    walk_one("gds-modex-own", 2, 0, &rc);
+    report("another rank of the same namespace is not",
+           PMIX_SUCCESS == rc && 0 == modex_last_flags);
+    info->modex_next_id = 0;
+    walk_one("gds-modex-own", 3, 0, &rc);
+    report("nor is a rank of ours that has committed nothing",
+           PMIX_SUCCESS == rc && 0 == modex_last_flags);
+
+    pmix_list_remove_item(&nptr->ranks, &info->super);
+    PMIX_RELEASE(info);
+    PMIx_server_deregister_nspace(nsname, NULL, NULL);
+}
+
 static void test_store_modex_blob_info(void)
 {
     pmix_buffer_t buf;
@@ -1710,7 +1840,7 @@ static void test_scope_routing(void)
            PMIX_SUCCESS == rc && NULL != got && 0 == strcmp(got, "R"));
     free(got);
 
-    /* a global value is written to both tables, so either scope finds it */
+    /* a global value is held once, and either scope finds it */
     rc = fetch_scoped(ns, 0, PMIX_LOCAL, "gds.global", &got);
     report("a global value is found in local scope",
            PMIX_SUCCESS == rc && NULL != got && 0 == strcmp(got, "G"));
@@ -1736,6 +1866,526 @@ static void test_scope_routing(void)
     rc = fetch_scoped(ns, 0, PMIX_SCOPE_UNDEF, "gds.nosuchkey", &got);
     report("an absent key reports NOT_FOUND", PMIX_ERR_NOT_FOUND == rc);
     free(got);
+}
+
+/* ------------------------------------------------------------------ */
+/* one copy of each value                                               */
+/* ------------------------------------------------------------------ */
+
+/* One read through the module's fetch. "exact" and "vis" set the cb
+ * flags; "host", if not NULL, qualifies the read with PMIX_HOSTNAME. A
+ * keyed read returns the first value as a string (unwrapping a qualified
+ * one); *count, if not NULL, gets how many results carry "key" - for a
+ * NULL-key read, "countkey". */
+typedef struct {
+    pmix_rank_t rank;
+    pmix_scope_t scope;
+    bool exact;
+    bool vis;    /* under the visibility rule, as a client's own get is */
+    const char *host;
+    const char *countkey;
+} onecopy_read_t;
+
+/* This process is a server, and a server never applies the visibility
+ * rule to its own gets - so under the rule, the fetch is answering one of
+ * its clients. A case that sets oc_client_view reads as a client reads
+ * its own data instead: the fetch runs on this thread, and the server bit
+ * is cleared for it alone. */
+static bool oc_client_view = false;
+static pmix_proc_type_t oc_saved_type;
+
+static void oc_begin_client_view(void)
+{
+    if (oc_client_view) {
+        oc_saved_type = pmix_globals.mypeer->proc_type;
+        pmix_globals.mypeer->proc_type.type &= ~PMIX_PROC_SERVER;
+    }
+}
+
+static void oc_end_client_view(void)
+{
+    if (oc_client_view) {
+        pmix_globals.mypeer->proc_type = oc_saved_type;
+    }
+}
+
+static pmix_status_t oc_read(const char *nspace, const onecopy_read_t *r, const char *key,
+                             char **result, int *count)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_kval_t *kv;
+    pmix_info_t qual, *iptr;
+    pmix_value_t *v;
+    pmix_status_t rc;
+    const char *want = (NULL != key) ? key : r->countkey;
+    size_t sz;
+
+    if (NULL != result) {
+        *result = NULL;
+    }
+    if (NULL != count) {
+        *count = 0;
+    }
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, nspace, r->rank);
+    cb.proc = &proc;
+    cb.key = (char *) key;
+    cb.copy = true;
+    cb.scope = r->scope;
+    cb.scope_exact = r->exact;
+    cb.get_visibility = r->vis;
+    oc_begin_client_view();
+    if (NULL != r->host) {
+        PMIX_INFO_LOAD(&qual, PMIX_HOSTNAME, r->host, PMIX_STRING);
+        PMIX_INFO_SET_QUALIFIER(&qual);
+        cb.info = &qual;
+        cb.ninfo = 1;
+    }
+    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+    oc_end_client_view();
+    PMIX_LIST_FOREACH (kv, &cb.kvs, pmix_kval_t) {
+        v = kv->value;
+        if (PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE)) {
+            if (!pmix_gds_base_info_array(kv->value, &iptr, &sz) || 0 == sz) {
+                continue;
+            }
+            if (NULL == want || !PMIX_CHECK_KEY(&iptr[0], want)) {
+                continue;
+            }
+            v = &iptr[0].value;
+        } else if (NULL == want || !PMIX_CHECK_KEY(kv, want)) {
+            continue;
+        }
+        if (NULL != count) {
+            ++(*count);
+        }
+        if (NULL != result && NULL == *result && NULL != v && PMIX_STRING == v->type &&
+            NULL != v->data.string) {
+            *result = strdup(v->data.string);
+        }
+    }
+    if (NULL != r->host) {
+        PMIX_INFO_DESTRUCT(&qual);
+        cb.info = NULL;
+        cb.ninfo = 0;
+    }
+    cb.key = NULL;
+    cb.proc = NULL;
+    PMIX_DESTRUCT(&cb);
+    return rc;
+}
+
+/* is the keyed read "want" (NULL: found nothing) */
+static bool oc_is(const char *nspace, pmix_rank_t rank, pmix_scope_t scope, bool exact,
+                  const char *host, const char *key, const char *want)
+{
+    onecopy_read_t r = {rank, scope, exact, false, host, NULL};
+    char *got = NULL;
+    pmix_status_t rc;
+    bool ok;
+
+    rc = oc_read(nspace, &r, key, &got, NULL);
+    if (NULL == want) {
+        ok = (NULL == got && PMIX_SUCCESS != rc);
+    } else {
+        ok = (PMIX_SUCCESS == rc && NULL != got && 0 == strcmp(got, want));
+    }
+    free(got);
+    return ok;
+}
+
+/* copies of "key" for "rank" across every table: a NULL-key PMIX_GLOBAL
+ * read gathers all four */
+static int oc_copies(const char *nspace, pmix_rank_t rank, const char *key)
+{
+    onecopy_read_t r = {rank, PMIX_GLOBAL, false, false, NULL, key};
+    int n;
+
+    (void) oc_read(nspace, &r, NULL, NULL, &n);
+    return n;
+}
+
+/* A qualified value: "key" qualified by PMIX_HOSTNAME "host" and, if
+ * nodeid is not UINT32_MAX, by PMIX_NODEID too. With "into" set, the
+ * kval is built there (the caller destructs iarr) and not stored. */
+static pmix_info_t oc_iarr[3];
+static pmix_data_array_t oc_darray;
+static pmix_value_t oc_val;
+
+static void oc_build_qual(pmix_kval_t *kv, const char *key, const char *host, uint32_t nodeid,
+                          const char *value)
+{
+    size_t n = 2;
+
+    PMIX_INFO_LOAD(&oc_iarr[0], key, value, PMIX_STRING);
+    PMIX_INFO_LOAD(&oc_iarr[1], PMIX_HOSTNAME, host, PMIX_STRING);
+    PMIX_INFO_SET_QUALIFIER(&oc_iarr[1]);
+    if (UINT32_MAX != nodeid) {
+        PMIX_INFO_LOAD(&oc_iarr[2], PMIX_NODEID, &nodeid, PMIX_UINT32);
+        PMIX_INFO_SET_QUALIFIER(&oc_iarr[2]);
+        n = 3;
+    }
+    oc_darray.type = PMIX_INFO;
+    oc_darray.size = n;
+    oc_darray.array = oc_iarr;
+    oc_val.type = PMIX_DATA_ARRAY;
+    oc_val.data.darray = &oc_darray;
+    kv->key = PMIX_QUALIFIED_VALUE;
+    kv->value = &oc_val;
+}
+
+static void oc_free_qual(void)
+{
+    for (size_t n = 0; n < oc_darray.size; n++) {
+        PMIX_INFO_DESTRUCT(&oc_iarr[n]);
+    }
+}
+
+static pmix_status_t oc_store_qual2(const char *nspace, pmix_rank_t rank, pmix_scope_t scope,
+                                    const char *key, const char *host, uint32_t nodeid,
+                                    const char *value)
+{
+    pmix_kval_t kv;
+    pmix_proc_t proc;
+    pmix_status_t rc;
+
+    oc_build_qual(&kv, key, host, nodeid, value);
+    PMIX_LOAD_PROCID(&proc, nspace, rank);
+    PMIX_GDS_STORE_KV(rc, pmix_globals.mypeer, &proc, scope, &kv);
+    oc_free_qual();
+    return rc;
+}
+
+static pmix_status_t oc_store_qual(const char *nspace, pmix_rank_t rank, pmix_scope_t scope,
+                                   const char *key, const char *host, const char *value)
+{
+    return oc_store_qual2(nspace, rank, scope, key, host, UINT32_MAX, value);
+}
+
+static void test_one_copy(void)
+{
+    const char *ns = "gds-onecopy";
+    const char *me = pmix_globals.myid.nspace;
+    const pmix_rank_t myrank = pmix_globals.myid.rank;
+    onecopy_read_t r;
+    pmix_status_t rc;
+    char *got = NULL;
+    int nprocs = 4, n;
+    pmix_info_t info;
+    pmix_nspace_t nsp;
+
+    fprintf(stdout, "\n-- one copy of each value --\n");
+
+    PMIX_INFO_LOAD(&info, PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
+    PMIX_LOAD_NSPACE(nsp, ns);
+    rc = PMIx_server_register_nspace(nsp, nprocs, &info, 1, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&info);
+    report("one-copy nspace registers", registered(rc));
+    if (!registered(rc)) {
+        return;
+    }
+
+    /* a global value: one copy, read at every scope */
+    store_one(ns, 0, PMIX_GLOBAL, "oc.g", "G");
+    report("a global value is held once", 1 == oc_copies(ns, 0, "oc.g"));
+    report("...read at local scope", oc_is(ns, 0, PMIX_LOCAL, false, NULL, "oc.g", "G"));
+    report("...read at remote scope", oc_is(ns, 0, PMIX_REMOTE, false, NULL, "oc.g", "G"));
+    report("...read with no scope", oc_is(ns, 0, PMIX_SCOPE_UNDEF, false, NULL, "oc.g", "G"));
+    report("...an exact global read finds it",
+           oc_is(ns, 0, PMIX_GLOBAL, true, NULL, "oc.g", "G"));
+    report("...an exact local read does not",
+           oc_is(ns, 0, PMIX_LOCAL, true, NULL, "oc.g", NULL));
+    report("...an exact remote read does not",
+           oc_is(ns, 0, PMIX_REMOTE, true, NULL, "oc.g", NULL));
+    r = (onecopy_read_t){0, PMIX_LOCAL, false, false, NULL, "oc.g"};
+    (void) oc_read(ns, &r, NULL, NULL, &n);
+    report("...a NULL-key local read returns it once", 1 == n);
+    r.scope = PMIX_REMOTE;
+    (void) oc_read(ns, &r, NULL, NULL, &n);
+    report("...a NULL-key remote read returns it once", 1 == n);
+    r = (onecopy_read_t){0, PMIX_SCOPE_UNDEF, false, true, NULL, NULL};
+    report("...a get finds it", PMIX_SUCCESS == oc_read(ns, &r, "oc.g", &got, &n) &&
+                                    NULL != got && 0 == strcmp(got, "G") && 1 == n);
+    free(got);
+    got = NULL;
+    r = (onecopy_read_t){PMIX_RANK_UNDEF, PMIX_SCOPE_UNDEF, false, true, NULL, NULL};
+    report("...a get from any rank finds it",
+           PMIX_SUCCESS == oc_read(ns, &r, "oc.g", &got, &n) && NULL != got &&
+               0 == strcmp(got, "G") && 1 == n);
+    free(got);
+    got = NULL;
+    r = (onecopy_read_t){PMIX_RANK_UNDEF, PMIX_SCOPE_UNDEF, false, true, NULL, "oc.g"};
+    (void) oc_read(ns, &r, NULL, NULL, &n);
+    report("...a get of everything from every rank has it once", 1 == n);
+
+    /* a local put over a global one: this node sees the new value, the
+     * others still see the global one */
+    store_one(ns, 0, PMIX_LOCAL, "oc.g", "L");
+    report("a local put over a global value: two values", 2 == oc_copies(ns, 0, "oc.g"));
+    report("...local scope reads the local one",
+           oc_is(ns, 0, PMIX_LOCAL, false, NULL, "oc.g", "L"));
+    report("...remote scope still reads the global one",
+           oc_is(ns, 0, PMIX_REMOTE, false, NULL, "oc.g", "G"));
+    report("...which is now held as remote",
+           oc_is(ns, 0, PMIX_REMOTE, true, NULL, "oc.g", "G") &&
+               oc_is(ns, 0, PMIX_GLOBAL, true, NULL, "oc.g", NULL));
+
+    /* a global put over both: one value again */
+    store_one(ns, 0, PMIX_GLOBAL, "oc.g", "G2");
+    report("a global put over local and remote: one value", 1 == oc_copies(ns, 0, "oc.g"));
+    report("...read at both scopes", oc_is(ns, 0, PMIX_LOCAL, false, NULL, "oc.g", "G2") &&
+                                         oc_is(ns, 0, PMIX_REMOTE, false, NULL, "oc.g", "G2"));
+
+    /* the mirror image */
+    store_one(ns, 0, PMIX_REMOTE, "oc.g", "R");
+    report("a remote put over a global value: local scope keeps the global one",
+           oc_is(ns, 0, PMIX_LOCAL, false, NULL, "oc.g", "G2") &&
+               oc_is(ns, 0, PMIX_LOCAL, true, NULL, "oc.g", "G2"));
+    report("...remote scope reads the remote one",
+           oc_is(ns, 0, PMIX_REMOTE, false, NULL, "oc.g", "R"));
+
+    /* deleting one side of a global value leaves the other */
+    store_one(ns, 1, PMIX_GLOBAL, "oc.d", "D");
+    store_one(ns, 1, PMIX_DEL_LOCAL, "oc.d", NULL);
+    report("DEL_LOCAL of a global value: local scope no longer sees it",
+           oc_is(ns, 1, PMIX_LOCAL, false, NULL, "oc.d", NULL));
+    report("...remote scope still does, held as remote",
+           oc_is(ns, 1, PMIX_REMOTE, false, NULL, "oc.d", "D") &&
+               oc_is(ns, 1, PMIX_REMOTE, true, NULL, "oc.d", "D") &&
+               1 == oc_copies(ns, 1, "oc.d"));
+    store_one(ns, 1, PMIX_GLOBAL, "oc.d", "D");
+    store_one(ns, 1, PMIX_DEL_REMOTE, "oc.d", NULL);
+    report("DEL_REMOTE of a global value: local scope still sees it",
+           oc_is(ns, 1, PMIX_LOCAL, true, NULL, "oc.d", "D") &&
+               oc_is(ns, 1, PMIX_REMOTE, false, NULL, "oc.d", NULL) &&
+               1 == oc_copies(ns, 1, "oc.d"));
+    store_one(ns, 1, PMIX_LOCAL, "oc.d", "DL");
+    store_one(ns, 1, PMIX_REMOTE, "oc.d", "DR");
+    store_one(ns, 1, PMIX_DEL_GLOBAL, "oc.d", NULL);
+    report("DEL_GLOBAL of a local and a remote value takes out both",
+           0 == oc_copies(ns, 1, "oc.d"));
+    store_one(ns, 1, PMIX_GLOBAL, "oc.d", "D");
+    store_one(ns, 1, PMIX_DEL_GLOBAL, "oc.d", NULL);
+    report("DEL_GLOBAL takes it out everywhere", 0 == oc_copies(ns, 1, "oc.d"));
+
+    /* qualified values follow the same rule, and are not the plain one */
+    oc_store_qual(ns, 2, PMIX_GLOBAL, "oc.q", "hostA", "QG");
+    store_one(ns, 2, PMIX_LOCAL, "oc.q", "P");
+    report("a qualified global value and a plain local one are both held",
+           2 == oc_copies(ns, 2, "oc.q"));
+    report("...the qualified one stays global",
+           oc_is(ns, 2, PMIX_GLOBAL, true, "hostA", "oc.q", "QG"));
+    oc_store_qual(ns, 2, PMIX_LOCAL, "oc.q", "hostA", "QL");
+    report("a qualified local put over a qualified global one moves it to remote",
+           oc_is(ns, 2, PMIX_LOCAL, true, "hostA", "oc.q", "QL") &&
+               oc_is(ns, 2, PMIX_REMOTE, true, "hostA", "oc.q", "QG") &&
+               oc_is(ns, 2, PMIX_GLOBAL, true, "hostA", "oc.q", NULL));
+    report("...and leaves the plain local value",
+           oc_is(ns, 2, PMIX_LOCAL, true, NULL, "oc.q", "P"));
+    oc_store_qual(ns, 2, PMIX_GLOBAL, "oc.q", "hostA", "QG2");
+    report("a qualified global put takes the qualified copies out of local and remote",
+           2 == oc_copies(ns, 2, "oc.q") &&
+               oc_is(ns, 2, PMIX_REMOTE, true, "hostA", "oc.q", NULL) &&
+               oc_is(ns, 2, PMIX_LOCAL, true, NULL, "oc.q", "P"));
+
+    /* a value is named by exactly its qualifiers: K{host} is not K{host,node} */
+    oc_store_qual2(ns, 2, PMIX_GLOBAL, "oc.x", "hostA", 7, "X");
+    oc_store_qual(ns, 2, PMIX_LOCAL, "oc.x", "hostA", "Z");
+    report("a local put of K{host} leaves a global K{host,node} where it is",
+           oc_is(ns, 2, PMIX_GLOBAL, true, "hostA", "oc.x", "X") &&
+               oc_is(ns, 2, PMIX_REMOTE, true, "hostA", "oc.x", NULL));
+    oc_store_qual2(ns, 2, PMIX_LOCAL, "oc.y", "hostA", 7, "Y");
+    oc_store_qual(ns, 2, PMIX_GLOBAL, "oc.y", "hostA", "W");
+    report("a global put of K{host} leaves a local K{host,node} where it is",
+           oc_is(ns, 2, PMIX_LOCAL, true, "hostA", "oc.y", "Y"));
+
+    /* a search of every rank at PMIX_GLOBAL gives one answer */
+    store_one(ns, 0, PMIX_LOCAL, "oc.gs", "L0");
+    store_one(ns, 1, PMIX_GLOBAL, "oc.gs", "G1");
+    r = (onecopy_read_t){PMIX_RANK_UNDEF, PMIX_GLOBAL, false, false, NULL, NULL};
+    report("a search of every rank at global scope gives one value",
+           PMIX_SUCCESS == oc_read(ns, &r, "oc.gs", &got, &n) && 1 == n);
+    free(got);
+    got = NULL;
+
+    /* a search of every rank: the lowest rank answers, whichever table */
+    store_one(ns, 3, PMIX_GLOBAL, "oc.low", "three");
+    store_one(ns, 1, PMIX_REMOTE, "oc.low", "one");
+    r = (onecopy_read_t){PMIX_RANK_UNDEF, PMIX_SCOPE_UNDEF, false, true, NULL, NULL};
+    report("a get from any rank takes the lowest rank across tables",
+           PMIX_SUCCESS == oc_read(ns, &r, "oc.low", &got, NULL) && NULL != got &&
+               0 == strcmp(got, "one"));
+    free(got);
+    got = NULL;
+    store_one(ns, 2, PMIX_LOCAL, "oc.low2", "two");
+    store_one(ns, 1, PMIX_GLOBAL, "oc.low2", "one");
+    report("...a lower rank in global beats a higher one in local",
+           PMIX_SUCCESS == oc_read(ns, &r, "oc.low2", &got, NULL) && NULL != got &&
+               0 == strcmp(got, "one"));
+    free(got);
+    got = NULL;
+    /* what a client has read about a rank sits in "internal"; reading it
+     * first must not change which rank a later search answers with */
+    store_one(ns, 3, PMIX_INTERNAL, "oc.low3", "three-cached");
+    store_one(ns, 1, PMIX_LOCAL, "oc.low3", "one");
+    report("...a lower rank's put beats a higher rank held in internal",
+           PMIX_SUCCESS == oc_read(ns, &r, "oc.low3", &got, NULL) && NULL != got &&
+               0 == strcmp(got, "one"));
+    free(got);
+    got = NULL;
+    store_one(ns, 1, PMIX_INTERNAL, "oc.low4", "one-cached");
+    store_one(ns, 2, PMIX_REMOTE, "oc.low4", "two");
+    report("...and a lower rank held in internal beats a higher rank's put",
+           PMIX_SUCCESS == oc_read(ns, &r, "oc.low4", &got, NULL) && NULL != got &&
+               0 == strcmp(got, "one-cached"));
+    free(got);
+    got = NULL;
+
+    r = (onecopy_read_t){PMIX_RANK_UNDEF, PMIX_LOCAL, true, false, NULL, NULL};
+    report("an exact read needs a rank",
+           PMIX_ERR_BAD_PARAM == oc_read(ns, &r, "oc.low", NULL, NULL));
+
+    /* this process's own data: no copy outside the table for its scope,
+     * and with no scope the PMIX_LOCAL value answers - a process is on its
+     * own node. Say where it is, so a get sees it there. */
+    store_one(me, myrank, PMIX_INTERNAL, PMIX_HOSTNAME, pmix_globals.hostname);
+    store_one(me, myrank, PMIX_REMOTE, "oc.own", "own-r");
+    store_one(me, myrank, PMIX_LOCAL, "oc.own", "own-l");
+    store_one(me, myrank, PMIX_LOCAL, "oc.own2", "own2-l");
+    store_one(me, myrank, PMIX_REMOTE, "oc.own2", "own2-r");
+    store_one(me, myrank, PMIX_GLOBAL, "oc.ownG", "own-g");
+    report("own data is not copied into internal",
+           oc_is(me, myrank, PMIX_INTERNAL, false, NULL, "oc.own", NULL) &&
+               oc_is(me, myrank, PMIX_INTERNAL, false, NULL, "oc.ownG", NULL));
+    report("an own key read with no scope is its local value, put last",
+           oc_is(me, myrank, PMIX_SCOPE_UNDEF, false, NULL, "oc.own", "own-l"));
+    report("...and put first", oc_is(me, myrank, PMIX_SCOPE_UNDEF, false, NULL, "oc.own2",
+                                     "own2-l"));
+    report("...an own global key reads with no scope",
+           oc_is(me, myrank, PMIX_SCOPE_UNDEF, false, NULL, "oc.ownG", "own-g"));
+    r = (onecopy_read_t){myrank, PMIX_SCOPE_UNDEF, false, false, NULL, "oc.own"};
+    (void) oc_read(me, &r, NULL, &got, &n);
+    report("everything about me: a key put at both scopes appears twice", 2 == n);
+    free(got);
+    got = NULL;
+    r.countkey = "oc.ownG";
+    (void) oc_read(me, &r, NULL, NULL, &n);
+    report("...a global key appears once", 1 == n);
+    store_one(me, myrank, PMIX_INTERNAL, "oc.ownI", "own-i");
+    store_one(me, myrank, PMIX_LOCAL, "oc.ownI", "own-il");
+    r.countkey = "oc.ownI";
+    (void) oc_read(me, &r, NULL, &got, &n);
+    report("...a key put internal and local appears twice",
+           2 == n);
+    report("...and a keyed read with no scope gives the put value",
+           oc_is(me, myrank, PMIX_SCOPE_UNDEF, false, NULL, "oc.ownI", "own-il") &&
+               oc_is(me, myrank, PMIX_INTERNAL, false, NULL, "oc.ownI", "own-i"));
+    free(got);
+    got = NULL;
+
+    /* A server never applies the rule to its own gets, so a fetch under the
+     * rule in a server answers one of its clients - and to that reader the
+     * server's own PMIX_REMOTE data is another process's, on this node. */
+    r = (onecopy_read_t){PMIX_RANK_UNDEF, PMIX_SCOPE_UNDEF, false, true, NULL, NULL};
+    store_one(me, myrank, PMIX_REMOTE, "oc.ownR", "own-r-only");
+    report("a server answering a client does not show it the server's remote data",
+           PMIX_SUCCESS != oc_read(me, &r, "oc.ownR", &got, NULL) && NULL == got);
+    free(got);
+    got = NULL;
+
+    /* A client's get of itself follows the rule: it is a peer on its own
+     * node, so it sees its local and global data and not its remote-only
+     * data - in a search of every rank too. */
+    oc_client_view = true;
+    report("a client's get of its own remote-only key from any rank does not find it",
+           PMIX_SUCCESS != oc_read(me, &r, "oc.ownR", &got, NULL) && NULL == got);
+    free(got);
+    got = NULL;
+    r = (onecopy_read_t){myrank, PMIX_SCOPE_UNDEF, false, true, NULL, NULL};
+    report("...nor naming its own rank",
+           PMIX_SUCCESS != oc_read(me, &r, "oc.ownR", &got, NULL) && NULL == got);
+    free(got);
+    got = NULL;
+    report("...while a key it put at both scopes reads as its local value",
+           PMIX_SUCCESS == oc_read(me, &r, "oc.own", &got, NULL) && NULL != got &&
+               0 == strcmp(got, "own-l"));
+    free(got);
+    got = NULL;
+    /* where it is does not depend on being told: with no hostname for
+     * itself it is still on its own node, not on one we cannot tell */
+    store_one(me, myrank, PMIX_DEL_INTERNAL, PMIX_HOSTNAME, NULL);
+    report("...even with no hostname for itself",
+           PMIX_SUCCESS == oc_read(me, &r, "oc.own", &got, NULL) && NULL != got &&
+               0 == strcmp(got, "own-l"));
+    free(got);
+    got = NULL;
+    store_one(me, myrank, PMIX_INTERNAL, PMIX_HOSTNAME, pmix_globals.hostname);
+    /* a scope it names shows it its own data at that scope, so it can
+     * check what it put */
+    r.scope = PMIX_REMOTE;
+    report("...and naming the remote scope shows it its remote value",
+           PMIX_SUCCESS == oc_read(me, &r, "oc.ownR", &got, NULL) && NULL != got &&
+               0 == strcmp(got, "own-r-only"));
+    free(got);
+    got = NULL;
+    r.scope = PMIX_LOCAL;
+    report("...and naming the local scope does not",
+           PMIX_SUCCESS != oc_read(me, &r, "oc.ownR", &got, NULL) && NULL == got);
+    free(got);
+    got = NULL;
+    /* everything about itself is everything it put */
+    r = (onecopy_read_t){PMIX_RANK_UNDEF, PMIX_SCOPE_UNDEF, false, true, NULL, "oc.ownR"};
+    (void) oc_read(me, &r, NULL, NULL, &n);
+    report("a client's read of every rank holds its own remote key once", 1 == n);
+    r.countkey = "oc.ownI";
+    (void) oc_read(me, &r, NULL, NULL, &n);
+    report("...and a key it put internal and local twice", 2 == n);
+    oc_client_view = false;
+
+    /* A rank whose node we cannot tell, holding a key at both PMIX_LOCAL
+     * and PMIX_REMOTE: which copy the reader may see depends on where the
+     * rank is, so neither is given. */
+    store_one(ns, 7, PMIX_LOCAL, "oc.dup", "dup-l");
+    store_one(ns, 7, PMIX_REMOTE, "oc.dup", "dup-r");
+    r = (onecopy_read_t){7, PMIX_SCOPE_UNDEF, false, true, NULL, NULL};
+    report("a key at both scopes of a rank on no known node is a duplicate",
+           PMIX_ERR_DUPLICATE_KEY == oc_read(ns, &r, "oc.dup", &got, NULL) && NULL == got);
+    free(got);
+    got = NULL;
+    r.rank = PMIX_RANK_UNDEF;
+    report("...in a search of every rank too",
+           PMIX_ERR_DUPLICATE_KEY == oc_read(ns, &r, "oc.dup", &got, NULL) && NULL == got);
+    free(got);
+    got = NULL;
+    r = (onecopy_read_t){7, PMIX_LOCAL, false, true, NULL, NULL};
+    report("...but a scope saying where it is picks one",
+           PMIX_SUCCESS == oc_read(ns, &r, "oc.dup", &got, NULL) && NULL != got &&
+               0 == strcmp(got, "dup-l"));
+    free(got);
+    got = NULL;
+
+    /* Group info carries reserved keys (PMIX_GROUP_LOCAL_CID) and is
+     * stored at PMIX_GLOBAL, so a reserved key is not only in internal */
+    store_one(ns, 5, PMIX_GLOBAL, "pmix.test.rsvd", "rsvd-g");
+    report("a reserved key stored at global reads with no scope",
+           oc_is(ns, 5, PMIX_SCOPE_UNDEF, false, NULL, "pmix.test.rsvd", "rsvd-g"));
+    store_one(ns, 5, PMIX_INTERNAL, "pmix.test.rsvd2", "rsvd2-i");
+    store_one(ns, 5, PMIX_GLOBAL, "pmix.test.rsvd2", "rsvd2-g");
+    report("...and one held in internal as well reads from internal",
+           oc_is(ns, 5, PMIX_SCOPE_UNDEF, false, NULL, "pmix.test.rsvd2", "rsvd2-i"));
+
+    /* A walk over a job's ranks visits the ranks held, however far apart:
+     * one held far above the job's size is still found */
+    store_one(ns, 1000000, PMIX_REMOTE, "oc.sparse", "far");
+    r = (onecopy_read_t){PMIX_RANK_UNDEF, PMIX_SCOPE_UNDEF, false, false, NULL, "oc.sparse"};
+    (void) oc_read(ns, &r, NULL, NULL, &n);
+    report("a read of every rank includes a rank held far above the job's size", 1 == n);
+    report("...and a search of every rank finds it",
+           PMIX_SUCCESS == oc_read(ns, &r, "oc.sparse", &got, NULL) && NULL != got &&
+               0 == strcmp(got, "far"));
+    free(got);
+    got = NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2805,6 +3455,140 @@ static void test_shmem3_modex_generations(void)
     cb.proc = NULL;
     PMIX_DESTRUCT(&cb);
 
+    /* generation 4, flagged COMPLETE, carrying only gen2: the sender had
+     * dropped tombstones this set never saw, so whatever is held for the
+     * rank and not in the blob - gen1 and gen3, in the older generations -
+     * has to stop answering */
+    {
+        static const char *gone[] = {"gds.modex.gen1", "gds.modex.gen3"};
+        size_t g;
+        bool ok = true;
+
+        no_blob_flags = PMIX_GDS_MODEX_COMPLETE;
+        PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+        rc = build_modex_kv(&buf, "gds-modexgen", remote, 2,
+                            "gds.modex.gen2", 444, PMIX_COLLECT_YES);
+        no_blob_flags = 0;
+        if (PMIX_SUCCESS == rc) {
+            PMIX_GDS_STORE_MODEX(rc, peer, "gds-modexgen", &buf, &trk);
+        }
+        PMIX_DESTRUCT(&buf);
+        report("a complete generation stores", PMIX_SUCCESS == rc);
+        if (PMIX_SUCCESS != rc) {
+            fprintf(stdout, "        (store_modex: %s)\n", PMIx_Error_string(rc));
+        }
+        PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+        PMIX_GDS_MARK_MODEX_COMPLETE(rc, peer, &nslist, &buf);
+        PMIX_DESTRUCT(&buf);
+
+        for (g = 0; g < 2; g++) {
+            PMIX_CONSTRUCT(&cb, pmix_cb_t);
+            PMIX_LOAD_PROCID(&proc, "gds-modexgen", 2);
+            cb.proc = &proc;
+            cb.key = (char *) gone[g];
+            cb.copy = true;
+            cb.scope = PMIX_SCOPE_UNDEF;
+            PMIX_GDS_FETCH_KV(rc, peer, &cb);
+            if (PMIX_SUCCESS == rc && 0 < pmix_list_get_size(&cb.kvs)) {
+                ok = false;
+                fprintf(stdout, "        (%s still reads)\n", gone[g]);
+            }
+            cb.key = NULL;
+            cb.proc = NULL;
+            PMIX_DESTRUCT(&cb);
+        }
+        report("a key a complete generation leaves out stops answering", ok);
+
+        PMIX_CONSTRUCT(&cb, pmix_cb_t);
+        PMIX_LOAD_PROCID(&proc, "gds-modexgen", 3);
+        cb.proc = &proc;
+        cb.key = "gds.modex.gen2";
+        cb.copy = true;
+        cb.scope = PMIX_SCOPE_UNDEF;
+        PMIX_GDS_FETCH_KV(rc, peer, &cb);
+        ok = (PMIX_SUCCESS == rc && 1 == pmix_list_get_size(&cb.kvs));
+        if (ok) {
+            pmix_kval_t *kv = (pmix_kval_t *) pmix_list_get_first(&cb.kvs);
+            ok = (PMIX_UINT32 == kv->value->type && 444 == kv->value->data.uint32);
+        }
+        report("...and the key it carries reads its new value", ok);
+        cb.key = NULL;
+        cb.proc = NULL;
+        PMIX_DESTRUCT(&cb);
+    }
+
+    /* A rank of our own - one we keep a modex log for. Our hash copy of
+     * its data is what that log reads from, and it can be newer than a
+     * fence result: here the rank re-committed own.k and committed
+     * own.j while a fence over its older data was in flight. The result
+     * carries own.k as a tombstone and is flagged complete; neither may
+     * touch the hash copy. */
+    {
+        pmix_rank_info_t *rinfo = PMIX_NEW(pmix_rank_info_t);
+        pmix_rank_t own2[1] = {2};
+        pmix_kval_t tk, hk;
+        pmix_value_t tv, hv;
+        bool ok = true;
+        const char *hkeys[] = {"own.k", "own.j"};
+        size_t g;
+
+        rinfo->pname.nspace = strdup("gds-modexgen");
+        rinfo->pname.rank = 2;
+        rinfo->modex_next_id = 2;
+        pmix_list_append(&nsptr->ranks, &rinfo->super);
+        PMIX_LOAD_PROCID(&proc, "gds-modexgen", 2);
+        for (g = 0; g < 2; g++) {
+            PMIX_VALUE_LOAD(&hv, "newer", PMIX_STRING);
+            hk.key = (char *) hkeys[g];
+            hk.value = &hv;
+            PMIX_GDS_STORE_KV(rc, pmix_globals.mypeer, &proc, PMIX_REMOTE, &hk);
+            PMIX_VALUE_DESTRUCT(&hv);
+            ok = ok && PMIX_SUCCESS == rc;
+        }
+        report("our hash copy holds a rank of ours' newer values", ok);
+
+        PMIX_VALUE_CONSTRUCT(&tv); /* PMIX_UNDEF: a tombstone */
+        tk.key = "own.k";
+        tk.value = &tv;
+        no_blob_flags = PMIX_GDS_MODEX_COMPLETE;
+        PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+        rc = build_modex_kvs(&buf, "gds-modexgen", own2, 1, &tk, 1, PMIX_COLLECT_YES);
+        no_blob_flags = 0;
+        if (PMIX_SUCCESS == rc) {
+            PMIX_GDS_STORE_MODEX(rc, peer, "gds-modexgen", &buf, &trk);
+        }
+        PMIX_DESTRUCT(&buf);
+        report("an older complete result for it, with a tombstone, stores",
+               PMIX_SUCCESS == rc);
+        PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+        PMIX_GDS_MARK_MODEX_COMPLETE(rc, peer, &nslist, &buf);
+        PMIX_DESTRUCT(&buf);
+
+        ok = true;
+        for (g = 0; g < 2; g++) {
+            pmix_kval_t *kv;
+            PMIX_CONSTRUCT(&cb, pmix_cb_t);
+            cb.proc = &proc;
+            cb.key = (char *) hkeys[g];
+            cb.copy = true;
+            cb.scope = PMIX_REMOTE;
+            PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+            kv = (pmix_kval_t *) pmix_list_get_first(&cb.kvs);
+            if (PMIX_SUCCESS != rc || pmix_list_get_end(&cb.kvs) == &kv->super ||
+                NULL == kv->value || PMIX_STRING != kv->value->type ||
+                0 != strcmp(kv->value->data.string, "newer")) {
+                ok = false;
+                fprintf(stdout, "        (%s no longer reads \"newer\")\n", hkeys[g]);
+            }
+            cb.key = NULL;
+            cb.proc = NULL;
+            PMIX_DESTRUCT(&cb);
+        }
+        report("...and our hash copy keeps both newer values", ok);
+        pmix_list_remove_item(&nsptr->ranks, &rinfo->super);
+        PMIX_RELEASE(rinfo);
+    }
+
     PMIX_LIST_DESTRUCT(&nslist);
     PMIX_GDS_DEL_NSPACE(rc, "gds-modexgen");
     report("deregistering releases every generation", PMIX_SUCCESS == rc);
@@ -3289,6 +4073,38 @@ static void test_shmem3_modex_outgrows_estimate(void)
     report("its new key reads back", modex_key_reads_back(peer, nsname, 2, 1));
     report("the earlier generation still answers",
            modex_key_reads_back(peer, nsname, 3, nkeys[1] + 100));
+
+    /* a complete generation carrying one key per rank. Rank 3's 4999
+     * others each need a tombstone in it, far past what the first blob
+     * suggests, so the segment fills and is rebuilt - and the rebuild
+     * walks the payload, and stores those tombstones, again. */
+    nkeys[0] = 1;
+    nkeys[1] = 1;
+    no_blob_flags = PMIX_GDS_MODEX_COMPLETE;
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    rc = build_modex_nkv(&buf, nsname, remote, nkeys, 2);
+    no_blob_flags = 0;
+    if (PMIX_SUCCESS == rc) {
+        PMIX_GDS_STORE_MODEX(rc, peer, nsname, &buf, &trk);
+    }
+    PMIX_DESTRUCT(&buf);
+    report("a complete generation that outgrows its estimate stores", PMIX_SUCCESS == rc);
+    if (PMIX_SUCCESS != rc) {
+        fprintf(stdout, "        (store_modex: %s)\n", PMIx_Error_string(rc));
+    }
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    PMIX_GDS_MARK_MODEX_COMPLETE(rc, peer, &nslist, &buf);
+    PMIX_DESTRUCT(&buf);
+    report("...each rank's carried key still reads",
+           modex_key_reads_back(peer, nsname, 2, 0) && modex_key_reads_back(peer, nsname, 3, 0));
+    all = !modex_key_reads_back(peer, nsname, 2, 1);
+    for (k = 1; all && k < 5000; k++) {
+        all = !modex_key_reads_back(peer, nsname, 3, k);
+    }
+    report("...and every key it left out is gone", all);
+    if (!all) {
+        fprintf(stdout, "        (first still reading: gds.modex.k%zu)\n", k - 1);
+    }
 
     PMIX_LIST_DESTRUCT(&nslist);
     PMIX_GDS_DEL_NSPACE(rc, nsname);
@@ -4147,6 +4963,7 @@ int main(int argc, char **argv)
     test_store_modex();
     test_store_modex_nspace_filter();
     test_store_modex_blob_info();
+    test_store_modex_blob_flags();
     test_map_forms();
     test_map_empty_node();
     test_derived_proc_info();
@@ -4154,6 +4971,7 @@ int main(int argc, char **argv)
     test_qualified_unmarked();
     test_mislabeled_info_arrays();
     test_scope_routing();
+    test_one_copy();
     test_realm_classifiers();
     test_shmem3_job_segment();
     test_shmem3_reply_refresh_keeps_job_segment();

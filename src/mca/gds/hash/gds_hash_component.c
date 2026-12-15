@@ -98,6 +98,9 @@ static void htcon(pmix_job_t *p)
     PMIX_CONSTRUCT(&p->local, pmix_hash_table_t);
     pmix_hash_table_init(&p->local, 256);
     p->local.ht_label = "local";
+    PMIX_CONSTRUCT(&p->global, pmix_hash_table_t);
+    pmix_hash_table_init(&p->global, 256);
+    p->global.ht_label = "global";
     p->gdata_added = false;
     PMIX_CONSTRUCT(&p->apps, pmix_list_t);
     PMIX_CONSTRUCT(&p->nodeinfo, pmix_list_t);
@@ -119,6 +122,8 @@ static void htdes(pmix_job_t *p)
     PMIX_DESTRUCT(&p->remote);
     pmix_hash_remove_data(&p->local, PMIX_RANK_WILDCARD, NULL, NULL);
     PMIX_DESTRUCT(&p->local);
+    pmix_hash_remove_data(&p->global, PMIX_RANK_WILDCARD, NULL, NULL);
+    PMIX_DESTRUCT(&p->global);
     PMIX_LIST_DESTRUCT(&p->apps);
     PMIX_LIST_DESTRUCT(&p->nodeinfo);
     PMIX_LIST_DESTRUCT(&p->updates);

@@ -1290,6 +1290,15 @@ modex_fetch(
     return rc;
 }
 
+pmix_status_t
+pmix_gds_shmem3_modex_held(
+    pmix_gds_shmem3_job_t *job,
+    pmix_rank_t rank,
+    pmix_list_t *kvs
+) {
+    return modex_fetch(job, rank, NULL, NULL, 0, kvs);
+}
+
 /* Read the local chain, newest generation first - the modex walk again,
  * over what the server's own clients put at PMIX_LOCAL and PMIX_GLOBAL
  * scope. Each generation holds only what was committed since the one
@@ -1415,7 +1424,9 @@ visibility_applies(
     if (!PMIX_RANK_IS_VALID(proc->rank)) {
         return false;
     }
-    return !pmix_gds_base_is_me(proc);
+    /* our own data, read by ourselves; a server answering a client is
+     * reading another process's data, its own included */
+    return PMIX_PEER_IS_SERVER(pmix_globals.mypeer) || !pmix_gds_base_is_me(proc);
 }
 
 /* Where a rank of this job is: its PMIX_HOSTNAME in the job's data,
@@ -2013,10 +2024,15 @@ pmix_gds_shmem3_fetch(
     size_t nqual,
     pmix_realm_t realm,
     bool visibility,
+    bool exact,
     pmix_list_t *kvs
 ) {
     pmix_gds_shmem3_job_t *job;
     pmix_status_t rc;
+
+    /* shmem3 keeps no per-scope record a commit reads - it is never a
+     * process's own datastore - so an exact fetch reads as any other */
+    PMIX_HIDE_UNUSED_PARAMS(exact);
 
     const uint64_t ticket = pmix_gds_shmem3_read_begin();
     job = pmix_gds_shmem3_find_job_reading(proc->nspace);

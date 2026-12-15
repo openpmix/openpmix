@@ -163,8 +163,6 @@ bool pmix_gds_base_session_key(const char *key)
 
 void pmix_gds_base_kv_stored(const pmix_proc_t *proc, pmix_scope_t scope, const char *key)
 {
-    bool self;
-
     /* a client neither serves a hash nor keeps one for its own namespace,
      * which is where every PMIx_Put lands */
     if (NULL == key ||
@@ -185,11 +183,11 @@ void pmix_gds_base_kv_stored(const pmix_proc_t *proc, pmix_scope_t scope, const 
             return;
         }
     }
-    /* the same test gds/hash makes */
-    self = (proc->rank == pmix_globals.myid.rank &&
-            PMIX_CHECK_NSPACE(proc->nspace, pmix_globals.myid.nspace));
+    /* What a job-data reply is built from: "internal" (PMIX_INTERNAL, and
+     * job-level data under PMIX_RANK_WILDCARD). This process's own puts at
+     * other scopes used to be copied there too, and no longer are. */
     if (PMIX_RANK_WILDCARD == proc->rank || PMIX_INTERNAL == scope || PMIX_DEL_INTERNAL == scope ||
-        PMIX_DEL_LOCAL == scope || PMIX_DEL_REMOTE == scope || PMIX_DEL_GLOBAL == scope || self) {
+        PMIX_DEL_LOCAL == scope || PMIX_DEL_REMOTE == scope || PMIX_DEL_GLOBAL == scope) {
         pmix_gds_base_job_data_changed(pmix_gds_base_session_key(key) ? NULL : proc->nspace);
     }
 }
@@ -488,6 +486,202 @@ pmix_status_t pmix_gds_base_setup_fork(const pmix_proc_t *proc, char ***env)
     return PMIX_SUCCESS;
 }
 
+/* The ranks of one namespace that are clients of ours and have committed
+ * data to us - those with an entry on their modex log - sorted, so the
+ * walker below can ask about each blob of a fence result in log time. A
+ * result can carry a blob for every rank of a very large job, and the
+ * namespace's rank list is a linked list. */
+typedef struct {
+    pmix_list_item_t super;
+    pmix_nspace_t nspace;
+    pmix_rank_t *ranks;
+    size_t nranks;
+} own_ranks_t;
+static void orcon(own_ranks_t *p)
+{
+    memset(p->nspace, 0, sizeof(p->nspace));
+    p->ranks = NULL;
+    p->nranks = 0;
+}
+static void ordes(own_ranks_t *p)
+{
+    free(p->ranks);
+}
+static PMIX_CLASS_INSTANCE(own_ranks_t, pmix_list_item_t, orcon, ordes);
+
+static int rank_cmp(const void *a, const void *b)
+{
+    const pmix_rank_t ra = *(const pmix_rank_t *) a;
+    const pmix_rank_t rb = *(const pmix_rank_t *) b;
+    return (ra < rb) ? -1 : (ra > rb) ? 1 : 0;
+}
+
+/* NULL only when the list could not be built - a walker that cannot
+ * tell which ranks are ours must not store any of them */
+static own_ranks_t *own_ranks_get(pmix_list_t *cache, const char *nspace)
+{
+    own_ranks_t *o;
+    pmix_namespace_t *ns, *nptr = NULL;
+    pmix_rank_info_t *info;
+    size_t n;
+
+    PMIX_LIST_FOREACH (o, cache, own_ranks_t) {
+        if (PMIX_CHECK_NSPACE(o->nspace, nspace)) {
+            return o;
+        }
+    }
+    o = PMIX_NEW(own_ranks_t);
+    if (NULL == o) {
+        return NULL;
+    }
+    PMIX_LOAD_NSPACE(o->nspace, nspace);
+    pmix_list_append(cache, &o->super);
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (PMIX_CHECK_NSPACE(ns->nspace, nspace)) {
+            nptr = ns;
+            break;
+        }
+    }
+    if (NULL == nptr || 0 == pmix_list_get_size(&nptr->ranks)) {
+        return o;
+    }
+    o->ranks = (pmix_rank_t *) malloc(pmix_list_get_size(&nptr->ranks) * sizeof(pmix_rank_t));
+    if (NULL == o->ranks) {
+        pmix_list_remove_item(cache, &o->super);
+        PMIX_RELEASE(o);
+        return NULL;
+    }
+    n = 0;
+    PMIX_LIST_FOREACH (info, &nptr->ranks, pmix_rank_info_t) {
+        if (0 < info->modex_next_id) {
+            o->ranks[n++] = info->pname.rank;
+        }
+    }
+    o->nranks = n;
+    qsort(o->ranks, o->nranks, sizeof(pmix_rank_t), rank_cmp);
+    return o;
+}
+
+/* is the blob's rank one of ours? PMIX_ERR_NOMEM if that cannot be told */
+static pmix_status_t own_rank(pmix_list_t *cache, const pmix_proc_t *proc, bool *own)
+{
+    own_ranks_t *o;
+
+    *own = false;
+    if (!PMIX_PEER_IS_SERVER(pmix_globals.mypeer)) {
+        return PMIX_SUCCESS;
+    }
+    o = own_ranks_get(cache, proc->nspace);
+    if (NULL == o) {
+        return PMIX_ERR_NOMEM;
+    }
+    if (0 < o->nranks) {
+        *own = (NULL != bsearch(&proc->rank, o->ranks, o->nranks, sizeof(pmix_rank_t),
+                                rank_cmp));
+    }
+    return PMIX_SUCCESS;
+}
+
+/* A plain key, or NULL for a qualified value (PMIX_QUALIFIED_VALUE, the
+ * key a fetch returns one under) or a kval with no key. A complete blob
+ * concerns plain keys only: the log never sends a tombstone for a
+ * qualified value, and values held under qualifiers - a group's
+ * construct data, say - did not come from the process's commits. */
+static const char *plain_key(const pmix_kval_t *kv)
+{
+    if (NULL == kv->key || PMIx_Check_key(kv->key, PMIX_QUALIFIED_VALUE)) {
+        return NULL;
+    }
+    return kv->key;
+}
+
+pmix_status_t pmix_gds_base_modex_stale(pmix_buffer_t *pbkt, pmix_list_t *held,
+                                        char ***stale)
+{
+    pmix_hash_table_t carried;
+    pmix_kval_t kv, *hk;
+    pmix_key_t kbuf;
+    const char *id;
+    char *start;
+    void *ptr;
+    int32_t cnt;
+    pmix_status_t rc;
+    size_t nstale = 0, nheld;
+
+    *stale = NULL;
+    if (NULL == held || 0 == (nheld = pmix_list_get_size(held))) {
+        return PMIX_SUCCESS;
+    }
+    PMIX_CONSTRUCT(&carried, pmix_hash_table_t);
+    rc = pmix_hash_table_init(&carried, 32);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_DESTRUCT(&carried);
+        return rc;
+    }
+    /* what the blob carries - read through a copy of the read position */
+    start = pbkt->unpack_ptr;
+    PMIX_CONSTRUCT(&kv, pmix_kval_t);
+    cnt = 1;
+    PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, pbkt, &kv, &cnt, PMIX_KVAL);
+    while (PMIX_SUCCESS == rc) {
+        id = plain_key(&kv);
+        if (NULL != id) {
+            PMIX_LOAD_KEY(kbuf, id);
+            rc = pmix_hash_table_set_value_ptr(&carried, kbuf, strlen(kbuf) + 1, (void *) 1);
+        }
+        PMIX_DESTRUCT(&kv);
+        PMIX_CONSTRUCT(&kv, pmix_kval_t);
+        if (PMIX_SUCCESS != rc) {
+            break;
+        }
+        cnt = 1;
+        PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, pbkt, &kv, &cnt, PMIX_KVAL);
+    }
+    PMIX_DESTRUCT(&kv);
+    pbkt->unpack_ptr = start;
+    if (PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER != rc) {
+        PMIX_DESTRUCT(&carried);
+        return (PMIX_SUCCESS == rc) ? PMIX_ERR_UNPACK_FAILURE : rc;
+    }
+    /* sized once for the most there can be; a key is entered in
+     * "carried" as it is taken, so a key held twice is taken once */
+    *stale = (char **) calloc(nheld + 1, sizeof(char *));
+    if (NULL == *stale) {
+        PMIX_DESTRUCT(&carried);
+        return PMIX_ERR_NOMEM;
+    }
+    rc = PMIX_SUCCESS;
+    PMIX_LIST_FOREACH (hk, held, pmix_kval_t) {
+        if (NULL != hk->value && PMIX_UNDEF == hk->value->type) {
+            continue;
+        }
+        id = plain_key(hk);
+        if (NULL == id) {
+            continue;
+        }
+        PMIX_LOAD_KEY(kbuf, id);
+        if (PMIX_SUCCESS == pmix_hash_table_get_value_ptr(&carried, kbuf, strlen(kbuf) + 1, &ptr)) {
+            continue;
+        }
+        (*stale)[nstale] = strdup(kbuf);
+        if (NULL == (*stale)[nstale]) {
+            rc = PMIX_ERR_NOMEM;
+            break;
+        }
+        ++nstale;
+        rc = pmix_hash_table_set_value_ptr(&carried, kbuf, strlen(kbuf) + 1, (void *) 1);
+        if (PMIX_SUCCESS != rc) {
+            break;
+        }
+    }
+    PMIX_DESTRUCT(&carried);
+    if (PMIX_SUCCESS != rc || 0 == nstale) {
+        PMIx_Argv_free(*stale);
+        *stale = NULL;
+    }
+    return rc;
+}
+
 pmix_status_t pmix_gds_base_store_modex(pmix_buffer_t *buff,
                                         const char *nspace,
                                         pmix_gds_base_store_modex_cb_fn_t cb_fn,
@@ -507,11 +701,13 @@ pmix_status_t pmix_gds_base_store_modex(pmix_buffer_t *buff,
      * compiler makes it int-sized and an unpack into it leaves three
      * bytes of the comparisons below reading whatever was on the stack.
      * pmix_server_collect_data packs a uint8_t; read one back. */
-    uint8_t blob_info_byte;
-    pmix_list_t nspaces;
+    uint8_t blob_info_byte, blob_flags;
+    bool own;
+    pmix_list_t nspaces, owncache;
     pmix_proclist_t *plist;
 
     PMIX_CONSTRUCT(&nspaces, pmix_list_t);
+    PMIX_CONSTRUCT(&owncache, pmix_list_t);
     last_blob_info_byte = PMIX_COLLECT_INVALID;
     PMIX_CONSTRUCT(&bkt, pmix_buffer_t);
 
@@ -640,6 +836,20 @@ pmix_status_t pmix_gds_base_store_modex(pmix_buffer_t *buff,
                     PMIX_DESTRUCT(&pbkt);
                     break;
                 }
+                // and how to read its data - see PMIX_GDS_MODEX_COMPLETE
+                cnt = 1;
+                PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, &pbkt, &blob_flags, &cnt, PMIX_UINT8);
+                if (PMIX_SUCCESS != rc) {
+                    PMIX_ERROR_LOG(rc);
+                    PMIX_DESTRUCT(&pbkt);
+                    break;
+                }
+                if (0 != (blob_flags & ~PMIX_GDS_MODEX_COMPLETE)) {
+                    PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
+                    rc = PMIX_ERR_BAD_PARAM;
+                    PMIX_DESTRUCT(&pbkt);
+                    break;
+                }
 
                 /* the caller may have asked for only one nspace's data -
                  * local clients of different nspaces can be on different
@@ -668,8 +878,26 @@ pmix_status_t pmix_gds_base_store_modex(pmix_buffer_t *buff,
                     pmix_list_append(&nspaces, &plist->super);
                 }
 
+                /* a complete blob replaces what is held for one process,
+                 * so it has to name one */
+                if (0 != (blob_flags & PMIX_GDS_MODEX_COMPLETE) &&
+                    !PMIX_RANK_IS_VALID(proc.rank)) {
+                    PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
+                    rc = PMIX_ERR_BAD_PARAM;
+                    PMIX_DESTRUCT(&pbkt);
+                    break;
+                }
+                rc = own_rank(&owncache, &proc, &own);
+                if (PMIX_SUCCESS != rc) {
+                    PMIX_ERROR_LOG(rc);
+                    PMIX_DESTRUCT(&pbkt);
+                    break;
+                }
+                if (own) {
+                    blob_flags |= PMIX_GDS_MODEX_OWN;
+                }
                 // call the specific GDS component-provided function to store it
-                rc = cb_fn(&proc, &pbkt, blob_info_byte);
+                rc = cb_fn(&proc, &pbkt, blob_info_byte, blob_flags);
                 if (PMIX_SUCCESS != rc) {
                     PMIX_ERROR_LOG(rc);
                     PMIX_DESTRUCT(&pbkt);
@@ -710,7 +938,7 @@ pmix_status_t pmix_gds_base_store_modex(pmix_buffer_t *buff,
     // indicate that we are done processing the modex - need to alert
     // for each nspace involved
     PMIX_LIST_FOREACH(plist, &nspaces, pmix_proclist_t) {
-        rc = cb_fn(&plist->proc, NULL, (uint8_t) last_blob_info_byte);
+        rc = cb_fn(&plist->proc, NULL, (uint8_t) last_blob_info_byte, 0);
         if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
             break;
@@ -720,6 +948,7 @@ pmix_status_t pmix_gds_base_store_modex(pmix_buffer_t *buff,
 exit:
     PMIX_DESTRUCT(&bkt);
     PMIX_LIST_DESTRUCT(&nspaces);
+    PMIX_LIST_DESTRUCT(&owncache);
     return rc;
 }
 

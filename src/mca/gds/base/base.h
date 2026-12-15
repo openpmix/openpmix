@@ -81,6 +81,21 @@ struct pmix_gds_globals_t {
 
 typedef struct pmix_gds_globals_t pmix_gds_globals_t;
 
+/* How to read one process's blob in a fence result - "flags" below.
+ *
+ * PMIX_GDS_MODEX_COMPLETE travels on the wire, as a byte after the
+ * blob's pmix_proc_t: the blob is all of the process's data, so the
+ * receiver drops whatever else it holds for that process. The sending
+ * server sets it when it cannot list every key the process deleted (see
+ * pmix_rank_info_t).
+ *
+ * PMIX_GDS_MODEX_OWN is set by the walker, never sent: the process is a
+ * client of ours that has committed data to us, so our datastore already
+ * holds that data at its newest, and the blob - packed before any later
+ * commit - must not be stored over it. */
+#define PMIX_GDS_MODEX_COMPLETE 0x01
+#define PMIX_GDS_MODEX_OWN      0x80
+
 /* Called once per contributing process with that process's blob, and
  * then once per involved nspace with a NULL buffer to signal "done".
  *
@@ -93,10 +108,14 @@ typedef struct pmix_gds_globals_t pmix_gds_globals_t;
  * disagree about it. How much any one server had to send is its own
  * business and is not stated on the wire - a contribution carries what
  * its processes published since they last took part in a collecting
- * fence, and a datastore keeps what earlier ones left behind. */
+ * fence, and a datastore keeps what earlier ones left behind - unless
+ * "flags" carries PMIX_GDS_MODEX_COMPLETE.
+ *
+ * "flags" is the blob's own PMIX_GDS_MODEX_* flags; 0 on the NULL call. */
 typedef pmix_status_t (*pmix_gds_base_store_modex_cb_fn_t)(pmix_proc_t *proc,
                                                            pmix_buffer_t *pbkt,
-                                                           uint8_t kind);
+                                                           uint8_t kind,
+                                                           uint8_t flags);
 
 PMIX_EXPORT extern pmix_gds_globals_t pmix_gds_globals;
 
@@ -150,6 +169,18 @@ PMIX_EXPORT pmix_status_t pmix_gds_base_setup_fork(const pmix_proc_t *proc, char
  * gds modules, and each module has to be given its own nspaces' data,
  * so the same payload is walked once per participating nspace. Pass
  * NULL to store everything in the payload. */
+/* For a blob flagged PMIX_GDS_MODEX_COMPLETE: the keys in "held" - what
+ * the receiver holds for the process - that the blob does not carry, as
+ * a NULL-terminated argv the caller frees (NULL when there are none).
+ * Those are what the receiver must drop. Only plain keys count, on both
+ * sides: a qualified value is never tombstoned by the sender's log, and
+ * one held here may not have come from the process's commits at all (a
+ * group's construct data). An entry of "held" whose value is PMIX_UNDEF
+ * is not a key held either. The blob is read from where it stands
+ * and left there. */
+PMIX_EXPORT pmix_status_t pmix_gds_base_modex_stale(pmix_buffer_t *pbkt, pmix_list_t *held,
+                                                    char ***stale);
+
 PMIX_EXPORT pmix_status_t pmix_gds_base_store_modex(pmix_buffer_t *buff,
                                                     const char *nspace,
                                                     pmix_gds_base_store_modex_cb_fn_t cb_fn,
@@ -372,8 +403,8 @@ static inline bool pmix_gds_base_scope_contradicts(pmix_scope_t scope,
 }
 
 /* Is the target this process itself? Compared exactly: PMIX_CHECK_PROCID
- * reads an empty namespace as a wildcard. A process's own data is not
- * subject to the visibility rule. */
+ * reads an empty namespace as a wildcard. Under the visibility rule a
+ * process is on its own node. */
 static inline bool pmix_gds_base_is_me(const pmix_proc_t *proc)
 {
     return proc->rank == pmix_globals.myid.rank &&

@@ -633,7 +633,13 @@ pmix_status_t pmix_gds_hash_store_qualified(pmix_hash_table_t *ht,
     kv.value = &iptr[0].value;
 
     nquals = sz - 1;
-    PMIX_INFO_CREATE(quals, nquals);
+    quals = NULL;
+    if (0 < nquals) {
+        PMIX_INFO_CREATE(quals, nquals);
+        if (NULL == quals) {
+            return PMIX_ERR_NOMEM;
+        }
+    }
     for (n=1; n < sz; n++) {
         PMIX_INFO_XFER(&quals[n-1], &iptr[n]);
         /* every entry after the first is a qualifier, whether or not
@@ -648,6 +654,8 @@ pmix_status_t pmix_gds_hash_store_qualified(pmix_hash_table_t *ht,
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
     }
-    PMIX_INFO_FREE(quals, nquals);
+    if (NULL != quals) {
+        PMIX_INFO_FREE(quals, nquals);
+    }
     return rc;
 }

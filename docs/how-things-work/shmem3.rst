@@ -714,9 +714,9 @@ The two differ only in what goes in and who reads it:
      - a target on the reader's node
 
 A same-node get reads only the local chain and an other-node get reads
-only the modex chain. ``PMIX_GLOBAL`` data is in both, as it is in
-``gds/hash``'s two tables, so each reader finds it in the one chain it
-reads.
+only the modex chain. ``PMIX_GLOBAL`` data is in both, so each reader
+finds it in the one chain it reads. (``gds/hash`` holds it once, in a
+table of its own that both kinds of reader read.)
 
 When a generation is built
 """"""""""""""""""""""""""
@@ -902,6 +902,22 @@ needs to. The flag byte in the modex envelope says only whether the
 contributing server collected; every generation is published onto the
 chain, whatever it holds, until the chain is long enough to be replaced
 by a whole one (see :ref:`shmem3-bounding`).
+
+The one exception is a rank's blob flagged ``PMIX_GDS_MODEX_COMPLETE``:
+the sending server had dropped a tombstone this participant set was never
+sent, so the blob is everything the process now holds. ``shmem3`` reads
+what it holds for the rank - the chain (``pmix_gds_shmem3_modex_held()``)
+and the held-back values in ``mypeer``'s hash store - and stores a
+tombstone in the generation being built for each key the blob does not
+carry, which shadows the older copies like any other tombstone. For a
+rank of this server's own (``PMIX_GDS_MODEX_OWN``) only the chain counts,
+and the hash store is left alone: it is what this server's modex log
+reads that rank's values from, and it can be newer than the blob. A
+rebuild after the segment fills re-walks the payload. The keys still in
+the chain are tombstoned again (and their deletion announced again, which
+a client takes as a no-op); the keys held only in the hash store were
+taken out of it on the first walk, and need no tombstone, since the
+segment never held them.
 
 ``modex_fetch()`` accordingly walks newest-first. A keyed lookup stops
 at the newest generation holding the key. A ``NULL``-key lookup —
