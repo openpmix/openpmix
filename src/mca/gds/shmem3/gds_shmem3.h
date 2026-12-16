@@ -96,6 +96,7 @@
       +  53u * (uint32_t)sizeof(pmix_keyindex_t)                             \
       +  59u * (uint32_t)sizeof(pmix_regattr_input_t)                        \
       +  61u * (uint32_t)sizeof(pmix_pointer_array_t)                        \
+      +  67u * (uint32_t)sizeof(pmix_buffer_t)                               \
     ))
 
 /**
@@ -115,9 +116,8 @@ PMIX_EXPORT extern double pmix_gds_shmem3_segment_size_multiplier;
 /**
  * Testing-only MCA parameter. When true, a client's attempt to attach a
  * shared-memory segment at its required fixed address is forced to fail,
- * so the graceful fallback to the next GDS module can be exercised in
- * tests without depending on each process's virtual-memory layout. Never
- * set this in production.
+ * so the switch to gds/hash can be exercised in tests without depending
+ * on each process's virtual-memory layout. Never set this in production.
  */
 PMIX_EXPORT extern bool pmix_gds_shmem3_force_client_attach_failure;
 
@@ -170,7 +170,6 @@ PMIX_EXPORT extern bool pmix_gds_shmem3_offset_placement;
  * in production.
  */
 PMIX_EXPORT extern bool pmix_gds_shmem3_force_modex_attach_failure;
-PMIX_EXPORT extern bool pmix_gds_shmem3_force_attach_denied;
 
 /**
  * Testing-only MCA parameter. When true, a client's attach is forced to
@@ -399,7 +398,7 @@ typedef struct {
      */
     bool described;
     /** How many segments this session has published. Names the next
-     *  one's backing file, so two describing one session cannot
+     *  one's segment, so two describing one session cannot
      *  collide. */
     uint32_t generation;
     /** The segment being BUILT, and its status. No reader touches these:
@@ -547,14 +546,8 @@ PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_gds_shmem3_modex_seg_t);
 
 typedef struct {
     pmix_list_item_t super;
-    /** User ID */
+    /** The job's user: whose copy of the session it reads */
     uid_t uid;
-    /** Group ID */
-    gid_t gid;
-    /** Change owner? */
-    bool chown;
-    /** Change group? */
-    bool chgrp;
     /** Namespace identifier (name). */
     char *nspace_id;
     /** Pointer to the namespace. */
@@ -572,7 +565,7 @@ typedef struct {
      * Each modex gets its own segment rather than being written into the
      * one before it, because clients have that one mapped and a segment
      * a client can see must never be written again. The counter names
-     * the backing file, so successive generations do not collide; the
+     * the segment, so successive generations do not collide; the
      * client tells them apart by that path, which is already in the seg
      * blob, so nothing on the wire changes.
      *
@@ -671,7 +664,7 @@ typedef struct {
     bool chain_incomplete;
     pmix_gds_shmem3_chain_t job_chain;
     /** How many job segments this job has published. Names the next
-     *  one's backing file, so two cannot collide. */
+     *  one's segment, so two cannot collide. */
     uint32_t job_generation;
     /** Every published modex generation, newest first - see
      *  pmix_gds_shmem3_seg_t. The head is the current one.
@@ -711,7 +704,7 @@ typedef struct {
     pmix_gds_shmem3_status_t local_shmem3_status;
     pmix_shmem_t *local_shmem3;
     pmix_gds_shmem3_shared_modex_data_t *smlocal;
-    /** Dates tombstones and names backing files, as modex_generation
+    /** Dates tombstones and names segments, as modex_generation
      *  does for the modex - both ends advance it. */
     pmix_atomic_uint32_t local_generation;
     pmix_gds_shmem3_chain_t local_chain;
@@ -723,10 +716,10 @@ typedef struct {
     bool local_build_whole;
     /** Server only: the ranks with PMIX_LOCAL or PMIX_GLOBAL data
      *  committed since the last local generation was built, and the keys
-     *  each committed, as "rank:key" strings. The next fence's generation
-     *  carries exactly these, so a fence with nothing new adds none.
-     *  Progress-thread state; no reader touches it. */
-    char **local_pending;
+     *  each committed: a set of "rank:key" strings, NULL when empty. The
+     *  next fence's generation carries exactly these, so a fence with
+     *  nothing new adds none. Progress-thread state; no reader touches it. */
+    pmix_hash_table_t *local_pending;
     /** Base of this job's reserved address-space arena, or 0 if it has
      *  none. See "The address-space arena" in AGENTS.md.
      *

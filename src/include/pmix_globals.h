@@ -437,6 +437,13 @@ typedef struct {
     bool job_info_recvd;   // job-level info has been received
     pmix_buffer_t *jobbkt; // packed version of jobinfo
     size_t ndelivered;     // count of #local clients that have received the jobinfo
+    /* A server's: set once a client of this namespace has sent a command
+     * other than its job-data request or a hash report, holding job data
+     * in this namespace's datastore (compat.gds). Until then a client
+     * that cannot use the datastore may switch the namespace to hash;
+     * after it, such a client is refused. See "One datastore per
+     * namespace" in src/mca/gds/AGENTS.md */
+    bool gds_in_use;
     size_t nfinalized;     // count of #local clients that have finalized
     /* The job of a self-started tool, built by that tool's connection, or
      * registered by the host for it while it was deciding on the tool. A
@@ -778,10 +785,12 @@ PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_proclist_t);
 typedef struct pmix_peer_t {
     pmix_object_t super;
     pmix_namespace_t *nptr; // point to the nspace object for this process
-    pmix_gds_base_module_t *gds; // this peer's GDS module - set wherever the peer
-                                 // is given one. Lets a single client fall back to
-                                 // another module (e.g. hash) without affecting
-                                 // its peers.
+    /* A server's: the datastore this client's job data last went out in.
+     * Only checked against its namespace's (nptr->compat.gds) when the
+     * client sends a command - it differs once the namespace switched to
+     * hash after the client was sent job data in another datastore. See
+     * "One datastore per namespace" in src/mca/gds/AGENTS.md */
+    pmix_gds_base_module_t *jobdata_gds;
     pmix_rank_info_t *info;
     pmix_proc_type_t proc_type;
     pmix_listener_protocol_t protocol;

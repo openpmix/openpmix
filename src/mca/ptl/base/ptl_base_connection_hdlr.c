@@ -926,10 +926,10 @@ static void legacy_search_done(int sd, short args, void *cbdata)
 }
 #endif
 
-/* An accepted peer joins its namespace's wire format, which the first of
- * its peers sets and no later one replaces */
-static void adopt_modules(pmix_pending_connection_t *pnd, pmix_peer_t *peer,
-                          pmix_namespace_t *nptr)
+/* An accepted peer joins its namespace's wire format and datastore, which
+ * the first of its peers sets and no later one replaces: choose() and
+ * accept_client() refuse a peer that does not have them */
+static void adopt_modules(pmix_pending_connection_t *pnd, pmix_namespace_t *nptr)
 {
     pmix_info_t ginfo;
     pmix_status_t rc;
@@ -944,11 +944,6 @@ static void adopt_modules(pmix_pending_connection_t *pnd, pmix_peer_t *peer,
     if (NULL == nptr->compat.gds) {
         nptr->compat.gds = (pmix_gds_base_module_t *) pnd->gdsmod;
     }
-    /* track this peer's GDS module on the peer itself, so a later
-     * per-client fallback (PMIX_GDS_FALLBACK_CMD) can change it without
-     * affecting the other peers sharing this nspace */
-    peer->gds = (pmix_gds_base_module_t *) pnd->gdsmod;
-
     /* If we haven't previously stored the wire format for this nspace, do
      * so now. This is what PMIx_Data_pack/unpack fall back on for an
      * nspace with no connected peer left, and they hand it to
@@ -1317,6 +1312,13 @@ static bool of_namespace(pmix_pending_connection_t *pnd, pmix_namespace_t *nptr)
     return nspace_is_tools(nptr, pnd->uid, pnd->gid);
 }
 
+/* Whether the peer connected on the local socket, which alone carries the
+ * descriptors a local_only datastore hands its clients */
+static bool on_local_socket(pmix_pending_connection_t *pnd)
+{
+    return NULL != pnd->transport && ((pmix_ptl_module_t *) pnd->transport)->local;
+}
+
 /* The server's choice for a local-socket peer, from what it offered:
  * - security: the first of the server's active methods, in priority
  *   order, that the peer offered;
@@ -1324,7 +1326,9 @@ static bool of_namespace(pmix_pending_connection_t *pnd, pmix_namespace_t *nptr)
  *   namespace (of_namespace), which the peer must then have offered, else
  *   the first the peer offered that the server has. The buffer type goes
  *   with it: the namespace's, or the peer's;
- * - datastore: the first the peer offered that the server has */
+ * - datastore: the namespace's if it has one and the peer is of that
+ *   namespace, which the peer must then have offered, else the first the
+ *   peer offered that the server has */
 static pmix_status_t choose(pmix_pending_connection_t *pnd, char **psecs, char **bfrops,
                             char **gdss)
 {
@@ -1383,9 +1387,28 @@ static pmix_status_t choose(pmix_pending_connection_t *pnd, char **psecs, char *
         }
     }
 
-    for (i = 0; NULL != gdss && NULL != gdss[i]; i++) {
+    if (NULL != nptr && NULL != nptr->compat.gds) {
+        /* every peer of a namespace uses its datastore - and one that
+         * needs the local socket cannot be used over another */
+        if (nptr->compat.gds->local_only && !on_local_socket(pnd)) {
+            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                "ptl:base: %s:%u is not on the local socket, which its "
+                                "namespace's datastore %s needs", pnd->proc.nspace,
+                                pnd->proc.rank, nptr->compat.gds->name);
+            return PMIX_ERR_NOT_SUPPORTED;
+        }
+        if (!offered(gdss, nptr->compat.gds->name)) {
+            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                "ptl:base: %s:%u does not offer its namespace's datastore "
+                                "%s", pnd->proc.nspace, pnd->proc.rank,
+                                nptr->compat.gds->name);
+            return PMIX_ERR_NOT_SUPPORTED;
+        }
+        pnd->gdsmod = nptr->compat.gds;
+    }
+    for (i = 0; NULL == pnd->gdsmod && NULL != gdss && NULL != gdss[i]; i++) {
         gds = gds_named(gdss[i]);
-        if (NULL != gds) {
+        if (NULL != gds && (!gds->local_only || on_local_socket(pnd))) {
             pnd->gdsmod = gds;
             break;
         }
@@ -1401,7 +1424,9 @@ static pmix_status_t choose(pmix_pending_connection_t *pnd, char **psecs, char *
     pnd->psec = strdup(((pmix_psec_module_t *) pnd->psecmod)->name);
     pnd->bfrops = strdup(((pmix_bfrops_module_t *) pnd->bfropsmod)->version);
     pnd->gds = strdup(((pmix_gds_base_module_t *) pnd->gdsmod)->name);
-    if (NULL == pnd->psec || NULL == pnd->bfrops || NULL == pnd->gds) {
+    pnd->gds_offered = PMIx_Argv_join(gdss, ',');
+    if (NULL == pnd->psec || NULL == pnd->bfrops || NULL == pnd->gds ||
+        NULL == pnd->gds_offered) {
         return PMIX_ERR_NOMEM;
     }
     return PMIX_SUCCESS;
@@ -1984,10 +2009,10 @@ static void accept_client(pmix_pending_connection_t *pnd)
         pnd->bfropsmod = pmix_bfrops_base_assign_module(pnd->bfrops);
         if (NULL != pnd->gds) {
             PMIX_INFO_LOAD(&ginfo, PMIX_GDS_MODULE, pnd->gds, PMIX_STRING);
-            pnd->gdsmod = pmix_gds_base_assign_module(&ginfo, 1);
+            pnd->gdsmod = pmix_gds_base_assign_module_for(&ginfo, 1, on_local_socket(pnd));
             PMIX_INFO_DESTRUCT(&ginfo);
         } else {
-            pnd->gdsmod = pmix_gds_base_assign_module(NULL, 0);
+            pnd->gdsmod = pmix_gds_base_assign_module_for(NULL, 0, on_local_socket(pnd));
         }
     }
     if (NULL == pnd->psecmod || NULL == pnd->bfropsmod || NULL == pnd->gdsmod) {
@@ -2041,6 +2066,37 @@ static void accept_client(pmix_pending_connection_t *pnd)
                             (unsigned long) info->gid);
         refuse(pnd, PMIX_ERR_INVALID_CRED);
         return;
+    }
+    /* every client of a namespace uses its datastore: one that named its
+     * modules is given the namespace's if it named that one too. choose()
+     * has done this for one that offered them, but the namespace may have
+     * switched datastore since, so that one is checked against what it
+     * offered, not what it was sent. One sent shmem3 and given hash finds
+     * no segment in its job data and reports hash, which then agrees */
+    if (NULL != nptr->compat.gds && pnd->gdsmod != nptr->compat.gds) {
+        const char *list = (NULL != pnd->gds_offered) ? pnd->gds_offered : pnd->gds;
+        char **named = (NULL == list) ? NULL : PMIx_Argv_split(list, ',');
+
+        if (nptr->compat.gds->local_only && !on_local_socket(pnd)) {
+            PMIx_Argv_free(named);
+            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                "refusing client %s:%u - it is not on the local socket, "
+                                "which its namespace's datastore %s needs",
+                                pnd->proc.nspace, pnd->proc.rank, nptr->compat.gds->name);
+            refuse(pnd, PMIX_ERR_NOT_SUPPORTED);
+            return;
+        }
+        if (!offered(named, nptr->compat.gds->name)) {
+            PMIx_Argv_free(named);
+            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                "refusing client %s:%u - it does not have its namespace's "
+                                "datastore %s", pnd->proc.nspace, pnd->proc.rank,
+                                nptr->compat.gds->name);
+            refuse(pnd, PMIX_ERR_NOT_SUPPORTED);
+            return;
+        }
+        PMIx_Argv_free(named);
+        pnd->gdsmod = nptr->compat.gds;
     }
     PMIX_RETAIN(nptr);
     pnd->nptr = nptr;
@@ -2432,7 +2488,7 @@ static void client_answered(int sd, short args, void *cbdata)
     PMIX_RELEASE(peer->info);
     peer->info = info;
     pnd->rinfo = NULL;
-    adopt_modules(pnd, peer, nptr);
+    adopt_modules(pnd, nptr);
     info->pid = pnd->pid;
     info->pid_from_kernel = pnd->pid_from_kernel;
     /* the first client connection accepted with the rank's token binds the
@@ -3063,11 +3119,27 @@ static void ask_about_tool(pmix_pending_connection_t *pnd)
         refuse(pnd, rc);
         return;
     }
+    /* A tool that joins a namespace takes its datastore, as a client
+     * does - and like a client it cannot have one that hands out
+     * descriptors unless it is on the local socket that carries them */
+    {
+        pmix_namespace_t *joined = (pmix_namespace_t *) pnd->nptr;
+
+        if (NULL != joined && NULL != joined->compat.gds && joined->compat.gds->local_only &&
+            !on_local_socket(pnd)) {
+            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                "refusing tool %s:%u - it is not on the local socket, "
+                                "which its namespace's datastore %s needs",
+                                pnd->proc.nspace, pnd->proc.rank, joined->compat.gds->name);
+            refuse(pnd, PMIX_ERR_NOT_SUPPORTED);
+            return;
+        }
+    }
     if (NULL == pnd->gdsmod) {
         pmix_info_t ginfo;
 
         PMIX_INFO_LOAD(&ginfo, PMIX_GDS_MODULE, pnd->gds, PMIX_STRING);
-        pnd->gdsmod = pmix_gds_base_assign_module(&ginfo, 1);
+        pnd->gdsmod = pmix_gds_base_assign_module_for(&ginfo, 1, on_local_socket(pnd));
         PMIX_INFO_DESTRUCT(&ginfo);
         if (NULL == pnd->gdsmod) {
             refuse(pnd, PMIX_ERR_NOT_SUPPORTED);
@@ -3672,7 +3744,7 @@ static void tool_answered(int sd, short args, void *cbdata)
     peer->dyn_tags_start = PMIX_PTL_TAG_DYNAMIC + (UINT32_MAX - PMIX_PTL_TAG_DYNAMIC) / 2 + 1;
     peer->dyn_tags_end = UINT32_MAX;
     peer->dyn_tags_current = peer->dyn_tags_start;
-    adopt_modules(pnd, peer, nptr);
+    adopt_modules(pnd, nptr);
 
     /* automatically setup to forward output to the tool */
     PMIX_RETAIN(peer);

@@ -453,9 +453,11 @@ the real work on the progress thread:
 They are shared by every peer of the namespace - what the server packs
 for one it packs for all - so a later peer never replaces them. One whose
 wire format (bfrops module, buffer type) differs is refused; one whose
-psec or gds differs is served with its own (`peer->gds` holds a peer's
-own gds). `test/unit/ptl_validate_first.c` covers the ordering and this
-rule on both paths.
+psec differs is served with its own. `test/unit/ptl_validate_first.c`
+covers the ordering and this rule on both paths. A namespace also has one
+datastore (gds module), which every peer of it uses: one that does not
+offer it, or names another, is refused. See "One datastore per namespace"
+in [`../gds/AGENTS.md`](../gds/AGENTS.md).
 
 **`PMIX_PSEC_VALIDATE_CONNECTION` decides the matter.** Its answer is
 `PMIX_SUCCESS` or the reason the peer is refused; no psec module runs a

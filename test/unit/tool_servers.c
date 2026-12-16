@@ -128,7 +128,6 @@ static pmix_peer_t *server_peer(const char *nspace, pmix_bfrops_module_t *bfrops
     p->nptr->compat.type = type;
     p->nptr->compat.psec = me->compat.psec;
     p->nptr->compat.gds = me->compat.gds;
-    p->gds = me->compat.gds;
     p->info = PMIX_NEW(pmix_rank_info_t);
     p->info->pname.nspace = strdup(nspace);
     p->info->pname.rank = 0;

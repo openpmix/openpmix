@@ -183,6 +183,19 @@ pmix_status_t pmix_server_commit(pmix_peer_t *peer, pmix_buffer_t *buf)
                                     PMIX_PEER_PRINT(peer), kp->key);
                 goto next;
             }
+            /* A module whose copy of a published value is the only one -
+             * gds/shmem3's local chain - puts what it holds of this key
+             * back into our store first, so the change below is applied
+             * to everything the key had (see PMIX_GDS_LOCAL_COMMITTING). A
+             * failure there would apply the change to part of it, so it
+             * fails the commit as a failed store does. */
+            PMIX_GDS_LOCAL_COMMITTING(rc, nptr, peer, &proc, scope, kp);
+            if (PMIX_SUCCESS != rc) {
+                PMIX_ERROR_LOG(rc);
+                PMIX_RELEASE(kp);
+                PMIX_DESTRUCT(&b2);
+                return rc;
+            }
             if (PMIX_LOCAL == scope || PMIX_GLOBAL == scope) {
                 PMIX_GDS_STORE_KV(rc, peer, &proc, scope, kp);
                 if (PMIX_SUCCESS != rc) {
@@ -193,8 +206,7 @@ pmix_status_t pmix_server_commit(pmix_peer_t *peer, pmix_buffer_t *buf)
                 }
                 /* A module that shares this node's data outside our own
                  * store - gds/shmem3's local chain - is told what its
-                 * next generation owes, and withdraws any copy this
-                 * commit just replaced. Its failing costs only speed:
+                 * next generation owes. Its failing costs only speed:
                  * the value is in our store, which answers for it. */
                 {
                     pmix_status_t lrc;
@@ -1866,9 +1878,11 @@ void pmix_server_modex_contributed(pmix_server_trkr_t *trk)
     }
 }
 
-/* Where a contribution reads its values: our datastore - the remote
- * table of pmix_globals.mypeer's module, where pmix_server_commit stored
- * them.
+/* Where a contribution reads its values: what the rank posted for other
+ * nodes, at PMIX_REMOTE scope - its PMIX_REMOTE and PMIX_GLOBAL values.
+ * pmix_server_commit stored them in our datastore, and for a namespace
+ * served by gds/shmem3 a fence since may have moved the PMIX_GLOBAL ones
+ * to its local chain, so the read is pmix_gds_base_fetch_committed().
  *
  * A keyed fetch scans the rank's stored values, so a contribution of many
  * entries is read with one fetch of everything the rank holds, indexed by
@@ -1910,7 +1924,7 @@ static pmix_status_t modex_values_start(modex_values_t *mv, pmix_rank_info_t *in
     cb.key = NULL;
     cb.scope = PMIX_REMOTE;
     cb.copy = true;
-    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+    rc = pmix_gds_base_fetch_committed(NULL, &cb);
     cb.proc = NULL;
     pmix_list_join(&mv->kvs, pmix_list_get_end(&mv->kvs), &cb.kvs);
     PMIX_DESTRUCT(&cb);
@@ -1964,7 +1978,7 @@ static pmix_status_t modex_values_get(modex_values_t *mv, pmix_modex_entry_t *e,
     cb.key = e->key;
     cb.scope = PMIX_REMOTE;
     cb.copy = true;
-    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+    rc = pmix_gds_base_fetch_committed(NULL, &cb);
     cb.key = NULL;
     cb.proc = NULL;
     if (PMIX_SUCCESS == rc) {

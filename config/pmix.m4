@@ -781,6 +781,21 @@ AC_DEFUN([PMIX_SETUP_CORE],[
 
     AC_CHECK_DECLS(__func__)
 
+    #
+    # gds/shmem3 keeps each segment in a memfd, sealed once it is built so
+    # that no one - its creator included - can write it again. Without
+    # memfd_create and those seals, gds/shmem3 is not built
+    #
+    pmix_have_memfd=1
+    AC_CHECK_FUNC([memfd_create], [], [pmix_have_memfd=0])
+    AC_CHECK_DECLS([memfd_create, MFD_CLOEXEC, MFD_ALLOW_SEALING, F_ADD_SEALS,
+                    F_GET_SEALS, F_SEAL_WRITE, F_SEAL_SHRINK, F_SEAL_GROW, F_SEAL_SEAL],
+                   [], [pmix_have_memfd=0],
+                   [#include <fcntl.h>
+                    #include <sys/mman.h>])
+    AC_DEFINE_UNQUOTED([PMIX_HAVE_MEMFD], [$pmix_have_memfd],
+                       [Whether memfd_create and the file seals gds/shmem3 needs are available])
+
     # checkpoint results
     AC_CACHE_SAVE
 

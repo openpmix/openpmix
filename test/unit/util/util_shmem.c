@@ -6,20 +6,18 @@
  *
  * $HEADER$
  *
- * Unit tests for the backing-file handling in src/util/pmix_shmem.c.
+ * Unit tests for src/util/pmix_shmem.c.
  *
- * A segment's backing path is composed by PMIx out of its own naming
- * scheme, so the name may already be occupied when the segment is
- * created, and what is sitting there decides what has to happen:
+ * A segment is a memfd: it has no name anyone can open. Its creator holds
+ * a writable descriptor and maps it writable, writes what it holds, then
+ * seals it - its own mapping becomes read-only and no one, the creator
+ * included, can write the segment, map it writable or resize it again.
+ * Readers are handed a read-only descriptor and map it read-only.
  *
- *   - a regular file is left over from an earlier run - the name carries
- *     a pid, and pids get reused - and has to be reclaimed, or the
- *     segment cannot be created at all;
- *   - a symlink is not something this code put there, and must not be
- *     followed: the operation would land on some unrelated file instead
- *     of on the segment, truncating and re-permissioning it.
+ * Where a sealable memfd cannot be made (macOS, or an old kernel), there
+ * are no segments at all and the test is skipped.
  *
- * Exit 0 if all tests pass, 1 otherwise.
+ * Exit 0 if all tests pass, 77 if skipped, 1 otherwise.
  */
 
 #include "src/include/pmix_config.h"
@@ -35,17 +33,21 @@
 #include <fcntl.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 #ifdef HAVE_SYS_STAT_H
 #    include <sys/stat.h>
 #endif
 
 #include "pmix_common.h"
+#include "src/util/pmix_fd.h"
 #include "src/util/pmix_shmem.h"
-#include "src/util/pmix_string_copy.h"
+
+#if PMIX_HAVE_MEMFD
 
 static int npass = 0;
 static int nfail = 0;
-static char tmpbase[256];
 
 static void report(const char *name, int passed)
 {
@@ -58,213 +60,22 @@ static void report(const char *name, int passed)
     }
 }
 
-/* An unrelated file, with contents and permissions we can recognize
- * again afterwards. */
-static int make_bystander(const char *path, struct stat *before)
+/* How many descriptors this process has open */
+static int nopen(void)
 {
-    static const char content[] = "UNRELATED CONTENT";
-    int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    struct rlimit rl;
+    int n = 0;
+    rlim_t max = 1024;
 
-    if (0 > fd) {
-        return -1;
+    if (0 == getrlimit(RLIMIT_NOFILE, &rl) && rl.rlim_cur < max) {
+        max = rl.rlim_cur;
     }
-    if ((ssize_t) sizeof(content) != write(fd, content, sizeof(content))) {
-        close(fd);
-        return -1;
-    }
-    close(fd);
-    return stat(path, before);
-}
-
-/* A symlink sitting at the backing path must not carry the segment
- * creation through to whatever it names. open() with O_CREAT | O_TRUNC
- * and no O_NOFOLLOW followed it, and chmod() followed it again - while
- * the lchown() between them does not, so the three calls acted on two
- * different objects. */
-static void test_create_does_not_follow_a_symlink(void)
-{
-    char other[512], seg[512];
-    struct stat before, after;
-    pmix_shmem_t *shmem;
-
-    snprintf(other, sizeof(other), "%s/other", tmpbase);
-    snprintf(seg, sizeof(seg), "%s/linked.seg", tmpbase);
-
-    if (0 != make_bystander(other, &before)) {
-        report("symlink: fixture", 0);
-        return;
-    }
-    unlink(seg);
-    if (0 != symlink(other, seg)) {
-        report("symlink: fixture", 0);
-        return;
-    }
-
-    shmem = PMIX_NEW(pmix_shmem_t);
-    if (NULL == shmem) {
-        report("symlink: fixture", 0);
-        return;
-    }
-    /* Whether the create succeeds is deliberately not asserted: it may
-     * decline outright, or it may discard the link and build its own
-     * file at that name. Both are correct. What may not happen is
-     * anything at all to the file the link names. */
-    (void) pmix_shmem_segment_create(shmem, 4096, seg, 1);
-    (void) pmix_shmem_segment_chmod(shmem, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
-
-    if (0 != stat(other, &after)) {
-        report("symlink: other file still exists", 0);
-    } else {
-        report("symlink: other file not truncated", before.st_size == after.st_size);
-        report("symlink: other file mode unchanged",
-               (before.st_mode & 07777) == (after.st_mode & 07777));
-    }
-
-    PMIX_RELEASE(shmem);
-    unlink(seg);
-    unlink(other);
-}
-
-/* The other half of the same decision: a leftover file really does have
- * to be reclaimed, or a reused pid leaves a server unable to create its
- * segment. A change that simply declined whatever was already at the
- * name would pass the test above and break this one. */
-static void test_create_reclaims_a_stale_file(void)
-{
-    char seg[512];
-    pmix_shmem_t *shmem;
-    char buf[8] = {0};
-    int fd, rc;
-
-    snprintf(seg, sizeof(seg), "%s/stale.seg", tmpbase);
-    unlink(seg);
-
-    fd = open(seg, O_CREAT | O_WRONLY | O_TRUNC, 0600);
-    if (0 > fd || 4 != write(fd, "STAL", 4)) {
-        report("stale: fixture", 0);
-        if (0 <= fd) {
-            close(fd);
+    for (int fd = 0; fd < (int) max; fd++) {
+        if (0 <= fcntl(fd, F_GETFD)) {
+            n++;
         }
-        return;
     }
-    close(fd);
-
-    shmem = PMIX_NEW(pmix_shmem_t);
-    if (NULL == shmem) {
-        report("stale: fixture", 0);
-        return;
-    }
-    rc = pmix_shmem_segment_create(shmem, 4096, seg, 1);
-    report("stale: leftover file reclaimed", PMIX_SUCCESS == rc);
-
-    /* and its bytes are gone rather than left under the new segment -
-     * gds/shmem3's allocator hands out storage it never writes, on the
-     * strength of a fresh segment reading as zero */
-    fd = open(seg, O_RDONLY);
-    if (0 > fd || 4 != read(fd, buf, 4)) {
-        report("stale: leftover bytes replaced", 0);
-    } else {
-        report("stale: leftover bytes replaced", 0 != memcmp(buf, "STAL", 4));
-    }
-    if (0 <= fd) {
-        close(fd);
-    }
-
-    PMIX_RELEASE(shmem);
-    unlink(seg);
-}
-
-/* pmix_shmem_segment_chmod() is a public entry point of its own, and
- * gds/shmem3 calls it (through shmem3_segment_fix_perms) separately from
- * the create - so it has to make the same decision on its own account
- * rather than relying on the create having already settled it. chmod(2)
- * follows a symlink at the last component; its neighbour lchown(2) does
- * not, so the two acted on different objects. Drive it directly, since a
- * create beforehand replaces the link and leaves nothing to follow. */
-static void test_chmod_does_not_follow_a_symlink(void)
-{
-    char other[512], seg[512];
-    struct stat before, after;
-    pmix_shmem_t *shmem;
-
-    snprintf(other, sizeof(other), "%s/chmod-other", tmpbase);
-    snprintf(seg, sizeof(seg), "%s/chmod-linked.seg", tmpbase);
-
-    if (0 != make_bystander(other, &before)) {
-        report("chmod: fixture", 0);
-        return;
-    }
-    unlink(seg);
-    if (0 != symlink(other, seg)) {
-        report("chmod: fixture", 0);
-        return;
-    }
-
-    shmem = PMIX_NEW(pmix_shmem_t);
-    if (NULL == shmem) {
-        report("chmod: fixture", 0);
-        return;
-    }
-    pmix_string_copy(shmem->backing_path, seg, PMIX_PATH_MAX);
-    (void) pmix_shmem_segment_chmod(shmem, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
-
-    if (0 != stat(other, &after)) {
-        report("chmod: other file still exists", 0);
-    } else {
-        report("chmod: other file mode unchanged",
-               (before.st_mode & 07777) == (after.st_mode & 07777));
-    }
-
-    PMIX_RELEASE(shmem);
-    unlink(seg);
-    unlink(other);
-}
-
-/* The creator's detach removes the backing file: once the process that
- * made a segment lets it go, nobody else is to attach. It has to happen
- * on an explicit detach and not only when the handle is released, or a
- * detached creator leaves a file nobody will ever remove, at a name built
- * from a pid, and pids get reused. */
-static void test_creator_detach_removes_the_file(void)
-{
-    char seg[512];
-    pmix_shmem_t *shmem;
-    struct stat sb;
-    int rc;
-
-    snprintf(seg, sizeof(seg), "%s/creator.seg", tmpbase);
-    unlink(seg);
-
-    shmem = PMIX_NEW(pmix_shmem_t);
-    if (NULL == shmem) {
-        report("creator: fixture", 0);
-        return;
-    }
-    rc = pmix_shmem_segment_create(shmem, 4096, seg, 1);
-    if (PMIX_SUCCESS != rc) {
-        report("creator: fixture", 0);
-        PMIX_RELEASE(shmem);
-        return;
-    }
-    /* the create stamps the segment through an attach of its own, and
-     * undoing that must not take the file */
-    report("creator: file present after create", 0 == stat(seg, &sb));
-    rc = pmix_shmem_segment_attach(shmem, (uintptr_t) NULL, 0, 1);
-    report("creator: attach", PMIX_SUCCESS == rc);
-    if (PMIX_SUCCESS != rc) {
-        PMIX_RELEASE(shmem);
-        unlink(seg);
-        return;
-    }
-    report("creator: file present while attached", 0 == stat(seg, &sb));
-
-    rc = pmix_shmem_segment_detach(shmem);
-    report("creator: detach", PMIX_SUCCESS == rc);
-    report("creator: detach removes the backing file",
-           0 != stat(seg, &sb) && ENOENT == errno);
-
-    PMIX_RELEASE(shmem);
-    unlink(seg);
+    return n;
 }
 
 static sigjmp_buf fault_env;
@@ -275,50 +86,11 @@ static void on_fault(int sig)
     siglongjmp(fault_env, 1);
 }
 
-/* Only the creator writes a segment. A reader opens the backing file
- * read-only and maps it read-only, so a mode that grants the reader only
- * read admits it - and a write through its mapping faults rather than
- * changing what every other reader sees. A reader's detach removes
- * nothing; the file stays until the creator lets it go. */
-static void test_reader_is_read_only(void)
+/* Whether a store of c at p faults */
+static int write_faults(volatile char *p, char c)
 {
-    char seg[512];
-    pmix_shmem_t *creator, *reader;
     struct sigaction sa, osegv, obus;
     volatile int faulted = 0;
-    struct stat sb;
-    int rc;
-
-    snprintf(seg, sizeof(seg), "%s/reader.seg", tmpbase);
-    unlink(seg);
-
-    creator = PMIX_NEW(pmix_shmem_t);
-    reader = PMIX_NEW(pmix_shmem_t);
-    if (NULL == creator || NULL == reader) {
-        report("reader: fixture", 0);
-        return;
-    }
-    if (PMIX_SUCCESS != pmix_shmem_segment_create(creator, 4096, seg, 1) ||
-        PMIX_SUCCESS != pmix_shmem_segment_attach(creator, (uintptr_t) NULL, 0, 1)) {
-        report("reader: fixture", 0);
-        goto done;
-    }
-    /* the creator's mapping is writable */
-    ((volatile char *) creator->data_address)[0] = 'x';
-    /* readers are granted read access only */
-    rc = pmix_shmem_segment_chmod(creator, S_IRUSR);
-    report("reader: chmod to read-only", PMIX_SUCCESS == rc);
-
-    /* a second handle on the same segment, as a peer process would have */
-    reader->size = creator->size;
-    pmix_string_copy(reader->backing_path, seg, PMIX_PATH_MAX);
-    rc = pmix_shmem_segment_attach(reader, (uintptr_t) NULL, 0, 1);
-    report("reader: a read-only file admits a reader", PMIX_SUCCESS == rc);
-    if (PMIX_SUCCESS != rc) {
-        goto done;
-    }
-    report("reader: sees what the creator wrote",
-           'x' == ((volatile char *) reader->data_address)[0]);
 
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_fault;
@@ -326,316 +98,450 @@ static void test_reader_is_read_only(void)
     sigaction(SIGSEGV, &sa, &osegv);
     sigaction(SIGBUS, &sa, &obus);
     if (0 == sigsetjmp(fault_env, 1)) {
-        ((volatile char *) reader->data_address)[1] = 'y';
+        *p = c;
     } else {
         faulted = 1;
     }
     sigaction(SIGSEGV, &osegv, NULL);
     sigaction(SIGBUS, &obus, NULL);
-    report("reader: a write through its mapping faults", faulted);
-    report("reader: and changes nothing", 'y' != ((volatile char *) creator->data_address)[1]);
-
-    (void) pmix_shmem_segment_detach(reader);
-    report("reader: its detach leaves the file", 0 == stat(seg, &sb));
-    (void) pmix_shmem_segment_detach(creator);
-    report("reader: the creator's detach removes it", 0 != stat(seg, &sb) && ENOENT == errno);
-
-done:
-    PMIX_RELEASE(creator);
-    PMIX_RELEASE(reader);
-    unlink(seg);
+    return faulted;
 }
 
-/* A create that fails partway has to take its own backing file with it.
- * Nothing else can: the caller is being told the create failed, and the
- * destructor only unlinks a segment it managed to attach. Provoke the
- * failure with a size no ftruncate() will accept.
- *
- * The file is also what the retry loop above reclaims, so a leftover is
- * not fatal - it is a file in the session directory that survives the
- * job, under a name built from a pid. */
-static void test_failed_create_leaves_no_file(void)
+/* A created, attached, written and sealed segment, holding 'x' at the
+ * start of its data. NULL if any step failed */
+static pmix_shmem_t *sealed_segment(const char *name)
 {
-    char seg[512];
+    pmix_shmem_t *shmem = PMIX_NEW(pmix_shmem_t);
+
+    if (NULL == shmem) {
+        return NULL;
+    }
+    if (PMIX_SUCCESS != pmix_shmem_segment_create(shmem, 4096, name, 1) ||
+        PMIX_SUCCESS != pmix_shmem_segment_attach(shmem, (uintptr_t) NULL, 0, 1)) {
+        PMIX_RELEASE(shmem);
+        return NULL;
+    }
+    ((volatile char *) shmem->data_address)[0] = 'x';
+    if (PMIX_SUCCESS != pmix_shmem_segment_seal(shmem)) {
+        PMIX_RELEASE(shmem);
+        return NULL;
+    }
+    return shmem;
+}
+
+/* A reader's handle on what creator hands out */
+static pmix_shmem_t *reader_of(const pmix_shmem_t *creator)
+{
+    pmix_shmem_t *reader = PMIX_NEW(pmix_shmem_t);
+
+    if (NULL != reader) {
+        reader->size = creator->size;
+        reader->fd = dup(pmix_shmem_segment_reader_fd(creator));
+    }
+    return reader;
+}
+
+/* The segment is a memfd, and a new one reads as zero */
+static void test_create(void)
+{
     pmix_shmem_t *shmem;
-    struct stat sb;
+    char link[PMIX_PATH_MAX], proc[64];
+    volatile char *p;
+    ssize_t n;
+    int rc, before, zero = 1;
+
+    before = nopen();
+    shmem = PMIX_NEW(pmix_shmem_t);
+    if (NULL == shmem) {
+        report("create: fixture", 0);
+        return;
+    }
+    rc = pmix_shmem_segment_create(shmem, 4096, "/no/such/dir/pmix-test.create", 1);
+    report("create: a segment is made, whatever directory its name names", PMIX_SUCCESS == rc);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_RELEASE(shmem);
+        return;
+    }
+    report("create: the handle holds both descriptors", 0 <= shmem->fd && 0 <= shmem->wfd);
+    report("create: the one to hand out is read-only",
+           O_RDONLY == (fcntl(shmem->fd, F_GETFL) & O_ACCMODE));
+    snprintf(proc, sizeof(proc), "/proc/self/fd/%d", shmem->fd);
+    n = readlink(proc, link, sizeof(link) - 1);
+    link[(0 < n) ? n : 0] = '\0';
+    report("create: it is a memfd named for the segment",
+           0 == strncmp(link, "/memfd:pmix-test.create", strlen("/memfd:pmix-test.create")));
+    report("create: nothing is handed out before it is sealed",
+           NULL == pmix_shmem_segment_reader(shmem) &&
+           -1 == pmix_shmem_segment_reader_fd(shmem));
+
+    rc = pmix_shmem_segment_attach(shmem, (uintptr_t) NULL, 0, 1);
+    report("create: the creator attaches", PMIX_SUCCESS == rc);
+    if (PMIX_SUCCESS == rc) {
+        p = (volatile char *) shmem->data_address;
+        for (size_t i = 0; i < 4096; i++) {
+            if (0 != p[i]) {
+                zero = 0;
+            }
+        }
+        report("create: a new segment reads as zero", zero);
+        p[0] = 'x';
+        report("create: the creator writes it", 'x' == p[0]);
+        report("create: and keeps both descriptors until it seals",
+               0 <= shmem->fd && 0 <= shmem->wfd);
+    }
+    PMIX_RELEASE(shmem);
+    report("create: releasing the handle closes its descriptors", before == nopen());
+}
+
+/* Sealing makes the creator's own mapping read-only, and leaves only the
+ * read-only descriptor */
+static void test_seal(void)
+{
+    pmix_shmem_t *shmem = sealed_segment("pmix-test.seal");
+
+    report("seal: a written segment seals", NULL != shmem);
+    if (NULL == shmem) {
+        return;
+    }
+    report("seal: the writable descriptor is closed", -1 == shmem->wfd && shmem->sealed);
+    report("seal: the read-only one is now held to be handed out",
+           -1 == shmem->fd && NULL != pmix_shmem_segment_reader(shmem) &&
+           0 <= pmix_shmem_segment_reader_fd(shmem) &&
+           O_RDONLY == (fcntl(pmix_shmem_segment_reader_fd(shmem), F_GETFL) & O_ACCMODE));
+    report("seal: the creator still reads what it wrote",
+           'x' == ((volatile char *) shmem->data_address)[0]);
+    report("seal: its own mapping cannot be made writable again",
+           0 != mprotect(shmem->data_address, 4096, PROT_READ | PROT_WRITE));
+    report("seal: a write through it faults",
+           write_faults((volatile char *) shmem->data_address + 1, 'y'));
+    report("seal: a second seal is refused", PMIX_SUCCESS != pmix_shmem_segment_seal(shmem));
+    PMIX_RELEASE(shmem);
+}
+
+/* The read-only descriptor lasts as long as anything holds a reference
+ * on it - a message waiting to be sent, say - and no longer */
+static void test_reader_outlives_its_handle(void)
+{
+    pmix_shmem_t *shmem;
+    pmix_fd_holder_t *reader;
+    int before, fd;
+
+    before = nopen();
+    shmem = sealed_segment("pmix-test.outlive");
+    if (NULL == shmem) {
+        report("outlive: fixture", 0);
+        return;
+    }
+    reader = pmix_shmem_segment_reader(shmem);
+    PMIX_RETAIN(reader);
+    fd = reader->fd;
+    PMIX_RELEASE(shmem);
+    report("outlive: a reference keeps the descriptor once the handle is gone",
+           0 <= fcntl(fd, F_GETFD) && before + 1 == nopen());
+    PMIX_RELEASE(reader);
+    report("outlive: and it closes with the last reference", before == nopen());
+}
+
+/* Through any descriptor at all - one opened for writing included - a
+ * sealed segment cannot be written, mapped writable, resized or unsealed */
+static void test_sealed_against_everyone(void)
+{
+    pmix_shmem_t *shmem = sealed_segment("pmix-test.everyone");
+    char proc[64], c = 'z';
+    void *addr;
+    int fd, seals;
+
+    if (NULL == shmem) {
+        report("everyone: fixture", 0);
+        return;
+    }
+    /* A memfd's owner can change its mode and reopen it for writing, so
+     * that is what this process does: the seal is what has to hold. */
+    (void) fchmod(pmix_shmem_segment_reader_fd(shmem), 0600);
+    snprintf(proc, sizeof(proc), "/proc/self/fd/%d", pmix_shmem_segment_reader_fd(shmem));
+    fd = open(proc, O_RDWR);
+    report("everyone: its owner can reopen it for writing", 0 <= fd);
+    if (0 <= fd) {
+        addr = mmap(NULL, shmem->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        report("everyone: ...and still cannot map it writable", MAP_FAILED == addr);
+        if (MAP_FAILED != addr) {
+            munmap(addr, shmem->size);
+        }
+        report("everyone: ...or write it", 0 > pwrite(fd, &c, 1, 4096));
+        seals = fcntl(fd, F_GET_SEALS);
+        report("everyone: ...or change its seals",
+               0 <= seals && (F_SEAL_SEAL & seals) && (F_SEAL_WRITE & seals));
+        report("everyone: and it is unchanged",
+               'x' == ((volatile char *) shmem->data_address)[0]);
+        /* last: were the resize let through, the mapping would no longer
+         * be backed, and reading it would fault */
+        report("everyone: ...or resize it", 0 != ftruncate(fd, 0));
+        close(fd);
+    }
+    PMIX_RELEASE(shmem);
+}
+
+/* A reader maps the segment from the read-only descriptor it was handed,
+ * and closes it once mapped */
+static void test_reader(void)
+{
+    pmix_shmem_t *creator = sealed_segment("pmix-test.reader"), *reader;
     int rc;
 
-    snprintf(seg, sizeof(seg), "%s/toobig.seg", tmpbase);
-    unlink(seg);
+    if (NULL == creator) {
+        report("reader: fixture", 0);
+        return;
+    }
+    reader = reader_of(creator);
+    rc = pmix_shmem_segment_attach(reader, (uintptr_t) NULL, 0, 1);
+    report("reader: attaches from the descriptor it was handed", PMIX_SUCCESS == rc);
+    if (PMIX_SUCCESS == rc) {
+        report("reader: and closes it once mapped", -1 == reader->fd);
+        report("reader: sees what the creator wrote",
+               'x' == ((volatile char *) reader->data_address)[0]);
+        report("reader: its mapping cannot be made writable",
+               0 != mprotect(reader->hdr_address, reader->size, PROT_READ | PROT_WRITE));
+        report("reader: a write through it faults",
+               write_faults((volatile char *) reader->data_address + 1, 'y'));
+        report("reader: and changes nothing",
+               'y' != ((volatile char *) creator->data_address)[1]);
+        report("reader: cannot seal", PMIX_SUCCESS != pmix_shmem_segment_seal(reader));
+    }
+    PMIX_RELEASE(reader);
+    PMIX_RELEASE(creator);
+}
 
-    shmem = PMIX_NEW(pmix_shmem_t);
+/* A child forked while the creator builds the segment does not inherit
+ * its writable mapping, which would keep the seal from being added */
+static void test_fork_does_not_block_the_seal(void)
+{
+    pmix_shmem_t *shmem = PMIX_NEW(pmix_shmem_t);
+    int status;
+    pid_t child;
+
+    if (PMIX_SUCCESS != pmix_shmem_segment_create(shmem, 4096, "pmix-test.fork", 1) ||
+        PMIX_SUCCESS != pmix_shmem_segment_attach(shmem, (uintptr_t) NULL, 0, 1)) {
+        report("fork: fixture", 0);
+        PMIX_RELEASE(shmem);
+        return;
+    }
+    child = fork();
+    if (0 == child) {
+        sleep(5);
+        _exit(0);
+    }
+    report("fork: the segment seals while a child forked during its build lives",
+           PMIX_SUCCESS == pmix_shmem_segment_seal(shmem));
+    kill(child, SIGKILL);
+    waitpid(child, &status, 0);
+    PMIX_RELEASE(shmem);
+}
+
+/* A seal that cannot be added leaves the handle as it was: unsealed, and
+ * its creator's to write. Another writable mapping of the segment is
+ * what keeps the kernel from adding it */
+static void test_failed_seal_leaves_it_writable(void)
+{
+    pmix_shmem_t *shmem = PMIX_NEW(pmix_shmem_t);
+    void *other;
+
+    if (PMIX_SUCCESS != pmix_shmem_segment_create(shmem, 4096, "pmix-test.noseal", 1) ||
+        PMIX_SUCCESS != pmix_shmem_segment_attach(shmem, (uintptr_t) NULL, 0, 1)) {
+        report("failed seal: fixture", 0);
+        PMIX_RELEASE(shmem);
+        return;
+    }
+    other = mmap(NULL, shmem->size, PROT_READ | PROT_WRITE, MAP_SHARED, shmem->wfd, 0);
+    if (MAP_FAILED == other) {
+        report("failed seal: fixture", 0);
+        PMIX_RELEASE(shmem);
+        return;
+    }
+    report("failed seal: refused while another writable mapping exists",
+           PMIX_SUCCESS != pmix_shmem_segment_seal(shmem));
+    report("failed seal: the handle is still unsealed, with nothing to hand out",
+           !shmem->sealed && 0 <= shmem->wfd && NULL == pmix_shmem_segment_reader(shmem));
+    report("failed seal: and its creator still writes it",
+           shmem->attached && !write_faults((volatile char *) shmem->data_address, 'w') &&
+           'w' == ((volatile char *) shmem->data_address)[0]);
+    munmap(other, shmem->size);
+    report("failed seal: once the other mapping is gone, it seals",
+           PMIX_SUCCESS == pmix_shmem_segment_seal(shmem));
+    PMIX_RELEASE(shmem);
+}
+
+/* A reader maps only a sealed segment */
+static void test_reader_refuses_unsealed(void)
+{
+    pmix_shmem_t *creator = PMIX_NEW(pmix_shmem_t), *reader = NULL;
+
+    if (PMIX_SUCCESS != pmix_shmem_segment_create(creator, 4096, "pmix-test.unsealed", 1) ||
+        PMIX_SUCCESS != pmix_shmem_segment_attach(creator, (uintptr_t) NULL, 0, 1)) {
+        report("unsealed: fixture", 0);
+        PMIX_RELEASE(creator);
+        return;
+    }
+    reader = PMIX_NEW(pmix_shmem_t);
+    reader->size = creator->size;
+    reader->fd = dup(creator->fd);
+    report("unsealed: a reader declines a segment that is not sealed",
+           PMIX_ERR_NOT_SUPPORTED == pmix_shmem_segment_attach(reader, (uintptr_t) NULL, 0, 1) &&
+           !reader->attached);
+    report("unsealed: and keeps the descriptor it was given", 0 <= reader->fd);
+    PMIX_RELEASE(reader);
+    PMIX_RELEASE(creator);
+}
+
+/* A segment is not executable, and cannot be made so */
+static void test_not_executable(void)
+{
+#if defined(MFD_NOEXEC_SEAL) && defined(F_SEAL_EXEC)
+    pmix_shmem_t *shmem = sealed_segment("pmix-test.noexec");
+    struct stat sb;
+    int seals;
+
+    if (NULL == shmem) {
+        report("noexec: fixture", 0);
+        return;
+    }
+    seals = fcntl(pmix_shmem_segment_reader_fd(shmem), F_GET_SEALS);
+    if (0 <= seals && (F_SEAL_EXEC & seals)) {
+        report("noexec: the memfd has no execute permission, sealed so",
+               0 == fstat(pmix_shmem_segment_reader_fd(shmem), &sb) && 0 == (sb.st_mode & 0111));
+    } else {
+        fprintf(stdout, "  SKIP: this kernel does not seal a memfd against exec\n");
+    }
+    PMIX_RELEASE(shmem);
+#else
+    fprintf(stdout, "  SKIP: no MFD_NOEXEC_SEAL here\n");
+#endif
+}
+
+/* A reader that was handed nothing has nothing to map */
+static void test_reader_needs_a_descriptor(void)
+{
+    pmix_shmem_t *reader = PMIX_NEW(pmix_shmem_t);
+    pmix_status_t rc;
+
+    if (NULL == reader) {
+        report("no descriptor: fixture", 0);
+        return;
+    }
+    reader->size = 2 * (size_t) sysconf(_SC_PAGESIZE);
+    rc = pmix_shmem_segment_attach(reader, (uintptr_t) NULL, 0, 1);
+    report("no descriptor: refused", PMIX_ERR_FILE_OPEN_FAILURE == rc);
+    report("no descriptor: nothing mapped", !reader->attached && NULL == reader->hdr_address);
+    PMIX_RELEASE(reader);
+}
+
+/* An attach that fails keeps the descriptor, so the caller can try again
+ * somewhere else - the server's search for a free address does exactly
+ * that, with the creator's writable descriptor */
+static void test_failed_attach_keeps_the_descriptor(void)
+{
+    pmix_shmem_t *creator = PMIX_NEW(pmix_shmem_t), *reader;
+    pmix_status_t rc;
+
+    if (NULL == creator ||
+        PMIX_SUCCESS != pmix_shmem_segment_create(creator, 4096, "pmix-test.retry", 1)) {
+        report("retry: fixture", 0);
+        if (NULL != creator) {
+            PMIX_RELEASE(creator);
+        }
+        return;
+    }
+    /* an address that cannot be honored */
+    rc = pmix_shmem_segment_attach(creator, (uintptr_t) 0x1000, PMIX_SHMEM_MUST_MAP_AT_RADDR, 1);
+    report("retry: creator's attach at a taken address fails", PMIX_SUCCESS != rc);
+    report("retry: creator keeps its writable descriptor", 0 <= creator->wfd);
+    rc = pmix_shmem_segment_attach(creator, (uintptr_t) NULL, 0, 1);
+    report("retry: creator attaches on the second try", PMIX_SUCCESS == rc);
+    report("retry: and seals", PMIX_SUCCESS == pmix_shmem_segment_seal(creator));
+
+    reader = reader_of(creator);
+    rc = pmix_shmem_segment_attach(reader, (uintptr_t) 0x1000, PMIX_SHMEM_MUST_MAP_AT_RADDR, 1);
+    report("retry: reader's attach at a taken address fails", PMIX_SUCCESS != rc);
+    report("retry: reader keeps its descriptor", 0 <= reader->fd);
+    rc = pmix_shmem_segment_attach(reader, (uintptr_t) NULL, 0, 1);
+    report("retry: reader attaches on the second try", PMIX_SUCCESS == rc);
+
+    PMIX_RELEASE(reader);
+    PMIX_RELEASE(creator);
+}
+
+/* A create that fails holds nothing afterwards. Provoke the failure with
+ * a size no memfd will be given */
+static void test_failed_create_holds_nothing(void)
+{
+    pmix_shmem_t *shmem = PMIX_NEW(pmix_shmem_t);
+    int rc, before;
+
     if (NULL == shmem) {
         report("failed-create: fixture", 0);
         return;
     }
-    /* SIZE_MAX/2 rounds up to a length no filesystem will grant, and the
-     * failure lands after the file has been created. */
-    rc = pmix_shmem_segment_create(shmem, (size_t) 1 << 62, seg, 1);
+    before = nopen();
+    rc = pmix_shmem_segment_create(shmem, (size_t) 1 << 62, "pmix-test.toobig", 1);
     if (PMIX_SUCCESS == rc) {
-        /* a filesystem that granted it is not a failure of the code -
-         * say so rather than asserting something we did not provoke */
         report("failed-create: could not provoke a failure (skipped)", 1);
-        (void) pmix_shmem_segment_unlink(shmem);
-        PMIX_RELEASE(shmem);
-        unlink(seg);
-        return;
-    }
-    report("failed-create: backing file removed",
-           0 != stat(seg, &sb) && ENOENT == errno);
-
-    PMIX_RELEASE(shmem);
-    unlink(seg);
-}
-
-/* One handle maps one segment. An attach on a handle that is already
- * attached has to be refused outright: the attach's own failure path
- * detaches, and a detach of the last holder unlinks the backing file, so
- * absorbing the call would let a second attach that merely failed to
- * find an address destroy the segment the caller was already holding. */
-static void test_attach_on_attached_handle_is_refused(void)
-{
-    char seg[512];
-    pmix_shmem_t *shmem;
-    struct stat sb;
-    int rc;
-
-    snprintf(seg, sizeof(seg), "%s/reattach.seg", tmpbase);
-    unlink(seg);
-
-    shmem = PMIX_NEW(pmix_shmem_t);
-    if (NULL == shmem) {
-        report("reattach: fixture", 0);
-        return;
-    }
-    if (PMIX_SUCCESS != pmix_shmem_segment_create(shmem, 4096, seg, 1) ||
-        PMIX_SUCCESS != pmix_shmem_segment_attach(shmem, (uintptr_t) NULL, 0, 1)) {
-        report("reattach: fixture", 0);
-        PMIX_RELEASE(shmem);
-        unlink(seg);
-        return;
-    }
-    /* an address that cannot be honored, so the attach fails on its own
-     * account rather than succeeding somewhere harmless */
-    rc = pmix_shmem_segment_attach(shmem, (uintptr_t) 0x1000,
-                                   PMIX_SHMEM_MUST_MAP_AT_RADDR, 1);
-    report("reattach: refused", PMIX_SUCCESS != rc);
-    report("reattach: the held segment survives",
-           shmem->attached && NULL != shmem->hdr_address &&
-           0 == stat(seg, &sb));
-
-    PMIX_RELEASE(shmem);
-    unlink(seg);
-}
-
-/* The case lchown() did not cover: it declines a symlink at the last
- * component of the path, and resolves every directory above it
- * normally. So when a directory on the way to the segment is replaced by
- * a link to another directory, a chown - and a chmod - made by name
- * lands on whatever file there carries the segment's name. The segment is
- * created, and only then is its directory replaced, which is the window
- * gds/shmem3 leaves between the create and shmem3_segment_fix_perms().
- * Both changes must reach the segment and leave the other file alone. */
-static void test_perms_refuse_a_swapped_directory(void)
-{
-    char dir[512], moved[512], elsewhere[512], seg[600], target[600];
-    struct stat before, after;
-    pmix_shmem_t *shmem;
-    pmix_status_t rc;
-
-    snprintf(dir, sizeof(dir), "%s/segdir", tmpbase);
-    snprintf(moved, sizeof(moved), "%s/segdir.moved", tmpbase);
-    snprintf(elsewhere, sizeof(elsewhere), "%s/elsewhere", tmpbase);
-    snprintf(seg, sizeof(seg), "%s/swapped.seg", dir);
-    snprintf(target, sizeof(target), "%s/swapped.seg", elsewhere);
-
-    if (0 != mkdir(dir, S_IRWXU) || 0 != mkdir(elsewhere, S_IRWXU) ||
-        0 != make_bystander(target, &before)) {
-        report("swapped dir: fixture", 0);
-        return;
-    }
-    shmem = PMIX_NEW(pmix_shmem_t);
-    if (NULL == shmem || PMIX_SUCCESS != pmix_shmem_segment_create(shmem, 4096, seg, 1)) {
-        report("swapped dir: fixture", 0);
-        if (NULL != shmem) {
-            PMIX_RELEASE(shmem);
-        }
-        return;
-    }
-    /* the name now leads to the bystander, through a directory link */
-    if (0 != rename(dir, moved) || 0 != symlink(elsewhere, dir)) {
-        report("swapped dir: fixture", 0);
-        PMIX_RELEASE(shmem);
-        return;
-    }
-
-    /* a group change an unprivileged process is allowed to make, so the
-     * old lchown() would have succeeded at it. The creator reaches its
-     * file thru the directory it made it in, so both land on the segment
-     * in the directory that was moved aside - and neither on the
-     * bystander the name now leads to */
-    rc = pmix_shmem_segment_chown(shmem, (uid_t) -1, getegid());
-    report("swapped dir: chown acts on the segment", PMIX_SUCCESS == rc);
-    rc = pmix_shmem_segment_chmod(shmem, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
-    report("swapped dir: chmod acts on the segment", PMIX_SUCCESS == rc);
-    if (0 != stat(target, &after)) {
-        report("swapped dir: bystander still exists", 0);
     } else {
-        report("swapped dir: bystander mode unchanged",
-               (before.st_mode & 07777) == (after.st_mode & 07777));
-    }
-
-    /* the segment's own file, in the directory that was moved aside */
-    snprintf(seg, sizeof(seg), "%s/swapped.seg", moved);
-    if (0 != stat(seg, &after)) {
-        report("swapped dir: segment still exists", 0);
-    } else {
-        report("swapped dir: segment took the mode",
-               (S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP) == (after.st_mode & 07777));
+        report("failed-create: no descriptor left open",
+               before == nopen() && -1 == shmem->fd && -1 == shmem->wfd);
     }
     PMIX_RELEASE(shmem);
-    unlink(seg);
-    unlink(target);
-    unlink(dir);
-    rmdir(moved);
-    rmdir(elsewhere);
 }
 
-/* A hard link gives the segment's inode a second name, which needs no
- * symlink anywhere - and is not a name this code made. */
-static void test_perms_refuse_a_second_link(void)
-{
-    char seg[512], alias[512];
-    pmix_shmem_t *shmem;
-    pmix_status_t rc;
-
-    snprintf(seg, sizeof(seg), "%s/linked-twice.seg", tmpbase);
-    snprintf(alias, sizeof(alias), "%s/alias", tmpbase);
-    unlink(seg);
-    unlink(alias);
-
-    shmem = PMIX_NEW(pmix_shmem_t);
-    if (NULL == shmem || PMIX_SUCCESS != pmix_shmem_segment_create(shmem, 4096, seg, 1) ||
-        0 != link(seg, alias)) {
-        report("second link: fixture", 0);
-        if (NULL != shmem) {
-            PMIX_RELEASE(shmem);
-        }
-        unlink(seg);
-        return;
-    }
-    rc = pmix_shmem_segment_chown(shmem, (uid_t) -1, getegid());
-    report("second link: chown refused", PMIX_ERR_NO_PERMISSIONS == rc);
-    rc = pmix_shmem_segment_chmod(shmem, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
-    report("second link: chmod refused", PMIX_ERR_NO_PERMISSIONS == rc);
-
-    PMIX_RELEASE(shmem);
-    unlink(alias);
-    unlink(seg);
-}
-
-/* And the ordinary case still works - including a second call, since
- * gds/shmem3 fixes permissions on every segment it makes and cannot know
- * whether an earlier call already did. */
-static void test_perms_on_own_segment(void)
-{
-    char seg[512];
-    pmix_shmem_t *shmem;
-    struct stat sb;
-    pmix_status_t rc;
-
-    snprintf(seg, sizeof(seg), "%s/own.seg", tmpbase);
-    unlink(seg);
-
-    shmem = PMIX_NEW(pmix_shmem_t);
-    if (NULL == shmem || PMIX_SUCCESS != pmix_shmem_segment_create(shmem, 4096, seg, 1)) {
-        report("own segment: fixture", 0);
-        if (NULL != shmem) {
-            PMIX_RELEASE(shmem);
-        }
-        return;
-    }
-    rc = pmix_shmem_segment_chown(shmem, geteuid(), getegid());
-    report("own segment: chown succeeds", PMIX_SUCCESS == rc);
-    rc = pmix_shmem_segment_chown(shmem, geteuid(), getegid());
-    report("own segment: chown repeats", PMIX_SUCCESS == rc);
-    rc = pmix_shmem_segment_chmod(shmem, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP);
-    report("own segment: chmod succeeds", PMIX_SUCCESS == rc);
-    report("own segment: mode applied",
-           0 == stat(seg, &sb) && 0660 == (sb.st_mode & 07777));
-
-    PMIX_RELEASE(shmem);
-    unlink(seg);
-}
-
-/* A handle that did not create a segment has no file to vouch for, so
- * naming one by path is not enough to have it changed. */
-static void test_perms_need_a_created_segment(void)
+/* One handle maps one segment: an attach or a create on a handle that is
+ * attached is refused, and the segment it holds survives. The attach's
+ * own failure path detaches, so absorbing the call would let a second
+ * attach that merely failed to find an address unmap the segment the
+ * caller was holding */
+static void test_attached_handle_is_refused(void)
 {
     pmix_shmem_t *shmem = PMIX_NEW(pmix_shmem_t);
-    char seg[512];
+    int rc;
 
-    if (NULL == shmem) {
-        report("uncreated: fixture", 0);
-        return;
-    }
-    snprintf(seg, sizeof(seg), "%s/uncreated.seg", tmpbase);
-    pmix_string_copy(shmem->backing_path, seg, PMIX_PATH_MAX);
-    report("uncreated: chown refused",
-           PMIX_ERR_BAD_PARAM == pmix_shmem_segment_chown(shmem, (uid_t) -1, getegid()));
-    report("uncreated: chmod refused",
-           PMIX_ERR_BAD_PARAM == pmix_shmem_segment_chmod(shmem, 0600));
-    PMIX_RELEASE(shmem);
-}
-
-/* The creator removes the segment from the directory it created it in.
- * By path, the removal went wherever the name led by then - here, thru a
- * directory link to a file of the same name that is not ours. */
-static void test_unlink_follows_the_directory(void)
-{
-    char dir[512], moved[512], elsewhere[512], seg[600], target[600];
-    struct stat before;
-    pmix_shmem_t *shmem;
-    pmix_status_t rc;
-
-    snprintf(dir, sizeof(dir), "%s/unlinkdir", tmpbase);
-    snprintf(moved, sizeof(moved), "%s/unlinkdir.moved", tmpbase);
-    snprintf(elsewhere, sizeof(elsewhere), "%s/unlinkelse", tmpbase);
-    snprintf(seg, sizeof(seg), "%s/unlink.seg", dir);
-    snprintf(target, sizeof(target), "%s/unlink.seg", elsewhere);
-
-    if (0 != mkdir(dir, S_IRWXU) || 0 != mkdir(elsewhere, S_IRWXU) ||
-        0 != make_bystander(target, &before)) {
-        report("unlink dir: fixture", 0);
-        return;
-    }
-    shmem = PMIX_NEW(pmix_shmem_t);
-    if (NULL == shmem || PMIX_SUCCESS != pmix_shmem_segment_create(shmem, 4096, seg, 1)) {
-        report("unlink dir: fixture", 0);
+    if (NULL == shmem ||
+        PMIX_SUCCESS != pmix_shmem_segment_create(shmem, 4096, "pmix-test.reattach", 1) ||
+        PMIX_SUCCESS != pmix_shmem_segment_attach(shmem, (uintptr_t) NULL, 0, 1)) {
+        report("reattach: fixture", 0);
         if (NULL != shmem) {
             PMIX_RELEASE(shmem);
         }
         return;
     }
-    if (0 != rename(dir, moved) || 0 != symlink(elsewhere, dir)) {
-        report("unlink dir: fixture", 0);
-        PMIX_RELEASE(shmem);
+    rc = pmix_shmem_segment_attach(shmem, (uintptr_t) 0x1000, PMIX_SHMEM_MUST_MAP_AT_RADDR, 1);
+    report("reattach: refused", PMIX_SUCCESS != rc);
+    report("reattach: the held segment survives", shmem->attached && NULL != shmem->hdr_address);
+    rc = pmix_shmem_segment_create(shmem, 4096, "pmix-test.reattach", 1);
+    report("reattach: a create on it is refused", PMIX_ERR_BAD_PARAM == rc);
+    report("reattach: and leaves the segment alone",
+           shmem->attached && NULL != shmem->hdr_address && 0 <= shmem->fd);
+    PMIX_RELEASE(shmem);
+}
+
+/* A handle whose create or attach failed is reused for the next try - a
+ * gds/shmem3 slot keeps its handle across a failure - and the create
+ * lets go of what the handle still held rather than leaking it */
+static void test_create_reuses_an_unattached_handle(void)
+{
+    pmix_shmem_t *shmem = PMIX_NEW(pmix_shmem_t);
+    int rc, before;
+
+    if (NULL == shmem) {
+        report("reuse: fixture", 0);
         return;
     }
-
-    rc = pmix_shmem_segment_unlink(shmem);
-    report("unlink dir: unlink succeeded", PMIX_SUCCESS == rc);
-    report("unlink dir: bystander left alone", 0 == access(target, F_OK));
-    snprintf(seg, sizeof(seg), "%s/unlink.seg", moved);
-    report("unlink dir: segment removed from its own directory", 0 != access(seg, F_OK));
-
+    before = nopen();
+    rc = pmix_shmem_segment_create(shmem, 4096, "pmix-test.reuse", 1);
+    report("reuse: first create", PMIX_SUCCESS == rc);
+    rc = pmix_shmem_segment_create(shmem, 4096, "pmix-test.reuse", 1);
+    report("reuse: a second create on the unattached handle", PMIX_SUCCESS == rc);
+    report("reuse: holds two descriptors, not four", before + 2 == nopen());
     PMIX_RELEASE(shmem);
-    unlink(seg);
-    unlink(target);
-    unlink(dir);
-    rmdir(moved);
-    rmdir(elsewhere);
 }
+
+#endif /* PMIX_HAVE_MEMFD */
 
 int main(int argc, char **argv)
 {
@@ -643,28 +549,30 @@ int main(int argc, char **argv)
 
     fprintf(stdout, "\n=== pmix_shmem unit tests ===\n\n");
 
-    snprintf(tmpbase, sizeof(tmpbase), "/tmp/pmix-util-shmem-test-%u",
-             (unsigned) getpid());
-    if (0 != mkdir(tmpbase, S_IRWXU)) {
-        fprintf(stderr, "could not create %s: %s\n", tmpbase, strerror(errno));
-        return 1;
+#if PMIX_HAVE_MEMFD
+    if (PMIX_SUCCESS != pmix_shmem_probe()) {
+        fprintf(stdout, "  SKIP: no sealable memfd here, so no segments\n");
+        return 77;
     }
-
-    test_create_does_not_follow_a_symlink();
-    test_create_reclaims_a_stale_file();
-    test_chmod_does_not_follow_a_symlink();
-    test_creator_detach_removes_the_file();
-    test_reader_is_read_only();
-    test_failed_create_leaves_no_file();
-    test_attach_on_attached_handle_is_refused();
-    test_perms_refuse_a_swapped_directory();
-    test_unlink_follows_the_directory();
-    test_perms_refuse_a_second_link();
-    test_perms_on_own_segment();
-    test_perms_need_a_created_segment();
-
-    rmdir(tmpbase);
+    test_create();
+    test_seal();
+    test_reader_outlives_its_handle();
+    test_sealed_against_everyone();
+    test_reader();
+    test_reader_needs_a_descriptor();
+    test_fork_does_not_block_the_seal();
+    test_failed_seal_leaves_it_writable();
+    test_reader_refuses_unsealed();
+    test_not_executable();
+    test_failed_attach_keeps_the_descriptor();
+    test_failed_create_holds_nothing();
+    test_attached_handle_is_refused();
+    test_create_reuses_an_unattached_handle();
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
     return (nfail > 0) ? 1 : 0;
+#else
+    fprintf(stdout, "  SKIP: no memfd here, so no segments\n");
+    return 77;
+#endif
 }

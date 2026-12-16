@@ -922,43 +922,43 @@ static void job_data(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
     PMIX_WAKEUP_THREAD(&cb->lock);
 }
 
-/* The GDS module chosen at connect time could not deliver our job data to
- * this client (e.g. shmem3 could not attach its fixed-address segment in
- * our address space). Switch our server connection to the next-priority
- * GDS module and re-request the job data in that module's format, telling
- * the server which module we switched to via PMIX_GDS_FALLBACK_CMD.
+/* The datastore chosen at connect time could not deliver our job data to
+ * this client (shmem3 could not map its fixed-address segment in our
+ * address space). Switch to hash, tell the server so with
+ * PMIX_GDS_FALLBACK_CMD, and take the job data again in that format.
  *
- * Returns PMIX_SUCCESS once the fallback data has been stored, or an error
- * otherwise - PMIX_ERR_TAKE_NEXT_OPTION when no other module is available,
- * or the error produced by the re-request. In particular, an older server
- * that does not understand PMIX_GDS_FALLBACK_CMD rejects it, and the
- * reused job_data callback turns that rejection reply into an error, so
- * PMIx_Init fails just as it would have before this fallback existed. */
-static pmix_status_t fallback_to_next_gds(void)
+ * The server switches the namespace with us only while we are its one
+ * client; once another uses the datastore we could not, it refuses, and
+ * PMIx_Init fails - every process of a job on a host uses the same
+ * datastore. An older server that does not know the command refuses it
+ * the same way.
+ *
+ * Returns PMIX_SUCCESS once the job data has been stored, or an error -
+ * PMIX_ERR_TAKE_NEXT_OPTION when we were on hash already, or the error
+ * the request produced. */
+static pmix_status_t fallback_to_hash(void)
 {
     pmix_peer_t *myserver = pmix_client_globals.myserver;
     pmix_gds_base_module_t *fb;
     pmix_buffer_t *req;
     pmix_cmd_t cmd = PMIX_GDS_FALLBACK_CMD;
+    pmix_info_t ginfo;
     char *modname;
     pmix_cb_t cb;
     pmix_status_t rc;
 
-    fb = pmix_gds_base_get_fallback_module(PMIX_GDS_PEER_MODULE(myserver));
-    if (PMIX_UNLIKELY(NULL == fb)) {
+    PMIX_INFO_LOAD(&ginfo, PMIX_GDS_MODULE, "hash", PMIX_STRING);
+    fb = pmix_gds_base_assign_module(&ginfo, 1);
+    PMIX_INFO_DESTRUCT(&ginfo);
+    if (PMIX_UNLIKELY(NULL == fb || 0 != strcmp(fb->name, "hash") ||
+                      fb == myserver->nptr->compat.gds)) {
         /* nothing else to fall back to */
         return PMIX_ERR_TAKE_NEXT_OPTION;
     }
     pmix_output_verbose(2, pmix_client_globals.base_output,
                         "pmix:client falling back to GDS module %s", fb->name);
-    /* route this client's server connection through the fallback module so
-     * the re-requested data is stored - and future ops resolved - with it */
-    myserver->gds = fb;
-    /* keep the nspace-level default consistent with the per-peer override.
-     * On the client this namespace object belongs solely to the server
-     * peer (it is not shared with other peers, unlike on the server), so
-     * any code that still reads compat.gds directly - e.g. verbose
-     * logging - resolves to the fallback module too. */
+    /* the re-requested data is stored - and future ops resolved - with
+     * it. On a client this namespace object is the server peer's alone */
     myserver->nptr->compat.gds = fb;
 
     req = PMIX_NEW(pmix_buffer_t);
@@ -990,6 +990,13 @@ static pmix_status_t fallback_to_next_gds(void)
     PMIX_WAIT_THREAD(&cb.lock);
     rc = cb.status;
     PMIX_DESTRUCT(&cb);
+    if (PMIX_SUCCESS != rc && PMIX_ERR_LOST_CONNECTION != rc && PMIX_ERR_NOMEM != rc) {
+        /* the reply to a refusal carries no job data, so it does not say
+         * why - and the server's refusal is the one reason to expect */
+        pmix_show_help("help-pmix-runtime.txt", "gds-fallback-refused", true,
+                       pmix_globals.myid.nspace, (unsigned) pmix_globals.myid.rank,
+                       pmix_globals.hostname);
+    }
     return rc;
 }
 
@@ -1682,7 +1689,6 @@ pmix_status_t PMIx_Init(pmix_proc_t *proc,
         rc = PMIX_ERR_INIT;
         goto errout;
     }
-    pmix_client_globals.myserver->gds = pmix_client_globals.myserver->nptr->compat.gds;
     /* now select a GDS module for our own internal use - the user may
      * have passed down a directive for this purpose. If they did, then
      * use it. Otherwise, we want the "hash" module */
@@ -1706,7 +1712,6 @@ pmix_status_t PMIx_Init(pmix_proc_t *proc,
         rc = PMIX_ERR_INIT;
         goto errout;
     }
-    pmix_globals.mypeer->gds = pmix_globals.mypeer->nptr->compat.gds;
     PMIX_INFO_DESTRUCT(&ginfo);
 
     /* attempt to connect to a server */
@@ -1775,9 +1780,9 @@ pmix_status_t PMIx_Init(pmix_proc_t *proc,
         rc = cb.status;
         PMIX_DESTRUCT(&cb);
         if (PMIX_ERR_TAKE_NEXT_OPTION == rc) {
-            /* the connect-time GDS module could not deliver our job data to
-             * this client; fall back to the next module and re-request */
-            rc = fallback_to_next_gds();
+            /* this client could not use the datastore its job data came
+             * in: switch to hash, if the server lets the namespace */
+            rc = fallback_to_hash();
         }
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
             /* the URI the connect handed us is ours until it is stored

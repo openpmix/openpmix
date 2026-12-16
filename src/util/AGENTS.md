@@ -1470,7 +1470,7 @@ separate decision.
   the flag: the MCA parameter files (`pmix_keyval_parse`), the timing
   output (`pmix_timings`), `/proc/self/maps` (`pmix_vmem`), the
   `/proc/self/{uid,gid}_map` and overflow-id files (`pmix_getid`), the
-  files `pmix_path` opens to find a mount, the shmem backing file, the
+  files `pmix_path` opens to find a mount, the shmem segment memfds, the
   `pmix_runas` socketpair, and every descriptor `pmix_os_dirpath`
   opens - the directories of a walk and the files its open helpers
   return. `test/unit/ptl_search.c`'s `test_cloexec` checks an exec'd
@@ -1561,7 +1561,7 @@ object is enough.
 ### Composing a path PMIx will then open
 
 Several places here build a name out of PMIx's own naming scheme and
-then create something at it — a segment backing file, an `hwloc.sm`, a
+then create something at it — an `hwloc.sm`, a
 per-rank `stdout`, a session directory. Two rules keep those from landing
 somewhere other than where the caller asked, and both are about the
 difference between naming a thing and holding it.
@@ -1652,15 +1652,14 @@ who composed which part of the name:
   whether a live server still owns its rendezvous file. The retry happens
   **once**: a name occupied again after being cleared belongs to a
   process creating it right now. That loop used to be written out by hand
-  at each of the three call sites. A change that only declines breaks
-  startup; `test/unit/util/util_os_dirpath.c` covers the helper and
-  `test/unit/util/util_shmem.c` covers both halves at the segment level.
+  at each call site. A change that only declines breaks startup;
+  `test/unit/util/util_os_dirpath.c` covers the helper.
 
 **Once you hold a descriptor, act on it rather than on the name.**
 `chmod()` follows a symlink at the final component and `lchown()`
 deliberately does not, so a pair of them applied to the same path act on
-two different objects — which is what `pmix_shmem_segment_chmod()` and
-its neighbour were doing. Open once and use `fchmod()`/`fstat()`, the way
+two different objects — which is what `pmix_shmem` once did to a
+segment's file, when segments were files. Open once and use `fchmod()`/`fstat()`, the way
 `pmix_os_dirpath_create_under()` does in
 [`pmix_os_dirpath.c`](pmix_os_dirpath.c).
 
@@ -1671,71 +1670,109 @@ A descriptor opened by name is only as good as the name, and the
 component: the directories above it are resolved normally, and a hard
 link is not a symlink at all, so a name alone does not establish that it
 still leads to the file that was created. `pmix_shmem_segment_create()`
-therefore records the device and inode of the file it made, and
-`open_created_file()` in [`pmix_shmem.c`](pmix_shmem.c) lets chown/chmod
-act only on a regular file with that identity and a link count of one.
+therefore accepts the read-only descriptor it opens on a new segment,
+through `/proc/self/fd`, only if it reached the device and inode of the
+memfd it made.
 A caller-side ownership check ("still owned by our euid") is not a
 substitute: it identifies the file's owner, not the file.
 
-### `pmix_shmem` — a created segment reads as zero
+### `pmix_shmem` — a segment is a sealed memfd
 
-`pmix_shmem_segment_create()` creates its backing file fresh and
-`ftruncate`s it to the full size, so a freshly created segment is a
-sparse file whose every page reads as zero. **That is a contract, not an
-incidental property**: `gds/shmem3`'s bump allocator relies on it to hand
-out zeroed storage without writing a byte (see `tma_carve()` and
-[`src/mca/gds/shmem3/AGENTS.md`](../mca/gds/shmem3/AGENTS.md)), which is
-what keeps building a segment from faulting in its whole — heavily
-over-estimated — extent up front.
+`pmix_shmem_segment_create()` makes a segment with
+`memfd_create(MFD_CLOEXEC | MFD_ALLOW_SEALING)` and `ftruncate`s it to
+the full size. Three things follow, and each is a contract:
 
-"Fresh" is the load-bearing half, and it is why the open is
-`O_CREAT | O_EXCL` (through `pmix_os_dirpath_create_file()`) rather than
-`O_CREAT | O_TRUNC`. Segments are unlinked when their creator lets go,
-so a path collides only with a file left behind by a server that died; but the path carries a pid, and pids get reused, and `ftruncate()`
-to the same or a smaller size would leave that file's bytes in place.
-`O_EXCL` declines whatever is there, a symlink included, and the helper
-then reclaims a leftover with `unlink()` and retries once, exactly as
-`write_rndz_file()` does. A change that only declines breaks a server
-whose pid was reused; both halves are covered by
-[`test/unit/util/util_shmem.c`](../../test/unit/util/util_shmem.c).
+- **A created segment reads as zero.** A memfd is always new, so every
+  page of a fresh segment reads as zero. `gds/shmem3`'s bump allocator
+  relies on it to hand out zeroed storage without writing a byte (see
+  `tma_carve()` and
+  [`src/mca/gds/shmem3/AGENTS.md`](../mca/gds/shmem3/AGENTS.md)), which
+  is what keeps building a segment from faulting in its whole — heavily
+  over-estimated — extent up front.
+- **A segment has no name anyone can open.** The name given to the
+  create is only the memfd's label (its last component, up to
+  `PMIX_SHMEM_MEMFD_NAME_MAX`), kept in `shmem->backing_path` for the
+  caller to tell segments apart by. Nothing is made in any directory, so
+  nothing left by an earlier run can be found under it, and nothing a
+  host removes can take a segment away.
+- **Where a sealable memfd cannot be made, there are no segments.**
+  Without `memfd_create()` and the seals (`PMIX_HAVE_MEMFD` is 0, as on
+  macOS) the create returns `PMIX_ERR_NOT_SUPPORTED`, and so does a
+  kernel that refuses the memfd, or a `/proc` that cannot reopen it.
+  `pmix_shmem_probe()` makes, maps and seals a one-page segment, so a
+  caller can find this out before it relies on segments; `gds/shmem3`
+  does so in its `init`.
 
-**Only the creator writes a segment, and only the creator removes its
-backing file.** The creator's handle is the one with `have_backing_id`
-set (by `pmix_shmem_segment_create()`). Its attach maps read-write; every
-other handle opens the file `O_RDONLY` and maps `PROT_READ`. The
-creator's detach unlinks the file; a reader's removes nothing, and
-readers already mapping the segment keep a valid mapping after the
-unlink. There is no shared reference count any more: readers used to
-keep one in the header, which forced every reader to open the file for
-writing - and `mprotect` is no boundary, so any process that could open
-it that way could change what every other reader sees. The field stays
-in `pmix_shmem_header_t`, unused, so the layout does not move.
-Consequences:
+**What holds a segment** is descriptors and mappings:
 
-- **The internal attach that stamps a new header runs before
-  `have_backing_id` is set**, so undoing it does not take the file.
-- **A create that fails takes its own file with it.** Nothing else can:
-  the caller is being told the create failed. `gds/shmem3` unlinks by
-  hand in the window *after* a successful create (see its
-  `out_release`), which is a different case and still needed.
-- **A reader the file's mode does not admit gets
-  `PMIX_ERR_FILE_OPEN_FAILURE`** and must get the data another way;
-  `gds/shmem3` falls back to another GDS module.
+- `shmem->wfd`, the creator's writable descriptor, from the create until
+  the seal;
+- `shmem->fd`, a read-only descriptor made by reopening the memfd
+  through `/proc/self/fd` - the creator's until it seals the segment; a
+  reader's from the moment it is given one until its attach maps the
+  segment;
+- `shmem->reader`, a `pmix_fd_holder_t` the seal moves the creator's
+  read-only descriptor into, for the segment's life: what is handed to
+  readers. A message carrying it takes a reference on the holder rather
+  than a duplicate, so the descriptor outlives the handle for as long as
+  such a message does;
+- every mapping.
+
+The memory goes back when the last of them goes. Consequences:
+
+- **Only the creator writes, and only until it seals.**
+  `shmem->creator` marks its handle, and its attach maps read-write from
+  `wfd`. `pmix_shmem_segment_seal()` then ends all writing: it replaces
+  the creator's mapping, in place (`MAP_FIXED`), with a read-only one
+  made from the read-only `fd`; adds `F_SEAL_WRITE | F_SEAL_SHRINK |
+  F_SEAL_GROW | F_SEAL_SEAL` through `wfd`; closes `wfd`; and sets
+  `shmem->sealed`. The order is the kernel's: `F_SEAL_WRITE` is refused
+  while a writable shared mapping exists, and a shared mapping made
+  through a writable descriptor counts as one even when it is
+  read-only. A kernel before 6.7 also refuses a read-only shared mapping
+  of a write-sealed memfd through a writable descriptor, which is why
+  readers are handed the read-only one and never `wfd`.
+- **After the seal no one can write the segment** - not the creator,
+  not a process that reopens the memfd for writing (its owner can, and
+  root can), whatever modes it changes. Every write, writable mapping,
+  resize and seal change is refused by the kernel. So a caller must
+  never store into a sealed segment; it faults.
+- **Only a sealed segment is handed out.**
+  `pmix_shmem_segment_reader()` returns the holder of a sealed segment's
+  read-only descriptor and `NULL` for any other, and that is what a
+  caller sends (`pmix_shmem_segment_reader_fd()` gives the descriptor
+  itself).
+- **Every other handle maps `PROT_READ`** from the read-only `fd`, so no
+  mapping it makes can be writable and `mprotect` cannot make one so.
+- **An attach by a reader closes the descriptor it mapped from**, once
+  the mapping is made. A failed attach keeps it, so the caller can try
+  another address; the creator keeps both of its descriptors until the
+  seal.
+- **A reader with no descriptor gets `PMIX_ERR_FILE_OPEN_FAILURE`** and
+  must get the data another way; `gds/shmem3` falls back to another GDS
+  module.
+- **A create on an unattached handle lets go of what it held** - a slot
+  in `gds/shmem3` keeps its handle across a failed attempt - and a create
+  on an attached handle is refused.
+- **Detach only unmaps.** The descriptors go with the handle.
+- There is no shared reference count: readers once kept one in the
+  header, which made every reader open the segment for writing. The
+  field stays in `pmix_shmem_header_t`, unused, so the layout does not
+  move.
+
+[`test/unit/util/util_shmem.c`](../../test/unit/util/util_shmem.c) holds
+the segment to all of this, and skips where `pmix_shmem_probe()` fails.
 
 **Two fields of the handle are inputs to `pmix_shmem_segment_attach()`**,
 and a process attaching to somebody else's segment fills them in itself:
-`backing_path`, and `size` — where `size` is the mapped *footprint*, the
+`fd`, and `size` — where `size` is the mapped *footprint*, the
 number the creator's handle carried afterwards, not the number it asked
 to store. `gds/shmem3` puts the creator's `shmem->size` on the wire for
 that reason. Passing the smaller number maps a page short of the end of
 the data region, which nothing here can detect.
 
-**A segment's file needs to grant readers read access only, and should
-grant no one but the creator write.** `gds/shmem3` sets `0400`, or `0440`
-for a group the job's access list names (see its `AGENTS.md`). The
-creator's own mapping was made when it attached and is unaffected by the
-mode. `pmix_shmem_segment_protect_data()` changes nothing for a reader,
-whose mapping is read-only already.
+`pmix_shmem_segment_protect_data()` changes nothing for a reader, whose
+mapping is read-only already.
 
 A handle whose attach failed reads `NULL` in both address fields. That
 is worth relying on rather than re-deriving: the failure path used to

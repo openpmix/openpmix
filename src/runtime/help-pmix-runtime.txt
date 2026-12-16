@@ -229,3 +229,19 @@ returned PMIX_ERR_WOULD_BLOCK without performing the operation. An API
 that reports no status has instead completed the operation
 asynchronously, which is indistinguishable to the caller except that it
 did not wait.
+#
+[gds-fallback-refused]
+Process %s:%u could not map the shared-memory datastore (gds/shmem3)
+used by its job on host %s, and other processes of the job on that host
+already use it.
+
+Every process of a job on a host must use the same datastore. This one
+cannot, so PMIx_Init has failed.
+
+The usual cause is that the address the datastore is mapped at is
+already in use in this process. To run the job without the
+shared-memory datastore, set
+
+    PMIX_MCA_gds=hash
+
+in the environment of every process of the job.

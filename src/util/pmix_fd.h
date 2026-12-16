@@ -20,6 +20,7 @@
 
 #include "src/include/pmix_config.h"
 #include "pmix_common.h"
+#include "src/class/pmix_object.h"
 
 BEGIN_C_DECLS
 
@@ -206,6 +207,25 @@ PMIX_EXPORT FILE *pmix_fd_fopen_cloexec(const char *path, const char *mode);
  * errno set.  Note this is NOT a pmix_status_t.
  */
 PMIX_EXPORT int pmix_fd_dup2(int src, int target);
+
+/**
+ * One open descriptor, shared by reference.
+ *
+ * Whoever makes it puts a descriptor it owns in fd; from then on the
+ * holder owns it, and closes it when the last reference is released. A
+ * descriptor that many messages carry - the same segment, handed to every
+ * client - is held once this way, and each message takes a reference
+ * instead of a duplicate: a reply queued to a peer that is not reading
+ * costs this process no descriptor of its own. (Once a message is sent,
+ * the kernel still counts each descriptor it carries against the
+ * sender until the receiver reads it.)
+ */
+typedef struct pmix_fd_holder_t {
+    pmix_object_t super;
+    /** the descriptor, or -1 */
+    int fd;
+} pmix_fd_holder_t;
+PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_fd_holder_t);
 
 END_C_DECLS
 

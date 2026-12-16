@@ -3312,7 +3312,6 @@ static pmix_status_t apply_choice(pmix_peer_t *peer, char *msg, size_t len)
     peer->nptr->compat.bfrops = bfmod;
     peer->nptr->compat.type = bt;
     peer->nptr->compat.gds = gmod;
-    peer->gds = gmod;
     rc = PMIX_SUCCESS;
 
 error:

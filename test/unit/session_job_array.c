@@ -34,7 +34,9 @@
  * bare keys, and the client files those by realm itself. That is why the
  * client half below runs twice - once with whatever module the server
  * offers (shmem3 where it is built) and once restricted to hash - so
- * both are pinned and the test says which module each run used.
+ * both are pinned and the test says which module each run used. Every
+ * client of a job uses the same datastore, so the two runs are of two
+ * jobs registered alike: sja-nested and sja-nested-hash.
  *
  * Three jobs, each answering a different question:
  *   sja-nested  UNIV_SIZE, PMIX_RM_NAME, PMIX_NODE_SIZE and PMIX_WDIR in
@@ -71,6 +73,7 @@
 extern char **environ;
 
 #define SJA_NESTED  "sja-nested"
+#define SJA_NESTED_HASH "sja-nested-hash"
 #define SJA_TOP     "sja-top"
 #define SJA_NAMED   "sja-named"
 #define SJA_SESSION 4711
@@ -172,13 +175,13 @@ static int run_client(void)
     fprintf(stdout, "  client rank %u reads through gds/%s\n", (unsigned) me.rank, mod);
 
     snprintf(label, sizeof(label), "client (gds/%s): job-array PMIX_UNIV_SIZE", mod);
-    check(label, SJA_NESTED, PMIX_UNIV_SIZE, true, &univ, NULL);
+    check(label, me.nspace, PMIX_UNIV_SIZE, true, &univ, NULL);
     snprintf(label, sizeof(label), "client (gds/%s): job-array PMIX_RM_NAME", mod);
-    check(label, SJA_NESTED, PMIX_RM_NAME, true, NULL, SJA_RM_NAME);
+    check(label, me.nspace, PMIX_RM_NAME, true, NULL, SJA_RM_NAME);
     snprintf(label, sizeof(label), "client (gds/%s): job-array PMIX_NODE_SIZE", mod);
-    check(label, SJA_NESTED, PMIX_NODE_SIZE, true, &nodesize, NULL);
+    check(label, me.nspace, PMIX_NODE_SIZE, true, &nodesize, NULL);
     snprintf(label, sizeof(label), "client (gds/%s): job-array PMIX_WDIR", mod);
-    check(label, SJA_NESTED, PMIX_WDIR, true, NULL, SJA_WDIR);
+    check(label, me.nspace, PMIX_WDIR, true, NULL, SJA_WDIR);
 
     rc = PMIx_Finalize(NULL, 0);
     if (PMIX_SUCCESS != rc) {
@@ -257,7 +260,8 @@ static pmix_status_t register_clients(void)
     int want = 0, n;
 
     for (r = 0; r < 2; r++) {
-        PMIX_LOAD_PROCID(&p, SJA_NESTED, r);
+        /* rank 0 of each of the two nested jobs */
+        PMIX_LOAD_PROCID(&p, (0 == r) ? SJA_NESTED : SJA_NESTED_HASH, 0);
         rc = PMIx_server_register_client(&p, geteuid(), getegid(), NULL, regcbfunc, NULL);
         if (PMIX_SUCCESS == rc) {
             ++want;
@@ -272,12 +276,13 @@ static pmix_status_t register_clients(void)
     return PMIX_SUCCESS;
 }
 
-/* Fork and exec ourselves as rank "rank" of the nested job, with
+/* Fork and exec ourselves as rank "rank" of nested job "nspace", with
  * PMIX_MCA_gds set to "gds" in its environment when given. exec rather
  * than run in the fork: this process has an initialized PMIx server in
  * it. The child's environment starts as a copy of ours so that it keeps
  * the library search path libtool's wrapper set. */
-static void run_child(const char *argv0, pmix_rank_t rank, const char *gds)
+static void run_child(const char *argv0, const char *nspace, pmix_rank_t rank,
+                      const char *gds)
 {
     pmix_proc_t p;
     char **env;
@@ -287,9 +292,9 @@ static void run_child(const char *argv0, pmix_rank_t rank, const char *gds)
     int status = 0;
     char label[128];
 
-    snprintf(label, sizeof(label), "client rank %u (%s) completes its checks",
+    snprintf(label, sizeof(label), "client %s:%u (%s) completes its checks", nspace,
              (unsigned) rank, (NULL == gds) ? "module the server offers" : gds);
-    PMIX_LOAD_PROCID(&p, SJA_NESTED, rank);
+    PMIX_LOAD_PROCID(&p, nspace, rank);
     env = PMIx_Argv_copy(environ);
     if (NULL != gds) {
         PMIx_Setenv("PMIX_MCA_gds", gds, true, &env);
@@ -383,6 +388,10 @@ int main(int argc, char **argv)
     rc = register_job(SJA_NESTED, true, SJA_UNIV_NESTED, UINT32_MAX);
     report("a job with session values in its job array registers", PMIX_SUCCESS == rc);
     if (PMIX_SUCCESS == rc) {
+        rc = register_job(SJA_NESTED_HASH, true, SJA_UNIV_NESTED, UINT32_MAX);
+        report("...and a second like it, for a client on gds/hash", PMIX_SUCCESS == rc);
+    }
+    if (PMIX_SUCCESS == rc) {
         rc = register_job(SJA_TOP, false, SJA_UNIV_TOP, UINT32_MAX);
         report("a job with session values at the top level registers", PMIX_SUCCESS == rc);
     }
@@ -417,8 +426,8 @@ int main(int argc, char **argv)
         report("clients register", false);
         goto done;
     }
-    run_child(argv[0], 0, NULL);
-    run_child(argv[0], 1, "hash");
+    run_child(argv[0], SJA_NESTED, 0, NULL);
+    run_child(argv[0], SJA_NESTED_HASH, 0, "hash");
 
     /* An update in the same shape - session values in a job array - is
      * read as the registration was: as the session's, so it revises the

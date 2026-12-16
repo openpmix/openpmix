@@ -385,13 +385,36 @@ owner could not.
   done as the requester in the same way. Setting the parameter to 0 waits
   indefinitely.
 
-**Shared-memory job data** (``gds/shmem3``). Only the server writes a
-segment: clients open its backing file read-only and map it read-only.
-The file belongs to the job's owner, with mode ``0400`` - ``0440`` for
-the first group the access list names - and never grants write access.
-A client the mode does not admit - of another user's job, or of a job
-whose file the server could not give to its owner - receives the job's
-data from the server instead, where the rule is applied.
+**Shared-memory job data** (``gds/shmem3``). File permissions take no
+part in who may read it.
+
+* A segment has no name: it is a memfd, in no directory, so it cannot
+  be opened by name. A process of the server's own user, and root, can
+  still reach the server's descriptors on its segments through
+  ``/proc/<pid>/fd`` and read every one of them, of every job; the
+  kernel stops a process of any other user.
+* The server seals each segment before handing it out. After that the
+  kernel refuses every write to it, every writable mapping of it and
+  every resize, to every process - root and the server's own user
+  included.
+* The server hands a client a read-only descriptor on each segment it
+  may read, over the local socket. The client maps the segment
+  read-only, and cannot make the mapping writable.
+* Where the kernel cannot seal a segment, ``gds/shmem3`` is not used and
+  job data is kept in ``gds/hash``.
+* A job's processes are handed their own job's segments. At a fence that
+  spans namespaces, a process is handed another namespace's segments only
+  if the rule admits it to that namespace.
+* A process that is not handed a segment asks the server for the data
+  instead, and the rule is applied to each request.
+* A peer that does not connect on the local socket - a client of an
+  earlier release - never uses ``gds/shmem3``.
+* Each descriptor the server sends counts against its user's open-file
+  limit until the client reads it; Linux takes no more past that limit.
+  A reply that would pass it waits, briefly and repeatedly, until
+  clients have read enough. A server that starts many local processes at
+  once spends less time waiting with a higher soft limit
+  (``RLIMIT_NOFILE``).
 
 Not covered
 -----------
@@ -497,8 +520,9 @@ Status
      - Done
    * - 4
      - Output file ownership and modes; server-mediated job data for
-       requesters the shared-memory file mode does not admit, with
-       shared-memory segments read-only to their readers.
+       requesters not handed a shared-memory segment, with
+       shared-memory segments read-only to their readers and sealed
+       against writing by anyone.
      - Done
    * - 5
      - ``pmix_server_access_check()``, the rule as a function a host

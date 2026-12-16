@@ -175,9 +175,11 @@ static pmix_peer_t *make_client(const char *nsname, pmix_rank_t rank)
     p = PMIX_NEW(pmix_peer_t);
     PMIX_RETAIN(nptr);
     p->nptr = nptr;
-    /* a connected peer is given its module when it is accepted, and a get
-     * fetches through it */
-    p->gds = pmix_globals.mypeer->gds;
+    /* a connected peer gives its namespace a module when it is accepted,
+     * and a get fetches through it */
+    if (NULL == p->nptr->compat.gds) {
+        p->nptr->compat.gds = pmix_globals.mypeer->nptr->compat.gds;
+    }
     memcpy(&p->proc_type, &pmix_globals.mypeer->proc_type, sizeof(pmix_proc_type_t));
     p->info = PMIX_NEW(pmix_rank_info_t);
     p->info->pname.nspace = strdup(nsname);

@@ -1651,7 +1651,9 @@ pmix_status_t pmix_server_refresh_cache(pmix_server_caddy_t *cd,
     cb.scope = PMIX_SCOPE_UNDEF;
     cb.copy = false;
     cb.get_visibility = true;
-    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+    /* our own store and the target namespace's module - see
+     * pmix_gds_base_fetch_committed() */
+    rc = pmix_gds_base_fetch_committed(NULL, &cb);
     /* the fetch reports its result through the macro's status argument -
      * cb.status is left at its constructed default, so packing that told
      * the client SUCCESS even when nothing was found */

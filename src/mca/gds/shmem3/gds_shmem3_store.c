@@ -774,7 +774,11 @@ pmix_gds_shmem3_store_local_job_data_in_shmem3(
          * before the job would find a job tracker with nothing in it. */
         rc = pmix_gds_shmem3_publish_job_segment(job);
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+            /* the job's is not readable, so neither is the session's
+             * made readable after it: the caller is told, and no client
+             * is described a job with nothing in it */
             PMIX_ERROR_LOG(rc);
+            return rc;
         }
         rc = pmix_gds_shmem3_publish_session_segment(job->session);
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {

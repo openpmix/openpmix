@@ -764,9 +764,13 @@ static pmix_status_t mark_modex_complete(struct pmix_peer_t *peer,
 
 static pmix_status_t recv_modex_complete(pmix_buffer_t *buff);
 
+static pmix_status_t drop_published(const pmix_proc_t *proc, pmix_scope_t scope,
+                                    const pmix_kval_t *kv);
+
 pmix_gds_base_module_t pmix_hash_module = {
     .name = "hash",
     .is_tsafe = false,
+    .local_only = false,
     .init = hash_init,
     .finalize = hash_finalize,
     .assign_module = hash_assign_module,
@@ -788,7 +792,8 @@ pmix_gds_base_module_t pmix_hash_module = {
     .accept_kvs_resp = accept_kvs_resp,
     .fetch_arrays = pmix_gds_hash_fetch_arrays,
     .mark_modex_complete = mark_modex_complete,
-    .recv_modex_complete = recv_modex_complete
+    .recv_modex_complete = recv_modex_complete,
+    .drop_published = drop_published
 };
 
 static pmix_status_t hash_init(pmix_info_t info[], size_t ninfo)
@@ -2010,6 +2015,39 @@ static pmix_status_t store_scoped(pmix_job_t *trk, pmix_rank_t rank,
         PMIX_INFO_FREE(quals, nquals);
     }
     return rc;
+}
+
+/* Another module holds the only copy of this value now - see
+ * PMIX_GDS_DROP_PUBLISHED in gds.h. Take it out of its one table, and
+ * nothing else: unlike a delete, no other table's copy is moved or
+ * touched. A value that is not here is not an error. */
+static pmix_status_t drop_published(const pmix_proc_t *proc, pmix_scope_t scope,
+                                    const pmix_kval_t *kv)
+{
+    pmix_job_t *trk;
+    pmix_info_t *quals = NULL;
+    size_t nquals = 0;
+    const char *key;
+    pmix_status_t rc;
+
+    if (NULL == proc || NULL == kv || NULL == kv->key || !PMIX_RANK_IS_VALID(proc->rank) ||
+        (PMIX_LOCAL != scope && PMIX_GLOBAL != scope)) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    trk = pmix_gds_hash_get_tracker(proc->nspace, false);
+    if (NULL == trk) {
+        return PMIX_SUCCESS;
+    }
+    rc = value_name((pmix_kval_t *) kv, &key, &quals, &nquals);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    rc = pmix_hash_remove_value((PMIX_LOCAL == scope) ? &trk->local : &trk->global,
+                                proc->rank, key, quals, nquals, NULL);
+    if (NULL != quals) {
+        PMIX_INFO_FREE(quals, nquals);
+    }
+    return (PMIX_ERR_NOT_FOUND == rc) ? PMIX_SUCCESS : rc;
 }
 
 /* A value from a fence result: a rank of another server's, which reaches

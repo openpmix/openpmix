@@ -938,6 +938,7 @@ static void scon(pmix_ptl_send_t *p)
     p->hdr_sent = false;
     p->sdptr = NULL;
     p->sdbytes = 0;
+    p->fds_sent = 0;
 }
 static void sdes(pmix_ptl_send_t *p)
 {
@@ -962,6 +963,8 @@ static void rcon(pmix_ptl_recv_t *p)
     p->rdbytes = 0;
     p->rdalloc = 0;
     p->loopback = PMIX_PTL_LOOPBACK_NONE;
+    p->fds = NULL;
+    p->nfds = 0;
 }
 static void rdes(pmix_ptl_recv_t *p)
 {
@@ -973,6 +976,11 @@ static void rdes(pmix_ptl_recv_t *p)
     if (NULL != p->data) {
         free(p->data);
     }
+    /* and so do its descriptors */
+    for (size_t n = 0; n < p->nfds; n++) {
+        close(p->fds[n]);
+    }
+    free(p->fds);
     if (NULL != p->peer) {
         PMIX_RELEASE(p->peer);
     }
@@ -1063,6 +1071,7 @@ static void pccon(pmix_pending_connection_t *p)
     p->bfrops = NULL;
     p->psec = NULL;
     p->gds = NULL;
+    p->gds_offered = NULL;
     p->cred = NULL;
     memset(&p->kgroups, 0, sizeof(p->kgroups));
     p->proc_type.type = PMIX_PROC_UNDEF;
@@ -1158,6 +1167,9 @@ static void pcdes(pmix_pending_connection_t *p)
     }
     if (NULL != p->gds) {
         free(p->gds);
+    }
+    if (NULL != p->gds_offered) {
+        free(p->gds_offered);
     }
     if (NULL != p->cred) {
         /* a credential, like every other copy of the connect-ack */

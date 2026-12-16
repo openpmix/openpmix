@@ -49,6 +49,40 @@ pmix_gds_shmem3_modex_held(
     pmix_list_t *kvs
 );
 
+/**
+ * Everything one table of the published local chain holds for one rank -
+ * its PMIX_GLOBAL table if "global", else its PMIX_LOCAL one - newest
+ * value of each key, withdrawn keys taken out. Appended to kvs, and an
+ * entry already on kvs shadows one the chain holds with the same key and
+ * qualifiers, as a newer generation's does. PMIX_ERR_NOT_FOUND if that
+ * table holds nothing for the rank. Server, progress thread.
+ */
+PMIX_EXPORT pmix_status_t
+pmix_gds_shmem3_local_held(
+    pmix_gds_shmem3_job_t *job,
+    pmix_rank_t rank,
+    bool global,
+    pmix_list_t *kvs
+);
+
+/**
+ * Does one table of the published local chain hold a current value of
+ * this identity for the rank - "key" with exactly these qualifiers, or
+ * with none? A keyed read, so it costs a lookup per generation rather
+ * than a copy of the rank's data. True on PMIX_ERR_NOMEM too: a caller
+ * that goes on to read the table hits the same failure and reports it.
+ * Server, progress thread.
+ */
+PMIX_EXPORT bool
+pmix_gds_shmem3_local_holds(
+    pmix_gds_shmem3_job_t *job,
+    pmix_rank_t rank,
+    bool global,
+    const char *key,
+    pmix_info_t *qualifiers,
+    size_t nqual
+);
+
 PMIX_EXPORT pmix_status_t
 pmix_gds_shmem3_modex_replay(
     pmix_gds_shmem3_job_t *job,
