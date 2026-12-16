@@ -3661,7 +3661,7 @@ static void fold_read_all(pmix_peer_t *peer, size_t *nsame, size_t *nqual)
  * get_shmem3_backing_path() in gds_shmem3.c for the name, and
  * pmix_tmp_directory() for where it goes when the host names no
  * directory. */
-static size_t fold_count_segments(void)
+static size_t count_modex_segments(const char *nspace)
 {
     const char *dir = getenv("TMPDIR");
     char want[256], tail[32];
@@ -3678,7 +3678,7 @@ static size_t fold_count_segments(void)
     if (NULL == dir) {
         dir = "/tmp";
     }
-    snprintf(want, sizeof(want), "-gds-modexfold.modexdata.");
+    snprintf(want, sizeof(want), "-%s.modexdata.", nspace);
     snprintf(tail, sizeof(tail), ".%d", (int) getpid());
     d = opendir(dir);
     if (NULL == d) {
@@ -3694,6 +3694,11 @@ static size_t fold_count_segments(void)
     }
     closedir(d);
     return n;
+}
+
+static size_t fold_count_segments(void)
+{
+    return count_modex_segments("gds-modexfold");
 }
 
 /* shmem3 holds at most max_generations modex generations.
@@ -3910,6 +3915,176 @@ static void test_shmem3_modex_fold(void)
     PMIX_GDS_DEL_NSPACE(rc, "gds-modexfold");
     report("fold: deregistering releases every generation",
            PMIX_SUCCESS == rc && 0 == fold_count_segments());
+    PMIX_RELEASE(peer);
+}
+
+/* Read one key of a rank's from the modex chain alone: PMIX_REMOTE scope
+ * with no visibility rule reads only that chain. True if it is there. */
+static bool own_modex_holds(pmix_peer_t *peer, pmix_rank_t rank, const char *key)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_status_t rc;
+    bool found;
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, "gds-modexown", rank);
+    cb.proc = &proc;
+    cb.key = (char *) key;
+    cb.copy = true;
+    cb.scope = PMIX_REMOTE;
+    PMIX_GDS_FETCH_KV(rc, peer, &cb);
+    found = (PMIX_SUCCESS == rc && 0 < pmix_list_get_size(&cb.kvs));
+    cb.key = NULL;
+    cb.proc = NULL;
+    PMIX_DESTRUCT(&cb);
+    return found;
+}
+
+/* A rank of our own is kept out of the modex chain.
+ *
+ * Our own hash store holds such a rank's data at every scope, and nothing
+ * reads it from the modex chain: a reader on our node reads it from the
+ * local chain, one on another node from its own server's modex. So a
+ * fence result's blob for one of our ranks is not stored there:
+ *
+ *   - a result carrying only our own ranks builds no generation at all -
+ *     no backing file appears;
+ *   - a result carrying one of ours and a rank on another node builds one
+ *     generation, which holds the other node's rank and not ours.
+ */
+static void test_shmem3_modex_skips_own(void)
+{
+    pmix_gds_base_module_t *mod;
+    pmix_info_t *info, dir;
+    pmix_nspace_t ns;
+    pmix_peer_t *peer;
+    pmix_buffer_t *reply, buf;
+    pmix_server_trkr_t trk;
+    pmix_status_t rc;
+    pmix_rank_t ownonly[1] = {1};
+    pmix_rank_t mixed[2] = {1, 3};
+    uint32_t nprocs = 4;
+    char *nodemap, *procmap;
+    pmix_list_t nslist;
+    pmix_nspace_caddy_t *nsc;
+    pmix_namespace_t *nsptr, *jobns = NULL;
+    pmix_rank_info_t *rinfo;
+
+    fprintf(stdout, "\n-- shmem3 modex skips our own ranks --\n");
+
+    PMIX_INFO_LOAD(&dir, PMIX_GDS_MODULE, "shmem3", PMIX_STRING);
+    mod = pmix_gds_base_assign_module(&dir, 1);
+    PMIX_INFO_DESTRUCT(&dir);
+    if (NULL == mod || 0 != strcmp(mod->name, "shmem3")) {
+        fprintf(stdout, "    SKIP  shmem3 is not available in this build\n");
+        return;
+    }
+
+    /* ranks 0-1 on our node, 2-3 on another */
+    if (0 > asprintf(&nodemap, "%s,gds-modexown-node1", pmix_globals.hostname)) {
+        return;
+    }
+    procmap = strdup("0-1;2-3");
+    PMIX_INFO_CREATE(info, 3);
+    PMIX_INFO_LOAD(&info[0], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_NODE_MAP, nodemap, PMIX_STRING);
+    PMIX_INFO_LOAD(&info[2], PMIX_PROC_MAP, procmap, PMIX_STRING);
+    PMIX_LOAD_NSPACE(ns, "gds-modexown");
+    rc = PMIx_server_register_nspace(ns, 2, info, 3, NULL, NULL);
+    PMIX_INFO_FREE(info, 3);
+    free(nodemap);
+    free(procmap);
+    if (!registered(rc)) {
+        report("own: a two-node job registers", false);
+        return;
+    }
+
+    peer = mkgdspeer("gds-modexown", nprocs, mod);
+    reply = PMIX_NEW(pmix_buffer_t);
+    PMIX_GDS_REGISTER_JOB_INFO(rc, peer, reply);
+    PMIX_RELEASE(reply);
+    if (PMIX_SUCCESS != rc) {
+        report("own: its job segment builds", false);
+        PMIX_RELEASE(peer);
+        return;
+    }
+
+    memset(&trk, 0, sizeof(trk));
+    trk.collect_type = PMIX_COLLECT_YES;
+    PMIX_CONSTRUCT(&nslist, pmix_list_t);
+    PMIX_LIST_FOREACH (nsptr, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (0 == strcmp(nsptr->nspace, "gds-modexown")) {
+            jobns = nsptr;
+            break;
+        }
+    }
+    if (NULL == jobns) {
+        report("own: the job's namespace is known", false);
+        PMIX_LIST_DESTRUCT(&nslist);
+        PMIX_RELEASE(peer);
+        return;
+    }
+    nsc = PMIX_NEW(pmix_nspace_caddy_t);
+    PMIX_RETAIN(jobns);
+    nsc->ns = jobns;
+    pmix_list_append(&nslist, &nsc->super);
+
+    /* rank 1 is a client of ours that has committed: the walker flags
+     * its blob PMIX_GDS_MODEX_OWN */
+    rinfo = PMIX_NEW(pmix_rank_info_t);
+    rinfo->pname.nspace = strdup("gds-modexown");
+    rinfo->pname.rank = 1;
+    rinfo->modex_next_id = 1;
+    pmix_list_append(&jobns->ranks, &rinfo->super);
+
+    report("own: no modex generation before any fence",
+           0 == count_modex_segments("gds-modexown"));
+
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    rc = build_modex_kv(&buf, "gds-modexown", ownonly, 1, "gds.own.first", 11,
+                        PMIX_COLLECT_YES);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_GDS_STORE_MODEX(rc, peer, "gds-modexown", &buf, &trk);
+    }
+    PMIX_DESTRUCT(&buf);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+        PMIX_GDS_MARK_MODEX_COMPLETE(rc, peer, &nslist, &buf);
+        PMIX_DESTRUCT(&buf);
+    }
+    report("own: a result of only our own ranks stores", PMIX_SUCCESS == rc);
+    report("own: ...and builds no generation",
+           0 == count_modex_segments("gds-modexown"));
+    report("own: ...and the chain does not hold our rank",
+           !own_modex_holds(peer, 1, "gds.own.first"));
+
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    rc = build_modex_kv(&buf, "gds-modexown", mixed, 2, "gds.own.second", 22,
+                        PMIX_COLLECT_YES);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_GDS_STORE_MODEX(rc, peer, "gds-modexown", &buf, &trk);
+    }
+    PMIX_DESTRUCT(&buf);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+        PMIX_GDS_MARK_MODEX_COMPLETE(rc, peer, &nslist, &buf);
+        PMIX_DESTRUCT(&buf);
+    }
+    report("own: a result with a rank of ours and another node's stores",
+           PMIX_SUCCESS == rc);
+    report("own: ...and builds one generation",
+           1 == count_modex_segments("gds-modexown"));
+    report("own: ...which holds the other node's rank",
+           own_modex_holds(peer, 3, "gds.own.second"));
+    report("own: ...and not ours", !own_modex_holds(peer, 1, "gds.own.second"));
+
+    pmix_list_remove_item(&jobns->ranks, &rinfo->super);
+    PMIX_RELEASE(rinfo);
+    PMIX_LIST_DESTRUCT(&nslist);
+    PMIX_GDS_DEL_NSPACE(rc, "gds-modexown");
+    report("own: deregistering releases the generation",
+           PMIX_SUCCESS == rc && 0 == count_modex_segments("gds-modexown"));
     PMIX_RELEASE(peer);
 }
 
@@ -4979,6 +5154,7 @@ int main(int argc, char **argv)
     test_shmem3_modex_generations();
     test_shmem3_modex_outgrows_estimate();
     test_shmem3_modex_fold();
+    test_shmem3_modex_skips_own();
     test_session_registration();
     test_session_registration_from_progress_thread();
     test_session_update();

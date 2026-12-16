@@ -1765,13 +1765,13 @@ datastore those ranks' log reads from may hold newer values: a rank can
 commit while a fence over its earlier data is in flight. Storing the
 result there would put the older value back, and the next contribution
 would send it. The fence-result walker sets `PMIX_GDS_MODEX_OWN` on the
-blob of any rank of ours with a modex log, and `gds/hash` skips it.
-`gds/shmem3` still stores the blob in its segment, but must not touch
-`mypeer`'s hash copy for it: no held-back value stored over it, no key
-removed for a tombstone or a complete blob, and no delete notice. All
-three did, once the log began reading its values from that copy; each
-turned an in-flight commit into a job-wide deletion or an
-older value on the next fence. In
+blob of any rank of ours with a modex log, and both `gds/hash` and
+`gds/shmem3` skip it. `gds/shmem3` once stored it in its modex segment;
+that was a copy nothing read, and the blob's walk also wrote to
+`mypeer`'s hash copy (a held-back value stored over it, a key removed for
+a tombstone or a complete blob, a delete notice), each of which turned an
+in-flight commit into a job-wide deletion or an older value on the next
+fence. In
 that window a peer elsewhere holds the older value until the next fence;
 an ordinary `PMIx_Get` that misses goes to `direct_modex`, but one with
 `PMIX_OPTIONAL` or `PMIX_IMMEDIATE` reads not-found. See the note in

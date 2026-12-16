@@ -640,6 +640,14 @@ progress thread during ``PMIx_Init``.
 Modex data
 ^^^^^^^^^^
 
+A fence result carries every participant's data, this server's own
+clients' included. Their blobs (flagged ``PMIX_GDS_MODEX_OWN`` by the
+walker) are not stored: this server's ``gds/hash`` store holds their data,
+current, at every scope, and nothing would read the copy - a reader on
+this node reads them from the local chain (below), and a reader on
+another node reads its own server's modex. A result carrying only this
+server's ranks builds no generation.
+
 ``server_store_modex`` delegates to the base envelope walker
 (``pmix_gds_base_store_modex``) with ``server_store_modex_cb()`` as the
 per-proc callback. Each modex gets a **new segment**, one per
@@ -683,8 +691,8 @@ Local data
 
 A ``gds/shmem3`` client answers a ``PMIx_Get`` from its server's segments
 without asking the server. The modex chain holds what the fences
-collected: each process's ``PMIX_REMOTE`` and ``PMIX_GLOBAL`` data. That
-is the right answer for a peer on another node and the wrong one for a
+collected: the ``PMIX_REMOTE`` and ``PMIX_GLOBAL`` data of each process
+that is not one of the server's own clients. That is the right answer for a peer on another node and the wrong one for a
 peer on the reader's node, whose ``PMIX_REMOTE`` data it must never be
 shown. A same-node peer used to get exactly that ``PMIX_REMOTE`` copy
 (openmpi#14873).
@@ -703,7 +711,8 @@ The two differ only in what goes in and who reads it:
      - Modex chain
      - Local chain
    * - Holds
-     - every process's ``PMIX_REMOTE`` and ``PMIX_GLOBAL`` data
+     - the ``PMIX_REMOTE`` and ``PMIX_GLOBAL`` data of every process
+       that is not one of the server's own clients
      - the server's own clients' ``PMIX_LOCAL`` and ``PMIX_GLOBAL`` data,
        which is what ``gds/hash``'s ``local`` table holds
    * - Built from
@@ -909,10 +918,7 @@ sent, so the blob is everything the process now holds. ``shmem3`` reads
 what it holds for the rank - the chain (``pmix_gds_shmem3_modex_held()``)
 and the held-back values in ``mypeer``'s hash store - and stores a
 tombstone in the generation being built for each key the blob does not
-carry, which shadows the older copies like any other tombstone. For a
-rank of this server's own (``PMIX_GDS_MODEX_OWN``) only the chain counts,
-and the hash store is left alone: it is what this server's modex log
-reads that rank's values from, and it can be newer than the blob. A
+carry, which shadows the older copies like any other tombstone. A
 rebuild after the segment fills re-walks the payload. The keys still in
 the chain are tombstoned again (and their deletion announced again, which
 a client takes as a no-op); the keys held only in the hash store were
