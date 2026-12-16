@@ -153,7 +153,11 @@ Invariants that keep this machine alive:
   ends the chain; `chain->endchain` forces single-shot processing (set
   when replaying cached events and when the "last" handler is entered);
   a `oneshot` handler is deregistered when the chain takes it
-  (`chain_take_hdlr`), wherever it sits in the chain.
+  (`chain_take_hdlr`), wherever it sits in the chain - through
+  `pmix_deregister_event_hdlr_and_tell`, so a connected client's server
+  drops the code too when this was its last handler. It once passed no
+  buffer, and every fired oneshot left the server a record that counted
+  against `pmix_server_max_event_regs_per_peer`.
 - **The chain holds a reference on `chain->evhdlr`.** Every assignment
   goes through `chain_take_hdlr`, which retains the new handler and
   releases the previous one; the walk's end and the chain destructor
@@ -350,6 +354,11 @@ handler by index in first/last/one-of-three-lists, decrement the
 whose last local registration just disappeared (the caller then sends
 that buffer as a `PMIX_DEREGEVENTS_CMD`). A default-handler
 deregistration packs the `PMIX_MAX_ERR_CONSTANT` wildcard instead.
+`pmix_deregister_event_hdlr_and_tell` is that caller for every removal
+on the progress thread - the public deregistration and a fired oneshot
+alike: it builds the buffer in a connected client or tool and sends it
+only if a code was packed. Call it, not `pmix_deregister_event_hdlr`
+with a `NULL` buffer, unless the server is known not to hold the codes.
 
 **Both halves of the pipeline are reachable without the public entry
 points, and that is deliberate.** `pmix_internal_reg_event_hdlr` and
