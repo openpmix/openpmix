@@ -1427,6 +1427,32 @@ static void remove_client(pmix_namespace_t *nptr, pmix_proc_t *p)
                 }
                 /* honor any registered epilogs */
                 pmix_execute_epilog(&peer->epilog);
+                /* Take the peer's events off the base before its socket
+                 * goes, never after.
+                 *
+                 * libevent issues epoll_ctl() only when the interest it
+                 * holds in a descriptor NUMBER changes, and the kernel drops
+                 * a registration by itself when the descriptor is closed.
+                 * Closing first therefore leaves libevent believing this fd
+                 * number is still watched. The deletes do follow - in the
+                 * destructor, whenever the last reference to the peer goes -
+                 * but by then accept() may have handed the same number to a
+                 * new client. Adding that client's read event raises an
+                 * interest libevent thinks is already registered, so no
+                 * EPOLL_CTL_ADD is ever made for it; and the late delete,
+                 * aimed at a number now held by a different socket, can
+                 * remove that socket's registration instead. Either way the
+                 * new client's connect-ack is never read and the listener
+                 * drops the connection when ptl_base_connect_ack_timeout
+                 * expires. */
+                if (peer->recv_ev_active) {
+                    pmix_event_del(&peer->recv_event);
+                    peer->recv_ev_active = false;
+                }
+                if (peer->send_ev_active) {
+                    pmix_event_del(&peer->send_event);
+                    peer->send_ev_active = false;
+                }
                 /* ensure we close the socket to this peer so we don't
                  * generate "connection lost" events should it be
                  * subsequently "killed" by the host */
