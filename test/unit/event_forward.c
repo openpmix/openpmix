@@ -55,6 +55,16 @@
  * must be back where it was - so that a third registration for the code
  * is sent to the server again. The server counts the host up-calls it
  * makes for the code and expects one per registration sent.
+ *
+ * Case 5 - a one-shot handler that fires leaves nothing behind on the
+ * server. When it is the only handler for its code, firing removes the
+ * code from the client, so the next registration for the code is sent
+ * to the server again. The server must have been told to drop the old
+ * one, or each cycle leaves it holding one more record for the client -
+ * and those count against pmix_server_max_event_regs_per_peer, which the
+ * server here sets low. The client registers and fires a one-shot
+ * handler for one code many more times than that limit allows, and
+ * every registration must be accepted.
  */
 
 #include "src/include/pmix_config.h"
@@ -65,6 +75,7 @@
 #include "src/include/pmix_globals.h"
 #include "src/mca/bfrops/bfrops.h"
 #include "src/mca/ptl/base/base.h"
+#include "src/server/pmix_server_ops.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -84,6 +95,11 @@ extern char **environ;
 #define CODE_UPSTREAM   (PMIX_EXTERNAL_ERR_BASE - 54)
 /* case 4: a system event code no part of the library acts on */
 #define CODE_REJECT     (PMIX_EVENT_SYS_BASE - 50)
+/* case 5: the code of the one-shot handler, the server's limit on the
+ * client's registrations, and how many times the handler is registered */
+#define CODE_ONESHOT    (PMIX_EXTERNAL_ERR_BASE - 55)
+#define REG_LIMIT       16
+#define ONESHOT_CYCLES  (2 * REG_LIMIT)
 
 #define NSPACE     "event-fwd"
 /* processes that are neither the client nor each other */
@@ -175,6 +191,18 @@ static void hdlr_local(size_t id, pmix_status_t status, const pmix_proc_t *sourc
     (void) id; (void) status; (void) source; (void) info; (void) ninfo;
     (void) results; (void) nresults;
     count_hdlr(&fired_local, cbfunc, cbdata);
+}
+
+static volatile int fired_oneshot = 0;
+
+static void hdlr_oneshot(size_t id, pmix_status_t status, const pmix_proc_t *source,
+                         pmix_info_t info[], size_t ninfo, pmix_info_t results[],
+                         size_t nresults, pmix_event_notification_cbfunc_fn_t cbfunc,
+                         void *cbdata)
+{
+    (void) id; (void) status; (void) source; (void) info; (void) ninfo;
+    (void) results; (void) nresults;
+    count_hdlr(&fired_oneshot, cbfunc, cbdata);
 }
 
 static void hdlr_rejected(size_t id, pmix_status_t status, const pmix_proc_t *source,
@@ -542,10 +570,47 @@ static int run_client(int readyfd, int gofd)
                nactive == actives_for(CODE_REJECT), "the count was not given back");
     }
 
+    /* ---- case 5: a fired one-shot handler is dropped by the server too ---- */
+    {
+        int cycle, i, accepted = 0, fired_each = 1;
+
+        PMIX_INFO_LOAD(&info[0], PMIX_EVENT_ONESHOT, NULL, PMIX_BOOL);
+        for (cycle = 0; cycle < ONESHOT_CYCLES; cycle++) {
+            rc = register_hdlr(CODE_ONESHOT, info, 1, hdlr_oneshot);
+            if (PMIX_SUCCESS != rc) {
+                fprintf(stderr, "  client: one-shot registration %d refused: %s\n", cycle + 1,
+                        PMIx_Error_string(rc));
+                break;
+            }
+            ++accepted;
+            rc = PMIx_Notify_event(CODE_ONESHOT, &myproc, PMIX_RANGE_PROC_LOCAL, NULL, 0,
+                                   NULL, NULL);
+            if (PMIX_SUCCESS != rc) {
+                fprintf(stderr, "  client: process-local notify failed: %s\n",
+                        PMIx_Error_string(rc));
+                break;
+            }
+            for (i = 0; i < LOUD_SECS * 10 && fired_oneshot <= cycle; i++) {
+                usleep(100000);
+            }
+            if (fired_oneshot != cycle + 1) {
+                fired_each = 0;
+                break;
+            }
+            /* the handler is gone, and so is the code's registration */
+            progress_barrier();
+        }
+        PMIX_INFO_DESTRUCT(&info[0]);
+        report("a one-shot handler fires once each time it is registered", fired_each,
+               "it did not fire, or fired twice");
+        report("a one-shot handler can be registered and fired past the server's limit",
+               ONESHOT_CYCLES == accepted, "a registration was refused");
+    }
+
 done:
     PMIx_Finalize(NULL, 0);
     fprintf(stdout, "  client: %d passed, %d failed\n", npass, nfail);
-    return (0 == nfail && 12 == npass) ? 0 : 1;
+    return (0 == nfail && 14 == npass) ? 0 : 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -700,6 +765,10 @@ int main(int argc, char **argv)
         fprintf(stderr, "PMIx_server_init failed: %s\n", PMIx_Error_string(rc));
         return 1;
     }
+    /* case 5: few enough registrations that a record left behind by each
+     * one-shot cycle runs into the limit well before the cycles end. Set
+     * before the client exists, so nothing reads it concurrently */
+    pmix_server_globals.max_event_regs_per_peer = REG_LIMIT;
 
     rc = register_job();
     if (PMIX_SUCCESS != rc) {
