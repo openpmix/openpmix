@@ -298,14 +298,22 @@ static void pdes(pmix_peer_t *p)
     if (NULL != p->nptr) {
         PMIX_RELEASE(p->nptr);
     }
-    if (0 <= p->sd) {
-        CLOSE_THE_SOCKET(p->sd);
-    }
+    /* The events go before the socket does. Deleting an event after its
+     * descriptor is closed aims epoll_ctl(EPOLL_CTL_DEL) at a descriptor
+     * NUMBER that may already belong to a different socket - and with the
+     * close first, libevent also spends the interval believing that number
+     * is still watched, so a new socket given the same number is never
+     * added. See remove_client() in pmix_server.c. */
     if (p->send_ev_active) {
         pmix_event_del(&p->send_event);
     }
     if (p->recv_ev_active) {
         pmix_event_del(&p->recv_event);
+    }
+    p->send_ev_active = false;
+    p->recv_ev_active = false;
+    if (0 <= p->sd) {
+        CLOSE_THE_SOCKET(p->sd);
     }
 
     if (NULL != p->info) {
