@@ -103,11 +103,17 @@ provided by the added members can be included in the returned
     processes uses the job size the host registered with the namespace
     (``PMIX_JOB_SIZE``). A destruct of a group the server holds
     always runs over the group's recorded membership, so it is matched
-    against that. The add-members, bootstrap and invite methods name only
-    some of their participants and are not compared this way. One ID is
-    not shared between methods either: a construct by one method that
-    finds an operation of another already collecting under its ID
-    receives ``PMIX_ERR_BAD_PARAM``.
+    against that. The bootstrap and invite methods name only some of
+    their participants and are not compared this way. An add-members
+    leader names the leaders, and only those are compared: a leader that
+    names other leaders than the first one to call on its server, with
+    group IDs among them resolved, receives ``PMIX_ERR_EXISTS`` - the ID is
+    in use by another group being built. One ID is not shared between
+    methods either: a construct by one method that finds an operation of
+    another already collecting under its ID receives ``PMIX_ERR_BAD_PARAM``
+    - except under an add-members construct's ID, where any construct but
+    one of its leaders', a bootstrap call included, receives
+    ``PMIX_ERR_EXISTS``.
 
 
 Finally, the *invite* method represents the most dynamic form

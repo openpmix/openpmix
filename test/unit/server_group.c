@@ -53,7 +53,18 @@
  *                               participants, in any order; a job's
  *                               wildcard matches a list of all of its procs
  *   a construct of another
- *      method under that ID  -> PMIX_ERR_BAD_PARAM
+ *      method under that ID  -> PMIX_ERR_BAD_PARAM; under an add-members
+ *                               construct's ID, PMIX_ERR_EXISTS
+ *   an add-members call by a
+ *      process the leaders
+ *      did not name          -> PMIX_ERR_EXISTS, and the named leaders
+ *                               still complete the construct; called
+ *                               first, it is joined by no leader naming
+ *                               other leaders, nor by a bootstrap call
+ *   add-members leaders named
+ *      through a group       -> the group stands for its members, as in
+ *                               the collective method, and the construct
+ *                               completes
  *   two bootstrap blocks,
  *      host accepts both     -> each block survives until its own completion
  *                               arrives (kills an unfixed library)
@@ -1734,11 +1745,14 @@ int main(int argc, char **argv)
         /* one ID is not shared between methods: an "add members" call does
          * not join a block a plain construct made, though it names the
          * same leaders, nor a plain construct one an "add members" call
-         * made. Against an unfixed library the first of these joined the
+         * made: to any call but one of its named leaders, that ID is in
+         * use. Against an unfixed library the first of these joined the
          * block, and the second joined it with no check at all, since such
-         * a block records no list */
+         * a block recorded no list */
         {
-            pmix_proc_t added[1];
+            pmix_proc_t added[1], strayself[1], straymore[3], selfm0[1], amref[1];
+            pmix_peer_t *stray;
+            size_t held = 0;
 
             PMIX_LOAD_PROCID(&added[0], GRPUT_NSPACE, 5);
             rc = drive_op(PMIX_GROUP_CONSTRUCT, "grput.method", both, 2, m0);
@@ -1755,11 +1769,86 @@ int main(int argc, char **argv)
             report("an add-members construct starts a block",
                    PMIX_SUCCESS == rc && !group_fired);
             rc = drive_op(PMIX_GROUP_CONSTRUCT, "grput.method2", both, 2, m1);
-            report("a plain construct of that ID is refused",
-                   PMIX_ERR_BAD_PARAM == rc && !group_fired);
+            report("a plain construct of that ID is told the ID is in use",
+                   PMIX_ERR_EXISTS == rc && !group_fired);
             rc = drive_addmembers("grput.method2", rboth, 2, added, 1, m1);
             report("...and an add-members one completes it",
                    PMIX_SUCCESS == rc && group_fired && nothing_parked());
+
+            /* A process of another job, not among the leaders, joins that
+             * ID's add-members construct neither by naming only itself nor
+             * by naming the leaders and itself. Against an unfixed library
+             * both joined the block, counted toward its completion, and
+             * went to the host as participants */
+            stray = other_peer(GRPUT_NSPACE, 0);
+            PMIX_LOAD_PROCID(&strayself[0], GRPUT_NSPACE, 0);
+            PMIX_LOAD_PROCID(&straymore[0], GRPUT_MATCH, 0);
+            PMIX_LOAD_PROCID(&straymore[1], GRPUT_MATCH, 1);
+            PMIX_LOAD_PROCID(&straymore[2], GRPUT_NSPACE, 0);
+            rc = drive_addmembers("grput.amstray", both, 2, added, 1, m0);
+            report("an add-members construct of two leaders starts a block",
+                   PMIX_SUCCESS == rc && !group_fired);
+            rc = drive_addmembers("grput.amstray", strayself, 1, added, 1, stray);
+            report("another job's add-members call naming itself is told the ID is in use",
+                   PMIX_ERR_EXISTS == rc && !group_fired);
+            rc = drive_addmembers("grput.amstray", straymore, 3, added, 1, stray);
+            report("...and so is one naming the leaders and itself",
+                   PMIX_ERR_EXISTS == rc && !group_fired);
+            rc = drive_addmembers("grput.amstray", rboth, 2, added, 1, m1);
+            report("...and the other named leader completes it",
+                   PMIX_SUCCESS == rc && group_fired && nothing_parked());
+
+            /* The leaders are compared, not just looked up: a process that
+             * calls first, naming the leaders and itself, is not joined by
+             * them, and neither is a bootstrap call of that ID. Against an
+             * unfixed library the leaders joined the first caller's block
+             * and went to the host with it as a participant */
+            rc = drive_addmembers("grput.amfirst", straymore, 3, added, 1, stray);
+            report("an add-members call naming the leaders and itself starts a block",
+                   PMIX_SUCCESS == rc && !group_fired);
+            rc = drive_addmembers("grput.amfirst", both, 2, added, 1, m0);
+            report("a leader naming other leaders is told the ID is in use",
+                   PMIX_ERR_EXISTS == rc && !group_fired);
+            rc = drive_addmembers("grput.amfirst", rboth, 2, added, 1, m1);
+            report("...and so is the other leader",
+                   PMIX_ERR_EXISTS == rc && !group_fired);
+            PMIX_LOAD_PROCID(&selfm0[0], GRPUT_MATCH, 0);
+            rc = drive_group_procs_as("grput.amfirst", selfm0, 1, true, m0);
+            report("...and so is a bootstrap call of that ID",
+                   PMIX_ERR_EXISTS == rc && !group_fired);
+            rc = PMIx_server_collective_expire(PMIX_COLLECTIVE_GROUP_CONSTRUCT, "grput.amfirst",
+                                               NULL, 0, NULL, 0, NULL, NULL);
+            progress_barrier();
+            report("...and the block goes to the host with the first caller alone",
+                   PMIX_OPERATION_SUCCEEDED == rc && group_fired && group_part_seen &&
+                       1 == group_npart &&
+                       PMIX_CHECK_NSPACE(group_part[0].nspace, GRPUT_NSPACE) &&
+                       nothing_parked());
+
+            /* A leader may name the leaders through a group they are in:
+             * the group stands for its members, as in the collective
+             * method, both when leaders are compared and at the host.
+             * Against an unfixed library the second leader was told the ID
+             * is in use, and the block never went to the host at all - its
+             * completion check looked the group's ID up as a namespace */
+            rc = record("grput.amheld", both, 2, &held, NULL);
+            report("a group of both leaders is recorded", PMIX_SUCCESS == rc && 2 == held);
+            PMIX_LOAD_PROCID(&amref[0], "grput.amheld", PMIX_RANK_WILDCARD);
+            rc = drive_addmembers("grput.amgroup", amref, 1, added, 1, m0);
+            report("a leader naming the leaders through a group starts a block",
+                   PMIX_SUCCESS == rc && !group_fired);
+            rc = drive_addmembers("grput.amgroup", rboth, 2, added, 1, m1);
+            report("...which a leader naming them outright joins and completes",
+                   PMIX_SUCCESS == rc && group_fired && nothing_parked());
+            report("...and the host is given the leaders as members", 2 == group_nprocs);
+            rc = drive_op(PMIX_GROUP_DESTRUCT, "grput.amheld", NULL, 0, m0);
+            report("one leader's destruct of that group waits for the other",
+                   PMIX_SUCCESS == rc && !group_fired);
+            rc = drive_op(PMIX_GROUP_DESTRUCT, "grput.amheld", NULL, 0, m1);
+            report("...whose destruct ends it",
+                   PMIX_SUCCESS == rc && group_fired && nothing_parked() &&
+                       0 == held_members("grput.amheld"));
+            PMIX_RELEASE(stray);
         }
 
         /* A leader of a bootstrap or "add members" construct names only

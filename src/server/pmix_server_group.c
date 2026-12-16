@@ -99,7 +99,9 @@ typedef struct {
     bool def_complete;      // all local procs have been registered and the trk definition is complete
     uint32_t nlocal;        // number of local participants
     pmix_proc_t *listed;    // the participants the call that made the block
-    size_t nlisted;         //    listed, when it listed them all - see get_tracker
+    size_t nlisted;         //    listed, when it listed them all, or the
+                            //    leaders an "add members" call named - see
+                            //    get_tracker
     bool solo;              // made for one follower or bootstrap call and handed
                             //    to the host with it - never joined by another
     bool addmembers;        // made by a PMIX_GROUP_ADD_MEMBERS call - joined
@@ -552,6 +554,19 @@ static bool grp_lists_match(const pmix_proc_t *a, size_t na, const pmix_proc_t *
     return (i == na && j == nb);
 }
 
+/* Whether an "add members" construct of this ID is collecting here */
+static bool grp_addmembers_collecting(const char *grpid)
+{
+    grp_block_t *blk;
+
+    PMIX_LIST_FOREACH(blk, &pmix_server_globals.grp_collectives, grp_block_t) {
+        if (!blk->solo && blk->addmembers && !blk->expired && 0 == strcmp(grpid, blk->id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* A call joins the block of its ID that is still collecting, or makes
  * one. It joins only an operation of its own kind made by the same
  * method - one ID is not shared between methods - and, when the call
@@ -559,9 +574,14 @@ static bool grp_lists_match(const pmix_proc_t *a, size_t na, const pmix_proc_t *
  * (PMIX_ERR_NOT_A_MEMBER otherwise) naming the same participants
  * (PMIX_ERR_BAD_PARAM otherwise). A recorded group's ID is checked by
  * the caller; this covers one still being constructed. An "add members"
- * call lists only some of its participants, so a block one of them made
- * is joined by another such call without comparing lists, and a
- * follower's or bootstrap call's block is never joined */
+ * leader names the leaders, so a block one of them made is joined only
+ * by another "add members" leader naming the same leaders (any group
+ * among them has been resolved to its members by the caller); any other
+ * construct of its ID - another list of
+ * leaders, the collective method, a bootstrap call - is told the ID is in
+ * use (PMIX_ERR_EXISTS). The processes leaders name to add are not
+ * compared: each leader may name its own. A follower's or bootstrap
+ * call's block is never joined */
 static pmix_status_t get_tracker(char *grpid, int op, bool bootstrap, bool follower,
                                  bool addmembers, const pmix_peer_t *peer,
                                  pmix_proc_t *procs, size_t nprocs,
@@ -577,6 +597,13 @@ static pmix_status_t get_tracker(char *grpid, int op, bool bootstrap, bool follo
 
 
     if (follower || bootstrap) {
+        /* a bootstrap leader names only itself, so it cannot be judged a
+         * leader of an "add members" construct: to it, that construct's
+         * ID is in use */
+        if (bootstrap && !follower && PMIX_GROUP_CONSTRUCT == op &&
+            grp_addmembers_collecting(grpid)) {
+            return PMIX_ERR_EXISTS;
+        }
         // bootstrap operations maintain independent trackers
         // since we don't know who is going to participate as
         // a leader
@@ -600,14 +627,14 @@ static pmix_status_t get_tracker(char *grpid, int op, bool bootstrap, bool follo
             if (PMIX_GROUP_NONE != blk->grpop && op != blk->grpop) {
                 return PMIX_ERR_BAD_PARAM;
             }
-            if (addmembers != blk->addmembers) {
-                return PMIX_ERR_BAD_PARAM;
-            }
-            if (NULL != blk->listed &&
-                !pmix_server_grp_is_participant(peer, blk->listed, blk->nlisted)) {
-                return PMIX_ERR_NOT_A_MEMBER;
-            }
-            if (NULL != blk->listed) {
+            if (blk->addmembers) {
+                /* only a leader naming the leaders the starting call named
+                 * joins it - the caller check has already found the caller
+                 * among the leaders it names. To anyone else this ID
+                 * belongs to a group being built */
+                if (!addmembers || NULL == blk->listed) {
+                    return PMIX_ERR_EXISTS;
+                }
                 rc = grp_sorted_set(procs, nprocs, &mine, &nmine);
                 if (PMIX_SUCCESS != rc) {
                     return rc;
@@ -617,7 +644,28 @@ static pmix_status_t get_tracker(char *grpid, int op, bool bootstrap, bool follo
                     PMIX_PROC_FREE(mine, nmine);
                 }
                 if (!same) {
+                    return PMIX_ERR_EXISTS;
+                }
+            } else {
+                if (addmembers) {
                     return PMIX_ERR_BAD_PARAM;
+                }
+                if (NULL != blk->listed &&
+                    !pmix_server_grp_is_participant(peer, blk->listed, blk->nlisted)) {
+                    return PMIX_ERR_NOT_A_MEMBER;
+                }
+                if (NULL != blk->listed) {
+                    rc = grp_sorted_set(procs, nprocs, &mine, &nmine);
+                    if (PMIX_SUCCESS != rc) {
+                        return rc;
+                    }
+                    same = grp_lists_match(blk->listed, blk->nlisted, mine, nmine);
+                    if (NULL != mine) {
+                        PMIX_PROC_FREE(mine, nmine);
+                    }
+                    if (!same) {
+                        return PMIX_ERR_BAD_PARAM;
+                    }
                 }
             }
             // new signature, so create a tracker for it
@@ -659,7 +707,7 @@ newblock:
     }
     blk->grpop = op;
     blk->addmembers = addmembers;
-    if (!follower && !bootstrap && !addmembers && NULL != procs && 0 < nprocs) {
+    if (!follower && !bootstrap && NULL != procs && 0 < nprocs) {
         rc = grp_sorted_set(procs, nprocs, &blk->listed, &blk->nlisted);
         if (PMIX_SUCCESS != rc) {
             PMIX_RELEASE(blk);
@@ -3127,7 +3175,10 @@ pmix_status_t pmix_server_group(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
             PMIX_INFO_LOAD(&info[ninfo], PMIX_GROUP_NOTIFY_TERMINATION, NULL, PMIX_BOOL);
             ++ninfo;
         }
-    } else if (!follower && !bootstrap && !addmembers) {
+    } else if (!follower && !bootstrap) {
+        /* a group named among the participants - or, for "add members",
+         * among the leaders - stands for its members, here and at the
+         * host */
         rc = pmix_server_grp_expand_procs(&procs, &nprocs);
         if (PMIX_SUCCESS != rc) {
             goto error;
@@ -3144,13 +3195,14 @@ pmix_status_t pmix_server_group(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
      * "add members" leader names the leaders. Only a follower, which names
      * nobody, is exempt. Without this a leader could name another process
      * as itself, and the host - handed the procs as named - had nothing
-     * but PMIX_LOCAL_PARTICIPANTS to tell it otherwise. Those procs go to
-     * the host unexpanded, so a group named among them is expanded here
-     * for the check alone, and only when the caller is not named outright */
+     * but PMIX_LOCAL_PARTICIPANTS to tell it otherwise. A bootstrap
+     * leader's procs go to the host unexpanded, so a group named among
+     * them is expanded here for the check alone, and only when the caller
+     * is not named outright */
     if (NULL != grp || !follower) {
         bool named = pmix_server_grp_is_participant(peer, procs, nprocs);
 
-        if (!named && NULL == grp && (bootstrap || addmembers)) {
+        if (!named && NULL == grp && bootstrap) {
             pmix_proc_t *xprocs = NULL;
             size_t nxprocs = 0;
 
