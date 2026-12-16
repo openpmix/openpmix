@@ -347,6 +347,14 @@ PMIX_EXPORT bool pmix_notify_check_affected(pmix_proc_t *interested, size_t nint
 PMIX_EXPORT pmix_status_t pmix_deregister_event_hdlr(size_t event_hdlr_ref,
                                                      pmix_buffer_t *msg);
 
+/* Remove the handler with the given reference, and - in a client or tool
+ * connected to a server - tell the server to drop each code this was the
+ * last local registration of, so that it does not go on holding a record
+ * for us. Nothing is sent when no code is dropped. The handler is removed
+ * whatever this returns; a failure means only that the server was not
+ * told. Progress thread only. */
+PMIX_EXPORT pmix_status_t pmix_deregister_event_hdlr_and_tell(size_t event_hdlr_ref);
+
 /* Take a handler off the list it is on (list is NULL for the first- and
  * last-overall slots, which the caller clears itself) and mark it removed,
  * recording its successor for any chain still holding it - see the

@@ -1383,46 +1383,64 @@ pmix_status_t pmix_deregister_event_hdlr(size_t event_hdlr_ref,
     return PMIX_SUCCESS;
 }
 
-void pmix_internal_dereg_event_hdlr(int sd, short args, void *cbdata)
+pmix_status_t pmix_deregister_event_hdlr_and_tell(size_t event_hdlr_ref)
 {
-    pmix_shift_caddy_t *cd = (pmix_shift_caddy_t *) cbdata;
     pmix_buffer_t *msg = NULL;
     pmix_cmd_t cmd = PMIX_DEREGEVENTS_CMD;
     pmix_status_t rc = PMIX_SUCCESS, rc2;
-
-    /* need to acquire the object from its originating thread */
-    PMIX_ACQUIRE_OBJECT(cd);
-
-    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+    size_t bare = 0;
 
     /* if I am not the server, and I am connected, then I need
      * to notify the server to remove my registration */
     if ((!PMIX_PEER_IS_SERVER(pmix_globals.mypeer) || PMIX_PEER_IS_LAUNCHER(pmix_globals.mypeer))
         && pmix_atomic_check_bool(&pmix_globals.connected)) {
         msg = PMIX_NEW(pmix_buffer_t);
-        PMIX_BFROPS_PACK(rc, pmix_client_globals.myserver, msg, &cmd, 1, PMIX_COMMAND);
-        if (PMIX_SUCCESS != rc) {
-            PMIX_RELEASE(msg);
-            goto cleanup;
+        if (NULL == msg) {
+            rc = PMIX_ERR_NOMEM;
+        } else {
+            PMIX_BFROPS_PACK(rc, pmix_client_globals.myserver, msg, &cmd, 1, PMIX_COMMAND);
+            if (PMIX_SUCCESS != rc) {
+                PMIX_RELEASE(msg);
+            } else {
+                bare = msg->bytes_used;
+            }
         }
     }
     /* the handler is removed whatever this returns; a failure means only
      * that msg does not carry every code the server should drop */
-    rc2 = pmix_deregister_event_hdlr(cd->ref, msg);
+    rc2 = pmix_deregister_event_hdlr(event_hdlr_ref, msg);
     if (PMIX_SUCCESS != rc2) {
         PMIX_ERROR_LOG(rc2);
     }
 
     if (NULL != msg) {
-        /* threadshift to send to the server */
-        PMIX_PTL_SEND_RECV(rc, pmix_client_globals.myserver, msg, NULL, NULL);
-        if (PMIX_SUCCESS != rc) {
-            PMIX_ERROR_LOG(rc);
+        if (msg->bytes_used == bare) {
+            /* no code was dropped - the server has nothing to remove */
             PMIX_RELEASE(msg);
+        } else {
+            /* threadshift to send to the server */
+            PMIX_PTL_SEND_RECV(rc, pmix_client_globals.myserver, msg, NULL, NULL);
+            if (PMIX_SUCCESS != rc) {
+                PMIX_ERROR_LOG(rc);
+                PMIX_RELEASE(msg);
+            }
         }
     }
+    return rc;
+}
 
-cleanup:
+void pmix_internal_dereg_event_hdlr(int sd, short args, void *cbdata)
+{
+    pmix_shift_caddy_t *cd = (pmix_shift_caddy_t *) cbdata;
+    pmix_status_t rc;
+
+    /* need to acquire the object from its originating thread */
+    PMIX_ACQUIRE_OBJECT(cd);
+
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    rc = pmix_deregister_event_hdlr_and_tell(cd->ref);
+
     /* must release the caller */
     if (NULL != cd->cbfunc.opcbfn) {
         cd->cbfunc.opcbfn(rc, cd->cbdata);
