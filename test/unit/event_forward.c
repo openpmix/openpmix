@@ -473,7 +473,6 @@ static int run_client(int readyfd, int gofd)
         other->nptr = server->nptr;
         PMIX_RETAIN(server->info);
         other->info = server->info;
-        other->gds = server->gds;
         memcpy(&other->proc_type, &server->proc_type, sizeof(pmix_proc_type_t));
         other->upstream = false;
 

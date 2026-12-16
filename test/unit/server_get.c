@@ -101,6 +101,8 @@
 #include "src/include/pmix_globals.h"
 #include "src/mca/bfrops/bfrops.h"
 #include "src/mca/gds/gds.h"
+#include "src/mca/gds/base/base.h"
+#include "src/mca/ptl/ptl_types.h"
 #include "src/server/pmix_server_ops.h"
 
 #include <stdint.h>
@@ -347,7 +349,6 @@ static pmix_peer_t *foreign_peer(void)
     peer->nptr = ns;
     PMIX_RETAIN(pmix_globals.mypeer->info);
     peer->info = pmix_globals.mypeer->info;
-    peer->gds = pmix_globals.mypeer->gds;
     memcpy(&peer->proc_type, &pmix_globals.mypeer->proc_type, sizeof(pmix_proc_type_t));
     return peer;
 }
@@ -645,6 +646,308 @@ static size_t parked_requesters(void)
     return pmix_list_get_size(&lcd->loc_reqs);
 }
 
+/* A value only the local chain holds is still answered.
+ *
+ * For a namespace served by gds/shmem3, a fence publishes what its local
+ * clients committed at PMIX_LOCAL and PMIX_GLOBAL into the local chain
+ * and takes it out of our own store. A client's get of such a key reaches
+ * us when it has not read it itself - a tool, a client that fell back to
+ * gds/hash - and must be answered from the chain at once, not parked to
+ * wait for a commit that already happened. Linux only: shmem3 is not
+ * built elsewhere. */
+#define SGNS "server-get-shm3"
+
+static void sg_commit(pmix_peer_t *peer, pmix_scope_t scope, const char *key, uint32_t val)
+{
+    pmix_proc_t proc;
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+
+    PMIX_LOAD_PROCID(&proc, SGNS, 1);
+    kv = PMIX_NEW(pmix_kval_t);
+    kv->key = strdup(key);
+    PMIX_VALUE_CREATE(kv->value, 1);
+    PMIX_VALUE_LOAD(kv->value, &val, PMIX_UINT32);
+    PMIX_GDS_LOCAL_COMMITTING(rc, peer->nptr, peer, &proc, scope, kv);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_GDS_STORE_KV(rc, pmix_globals.mypeer, &proc, scope, kv);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_GDS_LOCAL_COMMITTED(rc, peer->nptr, peer, &proc, kv);
+    }
+    PMIX_RELEASE(kv);
+}
+
+static bool sg_in_our_store(const char *key, pmix_scope_t scope)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_status_t rc;
+    bool found;
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, SGNS, 1);
+    cb.proc = &proc;
+    cb.key = (char *) key;
+    cb.scope = scope;
+    cb.scope_exact = true;
+    cb.copy = true;
+    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+    found = (PMIX_SUCCESS == rc && 0 < pmix_list_get_size(&cb.kvs));
+    cb.key = NULL;
+    cb.proc = NULL;
+    PMIX_DESTRUCT(&cb);
+    return found;
+}
+
+/* Ask for a refresh of rank 1's data on behalf of "peer", and say which of
+ * "k1" and "k2" the answer queued to it carries. */
+static pmix_status_t sg_refresh(pmix_peer_t *peer, const char *k1, const char *k2,
+                                bool *has1, bool *has2)
+{
+    pmix_buffer_t *buf;
+    pmix_server_caddy_t *cd;
+    pmix_ptl_send_t *snd;
+    pmix_kval_t *kv;
+    pmix_rank_t rank = 1;
+    pmix_status_t rc, status = PMIX_ERR_NOT_FOUND;
+    char *cptr = (char *) SGNS;
+    int32_t cnt;
+
+    *has1 = false;
+    *has2 = false;
+    buf = PMIX_NEW(pmix_buffer_t);
+    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &cptr, 1, PMIX_STRING);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &rank, 1, PMIX_PROC_RANK);
+    }
+    if (PMIX_SUCCESS != rc) {
+        PMIX_RELEASE(buf);
+        return rc;
+    }
+    cd = PMIX_NEW(pmix_server_caddy_t);
+    PMIX_RETAIN(peer);
+    cd->peer = peer;
+    cd->hdr.tag = 0;
+    rc = pmix_server_refresh_cache(cd, buf, NULL);
+    PMIX_RELEASE(buf);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_RELEASE(cd);
+        return rc;
+    }
+    snd = (pmix_ptl_send_t *) peer->send_msg;
+    peer->send_msg = NULL;
+    if (NULL == snd || NULL == snd->data) {
+        return PMIX_ERR_NOT_FOUND;
+    }
+    cnt = 1;
+    PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, snd->data, &status, &cnt, PMIX_STATUS);
+    while (PMIX_SUCCESS == rc) {
+        kv = PMIX_NEW(pmix_kval_t);
+        cnt = 1;
+        PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, snd->data, kv, &cnt, PMIX_KVAL);
+        if (PMIX_SUCCESS == rc && NULL != kv->key) {
+            *has1 = *has1 || 0 == strcmp(kv->key, k1);
+            *has2 = *has2 || 0 == strcmp(kv->key, k2);
+        }
+        PMIX_RELEASE(kv);
+    }
+    PMIX_RELEASE(snd);
+    return status;
+}
+
+/* The host's own PMIx_Get of rank 1's key, at "scope" (UNDEF: none
+ * given): true if it reads "want". */
+static bool sg_host_get(const char *key, uint32_t want, pmix_scope_t scope)
+{
+    pmix_proc_t proc;
+    pmix_value_t *val = NULL;
+    pmix_info_t info;
+    pmix_status_t rc;
+    bool ok;
+
+    PMIX_LOAD_PROCID(&proc, SGNS, 1);
+    PMIX_INFO_LOAD(&info, PMIX_DATA_SCOPE, &scope, PMIX_SCOPE);
+    rc = PMIx_Get(&proc, key, (PMIX_SCOPE_UNDEF == scope) ? NULL : &info,
+                  (PMIX_SCOPE_UNDEF == scope) ? 0 : 1, &val);
+    PMIX_INFO_DESTRUCT(&info);
+    ok = (PMIX_SUCCESS == rc && NULL != val && PMIX_UINT32 == val->type &&
+          want == val->data.uint32);
+    if (NULL != val) {
+        PMIX_VALUE_RELEASE(val);
+    }
+    return ok;
+}
+
+/* The host's own PMIx_Get of rank 1's key at PMIX_GLOBAL, which returns
+ * every copy: true if it reads exactly "a" and "b". */
+static bool sg_host_get_both(const char *key, uint32_t a, uint32_t b)
+{
+    pmix_proc_t proc;
+    pmix_value_t *val = NULL;
+    pmix_info_t info, *iptr;
+    pmix_scope_t scope = PMIX_GLOBAL;
+    pmix_status_t rc;
+    bool ok = false, sa = false, sb = false;
+    size_t n;
+
+    PMIX_LOAD_PROCID(&proc, SGNS, 1);
+    PMIX_INFO_LOAD(&info, PMIX_DATA_SCOPE, &scope, PMIX_SCOPE);
+    rc = PMIx_Get(&proc, key, &info, 1, &val);
+    PMIX_INFO_DESTRUCT(&info);
+    if (PMIX_SUCCESS == rc && NULL != val && PMIX_DATA_ARRAY == val->type &&
+        NULL != val->data.darray && PMIX_INFO == val->data.darray->type &&
+        2 == val->data.darray->size) {
+        iptr = (pmix_info_t *) val->data.darray->array;
+        for (n = 0; n < 2; n++) {
+            if (PMIX_UINT32 == iptr[n].value.type) {
+                sa = sa || a == iptr[n].value.data.uint32;
+                sb = sb || b == iptr[n].value.data.uint32;
+            }
+        }
+        ok = sa && sb;
+    }
+    if (NULL != val) {
+        PMIX_VALUE_RELEASE(val);
+    }
+    return ok;
+}
+
+/* The host's own PMIx_Query_info for rank 1's key: true if it is answered
+ * with "want". */
+static bool sg_query(const char *key, uint32_t want)
+{
+    pmix_query_t *q;
+    pmix_info_t *results = NULL;
+    pmix_proc_t proc;
+    size_t nresults = 0, n;
+    pmix_status_t rc;
+    bool ok = false;
+
+    PMIX_LOAD_PROCID(&proc, SGNS, 1);
+    PMIX_QUERY_CREATE(q, 1);
+    PMIX_ARGV_APPEND(rc, q[0].keys, key);
+    PMIX_QUERY_QUALIFIERS_CREATE(&q[0], 1);
+    PMIX_INFO_LOAD(&q[0].qualifiers[0], PMIX_PROCID, &proc, PMIX_PROC);
+    rc = PMIx_Query_info(q, 1, &results, &nresults);
+    for (n = 0; PMIX_SUCCESS == rc && n < nresults; n++) {
+        if (PMIX_CHECK_KEY(&results[n], key) && PMIX_UINT32 == results[n].value.type &&
+            want == results[n].value.data.uint32) {
+            ok = true;
+        }
+    }
+    if (NULL != results) {
+        PMIX_INFO_FREE(results, nresults);
+    }
+    PMIX_QUERY_FREE(q, 1);
+    return ok;
+}
+
+static void test_shmem3_published(void)
+{
+    pmix_gds_base_module_t *mod;
+    pmix_info_t info[3], dir;
+    pmix_namespace_t *ns, *nptr = NULL;
+    pmix_rank_info_t *rinfo;
+    pmix_peer_t *peer;
+    pmix_buffer_t *reply;
+    pmix_nspace_t nspace;
+    pmix_proc_t proc;
+    pmix_status_t rc;
+    uint32_t nprocs = 2;
+    pmix_rank_t r;
+
+    fprintf(stdout, "\n-- a value only shmem3's local chain holds is answered --\n");
+    PMIX_INFO_LOAD(&dir, PMIX_GDS_MODULE, "shmem3", PMIX_STRING);
+    mod = pmix_gds_base_assign_module(&dir, 1);
+    PMIX_INFO_DESTRUCT(&dir);
+    if (NULL == mod || 0 != strcmp(mod->name, "shmem3")) {
+        fprintf(stdout, "    SKIP  shmem3 is not available in this build\n");
+        return;
+    }
+
+    PMIX_INFO_LOAD(&info[0], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_NODE_MAP, pmix_globals.hostname, PMIX_STRING);
+    PMIX_INFO_LOAD(&info[2], PMIX_PROC_MAP, "0-1", PMIX_STRING);
+    PMIX_LOAD_NSPACE(nspace, SGNS);
+    rc = PMIx_server_register_nspace(nspace, 2, info, 3, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&info[0]);
+    PMIX_INFO_DESTRUCT(&info[1]);
+    PMIX_INFO_DESTRUCT(&info[2]);
+    for (r = 0; r < 2 && (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc); r++) {
+        PMIX_LOAD_PROCID(&proc, SGNS, r);
+        rc = PMIx_server_register_client(&proc, geteuid(), getegid(), NULL, NULL, NULL);
+    }
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (0 == strcmp(ns->nspace, SGNS)) {
+            nptr = ns;
+            break;
+        }
+    }
+    if (NULL == nptr || 0 == pmix_list_get_size(&nptr->ranks)) {
+        report("shmem3: a job served by shmem3 registers", false);
+        return;
+    }
+    /* what a client's connection would have given the namespace */
+    memcpy(&nptr->compat, &pmix_globals.mypeer->nptr->compat, sizeof(pmix_personality_t));
+    nptr->compat.gds = mod;
+    rinfo = (pmix_rank_info_t *) pmix_list_get_first(&nptr->ranks);
+    peer = PMIX_NEW(pmix_peer_t);
+    PMIX_RETAIN(nptr);
+    peer->nptr = nptr;
+    PMIX_RETAIN(rinfo);
+    peer->info = rinfo;
+    memcpy(&peer->proc_type, &pmix_globals.mypeer->proc_type, sizeof(pmix_proc_type_t));
+    reply = PMIX_NEW(pmix_buffer_t);
+    PMIX_GDS_REGISTER_JOB_INFO(rc, peer, reply);
+    PMIX_RELEASE(reply);
+
+    sg_commit(peer, PMIX_LOCAL, "sg.l", 8);
+    sg_commit(peer, PMIX_GLOBAL, "sg.g", 7);
+    /* one key, a value for this node and another for the rest */
+    sg_commit(peer, PMIX_LOCAL, "sg.both", 4);
+    sg_commit(peer, PMIX_REMOTE, "sg.both", 5);
+    report("shmem3: before the fence the host reads a two-scope key's PMIX_LOCAL value",
+           sg_host_get("sg.both", 4, PMIX_SCOPE_UNDEF));
+    report("shmem3: ...and both of its values at PMIX_GLOBAL",
+           sg_host_get_both("sg.both", 4, 5));
+    PMIX_GDS_BUILD_LOCAL(rc, nptr);
+    report("shmem3: a fence publishes the values and takes them out of our store",
+           PMIX_SUCCESS == rc && !sg_in_our_store("sg.l", PMIX_LOCAL) &&
+           !sg_in_our_store("sg.g", PMIX_GLOBAL));
+
+    rc = do_get(SGNS, 1, "sg.l", NULL, 0);
+    report("shmem3: a get of a published PMIX_LOCAL value is answered at once",
+           PMIX_SUCCESS == rc && cb_fired && PMIX_SUCCESS == cb_status && 0 < cb_ndata &&
+           nothing_parked());
+    rc = do_get(SGNS, 1, "sg.g", NULL, 0);
+    report("shmem3: ...and of a published PMIX_GLOBAL one",
+           PMIX_SUCCESS == rc && cb_fired && PMIX_SUCCESS == cb_status && 0 < cb_ndata &&
+           nothing_parked());
+    {
+        bool hl, hg;
+
+        rc = sg_refresh(peer, "sg.l", "sg.g", &hl, &hg);
+        report("shmem3: a refresh of the rank's data carries both published values",
+               PMIX_SUCCESS == rc && hl && hg);
+    }
+    report("shmem3: the host's own get reads a published PMIX_LOCAL value",
+           sg_host_get("sg.l", 8, PMIX_SCOPE_UNDEF));
+    report("shmem3: ...and a published PMIX_GLOBAL one",
+           sg_host_get("sg.g", 7, PMIX_SCOPE_UNDEF));
+    report("shmem3: ...and still a two-scope key's PMIX_LOCAL value after the fence",
+           sg_host_get("sg.both", 4, PMIX_SCOPE_UNDEF));
+    report("shmem3: ...and its PMIX_REMOTE value when asked for that scope",
+           sg_host_get("sg.both", 5, PMIX_REMOTE));
+    report("shmem3: ...and both of its values at PMIX_GLOBAL",
+           sg_host_get_both("sg.both", 4, 5));
+    report("shmem3: a query for a published value is answered here",
+           sg_query("sg.l", 8));
+
+    PMIX_RELEASE(peer);
+    PMIx_server_deregister_nspace(nspace, NULL, NULL);
+}
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
@@ -885,6 +1188,8 @@ int main(int argc, char **argv)
             PMIX_RELEASE(fp);
         }
     }
+
+    test_shmem3_published();
 
     /* --- a request still parked when the server finalizes ----------- */
     /* Same target as the IMMEDIATE case above, but willing to wait: rank 0

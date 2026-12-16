@@ -67,7 +67,7 @@ static void _mdxcbfunc(int sd, short args, void *cbdata)
     pmix_server_trkr_t *tracker = scd->tracker;
     pmix_buffer_t xfer, *reply;
     pmix_server_caddy_t *cd, *nxt;
-    pmix_status_t rc = PMIX_SUCCESS, ret;
+    pmix_status_t rc = PMIX_SUCCESS, ret, rc2;
     pmix_nspace_caddy_t *nptr;
     pmix_list_t nslist;
     bool found;
@@ -241,9 +241,19 @@ finish_collective:
          * for providing access to any collected data */
         PMIX_GDS_MARK_MODEX_COMPLETE(ret, cd->peer, &nslist, reply);
         if (PMIX_SUCCESS != ret) {
-            PMIX_RELEASE(reply);
+            /* the data cannot be described to this participant: tell it
+             * the fence failed, rather than leave it waiting for good */
             PMIX_ERROR_LOG(ret);
-            continue;
+            PMIX_RELEASE(reply);
+            reply = PMIX_NEW(pmix_buffer_t);
+            if (NULL == reply) {
+                continue;
+            }
+            PMIX_BFROPS_PACK(rc2, cd->peer, reply, &ret, 1, PMIX_STATUS);
+            if (PMIX_SUCCESS != rc2) {
+                PMIX_RELEASE(reply);
+                continue;
+            }
         }
         pmix_output_verbose(2, pmix_server_globals.base_output,
                             "server:modex_cbfunc reply being sent to %s:%u",

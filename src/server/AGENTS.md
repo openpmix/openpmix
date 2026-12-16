@@ -1611,9 +1611,10 @@ answered in this server's encoding, which a client of an earlier release
 cannot read. The answer that goes out at once never had the problem,
 since `pmix_server_get` passes the requester's own caddy. It takes the
 peer from each parked request's `cbdata`, the requester's server caddy.
-The assembly runs through that peer's own datastore module
-(`peer->gds`), which a connected peer always has - so a unit test's
-stand-in requester needs one too, as `server_dmodex_access.c`'s do.
+The assembly runs through that peer's datastore module, its namespace's
+(`nptr->compat.gds`), which a connected peer's namespace always has - so
+a unit test's stand-in requester's namespace needs one too, as
+`server_dmodex_access.c`'s do.
 Covered by the last case before the finalize one in
 `test/unit/server_get.c`, which decodes a deferred answer as a requester
 of the opposite buffer type (and of `v3`, in a build with the legacy
@@ -1632,11 +1633,14 @@ A server contributes, for each local participant, only what that set of
 participants has not been sent yet, rather than the process's whole
 published set. Which keys to send comes from the rank's **modex log**
 (`pmix_rank_info_t::modex_log`); their values come from the datastore.
-The log holds keys, not values: each value is stored once, in `mypeer`'s
-`gds/hash` module (its remote or global table, which a read at
-`PMIX_REMOTE` answers from), where `pmix_server_commit` put it, and
-`modex_values_get()` reads it from there when the contribution is
-packed. A keyed fetch scans the rank's stored values, so a contribution of
+The log holds keys, not values: each value is stored once, and
+`modex_values_get()` reads it when the contribution is packed.
+`pmix_server_commit` puts it in `mypeer`'s `gds/hash` module (its remote
+or global table, which a read at `PMIX_REMOTE` answers from); for a job
+served by `gds/shmem3`, the next fence moves a `PMIX_GLOBAL` value into
+the node's local chain and out of `gds/hash`. So the read goes through
+`pmix_gds_base_fetch_committed()`, which reads `gds/hash` and then the
+job's own module. A keyed fetch scans the rank's stored values, so a contribution of
 more than `PMIX_MODEX_BULK_READ` (16) entries fetches everything the rank
 holds once and indexes it by key (`modex_values_start()`); reading each
 entry with its own fetch made a full contribution quadratic in the rank's
@@ -1948,6 +1952,17 @@ requests are parked on two list types:
 - `pmix_dmdx_request_t` — one per interested local requester, on the
   lcd's `loc_reqs`; holds a **PMIX_RETAIN on its lcd** and caches the
   requester's `cbfunc`/`cbdata` (the `cd`).
+
+**Both local attempts read through `pmix_gds_base_fetch_committed()`.**
+The check that the key is already here (in `pmix_server_get`) and
+`_satisfy_request` read `mypeer`'s `gds/hash`, then the target
+namespace's own module (`nptr->compat.gds`). For a job served by
+`gds/shmem3`, a fence moves the target's `PMIX_LOCAL` and `PMIX_GLOBAL`
+values out of `gds/hash` and into the node's local chain. A read of
+`gds/hash` alone misses them and parks the request for a commit that
+already happened. `pmix_server_dmodex_answer` (`pmix_server_dmodex.c`)
+and the `PMIX_GET_REFRESH_CACHE` answer (`pmix_server_control.c`) read
+the same way. `test/unit/server_get` covers the get path and the refresh.
 
 **That retain is why an lcd cannot be discarded by releasing it.** Each
 parked request holds a reference, so `pmix_list_remove_item` +

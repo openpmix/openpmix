@@ -67,6 +67,7 @@
 #include "src/threads/pmix_threads.h"
 #include "src/util/pmix_argv.h"
 
+#include <ftw.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -330,10 +331,31 @@ static int write_topology(void)
     return 0;
 }
 
+/* The server's own directory for the rendezvous files a scheduler names
+ * node-wide, so that it never meets another server in that role on this
+ * node - another test of a parallel make check among them. Its socket
+ * stays under TMPDIR, whose path is short enough for one */
+static char rndzdir[1024];
+
+static int remove_one(const char *path, const struct stat *sb, int flag, struct FTW *ftw)
+{
+    (void) sb;
+    (void) flag;
+    (void) ftw;
+    return remove(path);
+}
+
+static void remove_rndzdir(void)
+{
+    if ('\0' != rndzdir[0]) {
+        (void) nftw(rndzdir, remove_one, 16, FTW_DEPTH | FTW_PHYS);
+    }
+}
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
-    pmix_info_t sinfo;
+    pmix_info_t sinfo[2];
     pmix_status_t rc;
     bool flag = true;
 
@@ -350,13 +372,24 @@ int main(int argc, char **argv)
     setenv("PMIX_MCA_pnet", "simptest", 1);
     setenv("PMIX_MCA_pnet_simptest_config_file", topofile, 1);
 
+    (void) snprintf(rndzdir, sizeof(rndzdir), "%s/pmix-simptest-map-XXXXXX",
+                    (NULL == getenv("TMPDIR")) ? "/tmp" : getenv("TMPDIR"));
+    if (NULL == mkdtemp(rndzdir)) {
+        fprintf(stderr, "could not make the server's directory\n");
+        unlink(topofile);
+        return 1;
+    }
+
     /* the endpoint assigner only runs for the scheduler role */
-    PMIX_INFO_LOAD(&sinfo, PMIX_SERVER_SCHEDULER, &flag, PMIX_BOOL);
-    rc = PMIx_server_init(&mymodule, &sinfo, 1);
-    PMIX_INFO_DESTRUCT(&sinfo);
+    PMIX_INFO_LOAD(&sinfo[0], PMIX_SERVER_SCHEDULER, &flag, PMIX_BOOL);
+    PMIX_INFO_LOAD(&sinfo[1], PMIX_SYSTEM_TMPDIR, rndzdir, PMIX_STRING);
+    rc = PMIx_server_init(&mymodule, sinfo, 2);
+    PMIX_INFO_DESTRUCT(&sinfo[0]);
+    PMIX_INFO_DESTRUCT(&sinfo[1]);
     if (PMIX_SUCCESS != rc) {
         fprintf(stderr, "PMIx_server_init failed: %s\n", PMIx_Error_string(rc));
         unlink(topofile);
+        remove_rndzdir();
         return 1;
     }
 
@@ -366,6 +399,7 @@ int main(int argc, char **argv)
         fprintf(stdout, "pnet/simptest was not built (--with-simptest) - skipping\n");
         PMIx_server_finalize();
         unlink(topofile);
+        remove_rndzdir();
         return 77;
     }
 
@@ -378,6 +412,7 @@ int main(int argc, char **argv)
 
     PMIx_server_finalize();
     unlink(topofile);
+    remove_rndzdir();
 
     fprintf(stdout, "pnet_simptest_map: %d passed, %d failed\n", npass, nfail);
     return (0 == nfail) ? 0 : 1;

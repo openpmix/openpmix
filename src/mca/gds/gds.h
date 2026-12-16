@@ -115,13 +115,11 @@ typedef void (*pmix_gds_base_module_fini_fn_t)(void);
 typedef pmix_status_t (*pmix_gds_base_assign_module_fn_t)(pmix_info_t *info, size_t ninfo,
                                                           int *priority);
 
-/* The GDS module to use for a given peer: its own (peer->gds), set
- * wherever the peer is given one. It can differ from the nspace-level
- * default in nptr->compat.gds - when the peers of a namespace connected
- * with different modules, or a client falls back to another module than
- * the rest of its nspace (e.g. shmem3 attach failed and the client
- * switched to hash) */
-#define PMIX_GDS_PEER_MODULE(p) ((p)->gds)
+/* The GDS module to use for a given peer: its namespace's. Every peer of
+ * a namespace uses the same module - the first to connect sets it, and a
+ * later one that does not offer it is refused (see "One datastore per
+ * namespace" in src/mca/gds/AGENTS.md) */
+#define PMIX_GDS_PEER_MODULE(p) ((p)->nptr->compat.gds)
 
 #define PMIX_GDS_CHECK_COMPONENT(p, s) (0 == strcmp(PMIX_GDS_PEER_MODULE(p)->name, (s)))
 #define PMIX_GDS_CHECK_PEER_COMPONENT(p1, p2) \
@@ -883,6 +881,52 @@ typedef pmix_status_t (*pmix_gds_base_module_build_local_fn_t)(struct pmix_names
         }                                                                                   \
     } while (0)
 
+/* A local client of this server is about to change "kv" - a put at any
+ * scope, or a delete (PMIX_DEL_LOCAL, PMIX_DEL_REMOTE, PMIX_DEL_GLOBAL).
+ * Called by pmix_server_commit BEFORE the change reaches the server's
+ * own datastore. A module whose copy of a published value is the only
+ * one - gds/shmem3's local chain - puts what it holds of the key back
+ * into the server's own datastore first, so the change is applied there
+ * as it would have been had the value never left: a PMIX_LOCAL put over
+ * a PMIX_GLOBAL value leaves it readable from other nodes, a
+ * PMIX_DEL_REMOTE leaves it readable on this one. Optional; resolved from
+ * the namespace, as PMIX_GDS_LOCAL_COMMITTED is. */
+typedef pmix_status_t (*pmix_gds_base_module_local_committing_fn_t)(struct pmix_namespace_t *ns,
+                                                                     struct pmix_peer_t *peer,
+                                                                     const pmix_proc_t *proc,
+                                                                     pmix_scope_t scope,
+                                                                     const pmix_kval_t *kv);
+#define PMIX_GDS_LOCAL_COMMITTING(s, ns, pr, pc, sc, k)                                       \
+    do {                                                                                    \
+        (s) = PMIX_SUCCESS;                                                                 \
+        if (NULL != (ns) && NULL != (ns)->compat.gds &&                                     \
+            NULL != (ns)->compat.gds->local_committing) {                                   \
+            (s) = (ns)->compat.gds->local_committing((struct pmix_namespace_t *) (ns),     \
+                                                      (struct pmix_peer_t *) (pr), (pc),    \
+                                                      (sc), (k));                           \
+        }                                                                                   \
+    } while (0)
+
+/* Another module now holds the only copy of "kv", which "proc" put at
+ * "scope" (PMIX_LOCAL or PMIX_GLOBAL): drop it from the server's own
+ * datastore. Called by gds/shmem3 once a local generation holding the
+ * value is published. This is not a delete - nothing is moved to another
+ * table, nobody is told, and no other copy is touched; the value is
+ * simply no longer kept here. A value named by PMIX_QUALIFIED_VALUE is
+ * dropped with exactly its qualifiers. Optional; resolved from the
+ * server's own module. */
+typedef pmix_status_t (*pmix_gds_base_module_drop_published_fn_t)(const pmix_proc_t *proc,
+                                                                   pmix_scope_t scope,
+                                                                   const pmix_kval_t *kv);
+#define PMIX_GDS_DROP_PUBLISHED(s, pc, sc, k)                                               \
+    do {                                                                                    \
+        pmix_gds_base_module_t *_g = pmix_globals.mypeer->nptr->compat.gds;                 \
+        (s) = PMIX_ERR_NOT_SUPPORTED;                                                       \
+        if (NULL != _g && NULL != _g->drop_published) {                                     \
+            (s) = _g->drop_published((pc), (sc), (k));                                      \
+        }                                                                                   \
+    } while (0)
+
 /* define a convenience macro for is_tsafe for fetch operation */
 #define PMIX_GDS_FETCH_IS_TSAFE(s, p)                         \
     do {                                                      \
@@ -921,6 +965,11 @@ typedef pmix_status_t (*pmix_gds_base_module_fetch_array_fn_t)(struct pmix_peer_
 typedef struct {
     const char *name;
     const bool is_tsafe;
+    /* the module hands a client what it holds by descriptor (see
+     * pmix_buffer_t's fds), which only the local socket carries: a peer
+     * on another transport is never given it, and one joining a namespace
+     * that has it is refused - see choose() in ptl_base_connection_hdlr.c */
+    const bool local_only;
     pmix_gds_base_module_init_fn_t                  init;
     pmix_gds_base_module_fini_fn_t                  finalize;
     pmix_gds_base_assign_module_fn_t                assign_module;
@@ -939,18 +988,19 @@ typedef struct {
     pmix_gds_base_module_fetch_array_fn_t           fetch_arrays;
     pmix_gds_base_module_mark_modex_complete_fn_t   mark_modex_complete;
     pmix_gds_base_module_recv_modex_complete_fn_t   recv_modex_complete;
-    /* Appended, never inserted: this struct is installed under
-     * $(pmixincludedir)/src/mca/gds and an out-of-tree component may
-     * initialize it positionally. New slots go here, and the framework
-     * version above is bumped so a component built against an older
-     * layout is refused rather than misread. */
+    /* Any change to this struct bumps the framework version below, so a
+     * component built against an older layout is refused rather than
+     * misread. Components fill it in by slot name (.fetch = ...), never
+     * positionally, so a slot goes wherever it reads best. */
     pmix_gds_base_module_add_session_fn_t           add_session;
     pmix_gds_base_module_del_session_fn_t           del_session;
     pmix_gds_base_module_pack_update_fn_t           pack_update;
     pmix_gds_base_module_accept_update_fn_t         accept_update;
     pmix_gds_base_module_add_job_data_fn_t          add_job_data;
+    pmix_gds_base_module_local_committing_fn_t      local_committing;
     pmix_gds_base_module_local_committed_fn_t       local_committed;
     pmix_gds_base_module_build_local_fn_t           build_local;
+    pmix_gds_base_module_drop_published_fn_t        drop_published;
 } pmix_gds_base_module_t;
 
 /* NOTE: there is no public GDS interface structure - all access is
@@ -965,7 +1015,7 @@ typedef pmix_mca_base_component_t pmix_gds_base_component_t;
  * the same three by pasting its name, so the two cannot drift apart.
  * Bump it on any change to the module interface that a component built
  * against the previous one would not survive. */
-#define PMIX_MCA_gds_MAJOR_VERSION   3
+#define PMIX_MCA_gds_MAJOR_VERSION   4
 #define PMIX_MCA_gds_MINOR_VERSION   0
 #define PMIX_MCA_gds_RELEASE_VERSION 0
 

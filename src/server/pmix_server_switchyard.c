@@ -38,6 +38,9 @@
 #ifdef HAVE_UNISTD_H
 #    include <unistd.h>
 #endif
+#ifdef HAVE_SYS_SOCKET_H
+#    include <sys/socket.h>
+#endif
 
 #include "src/mca/bfrops/base/base.h"
 #include "src/mca/gds/base/base.h"
@@ -45,6 +48,7 @@
 #include "src/util/pmix_error.h"
 #include "src/util/pmix_name_fns.h"
 #include "src/util/pmix_output.h"
+#include "src/util/pmix_show_help.h"
 
 #include "pmix_server_ops.h"
 
@@ -312,6 +316,34 @@ static pmix_status_t server_switchyard(pmix_peer_t *peer, uint32_t tag, pmix_buf
                         PMIX_PEER_PRINT(peer),
                         (unsigned int) buf->bytes_used);
 
+    /* A client whose job data went out in a datastore its namespace has
+     * since switched away from reads data the server no longer updates,
+     * so it cannot go on: close its connection. The recv event then sees
+     * the close and handles it as the loss of the client, which tells the
+     * host the client is gone. A client whose job data is in the
+     * namespace's datastore puts that datastore in use, and the namespace
+     * no longer switches. The job-data request and a hash report are how
+     * a client gets its job data, so neither counts, and an abort goes
+     * through whatever the client holds. See "One datastore per
+     * namespace" in src/mca/gds/AGENTS.md */
+    if (NULL != peer->jobdata_gds &&
+        PMIX_REQ_CMD != cmd &&
+        PMIX_GDS_FALLBACK_CMD != cmd &&
+        PMIX_ABORT_CMD != cmd) {
+        if (peer->jobdata_gds != peer->nptr->compat.gds) {
+            pmix_show_help("help-pmix-server.txt", "gds-client-dropped", true,
+                           pmix_globals.hostname, peer->info->pname.nspace,
+                           peer->info->pname.rank, peer->jobdata_gds->name,
+                           peer->nptr->compat.gds->name, peer->jobdata_gds->name);
+            if (0 <= peer->sd) {
+                shutdown(peer->sd, SHUT_RDWR);
+            }
+            /* nothing to answer: the client's connection is going */
+            return PMIX_SUCCESS;
+        }
+        peer->nptr->gds_in_use = true;
+    }
+
     /* if I am a server, then redirect the cmd to the appropriate
      * function for processing */
 
@@ -327,6 +359,7 @@ static pmix_status_t server_switchyard(pmix_peer_t *peer, uint32_t tag, pmix_buf
             PMIX_RELEASE(reply);
             return rc;
         }
+        peer->jobdata_gds = peer->nptr->compat.gds;
         PMIX_SERVER_QUEUE_REPLY(rc, peer, tag, reply);
         if (PMIX_SUCCESS != rc) {
             /* the same reasoning as the fallback arm below: nothing else
@@ -346,10 +379,17 @@ static pmix_status_t server_switchyard(pmix_peer_t *peer, uint32_t tag, pmix_buf
     }
 
     if (PMIX_GDS_FALLBACK_CMD == cmd) {
-        /* the client could not use the GDS module it selected at connect
-         * time and has switched to another one. Record the new module on
-         * this peer (only this peer - its nspace peers are unaffected) and
-         * re-register the job data in that module's format. */
+        /* the client could not use the datastore its job data went out
+         * in and reports the one it uses instead. Every client of a
+         * namespace uses the same one, so the namespace switches with it
+         * - but only while no client is using the namespace's datastore
+         * (gds_in_use). Once one is, the two disagree, and the one that
+         * disagrees fails: we refuse, and its PMIx_Init returns the
+         * error. A client that got job data before the switch and goes
+         * on using it is closed by the check above when it next sends a
+         * command. Either way the job data then goes in the namespace's
+         * format. See "One datastore per namespace" in
+         * src/mca/gds/AGENTS.md */
         char *modname = NULL;
         pmix_gds_base_module_t *mod;
         pmix_info_t ginfo;
@@ -366,7 +406,11 @@ static pmix_status_t server_switchyard(pmix_peer_t *peer, uint32_t tag, pmix_buf
             return PMIX_ERR_BAD_PARAM;
         }
         PMIX_INFO_LOAD(&ginfo, PMIX_GDS_MODULE, modname, PMIX_STRING);
-        mod = pmix_gds_base_assign_module(&ginfo, 1);
+        /* a peer off the local socket cannot be handed the descriptors a
+         * local_only datastore gives its clients, as at connect */
+        mod = pmix_gds_base_assign_module_for(&ginfo, 1,
+                                              NULL != peer->transport &&
+                                              peer->transport->local);
         PMIX_INFO_DESTRUCT(&ginfo);
         /* assign_module always returns some module (modules offer themselves
          * by priority and a requested name only bumps that module's
@@ -377,7 +421,17 @@ static pmix_status_t server_switchyard(pmix_peer_t *peer, uint32_t tag, pmix_buf
             return PMIX_ERR_NOT_SUPPORTED;
         }
         free(modname);
-        peer->gds = mod;
+        if (mod != peer->nptr->compat.gds) {
+            if (peer->nptr->gds_in_use) {
+                pmix_output_verbose(2, pmix_server_globals.base_output,
+                                    "%s:%u cannot use datastore %s, which another client of "
+                                    "its namespace uses",
+                                    peer->info->pname.nspace, peer->info->pname.rank,
+                                    peer->nptr->compat.gds->name);
+                return PMIX_ERR_NOT_SUPPORTED;
+            }
+            peer->nptr->compat.gds = mod;
+        }
         reply = PMIX_NEW(pmix_buffer_t);
         if (NULL == reply) {
             PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
@@ -389,6 +443,7 @@ static pmix_status_t server_switchyard(pmix_peer_t *peer, uint32_t tag, pmix_buf
             PMIX_RELEASE(reply);
             return rc;
         }
+        peer->jobdata_gds = peer->nptr->compat.gds;
         PMIX_SERVER_QUEUE_REPLY(rc, peer, tag, reply);
         if (PMIX_SUCCESS != rc) {
             /* return the error so the switchyard caller sends a failure

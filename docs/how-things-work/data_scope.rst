@@ -394,7 +394,12 @@ hands it to the datastore as the ``visibility`` argument of its fetch
   data, beside the **modex chain** holding every process's
   ``PMIX_REMOTE`` and ``PMIX_GLOBAL`` data. A get reads the local chain
   for a same-node target and the modex chain for any other, never both.
-  See :doc:`shmem3`, "Local data".
+  Once the local chain holds a value, the server's ``gds/hash`` store no
+  longer does, so the server's own reads go through
+  ``pmix_gds_base_fetch_committed()``, which reads both and answers as
+  ``gds/hash`` alone did before the value moved. The host's own get, which
+  applies no visibility rule, still reads a key put at both
+  ``PMIX_LOCAL`` and ``PMIX_REMOTE`` as its ``PMIX_LOCAL`` value. See :doc:`shmem3`, "Local data" and "The server's one copy".
 
 The client keeps a cache of server replies with no scope attached, which
 is safe only because the server never sends a reader anything it may not

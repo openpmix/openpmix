@@ -144,13 +144,11 @@ PMIX_EXPORT char *pmix_gds_base_legacy_modules(const char *modules);
 /* Select a gds module based on the provided directives */
 PMIX_EXPORT pmix_gds_base_module_t *pmix_gds_base_assign_module(pmix_info_t *info, size_t ninfo);
 
-/* Return the highest-priority active gds module other than the given
- * "failing" module, or NULL if no other module is available. Used to
- * fall back to the next module when the current one cannot be used at
- * runtime. No module names are hard-coded: selection is purely by the
- * priority of the remaining active modules. */
-PMIX_EXPORT pmix_gds_base_module_t *
-pmix_gds_base_get_fallback_module(pmix_gds_base_module_t *failing);
+/* The same, for a peer: one not on the local socket is never given a
+ * module that is local_only */
+PMIX_EXPORT pmix_gds_base_module_t *pmix_gds_base_assign_module_for(pmix_info_t *info,
+                                                                    size_t ninfo,
+                                                                    bool local_socket);
 
 /**
  * Add any envars to a peer's environment that the module needs
@@ -325,6 +323,40 @@ PMIX_EXPORT pmix_status_t pmix_gds_base_wrap_session_info(uint32_t sessionID,
 PMIX_EXPORT void pmix_gds_base_release_session_info(pmix_value_t *val);
 
 PMIX_EXPORT pmix_status_t pmix_gds_base_fetch_kv_tsafe(struct pmix_peer_t *peer, pmix_cb_t *cb);
+
+/* A server's read of what a process posted: our own store, then the
+ * module of the process's namespace when that is another one.
+ *
+ * Our own store is not the whole of it. For a namespace served by
+ * gds/shmem3, the PMIX_LOCAL and PMIX_GLOBAL values its local clients
+ * committed are kept only in the local chain once a fence has published
+ * them, and a modex it collected is kept only in that module's segments.
+ * So the namespace's module is read too, with the same request:
+ *
+ *  - a keyed read our store answers is answered;
+ *  - one our store misses, or says exists only at another scope, is
+ *    answered by the namespace's module if it can, else the more
+ *    telling of the two misses (PMIX_ERR_EXISTS_OUTSIDE_SCOPE over
+ *    PMIX_ERR_NOT_FOUND);
+ *  - a NULL-key read is the two merged, our store's copy winning where
+ *    both hold the same key, so a key never comes back twice;
+ *  - a read that applies no visibility rule (the host's own) answers as
+ *    our store alone did before a fence moved anything: with no scope, a
+ *    key's PMIX_LOCAL view before its PMIX_REMOTE one, and a NULL-key or
+ *    PMIX_GLOBAL read returns each copy of a key put at two scopes.
+ *
+ * "ns" is the process's namespace, or NULL to look it up. The fetch is
+ * made into cb exactly as PMIX_GDS_FETCH_KV would make it. Server,
+ * progress thread. */
+PMIX_EXPORT pmix_status_t pmix_gds_base_fetch_committed(struct pmix_namespace_t *ns,
+                                                        pmix_cb_t *cb);
+
+/* Does this process read what a process posted through
+ * pmix_gds_base_fetch_committed()? A server does - including a launcher,
+ * which is a tool as well - unless it is connected to a server of its
+ * own whose datastore module differs from ours, in which case it reads
+ * that one's, as a client would. */
+PMIX_EXPORT bool pmix_gds_base_reads_committed(void);
 
 /* Answer a node-realm request for the node's own PMIX_HOSTNAME or
  * PMIX_NODEID. A module keeps those two as fields of its node record

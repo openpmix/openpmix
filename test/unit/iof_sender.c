@@ -263,7 +263,6 @@ static pmix_peer_t *downstream_copy(pmix_peer_t *server)
     p->nptr = server->nptr;
     PMIX_RETAIN(server->info);
     p->info = server->info;
-    p->gds = server->gds;
     memcpy(&p->proc_type, &server->proc_type, sizeof(pmix_proc_type_t));
     p->upstream = false;
     return p;

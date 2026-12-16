@@ -228,6 +228,9 @@ static void pmix_buffer_construct(pmix_buffer_t *buffer)
     /* Make everything NULL to begin with */
     buffer->base_ptr = buffer->pack_ptr = buffer->unpack_ptr = NULL;
     buffer->bytes_allocated = buffer->bytes_used = 0;
+    buffer->fds = NULL;
+    buffer->fdrefs = NULL;
+    buffer->nfds = 0;
 }
 
 static void pmix_buffer_destruct(pmix_buffer_t *buffer)
@@ -235,6 +238,7 @@ static void pmix_buffer_destruct(pmix_buffer_t *buffer)
     if (NULL != buffer->base_ptr) {
         free(buffer->base_ptr);
     }
+    pmix_bfrops_base_buffer_close_fds(buffer);
 }
 
 PMIX_CLASS_INSTANCE(pmix_buffer_t, pmix_object_t, pmix_buffer_construct, pmix_buffer_destruct);

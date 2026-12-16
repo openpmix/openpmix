@@ -24,6 +24,8 @@
 
 #include "src/include/pmix_config.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #ifdef HAVE_UNISTD_H
 #    include <unistd.h>
@@ -2376,4 +2378,192 @@ pmix_status_t PMIx_Info_get_size(const pmix_info_t *val,
     }
     *size += sizeof(pmix_info_t);
     return PMIX_SUCCESS;
+}
+
+/* Descriptors that travel with a buffer - see pmix_buffer_t.
+ *
+ * Each is the buffer's own: add_fd stores a duplicate, so the caller keeps
+ * the descriptor it passed, and the buffer closes whatever is still in it
+ * when it is destructed. A slot that was taken holds -1, which keeps every
+ * other descriptor at the index the payload names it by. */
+/* Add fd to buf's list, borrowed from ref if ref is non-NULL - in which
+ * case the reference passed in becomes the buffer's - and the buffer's
+ * own otherwise. On failure nothing is added and nothing is taken */
+static pmix_status_t append_fd(pmix_buffer_t *buf, int fd, pmix_fd_holder_t *ref)
+{
+    int *tmp = (int *) realloc(buf->fds, (buf->nfds + 1) * sizeof(int));
+
+    if (NULL == tmp) {
+        return PMIX_ERR_NOMEM;
+    }
+    buf->fds = tmp;
+    if (NULL != ref || NULL != buf->fdrefs) {
+        pmix_fd_holder_t **refs = (pmix_fd_holder_t **)
+            realloc(buf->fdrefs, (buf->nfds + 1) * sizeof(pmix_fd_holder_t *));
+        if (NULL == refs) {
+            return PMIX_ERR_NOMEM;
+        }
+        if (NULL == buf->fdrefs) {
+            // every entry so far is the buffer's own
+            memset(refs, 0, buf->nfds * sizeof(pmix_fd_holder_t *));
+        }
+        buf->fdrefs = refs;
+        buf->fdrefs[buf->nfds] = ref;
+    }
+    buf->fds[buf->nfds] = fd;
+    buf->nfds++;
+    return PMIX_SUCCESS;
+}
+
+static int dup_cloexec(int fd, pmix_status_t *rc)
+{
+    int dup_fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+
+    if (0 > dup_fd) {
+        *rc = (EMFILE == errno || ENFILE == errno) ? PMIX_ERR_OUT_OF_RESOURCE
+                                                    : PMIX_ERR_BAD_PARAM;
+    } else {
+        *rc = PMIX_SUCCESS;
+    }
+    return dup_fd;
+}
+
+static pmix_fd_holder_t *ref_at(const pmix_buffer_t *buf, size_t n)
+{
+    return (NULL == buf->fdrefs) ? NULL : buf->fdrefs[n];
+}
+
+pmix_status_t pmix_bfrops_base_buffer_add_fd(pmix_buffer_t *buf, int fd, size_t *index)
+{
+    pmix_status_t rc = PMIX_SUCCESS;
+    int dup_fd;
+
+    if (NULL == buf || 0 > fd) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    dup_fd = dup_cloexec(fd, &rc);
+    if (0 > dup_fd) {
+        return rc;
+    }
+    rc = append_fd(buf, dup_fd, NULL);
+    if (PMIX_SUCCESS != rc) {
+        close(dup_fd);
+        return rc;
+    }
+    if (NULL != index) {
+        *index = buf->nfds - 1;
+    }
+    return PMIX_SUCCESS;
+}
+
+pmix_status_t pmix_bfrops_base_buffer_add_fd_ref(pmix_buffer_t *buf, pmix_fd_holder_t *holder,
+                                                 size_t *index)
+{
+    pmix_status_t rc;
+
+    if (NULL == buf || NULL == holder || 0 > holder->fd) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    PMIX_RETAIN(holder);
+    rc = append_fd(buf, holder->fd, holder);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_RELEASE(holder);
+        return rc;
+    }
+    if (NULL != index) {
+        *index = buf->nfds - 1;
+    }
+    return PMIX_SUCCESS;
+}
+
+int pmix_bfrops_base_buffer_take_fd(pmix_buffer_t *buf, size_t index)
+{
+    pmix_fd_holder_t *ref;
+    pmix_status_t rc;
+    int fd;
+
+    if (NULL == buf || index >= buf->nfds) {
+        return -1;
+    }
+    fd = buf->fds[index];
+    ref = ref_at(buf, index);
+    buf->fds[index] = -1;
+    if (NULL != ref) {
+        // borrowed: the caller gets a descriptor of its own
+        buf->fdrefs[index] = NULL;
+        fd = dup_cloexec(fd, &rc);
+        PMIX_RELEASE(ref);
+    }
+    return fd;
+}
+
+pmix_status_t pmix_bfrops_base_buffer_copy_fds(pmix_buffer_t *dest, const pmix_buffer_t *src)
+{
+    pmix_fd_holder_t *ref;
+    pmix_status_t rc;
+    size_t n;
+
+    for (n = 0; n < src->nfds; n++) {
+        ref = ref_at(src, n);
+        if (0 > src->fds[n]) {
+            /* an empty slot - one taken, or never received - cannot be
+             * sent: sendmsg refuses the whole message for it */
+            return PMIX_ERR_BAD_PARAM;
+        } else if (NULL != ref) {
+            // a borrowed one is borrowed again, not duplicated
+            rc = pmix_bfrops_base_buffer_add_fd_ref(dest, ref, NULL);
+        } else {
+            rc = pmix_bfrops_base_buffer_add_fd(dest, src->fds[n], NULL);
+        }
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+    }
+    return PMIX_SUCCESS;
+}
+
+pmix_status_t pmix_bfrops_base_buffer_own_fds(pmix_buffer_t *buf)
+{
+    pmix_status_t rc = PMIX_SUCCESS, ret;
+    pmix_fd_holder_t *ref;
+    size_t n;
+
+    if (NULL == buf->fdrefs) {
+        return PMIX_SUCCESS;
+    }
+    for (n = 0; n < buf->nfds; n++) {
+        ref = buf->fdrefs[n];
+        if (NULL == ref) {
+            continue;
+        }
+        buf->fds[n] = dup_cloexec(buf->fds[n], &ret);
+        if (0 > buf->fds[n]) {
+            // the entry is left empty, as one that never arrived
+            rc = ret;
+        }
+        PMIX_RELEASE(ref);
+    }
+    free(buf->fdrefs);
+    buf->fdrefs = NULL;
+    return rc;
+}
+
+void pmix_bfrops_base_buffer_close_fds(pmix_buffer_t *buf)
+{
+    pmix_fd_holder_t *ref;
+    size_t n;
+
+    for (n = 0; n < buf->nfds; n++) {
+        ref = ref_at(buf, n);
+        if (NULL != ref) {
+            PMIX_RELEASE(ref);
+        } else if (0 <= buf->fds[n]) {
+            close(buf->fds[n]);
+        }
+    }
+    free(buf->fds);
+    free(buf->fdrefs);
+    buf->fds = NULL;
+    buf->fdrefs = NULL;
+    buf->nfds = 0;
 }

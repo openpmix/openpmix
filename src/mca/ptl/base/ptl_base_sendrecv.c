@@ -61,6 +61,26 @@
 #define PMIX_PTL_FLUSH_MAX_RETRIES 10
 #define PMIX_PTL_FLUSH_RETRY_USEC  1000
 
+/* How long a send waits before trying again when the kernel will not take
+ * the descriptors it carries yet (see fd_wait()) */
+#define PMIX_PTL_FD_RETRY_SEC 0.01
+
+/* A peer's send event, paused until the kernel will take descriptors
+ * again. It holds a reference on the peer, so a peer torn down meanwhile
+ * is still there to look at when it fires. */
+typedef struct {
+    pmix_object_t super;
+    pmix_event_t ev;
+    pmix_peer_t *peer;
+} pmix_ptl_fd_wait_t;
+static void fd_wait_des(pmix_ptl_fd_wait_t *w)
+{
+    if (NULL != w->peer) {
+        PMIX_RELEASE(w->peer);
+    }
+}
+static PMIX_CLASS_INSTANCE(pmix_ptl_fd_wait_t, pmix_object_t, NULL, fd_wait_des);
+
 /* The aggregation window to use for a report that cannot aggregate: deliver
  * on the next pass of the event loop rather than a second from now. */
 static struct timeval report_now = {0, 0};
@@ -474,11 +494,47 @@ fail:
     }
 }
 
+/* Descriptors that go with a message - see "Descriptors travel with a
+ * message" in AGENTS.md.
+ *
+ * At most PMIX_PTL_FDS_PER_SEND go in one sendmsg, the most Linux takes
+ * (SCM_MAX_FD); the receiver's control buffer is sized for the same. Each
+ * batch rides on the bytes of the sendmsg that carries it, so a message
+ * with more than one batch sends every batch but the last with a single
+ * byte of its own, and the last with the rest. */
+#define PMIX_PTL_FDS_PER_SEND 253
+
+typedef union {
+    struct cmsghdr align;
+    char buf[CMSG_SPACE(PMIX_PTL_FDS_PER_SEND * sizeof(int))];
+} pmix_ptl_fd_ctl_t;
+
+static ssize_t send_with_fds(int sd, struct iovec *iov, int iovcnt, const int *fds,
+                             size_t nfds)
+{
+    struct msghdr mh;
+    pmix_ptl_fd_ctl_t ctl;
+    struct cmsghdr *cm;
+
+    memset(&mh, 0, sizeof(mh));
+    memset(&ctl, 0, sizeof(ctl));
+    mh.msg_iov = iov;
+    mh.msg_iovlen = iovcnt;
+    mh.msg_control = ctl.buf;
+    mh.msg_controllen = CMSG_SPACE(nfds * sizeof(int));
+    cm = CMSG_FIRSTHDR(&mh);
+    cm->cmsg_level = SOL_SOCKET;
+    cm->cmsg_type = SCM_RIGHTS;
+    cm->cmsg_len = CMSG_LEN(nfds * sizeof(int));
+    memcpy(CMSG_DATA(cm), fds, nfds * sizeof(int));
+    return sendmsg(sd, &mh, PMIX_PTL_NOSIGNAL);
+}
+
 static pmix_status_t send_msg(int sd, pmix_ptl_send_t *msg)
 {
     struct iovec iov[2];
     int iov_count;
-    size_t nbytes = ntohl(msg->hdr.nbytes), want, cap, done;
+    size_t nbytes = ntohl(msg->hdr.nbytes), want, cap, done, fdleft, batch;
     ssize_t rc;
 
     /* No single writev may carry more than max_write bytes. A message can
@@ -503,7 +559,20 @@ static pmix_status_t send_msg(int sd, pmix_ptl_send_t *msg)
             iov_count = 2;
         }
 
-        rc = pmix_ptl_base_writev(sd, iov, iov_count);
+        /* descriptors still to go out ride on this write */
+        fdleft = (NULL == msg->data) ? 0 : msg->data->nfds - msg->fds_sent;
+        batch = (fdleft < PMIX_PTL_FDS_PER_SEND) ? fdleft : PMIX_PTL_FDS_PER_SEND;
+        if (0 < batch) {
+            if (batch < fdleft) {
+                /* another batch follows, and needs a byte of its own */
+                iov[0].iov_len = 1;
+                iov_count = 1;
+                want = 1;
+            }
+            rc = send_with_fds(sd, iov, iov_count, &msg->data->fds[msg->fds_sent], batch);
+        } else {
+            rc = pmix_ptl_base_writev(sd, iov, iov_count);
+        }
         if (rc < 0) {
             if (pmix_socket_errno == EINTR) {
                 continue;
@@ -520,13 +589,24 @@ static pmix_status_t send_msg(int sd, pmix_ptl_send_t *msg)
                  */
                 return PMIX_ERR_WOULD_BLOCK;
             }
+#ifdef ETOOMANYREFS
+            if (0 < batch && ETOOMANYREFS == pmix_socket_errno) {
+                /* Linux counts every descriptor sent and not yet read
+                 * against the sender's open-file limit, and takes no more
+                 * past it. Nothing of this write went out, and the count
+                 * falls as peers read: the message waits and is tried
+                 * again, rather than its peer being dropped */
+                return PMIX_ERR_OUT_OF_RESOURCE;
+            }
+#endif
             /* we hit an error and cannot progress this message */
             pmix_output(0, "pmix_ptl_base: send_msg: write failed: %s (%d) [sd = %d]",
                         strerror(pmix_socket_errno), pmix_socket_errno, sd);
             return PMIX_ERR_UNREACH;
         }
 
-        /* account for what went out */
+        /* account for what went out - any batch went with it */
+        msg->fds_sent += batch;
         if ((size_t) rc < msg->sdbytes) {
             /* part of the current region - header or payload */
             msg->sdptr = (char *) msg->sdptr + rc;
@@ -602,7 +682,8 @@ void pmix_ptl_base_flush_sends(pmix_peer_t *peer)
         msg = peer->send_msg;
         retries = 0;
         while (PMIX_SUCCESS != (rc = send_msg(peer->sd, msg))) {
-            if ((PMIX_ERR_RESOURCE_BUSY != rc && PMIX_ERR_WOULD_BLOCK != rc) ||
+            if ((PMIX_ERR_RESOURCE_BUSY != rc && PMIX_ERR_WOULD_BLOCK != rc &&
+                 PMIX_ERR_OUT_OF_RESOURCE != rc) ||
                 PMIX_PTL_FLUSH_MAX_RETRIES <= retries) {
                 /* the peer is unreachable, or is not reading fast enough to
                  * be worth waiting on - drop this message and everything
@@ -631,7 +712,9 @@ void pmix_ptl_base_flush_sends(pmix_peer_t *peer)
             ++retries;
             tv.tv_sec = 0;
             tv.tv_usec = PMIX_PTL_FLUSH_RETRY_USEC;
-            if (FD_SETSIZE > peer->sd) {
+            if (PMIX_ERR_OUT_OF_RESOURCE != rc && FD_SETSIZE > peer->sd) {
+                /* (the socket is writable while the kernel refuses the
+                 * descriptors, so for that this is the plain sleep) */
                 FD_ZERO(&wfds);
                 FD_SET(peer->sd, &wfds);
                 select(peer->sd + 1, NULL, &wfds, NULL, &tv);
@@ -687,12 +770,76 @@ static bool recv_grow(pmix_ptl_recv_t *msg)
     return true;
 }
 
-static pmix_status_t read_bytes(int sd, char **buf, size_t *remain)
+/* Whether to take the descriptors a message from this peer brings. Only a
+ * process's own server sends any. What another peer - a server's client or
+ * tool among them - attaches is not wanted. On Linux such a peer is read
+ * with no room for them, and the kernel discards them without installing
+ * them here: closing one could block (a FUSE file's flush waits on its
+ * daemon) and would drop every record lock this process holds on its
+ * file. Elsewhere a read with no room installs them anyway, where nothing
+ * can find them to close (macOS does), so they are taken and closed */
+#if defined(__linux__)
+#define PMIX_PTL_DISCARDS_UNREAD_FDS 1
+#else
+#define PMIX_PTL_DISCARDS_UNREAD_FDS 0
+#endif
+
+static bool keeps_fds(pmix_peer_t *peer)
+{
+    return NULL != peer && (peer == pmix_client_globals.myserver || peer->upstream);
+}
+
+/* Collect the descriptors one read brought, in the order they came */
+static pmix_status_t take_fds(pmix_ptl_recv_t *msg, struct msghdr *mh)
+{
+    struct cmsghdr *cm;
+    bool keep = keeps_fds(msg->peer);
+    pmix_status_t ret = PMIX_SUCCESS;
+    size_t n, i;
+    int fd, *tmp;
+
+    for (cm = CMSG_FIRSTHDR(mh); NULL != cm; cm = CMSG_NXTHDR(mh, cm)) {
+        if (SOL_SOCKET != cm->cmsg_level || SCM_RIGHTS != cm->cmsg_type) {
+            continue;
+        }
+        n = (cm->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        for (i = 0; i < n; i++) {
+            memcpy(&fd, (char *) CMSG_DATA(cm) + i * sizeof(int), sizeof(int));
+            if (!keep || PMIX_SUCCESS != ret) {
+                close(fd);
+                continue;
+            }
+#ifndef MSG_CMSG_CLOEXEC
+            (void) fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
+            tmp = (int *) realloc(msg->fds, (msg->nfds + 1) * sizeof(int));
+            if (NULL == tmp) {
+                close(fd);
+                ret = PMIX_ERR_NOMEM;
+                continue;
+            }
+            msg->fds = tmp;
+            msg->fds[msg->nfds++] = fd;
+        }
+    }
+    /* some did not fit, and the kernel has dropped them: a message we take
+     * descriptors from can no longer be read correctly */
+    if (keep && 0 != (mh->msg_flags & MSG_CTRUNC)) {
+        ret = PMIX_ERR_UNREACH;
+    }
+    return ret;
+}
+
+static pmix_status_t read_bytes(int sd, char **buf, size_t *remain, pmix_ptl_recv_t *msg)
 {
     pmix_status_t ret = PMIX_SUCCESS;
     ssize_t rc;
     size_t chunk;
     char *ptr = *buf;
+    struct msghdr mh;
+    struct iovec iov;
+    pmix_ptl_fd_ctl_t ctl;
+    bool room = PMIX_PTL_DISCARDS_UNREAD_FDS ? keeps_fds(msg->peer) : true;
 
     /* read until all bytes recvd or error */
     while (0 < *remain) {
@@ -700,7 +847,33 @@ static pmix_status_t read_bytes(int sd, char **buf, size_t *remain)
          * than INT_MAX bytes with EINVAL rather than returning a short
          * count - which would drop the connection */
         chunk = (INT_MAX < *remain) ? (size_t) INT_MAX : *remain;
-        rc = read(sd, ptr, chunk);
+        /* recvmsg, not read: a read drops any descriptors that came with
+         * the bytes it returns - which, where the kernel then discards them,
+         * is what is wanted from a peer whose descriptors are not taken */
+        iov.iov_base = ptr;
+        iov.iov_len = chunk;
+        memset(&mh, 0, sizeof(mh));
+        mh.msg_iov = &iov;
+        mh.msg_iovlen = 1;
+        if (room) {
+            mh.msg_control = ctl.buf;
+            mh.msg_controllen = sizeof(ctl.buf);
+        }
+#ifdef MSG_CMSG_CLOEXEC
+        rc = recvmsg(sd, &mh, MSG_CMSG_CLOEXEC);
+#else
+        rc = recvmsg(sd, &mh, 0);
+#endif
+        if (room && 0 < rc && 0 < mh.msg_controllen) {
+            ret = take_fds(msg, &mh);
+            if (PMIX_SUCCESS != ret) {
+                pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                    "pmix_ptl_base_msg_recv: descriptors lost: %s",
+                                    PMIx_Error_string(ret));
+                ret = PMIX_ERR_UNREACH;
+                goto exit;
+            }
+        }
         if (rc < 0) {
             if (pmix_socket_errno == EINTR) {
                 continue;
@@ -742,6 +915,40 @@ exit:
     return ret;
 }
 
+/* Resume a send that fd_wait() paused, unless the peer has since stopped
+ * sending - torn down, or drained by hand - which clears send_ev_active */
+static void fd_resume(int sd, short args, void *cbdata)
+{
+    pmix_ptl_fd_wait_t *w = (pmix_ptl_fd_wait_t *) cbdata;
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    PMIX_ACQUIRE_OBJECT(w);
+    if (w->peer->send_ev_active && 0 <= w->peer->sd) {
+        pmix_event_add(&w->peer->send_event, 0);
+    }
+    PMIX_RELEASE(w);
+}
+
+/* The kernel will not take the descriptors this peer's message carries
+ * yet. The socket is writable, so its send event would fire again at
+ * once: take it off for a moment instead. send_ev_active stays set, so
+ * nothing queued meanwhile re-adds it early, and every teardown still
+ * finds it to clear */
+static void fd_wait(pmix_peer_t *peer)
+{
+    pmix_ptl_fd_wait_t *w = PMIX_NEW(pmix_ptl_fd_wait_t);
+
+    pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                        "%s ptl:base:send_handler descriptors to %s must wait: "
+                        "too many are not yet read",
+                        PMIX_NAME_PRINT(&pmix_globals.myid),
+                        PMIX_PNAME_PRINT(&peer->info->pname));
+    pmix_event_del(&peer->send_event);
+    PMIX_RETAIN(peer);
+    w->peer = peer;
+    PMIX_THREADSHIFT_DELAY(w, fd_resume, PMIX_PTL_FD_RETRY_SEC);
+}
+
 /*
  * A file descriptor is available/ready for send. Check the state
  * of the socket and take the appropriate action.
@@ -778,6 +985,10 @@ void pmix_ptl_base_send_handler(int sd, short flags, void *cbdata)
                                 "ptl:base:send_handler RES BUSY OR WOULD BLOCK");
             /* ensure we post the modified peer object before another thread
              * picks it back up */
+            PMIX_POST_OBJECT(peer);
+            return;
+        } else if (PMIX_ERR_OUT_OF_RESOURCE == rc) {
+            fd_wait(peer);
             PMIX_POST_OBJECT(peer);
             return;
         } else {
@@ -868,7 +1079,7 @@ void pmix_ptl_base_recv_handler(int sd, short flags, void *cbdata)
     if (!msg->hdr_recvd) {
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                             "ptl:base:recv:handler read hdr on socket %d", peer->sd);
-        if (PMIX_SUCCESS == (rc = read_bytes(peer->sd, &msg->rdptr, &msg->rdbytes))) {
+        if (PMIX_SUCCESS == (rc = read_bytes(peer->sd, &msg->rdptr, &msg->rdbytes, msg))) {
             /* completed reading the header */
             peer->recv_msg->hdr_recvd = true;
             /* convert the hdr to host format */
@@ -940,7 +1151,7 @@ void pmix_ptl_base_recv_handler(int sd, short flags, void *cbdata)
          * wherever we left off, which could be at the
          * beginning or somewhere in the message
          */
-        while (PMIX_SUCCESS == (rc = read_bytes(peer->sd, &msg->rdptr, &msg->rdbytes)) &&
+        while (PMIX_SUCCESS == (rc = read_bytes(peer->sd, &msg->rdptr, &msg->rdbytes, msg)) &&
                msg->rdalloc < msg->hdr.nbytes) {
             /* filled what is allocated so far, and more is coming */
             if (!recv_grow(msg)) {
@@ -1033,6 +1244,18 @@ pmix_status_t pmix_ptl_base_post_loopback(struct pmix_peer_t *pr, pmix_ptl_tag_t
         msg->data = buf->base_ptr;
         buf->base_ptr = NULL;
         buf->bytes_used = 0;
+        /* The message holds plain descriptors, each its own, so any the
+         * buffer borrowed become duplicates first. One that cannot be
+         * duplicated arrives empty, as one the reader was not sent. */
+        if (PMIX_SUCCESS != pmix_bfrops_base_buffer_own_fds(buf)) {
+            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                "%s: a descriptor could not be duplicated for a message to ourselves",
+                                PMIX_NAME_PRINT(&pmix_globals.myid));
+        }
+        msg->fds = buf->fds;
+        msg->nfds = buf->nfds;
+        buf->fds = NULL;
+        buf->nfds = 0;
         PMIX_RELEASE(buf);
     }
     PMIX_ACTIVATE_POST_MSG(msg);
@@ -1351,6 +1574,12 @@ void pmix_ptl_base_process_msg(int fd, short flags, void *cbdata)
                     buf.type = msg->peer->nptr->compat.type;
                 }
                 msg->data = NULL; // protect the data region
+                /* and the descriptors that came with it go to the buffer,
+                 * whose destruct closes any the callback did not take */
+                buf.fds = msg->fds;
+                buf.nfds = msg->nfds;
+                msg->fds = NULL;
+                msg->nfds = 0;
                 pmix_output_verbose(5, pmix_ptl_base_framework.framework_output,
                                     "%s:%d EXECUTE CALLBACK for tag %u with %d bytes",
                                     pmix_globals.myid.nspace, pmix_globals.myid.rank,

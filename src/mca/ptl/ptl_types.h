@@ -266,6 +266,9 @@ typedef struct {
     bool hdr_sent;
     char *sdptr;
     size_t sdbytes;
+    /* how many of data's descriptors (data->fds) have gone out - see
+     * "Descriptors travel with a message" in src/mca/ptl/base/AGENTS.md */
+    size_t fds_sent;
 } pmix_ptl_send_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_ptl_send_t);
 
@@ -290,6 +293,11 @@ typedef struct {
     size_t rdbytes;
     size_t rdalloc;   // bytes allocated at data so far - see recv_grow()
     pmix_ptl_loopback_t loopback;
+    /* the descriptors that came with the message, in the order they were
+     * sent. Ours until pmix_ptl_base_process_msg hands them to the buffer
+     * it delivers; closed with the message otherwise */
+    int *fds;
+    size_t nfds;
 } pmix_ptl_recv_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_ptl_recv_t);
 
@@ -388,6 +396,9 @@ typedef struct {
     char *bfrops;
     char *psec;
     char *gds;
+    /* the datastores a local-socket peer offered, comma-separated: its
+     * namespace may change datastore before the peer is taken */
+    char *gds_offered;
     pmix_bfrop_buffer_type_t buffer_type;
     char *cred;
     size_t len;

@@ -57,6 +57,9 @@
 extern char **environ;
 
 #define FM_NSPACE "fork.modes"
+/* the client of the old variables: a job of its own, since every client
+ * of a job uses the same datastore and this one is given another list */
+#define FM_NSPACE_OLD "fork.modes.old"
 
 static int npass = 0, nfail = 0;
 
@@ -193,12 +196,12 @@ static char *run_client(const char *self, char **env)
 }
 
 /* the environment setup_fork gives a rank, on top of ours */
-static char **fork_env(pmix_rank_t rank)
+static char **fork_env(const char *nspace, pmix_rank_t rank)
 {
     pmix_proc_t proc;
     char **env = PMIx_Argv_copy(environ);
 
-    PMIX_LOAD_PROCID(&proc, FM_NSPACE, rank);
+    PMIX_LOAD_PROCID(&proc, nspace, rank);
     if (PMIX_SUCCESS != PMIx_server_setup_fork(&proc, &env)) {
         PMIx_Argv_free(env);
         return NULL;
@@ -220,7 +223,7 @@ static void test_fork(const char *self)
     gds_old = pmix_gds_base_legacy_modules(gds_full);
     fprintf(stdout, "  (this server: security %s, datastores %s)\n", psec_full, gds_full);
 
-    env = fork_env(0);
+    env = fork_env(FM_NSPACE, 0);
     if (NULL == env) {
         report("setup_fork answers", false);
         goto done;
@@ -253,9 +256,9 @@ static void test_fork(const char *self)
 
     /* given only the old variables, as a server of an earlier release
      * sets them, it reads those */
-    env = fork_env(1);
+    env = fork_env(FM_NSPACE_OLD, 0);
     if (NULL == env) {
-        report("setup_fork answers for the second rank", false);
+        report("setup_fork answers for the second job", false);
         free(first);
         goto done;
     }
@@ -307,12 +310,20 @@ int main(int argc, char **argv)
     PMIX_INFO_LOAD(&jinfo[0], PMIX_JOB_SIZE, &two, PMIX_UINT32);
     PMIX_INFO_LOAD(&jinfo[1], PMIX_LOCAL_SIZE, &two, PMIX_UINT32);
     rc = PMIx_server_register_nspace(ns, 2, jinfo, 2, NULL, NULL);
-    PMIX_INFO_DESTRUCT(&jinfo[0]);
-    PMIX_INFO_DESTRUCT(&jinfo[1]);
     for (r = 0; r < 2 && (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc); r++) {
         PMIX_LOAD_PROCID(&proc, FM_NSPACE, r);
         rc = PMIx_server_register_client(&proc, geteuid(), getegid(), NULL, NULL, NULL);
     }
+    if (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) {
+        PMIX_LOAD_NSPACE(ns, FM_NSPACE_OLD);
+        rc = PMIx_server_register_nspace(ns, 2, jinfo, 2, NULL, NULL);
+    }
+    for (r = 0; r < 2 && (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc); r++) {
+        PMIX_LOAD_PROCID(&proc, FM_NSPACE_OLD, r);
+        rc = PMIx_server_register_client(&proc, geteuid(), getegid(), NULL, NULL, NULL);
+    }
+    PMIX_INFO_DESTRUCT(&jinfo[0]);
+    PMIX_INFO_DESTRUCT(&jinfo[1]);
     if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
         fprintf(stderr, "registration failed: %s\n", PMIx_Error_string(rc));
         PMIx_server_finalize();
@@ -321,6 +332,8 @@ int main(int argc, char **argv)
 
     test_fork(argv[0]);
 
+    PMIx_server_deregister_nspace(ns, NULL, NULL);
+    PMIX_LOAD_NSPACE(ns, FM_NSPACE);
     PMIx_server_deregister_nspace(ns, NULL, NULL);
     PMIx_server_finalize();
 

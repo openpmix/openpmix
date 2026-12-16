@@ -99,13 +99,18 @@ of this release use that socket, so it has its own exchange:
    listed the namespace's owner's and every rank's (`nspace_is_tools`) -
    refused if not offered; else the peer's first that the server has and
    its buffer type. `ptl_accept.c`'s `case_offer_other_rank` compares a
-   rank of another uid with an unregistered rank and namespace. gds is the peer's first
-   that the server has, per peer. The client aborts with
+   rank of another uid with an unregistered rank and namespace. gds is
+   the namespace's when it has one - refused if the peer did not offer
+   it - else the peer's first that the server has (see "One datastore per
+   namespace" in [`../../gds/AGENTS.md`](../../gds/AGENTS.md)). A
+   `local_only` datastore (`shmem3`) is chosen only for a peer on the local
+   socket (`on_local_socket`); a namespace already on one refuses a peer
+   that is not. The client aborts with
    `PMIX_ERR_NOT_SUPPORTED` on a choice it did not offer - each of the
    three names must be exactly the module it is given for it, since a
    name with a comma in it would select one from a list
    (`test/unit/ptl_choice.c`) - and otherwise
-   sets `peer->nptr->compat.{psec,bfrops,type,gds}` and `peer->gds`.
+   sets `peer->nptr->compat.{psec,bfrops,type,gds}`.
 3. **The credential** (`build_credential`; `read_credential`), after a
    header: `uint32_t` length, the credential from the chosen psec (with
    `PMIX_PSEC_SERVER_UID`), and the info blob packed in the chosen bfrops
@@ -570,7 +575,12 @@ process*):
 4. **Check, then ask the host.** Everything that can refuse runs before
    the up-call: registration, modules, wire format, foreign tools,
    membership of a known namespace. For a client, `accept_client` checks
-   the modules it named before it looks up the namespace, and
+   the modules it named before it looks up the namespace, and that the
+   gds modules it named include the namespace's datastore once it has
+   the namespace - and, over TCP, that the namespace's datastore is not
+   `local_only`, and that the one it is given is not either
+   (`pmix_gds_base_assign_module_for`; `case_tcp_not_shmem3` and
+   `case_tcp_refused_by_shmem3`) - and
    `client_settled` compares the namespace's wire format
    (`wire_format_fits`) after validation and the token check;
    `case_tcp_other_rank` covers both over TCP. Then `client_connected2` (or the
@@ -1560,6 +1570,68 @@ that bite:
   because `writev()` takes no flags. A new socket or a new write path
   needs the same treatment.
 
+- **Descriptors travel with a message.** A buffer carries open
+  descriptors (`pmix_buffer_t`'s `fds`/`nfds`, managed with
+  `pmix_bfrops_base_buffer_add_fd()`, `_add_fd_ref()`, `_take_fd()`,
+  `_copy_fds()`, `_own_fds()` and `_close_fds()`). A message's payload
+  names one by its index in that list. Each entry is either the
+  buffer's own - `add_fd` stores a duplicate, and the buffer's destruct
+  closes it - or borrowed from a `pmix_fd_holder_t` (`src/util/pmix_fd.h`)
+  the buffer holds a reference on (`fdrefs`), released instead of closed.
+  Borrowing is for a descriptor many messages carry: gds/shmem3 sends
+  each segment's that way, so a reply queued to a client that is not
+  reading costs a reference, not a descriptor, and however many wait,
+  the server holds one descriptor per segment. `copy_fds` borrows a
+  borrowed entry again; `take_fd` hands the taker a duplicate of one; a
+  send to ourselves turns them all into the buffer's own first
+  (`own_fds`), since the delivered message holds plain descriptors.
+  Every received descriptor is the buffer's own. They are how a server
+  hands its clients what they may only open through it - gds/shmem3's
+  segments - and they go only over the local socket, since `SCM_RIGHTS`
+  is a Unix-socket facility; whoever attaches one decides that the peer
+  is on it.
+  - **Out:** `send_msg` attaches them to its `sendmsg` calls, at most
+    `PMIX_PTL_FDS_PER_SEND` (253, Linux's `SCM_MAX_FD`) to a call. Each
+    batch rides on the bytes of the call that carries it, so while
+    another batch is to follow, a call carries one batch and one byte.
+    `fds_sent` says how many have gone. The sender's copies are closed,
+    and its references released, with the message's buffer once it is
+    sent.
+  - **In flight.** Linux counts every descriptor sent and not yet read
+    against the sending user's open-file limit, and refuses a
+    `sendmsg` past it with `ETOOMANYREFS` - nothing of that write goes
+    out. `send_msg` answers `PMIX_ERR_OUT_OF_RESOURCE` for it, and the
+    send handler takes the peer's send event off for
+    `PMIX_PTL_FD_RETRY_SEC` (`fd_wait()`/`fd_resume()`), since the
+    socket is still writable and the event would fire again at once.
+    `send_ev_active` stays set while it is off, so a message queued
+    meanwhile does not re-add it early and every teardown still finds
+    it to clear; the timer re-adds it only if `send_ev_active` is still
+    set and the socket open. `flush_sends` retries it as it does a full
+    socket. A server starting many local clients at once - each connect
+    reply carries up to about ten - meets it at a soft limit of 1024.
+  - **In:** every read is a `recvmsg` with room for one batch, since a
+    `read()` drops descriptors that came with the bytes it returns.
+    `take_fds` collects them in the message, in the order they were
+    sent - close-on-exec, with `MSG_CMSG_CLOEXEC` where there is one -
+    and `process_msg` hands them to the buffer it delivers. One the
+    callback takes (`take_fd`) is the callback's; the rest are closed
+    with the buffer. A message nothing is posted for is closed with its
+    descriptors.
+  - **Only from one's own server.** A process keeps the descriptors that
+    come from its server (`pmix_client_globals.myserver`, or a peer marked
+    `upstream`); the message from any other peer - a server's client or
+    tool - is delivered without them. On Linux that peer is read with no
+    control buffer, so the kernel discards what it attached and never
+    installs it: closing one can block (a FUSE file's flush waits on its
+    daemon) and drops every record lock the process holds on that file.
+    macOS installs descriptors even into a read with no control buffer,
+    where nothing could find them to close, so there they are taken and
+    closed (`PMIX_PTL_DISCARDS_UNREAD_FDS`). A
+    batch the kernel truncated (`MSG_CTRUNC`) from one's server loses the
+    connection: the payload would name descriptors that are gone.
+  - `test/unit/ptl_fds.c` covers it.
+
 - **Tag space is split in half per connection** so the two ends of a
   bidirectional socket never collide. The side that *accepted* takes the
   upper half (set in the connection handler), the side that *initiated*
@@ -1911,6 +1983,7 @@ Two regimes, described in the framework doc. What matters *here*:
 | `test/unit/ptl_handshake.c` | the `PUT_*`/`GET_*` pair as a round trip, plus truncated-field rejection |
 | `test/unit/ptl_frame.c` | a released message frees its payload, an oversized `max_msg_size` means no limit of its own, the message limit follows `bfrops_base_max_unpack_size`, port-list fallback, and role flags reset across an init/finalize cycle |
 | `test/unit/ptl_sendrecv.c` | lost-connection completion per peer, a split header, a sendrecv to a closed peer or to a tool itself, a message too large to frame, writes split by the cap, a message allocated as it arrives rather than from its header, and `flush_sends` past `FD_SETSIZE` |
+| `test/unit/ptl_fds.c` | descriptors that travel with a message: they arrive with it, in order, also with no payload and across more than one `sendmsg`'s worth (300); one the callback takes stays open and every other is closed, the sender's and the receiver's; one sent by reference arrives after its holder lets go of it, and fifty queued to a peer that is not reading hold no descriptors of their own; on Linux, more than the open-file limit sent to a slow reader all arrive, with no lost connection; from a peer that is not the process's server they are not delivered, and on Linux a record lock the receiver holds on the file survives (a descriptor taken in and closed would drop it) |
 | `test/unit/ptl_legacy_ack.c` | a v4.1-shaped connect-ack, pad byte and all, sent by a separate process with its rank's token in its environment, connects as a client and as a tool, and the host is given that process's pid (and, for the client, its release); with no token in its environment, or another rank's, it is refused `PMIX_ERR_INVALID_CRED`; declaring 4.1 and naming `v70` is refused `PMIX_ERR_NOT_SUPPORTED`, client and tool; a second process started with the token the first was accepted with is refused `PMIX_ERR_INVALID_CRED`, the token being bound to the first's pid; the first process connects again, but is refused `PMIX_ERR_INVALID_CRED` while it looks as if it took its pid later (`pmix_util_proc_start_test_shift`); with `pmix_util_getpid_test_denied` (the server may not look at the owner's processes) a tool naming no rank is taken and the host given no pid, and a client is refused; with `ptl_base_legacy_search_max_fds` 1 a client is refused and the server's message names the parameter; with `ptl_base_max_pending_connections` 1 a client connecting while another waits to be looked for is refused `PMIX_ERR_OUT_OF_RESOURCE`, the one waiting is taken, and one connecting after it has gone is taken |
 | `test/unit/ptl_loopback.c` | a server's request to itself reaches its switchyard and is answered once; a loopback reply nobody waits for is not read as a command |
 | `test/unit/ptl_listener.c` | accept out of descriptors pauses the listener and it accepts again; finalize while paused; the retry policy for each kind of accept error; mistyped, out-of-range and empty directives; a directive-named report file is removed; the report file has no group or other write bit |
