@@ -203,10 +203,20 @@ with ``PMIX_ERR_NOT_A_MEMBER`` before the request reaches the host. The only
 exception is an added member: it passes ``NULL`` in ``procs``, names nobody, and
 is not checked.
 
+**An add-members construct's ID is in use while it is being built.** On each
+server, the first add-members leader to call records the leaders it names,
+with any group identifier among them resolved to its members. Another leader
+joins the construct there only if it names the same leaders. Any other
+construct of that group ID is refused with ``PMIX_ERR_EXISTS``: a call naming
+other leaders, a call of the collective method, and a bootstrap call. Every
+leader on a server must therefore name the same set of leaders.
+
 The bootstrap and add-members methods are checked only this far. Their
-``procs`` arrays list some of the participants, not all of them, so the library
-cannot tell whether the added members that call are the ones the leaders named,
-or whether all of them called. That check belongs to the host. Each call it is
+``procs`` arrays list some of the participants, not all of them, and the
+added members are named across leaders, some of them on other nodes. So the
+library cannot tell whether the added members that call are the ones the
+leaders named, or whether all of them called. That check belongs to the
+host. Each call it is
 handed carries ``PMIX_LOCAL_PARTICIPANTS``, which names the process that
 actually made the call (see :ref:`collective-participants-label`).
 
@@ -336,6 +346,10 @@ was successfully accepted for processing; the final status is delivered to
   is not itself among them. This applies to a leader of any method, including a
   bootstrap leader that did not pass its own ID. It is never returned to an
   added member, which passes ``NULL``.
+* ``PMIX_ERR_EXISTS`` |mdash| the group identifier is in use: by a group
+  the server holds, as the name of a job the server knows, or by an
+  add-members construct being built on the server, unless the caller is an
+  add-members leader naming the same leaders.
 * ``PMIX_ERR_BAD_PARAM`` |mdash| a required argument was invalid (e.g., a ``NULL``
   or over-length group identifier).
 * ``PMIX_ERR_NOT_SUPPORTED`` |mdash| the host environment does not support group

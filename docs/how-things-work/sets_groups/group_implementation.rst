@@ -524,6 +524,14 @@ Key attributes / status codes:
   destruct names different participants than the call that started the
   operation of that ID on this server, or uses another construct method
   (see ``get_tracker`` in ``src/server/pmix_server_group.c``).
+* ``PMIX_ERR_EXISTS`` — also returned by the server, in place of the
+  ``PMIX_ERR_BAD_PARAM`` above, for a construct of the ID of an add-members
+  construct collecting on it, unless the call is an add-members leader
+  naming the same leaders as the first such call. Group IDs among the
+  leaders are resolved before they are compared, and the block records
+  the resolved set as its ``listed`` set. A bootstrap call of that ID is
+  refused the same way. A destruct of it still receives
+  ``PMIX_ERR_BAD_PARAM``.
 * ``PMIX_ERR_TIMEOUT`` — local-phase timeout expiry.
 * ``PMIX_ERR_LOST_CONNECTION`` / ``PMIX_ERR_PARTIAL_SUCCESS`` — degraded
   local-collective status recorded for the host.
