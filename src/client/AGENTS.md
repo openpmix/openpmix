@@ -1796,6 +1796,16 @@ without new evidence.
   `pmix_progress_thread_check_blocking` screen above it is what keeps
   the wait safe. `test/unit/init_paths.c` (`singleton-later`) checks
   which thread the attempt runs on.
+- **That connect decides the re-entrant call.** It runs before the
+  reference is counted, and a status other than `PMIX_SUCCESS` or
+  `PMIX_ERR_UNREACH` is returned, as a first `PMIx_Init` would return
+  it: the call is not counted and the process stays a singleton.
+  `PMIX_ERR_UNREACH` - no server described - still gives the ordinary
+  repeat `PMIX_SUCCESS` (above). It used to return `PMIX_SUCCESS`
+  whatever the connect said, so a singleton refused by the server it
+  was pointed at - Open MPI's, joining the DVM it started - believed it
+  had joined. `test/unit/client_connect_fail.c` holds the re-init
+  cases.
 - **`PMIx_Abort`'s server-role branch used to call
   `pmix_host_server.abort()` with `NULL` for both `cbfunc` and `cbdata`
   and return the host's status verbatim.** Fixed in the fifteenth sweep
