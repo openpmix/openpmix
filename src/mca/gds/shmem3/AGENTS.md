@@ -739,10 +739,19 @@ mapping - only the name goes (`pmix_shmem_segment_detach` in
 generation fails to, and falls back like any client the file's mode does
 not admit (below).
 
+**Our own ranks are not stored in the modex.** A fence result carries
+our own clients' blobs too, flagged `PMIX_GDS_MODEX_OWN`;
+`server_store_modex_cb()` returns at once for one, before a segment is
+made, so a result of nothing but our own ranks builds no generation. Our
+`gds/hash` store holds those ranks' data at every scope, and nothing read
+the modex copy: same-node readers use the local chain, other nodes their
+own server's modex. Do not write to `mypeer`'s hash copy for such a blob
+either - it can be newer than the blob (see `src/server/AGENTS.md`).
+
 ### Same-node peers are answered from the local chain
 
-The modex carries each process's `PMIX_REMOTE` and `PMIX_GLOBAL` data and
-nothing else, and a peer on the reader's node must never be shown its
+The modex carries the `PMIX_REMOTE` and `PMIX_GLOBAL` data of processes
+that are not our own clients, and nothing else, and a peer on the reader's node must never be shown its
 `PMIX_REMOTE` data (see "What a `PMIx_Get` may see" in
 [`../AGENTS.md`](../AGENTS.md)). So the modex cannot answer for a
 same-node peer at all. Before this was fixed it did, and a key put at
