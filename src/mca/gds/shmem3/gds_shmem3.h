@@ -72,7 +72,9 @@
  *    and a fourth kind of segment - the local chain - travels in the same
  *    blobs. A peer built before this would read the flag as part of
  *    whatever followed it. */
-#define PMIX_GDS_SHMEM3_LAYOUT_VERSION 3u
+/* 4: a local generation keeps its PMIX_GLOBAL values in a second table,
+ *    globaltab, apart from its PMIX_LOCAL ones. */
+#define PMIX_GDS_SHMEM3_LAYOUT_VERSION 4u
 
 #define PMIX_GDS_SHMEM3_LAYOUT_ID                                            \
     ((uint32_t)(                                                             \
@@ -465,9 +467,17 @@ typedef struct {
     pmix_tma_t tma;
     /** Holds the current address of the shared-memory allocator. */
     void *current_addr;
-    /** Stores static modex data. */
+    /** Stores static modex data. In a local generation, only what was
+     *  put at PMIX_LOCAL scope - see globaltab. */
     pmix_hash_table_t *hashtab;
-    /** Translates the NON-RESERVED key indices stored in hashtab above.
+    /** A local generation only: what was put at PMIX_GLOBAL scope, kept
+     *  apart from hashtab so the server can tell a value it may send to
+     *  another node from one it may not. NULL in a modex generation,
+     *  which holds a process's PMIX_REMOTE and PMIX_GLOBAL values
+     *  together. Shares hashtab's keyindex. */
+    pmix_hash_table_t *globaltab;
+    /** Translates the NON-RESERVED key indices stored in hashtab and
+     *  globaltab above.
      *
      * An index in that table crosses a process boundary - the server
      * writes it and every local client reads it - so the two ends have

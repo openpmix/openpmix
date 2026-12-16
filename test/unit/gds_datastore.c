@@ -3661,7 +3661,7 @@ static void fold_read_all(pmix_peer_t *peer, size_t *nsame, size_t *nqual)
  * get_shmem3_backing_path() in gds_shmem3.c for the name, and
  * pmix_tmp_directory() for where it goes when the host names no
  * directory. */
-static size_t count_modex_segments(const char *nspace)
+static size_t count_segments(const char *nspace, const char *kind)
 {
     const char *dir = getenv("TMPDIR");
     char want[256], tail[32];
@@ -3678,7 +3678,7 @@ static size_t count_modex_segments(const char *nspace)
     if (NULL == dir) {
         dir = "/tmp";
     }
-    snprintf(want, sizeof(want), "-%s.modexdata.", nspace);
+    snprintf(want, sizeof(want), "-%s.%s.", nspace, kind);
     snprintf(tail, sizeof(tail), ".%d", (int) getpid());
     d = opendir(dir);
     if (NULL == d) {
@@ -3694,6 +3694,16 @@ static size_t count_modex_segments(const char *nspace)
     }
     closedir(d);
     return n;
+}
+
+static size_t count_modex_segments(const char *nspace)
+{
+    return count_segments(nspace, "modexdata");
+}
+
+static size_t count_local_segments(const char *nspace)
+{
+    return count_segments(nspace, "localdata");
 }
 
 static size_t fold_count_segments(void)
@@ -4085,6 +4095,246 @@ static void test_shmem3_modex_skips_own(void)
     PMIX_GDS_DEL_NSPACE(rc, "gds-modexown");
     report("own: deregistering releases the generation",
            PMIX_SUCCESS == rc && 0 == count_modex_segments("gds-modexown"));
+    PMIX_RELEASE(peer);
+}
+
+/* Commit one uint32 value for a local client, as pmix_server_commit
+ * does: into our own store, then tell the namespace's module. */
+static pmix_status_t lscope_commit(pmix_peer_t *peer, pmix_rank_t rank,
+                                   pmix_scope_t scope, const char *key, uint32_t val)
+{
+    pmix_proc_t proc;
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+
+    PMIX_LOAD_PROCID(&proc, "gds-localscope", rank);
+    kv = PMIX_NEW(pmix_kval_t);
+    kv->key = strdup(key);
+    PMIX_VALUE_CREATE(kv->value, 1);
+    PMIX_VALUE_LOAD(kv->value, &val, PMIX_UINT32);
+    PMIX_GDS_STORE_KV(rc, pmix_globals.mypeer, &proc, scope, kv);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_GDS_LOCAL_COMMITTED(rc, peer->nptr, peer, &proc, kv);
+    }
+    PMIX_RELEASE(kv);
+    return rc;
+}
+
+/* Read one key of a rank's through the shmem3 module. "vis" asks for the
+ * PMIx_Get visibility rule, "exact" for only what was put at exactly
+ * "scope". True if found; its value goes in "*val". */
+static bool lscope_read(pmix_peer_t *peer, pmix_rank_t rank, const char *key,
+                        pmix_scope_t scope, bool vis, bool exact, uint32_t *val)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+    bool found = false;
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, "gds-localscope", rank);
+    cb.proc = &proc;
+    cb.key = (char *) key;
+    cb.copy = true;
+    cb.scope = scope;
+    cb.get_visibility = vis;
+    cb.scope_exact = exact;
+    PMIX_GDS_FETCH_KV(rc, peer, &cb);
+    if (PMIX_SUCCESS == rc && 1 == pmix_list_get_size(&cb.kvs)) {
+        kv = (pmix_kval_t *) pmix_list_get_first(&cb.kvs);
+        if (NULL != kv->value && PMIX_UINT32 == kv->value->type) {
+            *val = kv->value->data.uint32;
+            found = true;
+        }
+    }
+    cb.key = NULL;
+    cb.proc = NULL;
+    PMIX_DESTRUCT(&cb);
+    return found;
+}
+
+/* How many of a rank's "gds.ls." keys a NULL-key read returns. */
+static size_t lscope_count(pmix_peer_t *peer, pmix_rank_t rank, pmix_scope_t scope,
+                           bool vis, bool exact)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+    size_t n = 0;
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, "gds-localscope", rank);
+    cb.proc = &proc;
+    cb.key = NULL;
+    cb.copy = true;
+    cb.scope = scope;
+    cb.get_visibility = vis;
+    cb.scope_exact = exact;
+    PMIX_GDS_FETCH_KV(rc, peer, &cb);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_LIST_FOREACH (kv, &cb.kvs, pmix_kval_t) {
+            if (NULL != kv->key && 0 == strncmp(kv->key, "gds.ls.", 7)) {
+                n++;
+            }
+        }
+    }
+    cb.proc = NULL;
+    PMIX_DESTRUCT(&cb);
+    return n;
+}
+
+/* A local generation keeps each value's scope.
+ *
+ * The local chain holds what this server's own clients committed at
+ * PMIX_LOCAL and PMIX_GLOBAL scope. A generation keeps the two in
+ * separate tables, as our own store does, so the server can tell a value
+ * it may send to another node from one it may not:
+ *
+ *   - a reader on this node still sees both, by key and in a NULL-key
+ *     read;
+ *   - an exact read of one scope sees only that scope's value;
+ *   - a PMIX_LOCAL put over a published PMIX_GLOBAL value lands in the
+ *     next generation's PMIX_LOCAL table, and the old value is withdrawn;
+ *   - a rank whose only data is PMIX_GLOBAL is still found by a search of
+ *     every rank, even above the job's size.
+ */
+static void test_shmem3_local_scope(void)
+{
+    pmix_gds_base_module_t *mod;
+    pmix_info_t *info, dir;
+    pmix_nspace_t ns;
+    pmix_peer_t *peer;
+    pmix_buffer_t *reply;
+    pmix_status_t rc;
+    uint32_t nprocs = 4, got = 0;
+    char *nodemap, *procmap;
+    const size_t *kp = NULL;
+    size_t K = 4;
+    int idx;
+    bool ok;
+
+    fprintf(stdout, "\n-- shmem3 local generations keep scope --\n");
+
+    PMIX_INFO_LOAD(&dir, PMIX_GDS_MODULE, "shmem3", PMIX_STRING);
+    mod = pmix_gds_base_assign_module(&dir, 1);
+    PMIX_INFO_DESTRUCT(&dir);
+    if (NULL == mod || 0 != strcmp(mod->name, "shmem3")) {
+        fprintf(stdout, "    SKIP  shmem3 is not available in this build\n");
+        return;
+    }
+
+    /* ranks 0-1 on our node, 2-3 on another */
+    if (0 > asprintf(&nodemap, "%s,gds-localscope-node1", pmix_globals.hostname)) {
+        return;
+    }
+    procmap = strdup("0-1;2-3");
+    PMIX_INFO_CREATE(info, 3);
+    PMIX_INFO_LOAD(&info[0], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_NODE_MAP, nodemap, PMIX_STRING);
+    PMIX_INFO_LOAD(&info[2], PMIX_PROC_MAP, procmap, PMIX_STRING);
+    PMIX_LOAD_NSPACE(ns, "gds-localscope");
+    rc = PMIx_server_register_nspace(ns, 2, info, 3, NULL, NULL);
+    PMIX_INFO_FREE(info, 3);
+    free(nodemap);
+    free(procmap);
+    if (!registered(rc)) {
+        report("lscope: a two-node job registers", false);
+        return;
+    }
+
+    peer = mkgdspeer("gds-localscope", nprocs, mod);
+    reply = PMIX_NEW(pmix_buffer_t);
+    PMIX_GDS_REGISTER_JOB_INFO(rc, peer, reply);
+    PMIX_RELEASE(reply);
+    if (PMIX_SUCCESS != rc) {
+        report("lscope: its job segment builds", false);
+        PMIX_RELEASE(peer);
+        return;
+    }
+
+    rc = lscope_commit(peer, 1, PMIX_LOCAL, "gds.ls.local", 1);
+    if (PMIX_SUCCESS == rc) {
+        rc = lscope_commit(peer, 1, PMIX_GLOBAL, "gds.ls.global", 2);
+    }
+    if (PMIX_SUCCESS == rc) {
+        /* above the job's size, and only PMIX_GLOBAL data */
+        rc = lscope_commit(peer, 7, PMIX_GLOBAL, "gds.ls.high", 3);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_GDS_BUILD_LOCAL(rc, peer->nptr);
+    }
+    report("lscope: a local generation builds",
+           PMIX_SUCCESS == rc && 1 == count_local_segments("gds-localscope"));
+
+    ok = lscope_read(peer, 1, "gds.ls.local", PMIX_SCOPE_UNDEF, true, false, &got) &&
+         1 == got;
+    report("lscope: a reader on our node sees the PMIX_LOCAL value", ok);
+    ok = lscope_read(peer, 1, "gds.ls.global", PMIX_SCOPE_UNDEF, true, false, &got) &&
+         2 == got;
+    report("lscope: ...and the PMIX_GLOBAL one", ok);
+    report("lscope: ...and both in a NULL-key read",
+           2 == lscope_count(peer, 1, PMIX_SCOPE_UNDEF, true, false));
+
+    ok = lscope_read(peer, 1, "gds.ls.local", PMIX_LOCAL, false, true, &got) && 1 == got;
+    report("lscope: an exact PMIX_LOCAL read finds the PMIX_LOCAL value", ok);
+    report("lscope: ...and not the PMIX_GLOBAL one",
+           !lscope_read(peer, 1, "gds.ls.global", PMIX_LOCAL, false, true, &got));
+    ok = lscope_read(peer, 1, "gds.ls.global", PMIX_GLOBAL, false, true, &got) && 2 == got;
+    report("lscope: an exact PMIX_GLOBAL read finds the PMIX_GLOBAL value", ok);
+    report("lscope: ...and not the PMIX_LOCAL one",
+           !lscope_read(peer, 1, "gds.ls.local", PMIX_GLOBAL, false, true, &got));
+    report("lscope: an exact NULL-key read returns one scope's values",
+           1 == lscope_count(peer, 1, PMIX_LOCAL, false, true) &&
+           1 == lscope_count(peer, 1, PMIX_GLOBAL, false, true));
+
+    ok = lscope_read(peer, PMIX_RANK_UNDEF, "gds.ls.high", PMIX_LOCAL, false, false, &got) &&
+         3 == got;
+    report("lscope: a search of every rank finds a rank with only PMIX_GLOBAL data", ok);
+
+    /* a PMIX_LOCAL put over the published PMIX_GLOBAL value */
+    rc = lscope_commit(peer, 1, PMIX_LOCAL, "gds.ls.global", 5);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_GDS_BUILD_LOCAL(rc, peer->nptr);
+    }
+    report("lscope: a PMIX_LOCAL put over a published PMIX_GLOBAL value builds",
+           PMIX_SUCCESS == rc && 2 == count_local_segments("gds-localscope"));
+    ok = lscope_read(peer, 1, "gds.ls.global", PMIX_LOCAL, false, true, &got) && 5 == got;
+    report("lscope: ...the new value is in the PMIX_LOCAL table", ok);
+    report("lscope: ...and the old one is withdrawn from the PMIX_GLOBAL table",
+           !lscope_read(peer, 1, "gds.ls.global", PMIX_GLOBAL, false, true, &got));
+    ok = lscope_read(peer, 1, "gds.ls.global", PMIX_SCOPE_UNDEF, true, false, &got) &&
+         5 == got;
+    report("lscope: ...and a reader on our node sees the new value", ok);
+
+    /* Enough more generations that one is built whole. It is gathered
+     * from every rank the chain holds - rank 7 among them, whose data is
+     * all in PMIX_GLOBAL tables and is not pending - and keeps each
+     * value's scope. */
+    idx = pmix_mca_base_var_find("pmix", "gds", "shmem3", "max_generations");
+    if (0 <= idx && PMIX_SUCCESS == pmix_mca_base_var_get_value(idx, &kp, NULL, NULL) &&
+        NULL != kp && 0 < *kp) {
+        K = *kp;
+    }
+    for (size_t g = 0; g <= K && PMIX_SUCCESS == rc; g++) {
+        rc = lscope_commit(peer, 1, PMIX_LOCAL, "gds.ls.tick", (uint32_t) g);
+        if (PMIX_SUCCESS == rc) {
+            PMIX_GDS_BUILD_LOCAL(rc, peer->nptr);
+        }
+    }
+    report("lscope: a whole generation builds",
+           PMIX_SUCCESS == rc && count_local_segments("gds-localscope") <= K);
+    ok = lscope_read(peer, 7, "gds.ls.high", PMIX_GLOBAL, false, true, &got) && 3 == got;
+    report("lscope: ...and keeps a rank whose only data is PMIX_GLOBAL", ok);
+    ok = lscope_read(peer, 1, "gds.ls.global", PMIX_LOCAL, false, true, &got) && 5 == got;
+    report("lscope: ...and keeps the PMIX_LOCAL value in its table", ok);
+    report("lscope: ...and not in the PMIX_GLOBAL one",
+           !lscope_read(peer, 1, "gds.ls.global", PMIX_GLOBAL, false, true, &got));
+
+    PMIX_GDS_DEL_NSPACE(rc, "gds-localscope");
+    report("lscope: deregistering releases the generations",
+           PMIX_SUCCESS == rc && 0 == count_local_segments("gds-localscope"));
     PMIX_RELEASE(peer);
 }
 
@@ -5155,6 +5405,7 @@ int main(int argc, char **argv)
     test_shmem3_modex_outgrows_estimate();
     test_shmem3_modex_fold();
     test_shmem3_modex_skips_own();
+    test_shmem3_local_scope();
     test_session_registration();
     test_session_registration_from_progress_thread();
     test_session_update();
