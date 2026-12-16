@@ -255,6 +255,7 @@ static void info_con(pmix_rank_info_t *info)
     info->modex_recvd = false;
     info->proc_cnt = 0;
     info->server_object = NULL;
+    info->host_registered = false;
 }
 static void info_des(pmix_rank_info_t *info)
 {

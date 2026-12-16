@@ -408,6 +408,18 @@ typedef struct pmix_rank_info_t {
     bool modex_recvd;
     int proc_cnt;        // #clones of this rank we know about
     void *server_object; // pointer to rank-specific object provided by server
+    /* True once the host has registered this rank with
+     * PMIx_server_register_client.
+     *
+     * A rank normally reaches a namespace's list that way and no other,
+     * but some are entered by the server library itself: the singleton a
+     * host was started to support (PMIX_SINGLETON), and a self-started
+     * tool that connects before any host knows to register it. The host
+     * may then legitimately register that same rank, and it is the only
+     * one that can supply the uid, gid and server_object the entry is
+     * missing. This flag tells that case apart from the host registering
+     * a rank twice. */
+    bool host_registered;
 } pmix_rank_info_t;
 PMIX_CLASS_DECLARATION(pmix_rank_info_t);
 

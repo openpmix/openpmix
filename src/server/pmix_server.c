@@ -1911,7 +1911,7 @@ void pmix_server_execute_collective(int sd, short args, void *cbdata)
 static void _register_client(int sd, short args, void *cbdata)
 {
     pmix_setup_caddy_t *cd = (pmix_setup_caddy_t *) cbdata;
-    pmix_rank_info_t *info;
+    pmix_rank_info_t *info, *adopted;
     pmix_namespace_t *nptr, *ns;
     pmix_server_trkr_t *trk;
     pmix_trkr_caddy_t *tcd;
@@ -1948,20 +1948,59 @@ static void _register_client(int sd, short args, void *cbdata)
         nptr->nspace = strdup(cd->proc.nspace);
         pmix_list_append(&pmix_globals.nspaces, &nptr->super);
     }
-    /* setup a peer object for this client - since the host server
-     * only deals with the original processes and not any clones,
-     * we know this function will be called only once per rank */
-    info = PMIX_NEW(pmix_rank_info_t);
-    if (NULL == info) {
-        rc = PMIX_ERR_NOMEM;
-        goto cleanup;
+    /* Set up a rank entry for this client.
+     *
+     * At most one entry per rank may exist. A collective counts its
+     * local participants by walking the namespace's ranks list, so a
+     * second entry for a rank is a second participant that never
+     * contributes, and every collective naming that rank hangs.
+     *
+     * The host registering a rank we already hold is not automatically
+     * that error, though. The singleton a host was started to support
+     * (PMIX_SINGLETON) and a self-started tool were entered by this
+     * library before the host could register them, and the host doing
+     * so afterwards is the ordinary sequence - PRRTE does it for every
+     * singleton. Adopt the host's description into that entry; only a
+     * second registration by the host itself is refused. */
+    adopted = NULL;
+    PMIX_LIST_FOREACH (info, &nptr->ranks, pmix_rank_info_t) {
+        if (info->pname.rank != cd->proc.rank) {
+            continue;
+        }
+        if (info->host_registered) {
+            /* the host really is registering the same rank twice */
+            PMIX_ERROR_LOG(PMIX_ERR_DUPLICATE_KEY);
+            rc = PMIX_ERR_DUPLICATE_KEY;
+            goto cleanup;
+        }
+        /* We made this entry ourselves. Take the host's uid, gid and
+         * server_object - the last is what every client_connected,
+         * client_finalized and abort upcall hands back to the host to
+         * identify the proc */
+        adopted = info;
+        break;
     }
-    info->pname.nspace = strdup(nptr->nspace);
-    info->pname.rank = cd->proc.rank;
+    if (NULL != adopted) {
+        info = adopted;
+    } else {
+        info = PMIX_NEW(pmix_rank_info_t);
+        if (NULL == info) {
+            rc = PMIX_ERR_NOMEM;
+            goto cleanup;
+        }
+        info->pname.nspace = strdup(nptr->nspace);
+        if (NULL == info->pname.nspace) {
+            PMIX_RELEASE(info);
+            rc = PMIX_ERR_NOMEM;
+            goto cleanup;
+        }
+        info->pname.rank = cd->proc.rank;
+        pmix_list_append(&nptr->ranks, &info->super);
+    }
     info->uid = cd->uid;
     info->gid = cd->gid;
     info->server_object = cd->server_object;
-    pmix_list_append(&nptr->ranks, &info->super);
+    info->host_registered = true;
     /* see if we have everyone - note that nlocalprocs is set to
      * a default value to ensure we don't execute this
      * test until the host calls "register_nspace" */
