@@ -80,5 +80,24 @@ PMIX_EXPORT pmix_event_base_t *pmix_psensor_base_get_evbase(void);
 PMIX_EXPORT pmix_status_t pmix_psensor_base_claim(pmix_peer_t *peer);
 PMIX_EXPORT void pmix_psensor_base_unclaim(pmix_peer_t *peer);
 
+/* Raise a monitor's alert on behalf of the peer that asked for the
+ * monitor. With range PMIX_RANGE_UNDEF - no PMIX_RANGE directive - or
+ * PMIX_RANGE_PROC_LOCAL it goes to that peer alone, on this node. Any
+ * other range is taken as the peer's own: the event carries the peer's
+ * user, and reaches only the jobs an event of the peer's would (see
+ * pmix_server_event_may_reach). The caller holds a reference on
+ * requestor until cbfunc runs - a monitor's tracker does.
+ * *info and *ninfo are the alert's array, borrowed until cbfunc runs; the
+ * array is replaced, with the entries this adds, before the event is
+ * raised, so the caller frees whatever *info holds then. cbfunc is called
+ * whatever the outcome once this returns PMIX_SUCCESS; on any other
+ * return it is not - though an alert posted just as finalize stops the
+ * progress thread is never run, as for PMIx_Notify_event. Callable from
+ * the monitor thread */
+PMIX_EXPORT pmix_status_t pmix_psensor_base_alert(pmix_peer_t *requestor, pmix_status_t status,
+                                                  pmix_data_range_t range, pmix_info_t **info,
+                                                  size_t *ninfo, pmix_op_cbfunc_t cbfunc,
+                                                  void *cbdata);
+
 END_C_DECLS
 #endif

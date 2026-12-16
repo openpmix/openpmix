@@ -328,7 +328,7 @@ re-arms on its way out, or a persistent one libevent re-arms. They are
 not equivalent to a thread that wants to free the tracker. A tracker
 destructor ends with `pmix_event_del()`, and that can run on a thread
 that is *not* this base's: `check_heartbeat` retains the tracker across
-an asynchronous `PMIx_Notify_event`, and the completion callback that
+an asynchronous alert (`pmix_psensor_base_alert`), and the completion callback that
 releases it runs on the library's own progress thread. `event_del`
 (with libevent threading on, which `pmix_init.c` enables) waits for a
 callback already running on the event — but it removes the event once,
@@ -386,7 +386,7 @@ The `monitor` argument's **key** selects the component (above); its
 | `PMIX_MONITOR_FILE_CHECK_TIME` | file | uint32 seconds between `stat`s (**required**; 0 ⇒ `PMIX_ERR_BAD_PARAM`) |
 | `PMIX_MONITOR_FILE_DROPS` | file | unchanged checks tolerated before alerting (`ndrops`; default 0 ⇒ alert on the first check that shows no change) |
 | `PMIX_MONITOR_ID` | both | caller-supplied string handle for this monitor; the cancel key. Must be a non-`NULL` `PMIX_STRING` or the request is `PMIX_ERR_BAD_PARAM`. Naming a monitor twice keeps the first name |
-| `PMIX_RANGE` | both | `pmix_data_range_t` scope for the raised event (default `PMIX_RANGE_NAMESPACE`) |
+| `PMIX_RANGE` | both | `pmix_data_range_t` scope for the alert. Not given: `PMIX_RANGE_UNDEF` (see "Events raised") |
 
 **Read numeric directives through `PMIx_Value_get_number`, not out of the
 union.** Every one of these arrives off the wire from a client, which is
@@ -398,10 +398,29 @@ type-checked outright for the same reason.
 
 ## Events raised
 
-When a monitor trips, the component calls the **public**
-`PMIx_Notify_event(...)` — the same event path the rest of the library
-uses — with a `source` of the monitored requestor and the tracker's
-`range`:
+When a monitor trips, the component calls `pmix_psensor_base_alert()`
+with the requestor, the status and the tracker's `range`. The alert is
+the requestor's, not the server's:
+
+- It moves to the library's progress thread (the sampler may be on the
+  monitor thread) and stamps the requestor's `PMIX_USERID` and
+  `PMIX_GRPID` (`pmix_server_add_requester_id`).
+- It is raised with `pmix_server_notify_event_for_peer()`: the source is
+  the requestor, the per-recipient access check judges it as an event of
+  the requestor's (`pmix_server_event_may_reach`), and the requestor is
+  sent it too, though it is the source.
+- With no `PMIX_RANGE` (`PMIX_RANGE_UNDEF` on the tracker), or with
+  `PMIX_RANGE_PROC_LOCAL`, it is given a custom range of the requestor
+  alone and `PMIX_EVENT_STAYS_LOCAL`, so it reaches no one else and never
+  goes to the host. At `PMIX_RANGE_RM` it reaches only this server's own
+  handlers, as an event of the requestor's own at that range would. At a
+  range beyond the node it is posted to the host, as a proxied event.
+- An alert kept in the cache for a requestor with no handler yet is
+  replayed to it when it registers: the replay honors `proxy` as the live
+  dispatch does (`pmix_server_events.c`). Before v7.0 it was
+  raised by the server with the public `PMIx_Notify_event`: stamped with
+  the server's own user, at `PMIX_RANGE_NAMESPACE` by default, and never
+  sent to the requestor.
 
 **The status raised is the `error` the requestor supplied**, exactly as
 [`PMIx_Process_monitor(3)`](../../../docs/man/man3/PMIx_Process_monitor.3.rst)
@@ -418,10 +437,11 @@ preference, and then the component's own code stands:
 `pstat` does the same thing with its `op->eventcode`, so the two halves
 of the monitor API agree.
 
-**`PMIx_Notify_event` does not always reach the callback.** It rejects a
-request outright — `PMIX_ERR_INIT`, `PMIX_ERR_NOMEM`, and
-`PMIX_ERR_NOT_AVAILABLE` once `pmix_globals.progress_thread_stopped` is
-set — and returns before the caddy that would fire `opcbfunc` exists. A
+**An alert does not always reach the callback.** `pmix_psensor_base_alert`
+refuses one outright — `PMIX_ERR_NOMEM`, and `PMIX_ERR_NOT_AVAILABLE` once
+`pmix_globals.progress_thread_stopped` is set — and returns before the
+caddy that would fire `opcbfunc` exists. Once it has returned success, it
+calls `opcbfunc` whatever happens. A
 sampler that handed the notification its tracker's last reference must
 therefore release it on the error path, or the tracker and the peer it
 retains are stranded. The `NOT_AVAILABLE` case is not hypothetical:
@@ -494,8 +514,9 @@ removing a *component directory* changes the build wiring resolved by
   state.** Follow the existing `pmix_event_assign` + `pmix_event_active`
   pattern (the caddies/trackers already carry a `pmix_event_t`); never
   manipulate the `trackers` list inline in the entry point.
-- **Raise faults with `PMIx_Notify_event`, not a private mechanism**, and
-  scope the event with the tracker's `PMIX_RANGE`. Register any new alert
+- **Raise faults with `pmix_psensor_base_alert`, not `PMIx_Notify_event`**,
+  passing the tracker's `PMIX_RANGE`: an alert is the requestor's, and the
+  public API would raise it as the server's. Register any new alert
   status code in `include/pmix_common.h.in` per the top-level rule that
   every status value be unique across the whole code base.
 - **Keep `stop` tolerant.** A `NULL` `id` means "all monitors for this

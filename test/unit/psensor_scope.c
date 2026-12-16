@@ -22,9 +22,15 @@
  * An alert says which monitor tripped and why: the monitor's ID if the
  * request named one, its settings, and how many checks it missed.
  *
+ * An alert is the requester's: it carries the requester's user, so it
+ * reaches only whom an event of the requester's would. With no PMIX_RANGE
+ * it goes to the requester alone - not even to this server's own
+ * handlers.
+ *
  * This runs a real server with a stub host module and calls psensor on
  * the progress thread, where the server calls it. The alerts are raised
- * with PMIX_RANGE_PROC_LOCAL, so this process's own handlers see them.
+ * with PMIX_RANGE_LOCAL, so this process's own handlers see them; its
+ * requesters are peers with no connection, which are sent nothing.
  */
 
 #include "src/include/pmix_config.h"
@@ -51,6 +57,10 @@
 #define CODE_HB      (PMIX_EXTERNAL_ERR_BASE - 13)
 #define CODE_HB_NOID (PMIX_EXTERNAL_ERR_BASE - 14)
 #define CODE_FILE    (PMIX_EXTERNAL_ERR_BASE - 15)
+/* and those of the monitors that say whose alert it is */
+#define CODE_WHO     (PMIX_EXTERNAL_ERR_BASE - 16)
+#define CODE_NORANGE (PMIX_EXTERNAL_ERR_BASE - 17)
+#define CODE_PLOCAL  (PMIX_EXTERNAL_ERR_BASE - 18)
 
 static int npass = 0;
 static int nfail = 0;
@@ -219,7 +229,7 @@ static void do_start(void *arg)
 {
     start_t *st = (start_t *) arg;
     pmix_info_t monitor, dirs[4];
-    pmix_data_range_t range = PMIX_RANGE_PROC_LOCAL;
+    pmix_data_range_t range = PMIX_RANGE_LOCAL;
     bool yes = true;
     size_t n, ndirs;
 
@@ -516,11 +526,13 @@ static void do_start_full(void *arg)
     st->rc = pmix_psensor.start(st->peer, st->code, st->monitor, st->dirs, st->ndirs);
 }
 
-static pmix_status_t start_heartbeat(pmix_peer_t *peer, pmix_status_t code, const char *id,
-                                     uint32_t interval, uint32_t drops)
+/* a heartbeat monitor raising its alert at range, or with no PMIX_RANGE
+ * if range is NULL */
+static pmix_status_t start_heartbeat_at(pmix_peer_t *peer, pmix_status_t code, const char *id,
+                                        uint32_t interval, uint32_t drops,
+                                        const pmix_data_range_t *range)
 {
     pmix_info_t monitor, dirs[4];
-    pmix_data_range_t range = PMIX_RANGE_PROC_LOCAL;
     start_full_t st;
     size_t n = 0;
 
@@ -529,8 +541,10 @@ static pmix_status_t start_heartbeat(pmix_peer_t *peer, pmix_status_t code, cons
     ++n;
     PMIX_INFO_LOAD(&dirs[n], PMIX_MONITOR_HEARTBEAT_DROPS, &drops, PMIX_UINT32);
     ++n;
-    PMIX_INFO_LOAD(&dirs[n], PMIX_RANGE, &range, PMIX_DATA_RANGE);
-    ++n;
+    if (NULL != range) {
+        PMIX_INFO_LOAD(&dirs[n], PMIX_RANGE, range, PMIX_DATA_RANGE);
+        ++n;
+    }
     if (NULL != id) {
         PMIX_INFO_LOAD(&dirs[n], PMIX_MONITOR_ID, id, PMIX_STRING);
         ++n;
@@ -550,11 +564,19 @@ static pmix_status_t start_heartbeat(pmix_peer_t *peer, pmix_status_t code, cons
     return st.rc;
 }
 
+static pmix_status_t start_heartbeat(pmix_peer_t *peer, pmix_status_t code, const char *id,
+                                     uint32_t interval, uint32_t drops)
+{
+    pmix_data_range_t range = PMIX_RANGE_LOCAL;
+
+    return start_heartbeat_at(peer, code, id, interval, drops, &range);
+}
+
 static pmix_status_t start_file(pmix_peer_t *peer, pmix_status_t code, const char *id,
                                 const char *path, uint32_t interval, uint32_t drops)
 {
     pmix_info_t monitor, dirs[6];
-    pmix_data_range_t range = PMIX_RANGE_PROC_LOCAL;
+    pmix_data_range_t range = PMIX_RANGE_LOCAL;
     bool yes = true;
     start_full_t st;
     size_t n = 0;
@@ -653,6 +675,87 @@ static void test_alert_info(pmix_peer_t *me, const char *path)
     stop_all(me);
 }
 
+static volatile int who_fired = 0;
+static volatile int norange_fired = 0;
+static volatile int plocal_fired = 0;
+static volatile int who_nuid = 0;
+static uint32_t who_uid = UINT32_MAX;
+
+static void who_alert(size_t evhdlr_registration_id, pmix_status_t status,
+                      const pmix_proc_t *source, pmix_info_t info[], size_t ninfo,
+                      pmix_info_t results[], size_t nresults,
+                      pmix_event_notification_cbfunc_fn_t cbfunc, void *cbdata)
+{
+    size_t n;
+
+    (void) evhdlr_registration_id;
+    (void) source;
+    (void) results;
+    (void) nresults;
+    if (CODE_WHO == status && 0 == who_fired) {
+        for (n = 0; n < ninfo; n++) {
+            if (PMIX_CHECK_KEY(&info[n], PMIX_USERID)) {
+                ++who_nuid;
+                if (PMIX_SUCCESS != PMIx_Value_get_number(&info[n].value, &who_uid,
+                                                          PMIX_UINT32)) {
+                    who_uid = UINT32_MAX;
+                }
+            }
+        }
+        ++who_fired;
+    } else if (CODE_NORANGE == status) {
+        ++norange_fired;
+    } else if (CODE_PLOCAL == status) {
+        ++plocal_fired;
+    }
+    if (NULL != cbfunc) {
+        cbfunc(PMIX_EVENT_ACTION_COMPLETE, NULL, 0, NULL, NULL, cbdata);
+    }
+}
+
+/* An alert is raised as the requester's: it carries the requester's user,
+ * not this server's. One with no PMIX_RANGE goes to the requester alone,
+ * so this server's handler never sees it, and so does one asked for at
+ * PMIX_RANGE_PROC_LOCAL: the requester's own process. Against an unfixed
+ * library the alert carried the server's user, with no range went to the
+ * requester's whole namespace - this server's handler included - and at
+ * PMIX_RANGE_PROC_LOCAL went to this server's handlers alone */
+static void test_requester(pmix_peer_t *me, pmix_peer_t *stranger)
+{
+    pmix_status_t codes[3] = {CODE_WHO, CODE_NORANGE, CODE_PLOCAL};
+    pmix_data_range_t local = PMIX_RANGE_LOCAL;
+    pmix_data_range_t plocal = PMIX_RANGE_PROC_LOCAL;
+    pmix_status_t rc;
+    int k;
+
+    rc = PMIx_Register_event_handler(codes, 3, NULL, 0, who_alert, NULL, NULL);
+    if (0 > rc) {
+        report("register the requester handler", 0);
+        return;
+    }
+    /* both trip at the end of the first empty window */
+    report("another user's heartbeat monitor starts",
+           PMIX_SUCCESS == start_heartbeat_at(stranger, CODE_WHO, NULL, 1, 0, &local));
+    report("a heartbeat monitor with no range starts",
+           PMIX_SUCCESS == start_heartbeat_at(me, CODE_NORANGE, NULL, 1, 0, NULL));
+    report("a heartbeat monitor at the requester's own process starts",
+           PMIX_SUCCESS == start_heartbeat_at(me, CODE_PLOCAL, NULL, 1, 0, &plocal));
+    for (k = 0; k < 150 && 0 == who_fired; k++) {
+        usleep(100000);
+    }
+    /* the two run on one timer interval: give the second two more */
+    usleep(2000000);
+
+    report("the other user's monitor alerts", 0 < who_fired);
+    report("its alert carries that user, once",
+           1 == who_nuid && (uint32_t) stranger->info->uid == who_uid);
+    report("the monitor with no range does not alert this server", 0 == norange_fired);
+    report("nor does the one at the requester's own process", 0 == plocal_fired);
+
+    stop_all(stranger);
+    stop_all(me);
+}
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
@@ -704,6 +807,7 @@ int main(int argc, char **argv)
     test_isolation();
     test_cap(me, other, path);
     test_alert_info(me, path);
+    test_requester(me, stranger);
 
     drop_peer(other);
     drop_peer(stranger);

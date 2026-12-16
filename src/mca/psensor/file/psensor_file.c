@@ -69,8 +69,7 @@ typedef struct {
     uint32_t ndrops;
     uint32_t nmisses;
     pmix_status_t error;
-    pmix_data_range_t range;
-    pmix_proc_t source;
+    pmix_data_range_t range;  // PMIX_RANGE_UNDEF: none asked for - see pmix_psensor_base_alert
     bool claimed;  // holds one of the requestor's monitors - see pmix_psensor_base_claim
 } file_tracker_t;
 static void ft_constructor(file_tracker_t *ft)
@@ -94,8 +93,7 @@ static void ft_constructor(file_tracker_t *ft)
     ft->ndrops = 0;
     ft->nmisses = 0;
     ft->error = PMIX_SUCCESS;
-    ft->range = PMIX_RANGE_NAMESPACE;
-    PMIX_PROC_CONSTRUCT(&ft->source);
+    ft->range = PMIX_RANGE_UNDEF;
     ft->claimed = false;
 }
 static void ft_destructor(file_tracker_t *ft)
@@ -363,7 +361,7 @@ static void opcbfunc(pmix_status_t status, void *cbdata)
 /* What the alert says about the monitor that tripped: its ID, if the
  * request named one, the file, which checks were asked for, the check
  * interval and threshold, and how many checks were missed.
- * PMIx_Notify_event borrows the array until opcbfunc */
+ * the alert borrows the array until opcbfunc */
 static pmix_cb_t *alert_info(file_tracker_t *ft)
 {
     pmix_cb_t *cb;
@@ -546,11 +544,7 @@ static void file_sample(int sd, short args, void *cbdata)
             ft->event_active = false;
         }
         pmix_list_remove_item(&pmix_mca_psensor_file_component.trackers, &ft->super);
-        /* generate an event - the source proc lives in the tracker (not
-         * on the stack) because PMIx_Notify_event borrows the pointer and
-         * processes the event asynchronously, after we return */
-        pmix_strncpy(ft->source.nspace, ft->requestor->info->pname.nspace, PMIX_MAX_NSLEN);
-        ft->source.rank = ft->requestor->info->pname.rank;
+        /* generate an event, as the requestor's */
         cb = alert_info(ft);
         if (NULL == cb) {
             /* the tracker has just left the list: ours is its last
@@ -560,14 +554,15 @@ static void file_sample(int sd, short args, void *cbdata)
             return;
         }
         cb->cbdata = ft;
-        rc = PMIx_Notify_event((PMIX_SUCCESS == ft->error) ? PMIX_MONITOR_FILE_ALERT : ft->error,
-                               &ft->source, ft->range, cb->info, cb->ninfo,
-                               opcbfunc, cb);
+        rc = pmix_psensor_base_alert(ft->requestor,
+                                     (PMIX_SUCCESS == ft->error) ? PMIX_MONITOR_FILE_ALERT
+                                                                 : ft->error,
+                                     ft->range, &cb->info, &cb->ninfo, opcbfunc, cb);
         if (PMIX_SUCCESS != rc) {
             PMIX_RELEASE(cb);
             PMIX_ERROR_LOG(rc);
-            /* opcbfunc is not going to run - PMIx_Notify_event rejects a
-             * request outright (PMIX_ERR_NOT_AVAILABLE once the progress
+            /* opcbfunc is not going to run - the alert is refused
+             * outright (PMIX_ERR_NOT_AVAILABLE once the progress
              * thread has stopped, which finalize does while our sampler
              * may still be firing) without ever reaching the callback.
              * The tracker has just left the list, so the reference we

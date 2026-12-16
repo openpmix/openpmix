@@ -76,9 +76,9 @@ INPUT PARAMETERS
     ``PMIX_EXTERNAL_ERR_BASE``, or a positive value. A code of its own ensures
     nothing else in the system handles the event.
 
-  Any other code is refused with ``PMIX_ERR_BAD_PARAM``. The default range of the resulting
-  event is ``PMIX_RANGE_NAMESPACE``; this can be changed with a ``PMIX_RANGE``
-  directive.
+  Any other code is refused with ``PMIX_ERR_BAD_PARAM``. By default the resulting
+  event goes only to the process that asked for the monitor; a ``PMIX_RANGE``
+  directive widens it (see `DIRECTIVES`_).
 * ``directives``: Pointer to an array of :ref:`pmix_info_t(5) <man5-pmix_info_t>`
   structures characterizing the request |mdash| e.g., the checking frequency or the
   set of target processes, nodes, or files (see `DIRECTIVES`_). A ``NULL`` value is
@@ -216,8 +216,20 @@ General directives that may accompany any action include:
   monitoring is being requested, if different from the caller. A host that
   relays a request this way must also pass the ``PMIX_USERID`` of that process
   (see `WHICH PROCESSES ARE MONITORED`_).
-* ``PMIX_RANGE`` (pmix_data_range_t) |mdash| non-default range to use when
-  generating the associated event for this monitoring action.
+* ``PMIX_RANGE`` (pmix_data_range_t) |mdash| range of the event this monitor
+  raises. Without it, or with ``PMIX_RANGE_PROC_LOCAL``, the event goes only
+  to the process that asked for the monitor. With any other range, the event
+  is treated as one that process raised itself: it carries that process's
+  user, and reaches only the processes an event of that process's own would
+  reach at that range. The requesting process is sent the event too, except
+  at ``PMIX_RANGE_RM``, which delivers it to the host environment's own
+  handlers alone. A range beyond the local node is passed to the host
+  environment for distribution, as the process's own event would be.
+
+  .. note:: Before v7.0 the default range was ``PMIX_RANGE_NAMESPACE``, and
+     the requesting process was not sent the event at all. A process that
+     relied on another process of its job seeing the event must now ask for
+     ``PMIX_RANGE_NAMESPACE``.
 
 When the library passes a monitoring request to its host environment, the
 directives carry the ``PMIX_USERID`` and ``PMIX_GRPID`` of the requesting
