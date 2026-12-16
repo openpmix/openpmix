@@ -756,6 +756,13 @@ independently (each case fails on its own, and only its own):
   to mean anything — a sentinel at index 0 counts zero, and writing zero
   over a zero proves nothing.
 
+A third case covers the `nspace` output parameter: NULL means the
+caller does not want the namespace returned, and every release through
+v6.0 accepted it, but the buffer came to be cleared unconditionally on
+entry. The NULL case segfaults against that library (exit 139). A host
+stub that reports success with a namespace, completing inline, makes the
+copy-out reachable too, and checks a real buffer still receives the name.
+
 The apps here carry `cmd = "true"` and are never launched; nothing in
 this file gets past the host up-call, by design.
 

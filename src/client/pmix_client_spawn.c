@@ -131,11 +131,15 @@ PMIX_EXPORT pmix_status_t PMIx_Spawn(const pmix_info_t job_info[], size_t ninfo,
                         "%s pmix: spawn called",
                         PMIX_NAME_PRINT(&pmix_globals.myid));
 
-    /* ensure the nspace is initialized - note that nspace
-     * is a pmix_nspace_t object, and therefore it cannot
-     * be NULL. Do it above the state checks so it is defined
-     * on every return, not just the ones that get this far */
-    memset(nspace, 0, PMIX_MAX_NSLEN + 1);
+    /* ensure the nspace (if provided) is initialized. A NULL nspace
+     * means the caller does not want the namespace returned, and was
+     * accepted by every release through v6.0 - its pmix_nspace_t type does not
+     * rule it out, since an array parameter is a pointer. Do it above
+     * the state checks so it is defined on every return, not just the
+     * ones that get this far */
+    if (NULL != nspace) {
+        memset(nspace, 0, PMIX_MAX_NSLEN + 1);
+    }
 
     if (PMIX_UNLIKELY(!pmix_atomic_check_bool(&pmix_globals.initialized))) {
         return PMIX_ERR_INIT;
@@ -172,8 +176,9 @@ PMIX_EXPORT pmix_status_t PMIx_Spawn(const pmix_info_t job_info[], size_t ninfo,
     PMIX_WAIT_THREAD(&cb->lock);
     rc = cb->status;
     /* a failed spawn reports no namespace, so leave the caller's (already
-     * zeroed) buffer empty rather than copying from a NULL */
-    if (NULL != cb->pname.nspace) {
+     * zeroed) buffer empty rather than copying from a NULL - and a caller
+     * that passed no buffer gets nothing */
+    if (NULL != nspace && NULL != cb->pname.nspace) {
         pmix_strncpy(nspace, cb->pname.nspace, PMIX_MAX_NSLEN);
     }
     PMIX_RELEASE(cb);
