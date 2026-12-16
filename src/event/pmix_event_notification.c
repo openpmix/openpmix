@@ -619,7 +619,10 @@ cleanup:
  * A oneshot handler is deregistered here, when the chain takes it: that
  * way it runs exactly once whether or not further handlers follow it, and
  * no second event can reach it in the meantime. The chain's reference
- * keeps it valid until its callback completes. */
+ * keeps it valid until its callback completes. Its server is told, as
+ * for any other deregistration: otherwise it holds a record for every
+ * oneshot that was the last handler of its code, and those count against
+ * the limit on our registrations. */
 static void invoke_chain_hdlr(pmix_event_chain_t *chain);
 
 static void chain_take_hdlr(pmix_event_chain_t *chain, pmix_event_hdlr_t *hdlr)
@@ -630,7 +633,7 @@ static void chain_take_hdlr(pmix_event_chain_t *chain, pmix_event_hdlr_t *hdlr)
     }
     chain->evhdlr = hdlr;
     if (hdlr->oneshot && !hdlr->removed) {
-        pmix_deregister_event_hdlr(hdlr->index, NULL);
+        (void) pmix_deregister_event_hdlr_and_tell(hdlr->index);
     }
 }
 
