@@ -668,8 +668,8 @@ static void drop_after(pmix_list_t *kvs, size_t mark)
 {
     pmix_list_item_t *item;
 
-    while (pmix_list_get_size(kvs) > mark) {
-        item = pmix_list_remove_last(kvs);
+    while (pmix_list_get_size(kvs) > mark &&
+           NULL != (item = pmix_list_remove_last(kvs))) {
         PMIX_RELEASE(item);
     }
 }

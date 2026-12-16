@@ -686,11 +686,11 @@ included. Those processes' values are already in the datastore the log
 reads from, and may be newer than the result: a process can commit again
 while a fence over its earlier data is in flight. The fence-result walker
 sets ``PMIX_GDS_MODEX_OWN`` on the blob of any rank this server holds a
-modex log for, and ``gds/hash`` does not store such a blob. ``gds/shmem3``
-stores it in the segment it publishes to this server's clients, but makes
-no change to the ``gds/hash`` copy the log reads from — it neither stores
-the blob's values there nor removes keys from it — and announces no
-deletion for it.
+modex log for, and neither ``gds/hash`` nor ``gds/shmem3`` stores such a
+blob. Nothing would read ``gds/shmem3``'s copy: a reader on this node reads
+these ranks from the local chain, and a reader on another node reads its
+own server's modex. A fence result carrying only this server's ranks
+therefore builds no modex generation.
 
 .. note::
 

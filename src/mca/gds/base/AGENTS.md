@@ -207,7 +207,7 @@ across servers (otherwise the `collection-mismatch` topic in
 - **`PMIX_GDS_MODEX_OWN`** (set by the walker, never sent): the rank is
   this server's own - it holds a modex log for it (`modex_next_id > 0`).
   Its newest values are already in our datastore and may be newer than
-  the blob, so `gds/hash` does not store it. The test is a binary search
+  the blob, so neither `gds/hash` nor `gds/shmem3` stores it. The test is a binary search
   over a sorted array of the nspace's ranks, built once per nspace per
   walk; it is made only when the walker runs in a server. If the array
   cannot be allocated the walk fails with `PMIX_ERR_NOMEM`: storing every
