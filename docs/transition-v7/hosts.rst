@@ -247,8 +247,16 @@ Up-call return codes and groups
   ``PMIX_ERR_EXISTS``.
 * **Joining a group construct** that is still collecting must be the
   same operation, and - when the first call listed every participant -
-  by one of them.
+  by one of them. An add-members construct is joined only by a leader
+  naming the same leaders; any other construct of its ID gets
+  ``PMIX_ERR_EXISTS`` from the server. Added members are still the
+  host's to check.
 * **Participant checks** apply to clients of every release.
 * **A monitor's alert** may raise only its own code, a monitor code, or
   a user code; it now carries the monitor's ID and settings and the
-  heartbeats or checks missed.
+  heartbeats or checks missed. It is raised as the requesting process's
+  own event, with that process's ``PMIX_USERID`` and ``PMIX_GRPID``. With
+  no ``PMIX_RANGE`` it goes to that process alone and never reaches the
+  host. At a range beyond the node it reaches the host's
+  ``notify_event`` as an event of that process's, where before it never
+  did.

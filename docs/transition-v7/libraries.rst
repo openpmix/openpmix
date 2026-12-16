@@ -183,6 +183,19 @@ Groups and events
   identity. An event at ``PMIX_RANGE_NAMESPACE`` with no targets goes
   only to the source's own job; more than one
   ``PMIX_EVENT_CUSTOM_RANGE`` is refused.
+* **An add-members group construct** must name the same leaders in
+  every leader's call on a server. Any other construct of its ID while
+  it is being built - another list of leaders, the collective method, a
+  bootstrap call - gets ``PMIX_ERR_EXISTS``. A collective-method call
+  there used to get ``PMIX_ERR_BAD_PARAM``.
+* **A monitor's alert** (``PMIx_Process_monitor``) goes only to the
+  process that asked for the monitor unless the request names a
+  ``PMIX_RANGE``. It used to go to the rest of that process's job
+  (``PMIX_RANGE_NAMESPACE``) and never to the process itself. A process
+  that relied on another rank seeing the alert must now ask for
+  ``PMIX_RANGE_NAMESPACE``. Either way the alert is treated as the
+  requester's own event, and is kept for it until it registers a
+  handler.
 * **A rank that dies or is deregistered** leaves its job's whole-job
   collectives, so the survivors' next ``PMIx_Fence`` completes. A rank
   the host restarts is counted back in.
