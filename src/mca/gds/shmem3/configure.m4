@@ -18,7 +18,11 @@ AC_DEFUN([MCA_pmix_gds_shmem3_CONFIG], [
     dnl address space is probably too small for the 'virtual memory hole'
     dnl finding that we do here. Below assumes support for only 32- and 64-bit
     dnl architectures.
-    AS_IF([test $ac_cv_sizeof_void_p -ne 4 && test $oac_have_apple = 0],
+    dnl Each segment is a memfd, sealed against writing once it is built
+    dnl (PMIX_HAVE_MEMFD, from config/pmix.m4): without that there is no
+    dnl way to hand one out read-only to every reader.
+    AS_IF([test $ac_cv_sizeof_void_p -ne 4 && test $oac_have_apple = 0 &&
+           test "$pmix_have_memfd" = "1"],
           [$1
            pmix_gds_shmem3=yes],
           [$2

@@ -126,6 +126,21 @@ typedef struct {
     /** Number of bytes used by the buffer (i.e., amount of data --
         including overhead -- packed in the buffer) */
     size_t bytes_used;
+    /** Open file descriptors that go with the buffer when it is sent as a
+        message, and that came with it when it was received as one. A
+        message's payload names one by its index here. Only the local
+        socket carries them - see "Descriptors travel with a message" in
+        src/mca/ptl/base/AGENTS.md.
+
+        Each is either the buffer's own, which it closes when it is
+        destructed, or borrowed from a pmix_fd_holder_t it holds a
+        reference on (fdrefs[n] non-NULL), which it releases instead. See
+        pmix_bfrops_base_buffer_add_fd(), _add_fd_ref() and _take_fd().
+        fdrefs is NULL until an entry is borrowed, and every entry is the
+        buffer's own while it is. */
+    int *fds;
+    struct pmix_fd_holder_t **fdrefs;
+    size_t nfds;
 } pmix_buffer_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_buffer_t);
 

@@ -165,6 +165,7 @@ static void nscon(pmix_namespace_t *p)
     p->job_info_recvd = false;
     p->jobbkt = NULL;
     p->ndelivered = 0;
+    p->gds_in_use = false;
     p->nfinalized = 0;
     p->local_app_fini_fired = false;
     p->self_started = false;
@@ -464,7 +465,7 @@ PMIX_EXPORT PMIX_CLASS_INSTANCE(pmix_modex_mark_t,
 static void pcon(pmix_peer_t *p)
 {
     p->nptr = NULL;
-    p->gds = NULL;
+    p->jobdata_gds = NULL;
     p->proc_type.type = PMIX_PROC_UNDEF;
     p->proc_type.major = PMIX_MAJOR_WILDCARD;
     p->proc_type.minor = PMIX_MINOR_WILDCARD;

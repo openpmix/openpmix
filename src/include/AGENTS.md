@@ -139,7 +139,8 @@ It also defines the bulk of the library's internal object *types* — the
 - **Peer / namespace model.** `pmix_peer_t`, `pmix_namespace_t`,
   `pmix_rank_info_t`, `pmix_personality_t`, `pmix_epilog_t`. Read the
   field comments — several encode hard-won invariants (e.g. the
-  `pmix_peer_t.gds` per-peer GDS override, the `local_app_fini_fired`
+  `pmix_peer_t.jobdata_gds` record and `pmix_namespace_t.gds_in_use`
+  flag behind "one datastore per namespace", the `local_app_fini_fired`
   re-fire guard, and the collective-tracker `departed`-vs-`local_cbs`
   identity rule at ~line 604).
 - **The wire command enum.** `pmix_cmd_t` and the `PMIX_*_CMD` values

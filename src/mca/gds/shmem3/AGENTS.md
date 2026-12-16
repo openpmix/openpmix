@@ -134,12 +134,20 @@ that must not happen.
 Two gates must both pass:
 
 1. **Build gate (`configure.m4`).** `shmem3` builds **only** on a 64-bit,
-   non-Apple host — it depends on a large virtual address space and the
-   `/proc/self/maps`-based virtual-memory-hole finder (`pmix_vmem_find_hole`).
+   non-Apple host with `memfd_create()` and the file seals
+   (`PMIX_HAVE_MEMFD`, from `config/pmix.m4`) — it depends on a large
+   virtual address space, the `/proc/self/maps`-based virtual-memory-hole
+   finder (`pmix_vmem_find_hole`), and sealed memfds for its segments.
    On macOS, or a 32-bit target, the component is not compiled at all.
-2. **Runtime gate (`component_query`).** Even where built, it disqualifies
-   itself (`*priority = 0`, returns an error) if `/proc/self/maps` is not
-   accessible. Otherwise it bids priority **20**.
+2. **Runtime gate (`component_query`, then `init`).** Even where built,
+   it disqualifies itself (`*priority = 0`, returns an error) if
+   `/proc/self/maps` is not accessible. Its `init` makes, maps and seals
+   a one-page segment (`pmix_shmem_probe()`) and fails where it cannot -
+   a kernel without the seals, a sandbox that blocks memfd or `/proc`.
+   A module whose `init` fails is never made active, so it is neither
+   used nor offered to a client, and job data goes to `hash`. There is
+   deliberately no unsealed way to make a segment. Otherwise it bids
+   priority **20**.
 
 Because 20 > `hash`'s 10, `shmem3` is assigned to a peer in preference to
 `hash` wherever it is available and the caller did not request a specific
@@ -245,8 +253,9 @@ The core mechanism is a **bump allocator over shared memory**, the
   (`session->smdata`), and **`MODEX`** (`smmodex` — the modex hash table).
 - **Server (writer).** `shmem3_segment_create_and_attach` pre-sizes a
   segment (data size × empirical "fluff" × the `segment_size_multiplier`
-  MCA param), creates a backing file in a directory the host names,
-  finds a free virtual-address hole with `pmix_vmem_find_hole`, and mmaps
+  MCA param), creates it in a directory the host names - as a file whose
+  name is removed at once, see "Who may open a segment" - finds a free
+  virtual-address hole with `pmix_vmem_find_hole`, and mmaps
   the segment there with `PMIX_SHMEM_MUST_MAP_AT_RADDR`. It retries on a
   lost hole (another thread, `dlopen`, the allocator, or ASan can steal the
   located address between find and map — up to `MAX_ATTACH_ATTEMPTS`
@@ -257,33 +266,40 @@ The core mechanism is a **bump allocator over shared memory**, the
   `abort()`s with a guidance message — size those generously. A modex
   segment is the exception: see "A modex that outgrows its segment"
   below.
-- **Where the backing files go.** A job's own segments go in the job's
-  directory (`PMIX_NSDIR`), falling back to the server's (`PMIX_TMPDIR`),
-  then `$TMPDIR` or `/tmp` (`fetch_base_tmpdir`). A **session's** segment
-  never goes in a job's directory. It is built by whichever job first
-  needs it, but every later job in the session is handed the same
-  segment, and a host removes a job's directory when the job ends. A
-  session segment in the first job's directory left every later job
-  unable to open its own session's segment, so it lost shmem3. A
-  session's segment goes in `PMIX_TMPDIR`, which lasts as long as the
-  server (`test/unit/session_segment_dir`).
-- **A session is copied per user.** A segment is given to one user and
-  readable by that user alone (`shmem3_segment_fix_perms`), but a session
+- **A segment is in no directory.** Each is a memfd, so nothing a host
+  removes - a job's directory when the job ends, say - can take one
+  away. That matters most for a **session's** segment: it is built by
+  whichever job first needs it, and every later job in the session is
+  handed the same one, so it has to outlive the first job
+  (`test/unit/session_segment_dir`). A segment's name
+  (`get_shmem3_backing_path()`, held in `shmem->backing_path`) is only a
+  label: the memfd's, and what a client tells one generation from the
+  next by.
+- **A session is copied per user.** A session segment is handed only to
+  the jobs of one user, but a session
   holds the jobs of any number of users - on a DVM serving several, all of
   them are in its default session. So `pmix_gds_shmem3_session_t` is keyed
   by session *and* user: the session's own record (`uid == (uid_t)-1`)
   holds the whole description and no segments, and each user's jobs share
-  a copy built from it, with segments of its own that no group may read.
+  a copy built from it, with segments of its own.
   A description - from `PMIx_server_register_session` or a job's
   registration - is folded into the record and applied to every copy
-  (`pmix_gds_shmem3_session_describe`). A user's copy, and its files, goes
-  with the last of that user's jobs in the session
+  (`pmix_gds_shmem3_session_describe`). A user's copy, and its segments,
+  goes with the last of that user's jobs in the session
   (`pmix_gds_shmem3_session_leave`); the record stays until the host
   deregisters the session.
 - **Client (reader).** The server packs, per segment, a *seg blob*
-  containing the backing-file path, size, and the **header address** it was
-  mapped at. These are bundled into
-  `job->conni` and copied into the `register_job_info` reply. The client's
+  containing the segment's name, where its read-only descriptor sits in
+  the message's descriptor list (`SHMEM3_SEG_FDIX_KEY`), its size, and the
+  **header address** it was mapped at. These are bundled into
+  `job->conni`, with the descriptors, and copied into the
+  `register_job_info` reply - payload and descriptors both
+  (`pmix_bfrops_base_buffer_copy_fds`). The descriptors are borrowed from
+  each segment's holder (`pmix_shmem_segment_reader()`), so copying them
+  takes references, not descriptors: a reply waiting to be sent holds
+  none of its own. The reply must carry no
+  descriptor ahead of them, since the blob's index counts from the start
+  of the list. The client's
   `store_job_info` → `client_connect_to_shmem3_from_buffi` unpacks each seg
   blob and calls `shmem3_attach`, mapping the segment **at the same fixed
   address** the server used (`PMIX_SHMEM_MUST_MAP_AT_RADDR`). Because the
@@ -317,25 +333,17 @@ undo by accident:
 
 - **Nothing zeroes a block, and nothing needs to.** A bump allocator only
   ever hands out space no caller has touched, and
-  `pmix_shmem_segment_create()` creates its backing file `O_CREAT | O_EXCL`
-  and `ftruncate`s it from empty — so every page of a fresh segment reads
-  as zero. `tma_calloc()` therefore returns zeroed storage without writing
-  a byte, and so, incidentally, does `tma_malloc()`. The `memset` that used
-  to be there only forced the whole segment resident up front instead of
-  letting demand paging bring in what is actually used, and the segment is
-  sized *far* larger than its contents (see `get_modex_sizing_data()`), so
-  that was the largest avoidable cost in building one.
-
-  **The exclusive create is load-bearing**, not tidiness. Segments are
-  unlinked when the server lets go, so a backing path collides only
-  with a file some earlier server left behind when it died — but the path
-  is built from the pid, and pids get reused. Reusing that file would leave
-  its bytes in place, since `ftruncate()` to the same or a smaller size
-  zeroes only the extension past the old end; the create removes it and
-  starts from an empty file instead (see "Composing a path PMIx will then
-  open" in [`src/util/AGENTS.md`](../../../util/AGENTS.md)). If that guarantee ever
-  weakens, restore the `memset` in `tma_carve()` rather than at the call
-  sites.
+  `pmix_shmem_segment_create()` makes a new memfd and `ftruncate`s it from
+  empty — so every page of a fresh segment reads as zero. `tma_calloc()`
+  therefore returns zeroed storage without writing a byte, and so,
+  incidentally, does `tma_malloc()`. The `memset` that used to be there
+  only forced the whole segment resident up front instead of letting
+  demand paging bring in what is actually used, and the segment is sized
+  *far* larger than its contents (see `get_modex_sizing_data()`), so that
+  was the largest avoidable cost in building one. A memfd is always new -
+  its name is a label, not a path - so no earlier run's bytes can be
+  under it. If that guarantee ever weakens, restore the `memset` in
+  `tma_carve()` rather than at the call sites.
 
 ### Job-level data has one home, and `PMIX_RANK_UNDEF` has to reach it
 
@@ -529,21 +537,24 @@ build with several fabric providers and a GPU runtime could plausibly
 reach the high hundreds, and the table above says what that would cost.
 Measure the daemon before assuming it.
 
-### The fixed-address attach failure and GDS fallback
+### The fixed-address attach failure and the switch to hash
 
 A client may be unable to map the segment at the server's chosen address —
 its own VM layout (ASLR, what is already mapped) differs. `shmem3_attach`
 translates that specific failure into **`PMIX_ERR_TAKE_NEXT_OPTION`**,
 which propagates up unchanged through `client_connect_to_shmem3_from_buffi`
-and triggers the framework's **GDS fallback** (`fallback_to_next_gds` in
-`src/client/pmix_client.c`): the client switches to the next module
-(`hash`) via `peer->gds` and re-requests its job data with
-`PMIX_GDS_FALLBACK_CMD`. This is why a failed attach is *not* fatal to
-`PMIx_Init`. The `force_client_attach_failure` MCA parameter exists solely
-to exercise this path in tests without depending on each process's VM
-layout — never set it in production.
+to `fallback_to_hash()` in `src/client/pmix_client.c`: the client switches
+to `hash` and reports it with `PMIX_GDS_FALLBACK_CMD`. A namespace has
+one datastore, so the server switches the namespace to `hash` with it if
+no client is using `shmem3` yet, and refuses the client otherwise - see
+"One datastore per namespace" in [`../AGENTS.md`](../AGENTS.md). So a
+failed attach is not fatal to `PMIx_Init` when every client of the node
+fails alike, and is fatal to the job when only some do. The
+`force_client_attach_failure` MCA parameter exists solely to exercise this
+path in tests without depending on each process's VM layout — never set
+it in production.
 
-**That fallback only exists at init.** It is reached because
+**That switch only exists at init.** It is reached because
 `PMIx_Init` re-requests its job data, and the *server* can re-register
 that data in another module's format. Nothing that arrives afterwards
 can: `PMIX_GDS_RECV_MODEX_COMPLETE` resolves a single module and a
@@ -707,7 +718,7 @@ terabytes of empty space.
 | `gds_shmem3_arena_modex_slots` | size_t (default `max_generations + 1`) | how many generations of each of a job's modex and local data the arena can hold at once. This many are reserved for each of the two, and the total is capped at 32. `0` reserves no slots. Past the last slot a generation is placed outside the arena. |
 | `gds_shmem3_arena_job_slots` | size_t (default `8`) | how many job segments the arena reserves room for. The job's own is the first; each addition a host makes to a registered job publishes another. A segment past the last slot is placed independently, and a client may then fail to map it at the address the server chose. |
 | `gds_shmem3_offset_placement` | bool (default `true`) | place segments a quarter of the way into the biggest hole instead of at its midpoint. |
-| `gds_shmem3_force_client_attach_failure` | bool (default `false`) | **testing only** — force *every* client attach to fail, so the init-time GDS fallback can be exercised. |
+| `gds_shmem3_force_client_attach_failure` | bool (default `false`) | **testing only** — force *every* client attach to fail, so the init-time switch to `hash` can be exercised. |
 | `gds_shmem3_force_modex_attach_failure` | bool (default `false`) | **testing only** — force only the *modex* attach to fail. This is the one `force_client_attach_failure` cannot reach: that one fails the init attach too, so the client leaves `PMIx_Init` on `hash` and never reaches a fence on `shmem3`. Drives `examples/modex_attach_fail.c`. |
 | `gds_shmem3_force_update_attach_failure` | bool (default `false`) | **testing only** — force a *job or session* segment delivered AFTER `PMIx_Init` to fail. Neither parameter above reaches that: one fails the init attach too, the other is scoped to the modex. Drives `test/unit/update_attach_fail`. |
 
@@ -732,18 +743,20 @@ creates a fresh segment named after the generation (the backing path is
 built from the nspace, pid and name, so the name has to differ or they
 collide).
 
-Handing off is safe because dropping the server's handle unlinks the
-backing file but leaves a client that still has it mapped with a valid
-mapping - only the name goes (`pmix_shmem_segment_detach` in
-`src/util/pmix_shmem.c`). A client that had not yet opened the old
-generation fails to, and falls back like any client the file's mode does
-not admit (below).
+Handing off is safe because a segment lives as long as anything holds
+it: dropping the server's handle closes the server's descriptors, and a
+client that still has the segment mapped keeps a valid mapping. A
+descriptor in a message the client has not yet read holds it too, so a
+client always gets to map a generation it was told about. (Before
+segments went by descriptor, a client that had not yet opened the old
+generation failed to, and fell back.)
 
 **Our own ranks are not stored in the modex.** A fence result carries
 our own clients' blobs too, flagged `PMIX_GDS_MODEX_OWN`;
 `server_store_modex_cb()` returns at once for one, before a segment is
-made, so a result of nothing but our own ranks builds no generation. Our
-`gds/hash` store holds those ranks' data at every scope, and nothing read
+made, so a result of nothing but our own ranks builds no generation. The
+server holds those ranks' data already - in `gds/hash` and the local
+chain (see "The chain is the server's one copy" below) - and nothing read
 the modex copy: same-node readers use the local chain, other nodes their
 own server's modex. Do not write to `mypeer`'s hash copy for such a blob
 either - it can be newer than the blob (see `src/server/AGENTS.md`).
@@ -758,7 +771,7 @@ same-node peer at all. Before this was fixed it did, and a key put at
 both scopes came back as its `PMIX_REMOTE` copy (openmpi#14873).
 
 Same-node data has a chain of its own, `job->local_chain`
-(`PMIX_GDS_SHMEM3_LOCAL_ID`, backing files `localdata.<gen>`). It is the
+(`PMIX_GDS_SHMEM3_LOCAL_ID`, segments named `localdata.<gen>`). It is the
 modex machinery again - root `pmix_gds_shmem3_shared_modex_data_t`, slots
 from the same arena pool, newest-first walk - holding what the server's
 own clients put at `PMIX_LOCAL` and `PMIX_GLOBAL` scope. The design is in
@@ -770,26 +783,58 @@ own clients put at `PMIX_LOCAL` and `PMIX_GLOBAL` scope. The design is in
   the server completes itself - before the reply loop, because the reply
   (`server_mark_modex_complete()`) is what tells clients the generation
   exists. `server_build_local()` writes only the `"rank:key"` entries
-  `server_local_committed()` recorded on `job->local_pending` since the
-  last build, re-read from the server's own `hash` store, so a fence with
-  nothing new adds no generation.
+  `server_local_committed()` recorded on `job->local_pending` (a hash
+  table used as a set, so noting and looking up a key cost the same
+  however many are pending) since the last build, re-read from the server's own `hash` store, so a fence with
+  nothing new adds no generation. A whole build (see "Bounding the
+  chains") also reads what the chain already holds for each rank
+  (`pmix_gds_shmem3_local_held()`), since `hash` no longer does.
+- **The chain is the server's one copy.** Once a generation is
+  published, `local_drop_published()` takes each value it holds out of
+  `mypeer`'s `hash` store (`PMIX_GDS_DROP_PUBLISHED`). What stays in
+  `hash`: `PMIX_REMOTE` puts (never published), values committed since
+  the last build, and values `pmix_gds_shmem3_segment_can_hold()`
+  refuses. So no server code may read a client's posted data with a bare
+  `PMIX_GDS_FETCH_KV` on `mypeer`: it goes through
+  `pmix_gds_base_fetch_committed()` (see
+  [`../base/AGENTS.md`](../base/AGENTS.md)), which reads this module's
+  fetch after `hash`. For that read, a `PMIX_REMOTE` fetch reads the
+  local chain's `globaltab` after the modex, since our own clients are
+  not in the modex.
 - **A local generation keeps scope.** `local_gather()` reads each rank's
   `hash` `local` and `global` tables exactly (`cb.scope_exact`), and
   `local_write()` stores them in the segment's `hashtab` and `globaltab`.
   Anything that walks a local generation - `local_fetch_tables()`,
-  `local_chain_holds()`, `chain_rank_bound()`, the rank listing of a
-  whole build in `local_gather()` - must visit both tables, or a rank or
+  `pmix_gds_shmem3_local_held()`, `chain_rank_bound()`, the rank listing
+  of a whole build in `local_gather()` - must visit both tables, or a rank or
   key that is only `PMIX_GLOBAL` goes missing. A modex generation leaves
   `globaltab` NULL. An exact fetch at `PMIX_LOCAL` or `PMIX_GLOBAL` reads
   only the matching table; that read is how the server tells a value it
   may send off the node from one it may not.
-- **Replacing a key between fences withdraws it.** The newest generation
-  holding a key keeps answering until the next fence, so
-  `server_local_committed()` tombstones a key a published generation
-  holds and sends every other local client the `PMIX_DEL_LOCAL` notice a
-  delete sends (which also drops the key from their caches). The
-  committing client is skipped: its own data is read from its own store
-  (see below), and the notice would delete the value it just put there.
+- **A commit over a published key restores it first.** The newest
+  generation holding a key keeps answering until the next fence, and
+  `hash` no longer holds the value, so `gds/hash`'s own scope rules -
+  a `PMIX_LOCAL` put over a `PMIX_GLOBAL` value keeps the old value for
+  other nodes, a `PMIX_DEL_REMOTE` keeps it for this one - would have
+  nothing to act on. `server_local_committing()` runs from
+  `pmix_server_commit` before the value is stored: it copies every
+  published value of the key, from both tables, back into `hash` and
+  marks it on `job->local_pending`. Then the commit proceeds as before.
+  A put first looks for its own identity (the key with exactly its
+  qualifiers) with `pmix_gds_shmem3_local_holds()`, a keyed lookup, and
+  does nothing if the chain does not hold it: a put changes only that
+  identity in `gds/hash`, so there is nothing to restore, and copying the
+  rank's whole table for every committed value made a commit cost grow
+  with everything the rank had published. A `PMIX_REMOTE` put looks only
+  in `globaltab`; over a key held only at `PMIX_LOCAL` it changes nothing
+  this node reads, and withdrawing it would send every local client back
+  to the server for it. A delete takes every value of the key, so it
+  always restores.
+  For a put it also tombstones the key and sends every other local client
+  the `PMIX_DEL_LOCAL` notice a delete sends (which also drops the key
+  from their caches); a delete makes its own tombstone. The committing
+  client is skipped: its own data is read from its own store (see below),
+  and the notice would delete the value it just put there.
 - **A tombstone is dated per chain.** `local_generation` is one past the
   number of the newest local generation held when it was made
   (`pmix_gds_shmem3_local_count()`) and shadows only those below it, so
@@ -867,23 +912,80 @@ deleted-key notice to local clients, which is idempotent.
 
 ### Who may open a segment
 
-Only the server writes a segment; clients open the backing file
-read-only and map it read-only (`src/util/pmix_shmem.c`).
-`shmem3_segment_fix_perms()` gives the file to the job's owner - the
-`PMIX_USERID`/`PMIX_GRPID` the host registered - at `0400`, or `0440` for
-the first group the job's access list names, and never grants write. A
-server that is not root cannot give the file away; it keeps it, and sets
-the group if it can. See `docs/hosts/access-control.rst`.
+No one opens a segment. It is handed over, and once it is handed over no
+one can write it.
 
-A client the mode does not admit - of another user's job (a multi-job
-fence hands a client other jobs' modex segments), or of a job the server
-could not give the file to - fails to open it. `shmem3_attach()` turns
-that `PMIX_ERR_FILE_OPEN_FAILURE` into `PMIX_ERR_TAKE_NEXT_OPTION`, like a
-fixed-address map that could not be placed: inside `PMIx_Init` the client
-switches to `hash`; after it, that segment's realm is marked incomplete
-and its lookups go to the server, which applies the access rule. The
-testing-only parameter `force_attach_denied` produces that failure;
-`test/unit/run_gds_fallback.pl` uses it.
+- **The server makes it as a memfd.** `pmix_shmem_segment_create()`
+  calls `memfd_create(MFD_CLOEXEC | MFD_ALLOW_SEALING)` and opens a
+  second, read-only descriptor by reopening the first through
+  `/proc/self/fd` - accepted only if it reached the same memfd. A memfd
+  is in no directory, so nothing names a segment. The server maps it
+  read-write through the writable descriptor (`shmem->wfd`) and builds
+  it.
+- **The server seals it before telling anyone of it.** Each publish
+  routine (`publish_modex_generation()`, `publish_local_generation()`,
+  `pmix_gds_shmem3_publish_job_segment()`,
+  `pmix_gds_shmem3_publish_session_segment()`) first calls
+  `seal_if_built_here()`, which calls `pmix_shmem_segment_seal()`: the
+  server's own mapping is replaced, in place, by a read-only one made
+  from the read-only descriptor; `F_SEAL_WRITE | F_SEAL_SHRINK |
+  F_SEAL_GROW | F_SEAL_SEAL` are added; and the writable descriptor is
+  closed. The order is the kernel's: `F_SEAL_WRITE` is refused while a
+  writable shared mapping exists, and a shared mapping made through a
+  writable descriptor counts as one even if it is read-only, which is
+  why the remap goes through the read-only descriptor. After the seal
+  the kernel refuses every write, writable mapping and resize, through
+  any descriptor - the server's own included. So **nothing may write a
+  published segment**, not even to tidy up: the allocator context a
+  segment's `tma` points to is released through
+  `tma_release_alloc_ctx()`, which reads the pointer and leaves it in
+  place, where `PMIX_RELEASE()` on the field would clear it and fault.
+- **A client is handed a descriptor.** `pack_shmem3_connection_info()`
+  puts a copy of the server's read-only descriptor on the message the seg
+  blob travels in (`pmix_buffer_t.fds`), and the ptl sends it with the
+  message over the local socket - see "Descriptors travel with a message"
+  in `src/mca/ptl/base/AGENTS.md`. It borrows it from
+  `pmix_shmem_segment_reader()`, which gives none for a segment that is
+  not sealed, so an unsealed segment cannot be handed out. The client
+  takes the descriptor out of the delivered message
+  (`unpack_shmem3_connection_info()`), maps the segment read-only from it
+  at the fixed address, and closes it.
+- **What a client can then do.** Read the segment, and nothing else. The
+  descriptor was opened read-only, so no mapping made from it can be
+  writable, and the mapping cannot be made writable later. A process
+  that reopens the memfd for writing - one of the server's own user can,
+  through the server's `/proc/<pid>/fd`, and so can root - still cannot
+  write it, map it writable or resize it: the seal does not depend on
+  modes or on who the process is. Once it has mapped the segment the
+  client holds no descriptor on it at all.
+  `test/unit/shmem3_segment_access` checks each of these from a real
+  client, reopening every segment it can for writing - its own mappings
+  and the server's descriptors - and `test/unit/util/util_shmem.c`
+  checks the segment itself.
+- **Who is handed one.** A job's own processes, for the job's segments.
+  At a fence, the namespaces the fence spans are described only to a peer
+  `pmix_server_peer_may_access()` admits; any other peer misses locally
+  and asks the server, which applies the access rule. A session segment
+  goes only to the jobs of that session copy's user, because a peer is
+  only ever described its own job's session. See
+  `docs/hosts/access-control.rst`.
+- **Only the local socket carries descriptors**, so only a peer there is
+  given shmem3. The module says so (`local_only` in
+  `pmix_gds_base_module_t`): a client of an earlier release, over TCP, is
+  given another module, and is refused if its namespace is already on
+  shmem3 (`ptl_base_connection_hdlr.c`; `test/unit/ptl_accept`).
+- **A blob with no descriptor** - none was sent, or the index names none -
+  fails its attach with `PMIX_ERR_FILE_OPEN_FAILURE`, which
+  `shmem3_attach()` turns into `PMIX_ERR_TAKE_NEXT_OPTION`, like a
+  fixed-address map that could not be placed.
+
+The cost on the server is one descriptor per live segment, held for the
+segment's life by the segment's handle (`shmem->reader`, a
+`pmix_fd_holder_t`) and shared by reference with every message that
+carries it. A retired generation's descriptor goes when its handle and
+the last reply still carrying it are gone
+(`test_shmem3_reply_refresh_keeps_job_segment()` in
+`test/unit/gds_datastore.c` holds fifty replies and expects one).
 
 The client tells generations apart by the **backing path**, which the
 seg blob already carries, so this is not a wire-format change and needs
@@ -1003,12 +1105,13 @@ A client numbers its modex generations by the server's number
 skipped does not put it behind.
 
 `test/unit/gds_datastore`'s `test_shmem3_modex_fold()` stores 2K + 1
-generations into one job: it checks that no more than K backing files
-exist, that a key only the first generation carried, a key a later one
-deleted, a key every generation replaced, and a qualified value from
-two generations all read back right, and that deregistering removes
-every file. Breaking the replay fails three of its cases, and never
-building a whole generation fails the file count.
+generations into one job: it checks that the server holds no more than
+K of them (it counts its descriptors on them in `/proc/self/fd`, since a
+segment has no name on disk), that a key only the first generation
+carried, a key a later one deleted, a key every generation replaced,
+and a qualified value from two generations all read back right, and
+that deregistering releases every one. Breaking the replay fails three
+of its cases, and never building a whole generation fails the count.
 
 ## Sessions: one object, one segment, N jobs
 
@@ -1214,7 +1317,7 @@ later fence is alive again.
 
 **Both ends have to advance that counter, and only the server's names
 anything.** `job->modex_generation` was introduced to name the next
-backing file, which is a server-side job — a client is told the path —
+segment, which is a server-side job — a client is told the name —
 so it was documented and treated as server-only. But it is *also* what
 dates a tombstone, and `del_key()` runs on the client too. A client that
 left it at zero stamped every tombstone with generation zero, and
@@ -1259,9 +1362,8 @@ as success.
   through the TMA (`PMIX_NEW(type, tma)`) so their addresses live in the
   segment. This is the single easiest way to corrupt the store.
 - **Clients are read-only, and the kernel enforces it.** The server
-  writes; a client opens the backing file `O_RDONLY` and maps it
-  `PROT_READ`, and the file itself is `0400` (`0440` to a listed group)
-  - see "Who may open a segment". A client-side write is a SIGSEGV on the
+  writes; a client maps the segment `PROT_READ` from a read-only
+  descriptor it is handed - see "Who may open a segment". A client-side write is a SIGSEGV on the
   instruction that did it rather than corruption some other process trips
   over later. Do not add a client-side write path — it will not silently
   work.
@@ -1416,8 +1518,8 @@ a 64-bit, non-Apple host, with no `|| test "$pmix_testbuild" = "1"` escape,
 so it is not even compiled there. A change made on a Mac has not been
 compiled until it has been built on Linux.
 `contrib/dockerswarm/run-gds-tests.sh` is the suite that does that and then
-exercises it: server and clients on `shmem3`, a client forced onto the
-fallback path with `PMIX_MCA_gds_shmem3_force_client_attach_failure`, and
+exercises it: server and clients on `shmem3`, clients forced onto
+`hash` with `PMIX_MCA_gds_shmem3_force_client_attach_failure`, and
 cross-node fetches that reach the modex.
 
 `test/unit/gds_datastore` covers the *framework* contracts this component

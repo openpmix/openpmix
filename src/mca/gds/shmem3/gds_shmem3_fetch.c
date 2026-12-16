@@ -1389,6 +1389,38 @@ local_fetch(
     return local_fetch_tables(job, LOCAL_TAB_BOTH, rank, key, qualifiers, nqual, kvs);
 }
 
+pmix_status_t
+pmix_gds_shmem3_local_held(
+    pmix_gds_shmem3_job_t *job,
+    pmix_rank_t rank,
+    bool global,
+    pmix_list_t *kvs
+) {
+    return local_fetch_tables(job, global ? LOCAL_TAB_GLOBAL : LOCAL_TAB_LOCAL, rank, NULL,
+                              NULL, 0, kvs);
+}
+
+bool
+pmix_gds_shmem3_local_holds(
+    pmix_gds_shmem3_job_t *job,
+    pmix_rank_t rank,
+    bool global,
+    const char *key,
+    pmix_info_t *qualifiers,
+    size_t nqual
+) {
+    pmix_list_t kvs;
+    pmix_status_t rc;
+    bool found;
+
+    PMIX_CONSTRUCT(&kvs, pmix_list_t);
+    rc = local_fetch_tables(job, global ? LOCAL_TAB_GLOBAL : LOCAL_TAB_LOCAL, rank, key,
+                            qualifiers, nqual, &kvs);
+    found = (PMIX_ERR_NOMEM == rc || (PMIX_SUCCESS == rc && 0 < pmix_list_get_size(&kvs)));
+    PMIX_LIST_DESTRUCT(&kvs);
+    return found;
+}
+
 /* Did the server leave a value out of any segment this job's reads
  * consult? Then a request for "everything" cannot be answered here -
  * see pmix_gds_shmem3_segment_can_hold(). */
@@ -1702,10 +1734,13 @@ visible_fetch_any(
     return excluded ? PMIX_ERR_EXISTS_OUTSIDE_SCOPE : PMIX_ERR_NOT_FOUND;
 }
 
-/* Which store a non-PMIx_Get fetch reads. */
+/* Which store a non-PMIx_Get fetch reads. STORE_LOCAL_GLOBAL is the
+ * local chain's PMIX_GLOBAL table alone: what the server's own clients
+ * posted that another node may see. */
 typedef enum {
     STORE_JOB,
     STORE_LOCAL,
+    STORE_LOCAL_GLOBAL,
     STORE_MODEX
 } store_t;
 
@@ -1724,6 +1759,8 @@ store_fetch(
             return job_fetch(job, rank, key, qualifiers, nqual, kvs);
         case STORE_LOCAL:
             return local_fetch(job, rank, key, qualifiers, nqual, kvs);
+        case STORE_LOCAL_GLOBAL:
+            return local_fetch_tables(job, LOCAL_TAB_GLOBAL, rank, key, qualifiers, nqual, kvs);
         case STORE_MODEX:
             return modex_fetch(job, rank, key, qualifiers, nqual, kvs);
     }
@@ -1978,8 +2015,13 @@ shmem3_fetch_from_job(
 
     /* Everything else reads the stores as the scope names them: the job's
      * data, the local chain (PMIX_LOCAL and PMIX_GLOBAL puts by this
-     * node's processes), the modex (PMIX_REMOTE and PMIX_GLOBAL puts by
-     * all). A wildcard rank or PMIX_INTERNAL is job data only. */
+     * server's own clients), the modex (PMIX_REMOTE and PMIX_GLOBAL puts
+     * by everyone else). A wildcard rank or PMIX_INTERNAL is job data
+     * only. PMIX_REMOTE reads the local chain's PMIX_GLOBAL table after
+     * the modex: our own clients are not in the modex, and the server
+     * reads their PMIX_REMOTE view this way once a fence has published
+     * it - its own store keeps their PMIX_REMOTE puts, and no longer the
+     * PMIX_GLOBAL ones (see server_build_local()). */
     store_t stores[3];
     size_t nstores = 0;
     if (PMIX_INTERNAL == scope || PMIX_RANK_WILDCARD == proc->rank) {
@@ -1989,6 +2031,7 @@ shmem3_fetch_from_job(
         stores[nstores++] = STORE_LOCAL;
     } else if (PMIX_REMOTE == scope) {
         stores[nstores++] = STORE_MODEX;
+        stores[nstores++] = STORE_LOCAL_GLOBAL;
     } else if (PMIX_GLOBAL == scope || PMIX_SCOPE_UNDEF == scope) {
         stores[nstores++] = STORE_JOB;
         stores[nstores++] = STORE_LOCAL;
@@ -2010,9 +2053,11 @@ shmem3_fetch_from_job(
             // there is no need to check other scopes for reserved keys
             return PMIX_SUCCESS;
         }
-        /* PMIX_GLOBAL collects from every store, as it always has; the
-         * rest stop at the first that answers */
-        if (PMIX_GLOBAL != scope) {
+        /* PMIX_GLOBAL collects from every store, as it always has, and
+         * so does a request for everything at a scope: the job's data
+         * about a rank always answers, and stopping there left out what
+         * the rank posted. A keyed read stops at the first that answers. */
+        if (PMIX_GLOBAL != scope && NULL != key) {
             break;
         }
     }
@@ -2033,7 +2078,9 @@ shmem3_fetch_from_job(
         } else {
             rc = job_fetch(job, proc->rank, key, qualifiers, nqual, kvs);
             if (PMIX_SUCCESS != rc && PMIX_ERR_NOMEM != rc) {
-                rc = local_fetch(job, proc->rank, key, qualifiers, nqual, kvs);
+                /* the PMIX_GLOBAL table was read above */
+                rc = local_fetch_tables(job, LOCAL_TAB_LOCAL, proc->rank, key, qualifiers,
+                                        nqual, kvs);
             }
         }
         if (PMIX_ERR_NOMEM == rc) {

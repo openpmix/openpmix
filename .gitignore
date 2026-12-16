@@ -379,6 +379,7 @@ test/unit/ptl_search
 test/unit/bfrops_size_floor
 test/unit/ptl_frame
 test/unit/ptl_sendrecv
+test/unit/ptl_fds
 test/unit/ptl_listener
 test/unit/ptl_loopback
 test/unit/ptl_legacy_ack
@@ -424,6 +425,7 @@ test/unit/event_forward
 test/unit/session_update
 test/unit/session_job_array
 test/unit/session_segment_dir
+test/unit/shmem3_segment_access
 test/unit/update_attach_fail
 test/unit/job_data_update
 test/unit/job_data_hash

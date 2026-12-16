@@ -41,6 +41,7 @@
 #include "src/mca/base/pmix_mca_base_framework.h"
 #include "src/mca/bfrops/bfrops.h"
 #include "src/mca/mca.h"
+#include "src/util/pmix_fd.h"
 
 BEGIN_C_DECLS
 
@@ -1270,6 +1271,31 @@ PMIX_EXPORT pmix_status_t pmix_bfrop_get_data_type(pmix_pointer_array_t *regtype
 PMIX_EXPORT pmix_status_t pmix_bfrops_base_copy_payload(pmix_buffer_t *dest, pmix_buffer_t *src);
 
 PMIX_EXPORT pmix_status_t pmix_bfrops_base_embed_payload(pmix_buffer_t *dest, pmix_byte_object_t *src);
+
+/* Descriptors that go with a buffer sent as a message - see pmix_buffer_t.
+ *
+ * add_fd stores a duplicate of fd, the buffer's own, at the index it
+ * returns. add_fd_ref borrows holder's descriptor instead, taking a
+ * reference on holder rather than a descriptor: use it for one that many
+ * messages carry. take_fd hands the one at index to the caller, who then
+ * owns it (-1 if there is none) - a duplicate, if it was borrowed.
+ * copy_fds appends all of src's to dest, at the same indices if dest had
+ * none: duplicates of src's own, and another reference on each borrowed
+ * one; a src with an empty slot is refused, since the copy is to be sent. own_fds replaces each borrowed one with a duplicate of the
+ * buffer's own, for a buffer whose list is handed on as plain
+ * descriptors; one that cannot be duplicated is left empty, and its
+ * status returned. close_fds closes the buffer's own and releases the
+ * borrowed ones */
+PMIX_EXPORT pmix_status_t pmix_bfrops_base_buffer_add_fd(pmix_buffer_t *buf, int fd,
+                                                         size_t *index);
+PMIX_EXPORT pmix_status_t pmix_bfrops_base_buffer_add_fd_ref(pmix_buffer_t *buf,
+                                                             pmix_fd_holder_t *holder,
+                                                             size_t *index);
+PMIX_EXPORT int pmix_bfrops_base_buffer_take_fd(pmix_buffer_t *buf, size_t index);
+PMIX_EXPORT pmix_status_t pmix_bfrops_base_buffer_copy_fds(pmix_buffer_t *dest,
+                                                           const pmix_buffer_t *src);
+PMIX_EXPORT pmix_status_t pmix_bfrops_base_buffer_own_fds(pmix_buffer_t *buf);
+PMIX_EXPORT void pmix_bfrops_base_buffer_close_fds(pmix_buffer_t *buf);
 
 PMIX_EXPORT pmix_status_t pmix_bfrops_base_value_load(pmix_value_t *v, const void *data,
                                                       pmix_data_type_t type);

@@ -26,6 +26,7 @@
 #include "src/common/pmix_attributes.h"
 #include "src/mca/bfrops/base/base.h"
 #include "src/mca/bfrops/bfrops.h"
+#include "src/mca/gds/base/base.h"
 #include "src/mca/ptl/base/base.h"
 #include "src/threads/pmix_threads.h"
 #include "src/util/pmix_argv.h"
@@ -456,7 +457,14 @@ void pmix_parse_localquery(int sd, short args, void *cbdata)
 
             } else {
                 rc = PMIX_ERR_NOT_FOUND;
-                if (!nocopy) {
+                if (nocopy) {
+                    /* nothing of ours to answer with */
+                } else if (pmix_gds_base_reads_committed()) {
+                    /* what a client posted may be held by its namespace's
+                     * module rather than our store - see
+                     * pmix_gds_base_fetch_committed() */
+                    rc = pmix_gds_base_fetch_committed(NULL, &cb);
+                } else {
                     PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
                 }
                 if (PMIX_SUCCESS == rc) {

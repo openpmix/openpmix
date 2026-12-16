@@ -158,6 +158,7 @@
 #include "src/include/pmix_globals.h"
 #include "src/mca/bfrops/base/base.h"
 #include "src/mca/bfrops/bfrops_types.h"
+#include "src/mca/gds/base/base.h"
 #include "src/mca/psec/base/base.h"
 #include "src/mca/ptl/base/base.h"
 #include "src/mca/ptl/base/ptl_base_handshake.h"
@@ -216,6 +217,8 @@ static pmix_info_t *js_info(int n)
 #define CHILD_PASS  0
 #define CHILD_FAIL  1
 #define CHILD_SETUP 2
+/* the case has nothing to check here */
+#define CHILD_SKIP  3
 
 static int npass = 0;
 static int nfail = 0;
@@ -229,6 +232,8 @@ static bool ack_local = false;
 static const char *ack_bfrops = AC_BFROPS;
 /* the buffer type a TCP connect-ack names */
 static uint8_t ack_bftype = PMIX_BFROP_BUFFER_NON_DESC;
+/* the datastores a connect-ack names */
+static const char *ack_gds = AC_GDS;
 
 /* A server of this release takes a peer of this release only on its local
  * socket, so over TCP a connect-ack - and the info blob it carries - claims
@@ -681,15 +686,22 @@ static char *build_local(uint8_t flag, const char *nspace, pmix_rank_t rank, con
     pmix_proc_t proc;
     char *msg;
     size_t csize, payload;
-    uint8_t bftype = PMIX_BFROP_BUFFER_NON_DESC, one = 1;
+    uint8_t bftype = PMIX_BFROP_BUFFER_NON_DESC, one = 1, ngds;
     bool named = (PMIX_TOOL_NEEDS_ID != flag && PMIX_LAUNCHER_NEEDS_ID != flag);
+    /* ack_gds may list several, comma-separated: each is offered */
+    char **gdss = PMIx_Argv_split(ack_gds, ',');
+    int g;
 
     PMIX_LOAD_PROCID(&proc, nspace, rank);
     payload = strlen(eff_version()) + 1 + 1;
     if (named) {
         payload += strlen(proc.nspace) + 1 + sizeof(uint32_t);
     }
-    payload += 1 + strlen(psec) + 1 + 1 + strlen(eff_bfrops()) + 1 + 1 + 1 + strlen(AC_GDS) + 1;
+    payload += 1 + strlen(psec) + 1 + 1 + strlen(eff_bfrops()) + 1 + 1 + 1;
+    ngds = (uint8_t) PMIx_Argv_count(gdss);
+    for (g = 0; g < ngds; g++) {
+        payload += strlen(gdss[g]) + 1;
+    }
     memset(&hdr, 0, sizeof(hdr));
     hdr.pindex = -1;
     hdr.tag = UINT32_MAX;
@@ -708,8 +720,11 @@ static char *build_local(uint8_t flag, const char *nspace, pmix_rank_t rank, con
     PMIX_PTL_PUT_U8(one);
     PMIX_PTL_PUT_STRING(eff_bfrops());
     PMIX_PTL_PUT_U8(bftype);
-    PMIX_PTL_PUT_U8(one);
-    PMIX_PTL_PUT_STRING(AC_GDS);
+    PMIX_PTL_PUT_U8(ngds);
+    for (g = 0; g < ngds; g++) {
+        PMIX_PTL_PUT_STRING(gdss[g]);
+    }
+    PMIx_Argv_free(gdss);
 
     {
         char *offer = msg;
@@ -765,7 +780,7 @@ static char *build_ack_as_given(uint8_t flag, const char *nspace, pmix_rank_t ra
         if (PMIX_TOOL_NEEDS_ID != flag) {
             payload += strlen(proc.nspace) + 1 + sizeof(uint32_t);
         }
-        payload += strlen(eff_version()) + 1 + strlen(eff_bfrops()) + 1 + 1 + strlen(AC_GDS) + 1;
+        payload += strlen(eff_version()) + 1 + strlen(eff_bfrops()) + 1 + 1 + strlen(ack_gds) + 1;
         if (NULL != blob) {
             payload += blob->size;
         }
@@ -798,7 +813,7 @@ static char *build_ack_as_given(uint8_t flag, const char *nspace, pmix_rank_t ra
     PMIX_PTL_PUT_STRING(eff_version());
     PMIX_PTL_PUT_STRING(eff_bfrops());
     PMIX_PTL_PUT_U8(bftype);
-    PMIX_PTL_PUT_STRING(AC_GDS);
+    PMIX_PTL_PUT_STRING(ack_gds);
     if (NULL != blob) {
         PMIX_PTL_PUT_BLOB(blob->bytes, blob->size);
     }
@@ -2070,6 +2085,306 @@ static int case_tcp_other_rank(void)
         return CHILD_FAIL;
     }
     return CHILD_PASS;
+}
+
+/* Whether this server has gds/shmem3 */
+static bool have_shmem3(void)
+{
+    pmix_info_t ginfo;
+    pmix_gds_base_module_t *mod;
+
+    PMIX_INFO_LOAD(&ginfo, PMIX_GDS_MODULE, "shmem3", PMIX_STRING);
+    mod = pmix_gds_base_assign_module(&ginfo, 1);
+    PMIX_INFO_DESTRUCT(&ginfo);
+    return NULL != mod && 0 == strcmp(mod->name, "shmem3");
+}
+
+/* gds/shmem3 hands its segments over the local socket, so a peer there
+ * that offers it is given it - the check on the two cases below */
+static int case_local_gets_shmem3(void)
+{
+    static const char *const gdss[] = {"shmem3", AC_GDS};
+    char cpsec[65], cbf[65], cgds[65];
+    uint8_t cbt = 0;
+    pmix_status_t reply;
+
+    if (PMIX_SUCCESS != start_server(&mymodule, true, getuid())) {
+        return CHILD_SETUP;
+    }
+    if (!have_shmem3()) {
+        return CHILD_SKIP;
+    }
+    reply = offer_raw(AC_VERSION, ac_psec_native, 1, ac_bf_v70, 1, PMIX_BFROP_BUFFER_NON_DESC,
+                      gdss, 2, cpsec, cbf, &cbt, cgds);
+    if (PMIX_SUCCESS != reply || 0 != strcmp(cgds, "shmem3")) {
+        fprintf(stdout, "    %s: chose \"%s\"\n", PMIx_Error_string(reply),
+                (PMIX_SUCCESS == reply) ? cgds : "");
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+
+/* A client on the local socket that was told shmem3, whose namespace then
+ * switches to hash before its credential arrives, is taken all the same:
+ * it offered hash too. Its job data, written for hash, then describes no
+ * segment, and it reports hash. */
+static int case_local_switch_mid_handshake(void)
+{
+    pmix_namespace_t *ns;
+    pmix_info_t ginfo;
+    char *msg, choice[512], cpsec[65], cbf[65], cgds[65];
+    size_t sz, got = 0;
+    ssize_t rd;
+    uint32_t u32;
+    int sd = -1;
+
+    ack_local = true;
+    if (PMIX_SUCCESS != start_server(&mymodule, true, getuid())) {
+        return CHILD_SETUP;
+    }
+    if (!have_shmem3()) {
+        return CHILD_SKIP;
+    }
+    ack_gds = "shmem3," AC_GDS;
+    msg = build_ack(PMIX_SIMPLE_CLIENT, AC_NSPACE, 0, "native", NULL, false, &sz);
+    ack_gds = AC_GDS;
+    if (NULL == msg || NULL == local_cred || !connect_local(&sd) ||
+        (ssize_t) sz != write(sd, msg, sz) || !read_u32(sd, &u32)) {
+        free(msg);
+        return CHILD_SETUP;
+    }
+    free(msg);
+    if (PMIX_SUCCESS != (pmix_status_t) u32) {
+        return expect_status("the offer", (pmix_status_t) u32, PMIX_SUCCESS);
+    }
+    if (!read_u32(sd, &u32) || sizeof(choice) < u32) {
+        return CHILD_SETUP;
+    }
+    while (got < u32) {
+        rd = read(sd, choice + got, u32 - got);
+        if (0 >= rd) {
+            return CHILD_SETUP;
+        }
+        got += (size_t) rd;
+    }
+    /* security\0wire format\0<buffer type>datastore\0 */
+    choice[sizeof(choice) - 1] = '\0';
+    got = choice_name(cpsec, choice);
+    got += choice_name(cbf, choice + got);
+    ++got;
+    (void) choice_name(cgds, choice + got);
+    if (0 != strcmp(cgds, "shmem3")) {
+        fprintf(stdout, "    the client was told %s, not shmem3\n", cgds);
+        return CHILD_SETUP;
+    }
+    /* another client of the namespace could not map shmem3 */
+    ns = find_ns(AC_NSPACE);
+    if (NULL == ns) {
+        return CHILD_SETUP;
+    }
+    PMIX_INFO_LOAD(&ginfo, PMIX_GDS_MODULE, AC_GDS, PMIX_STRING);
+    ns->compat.gds = pmix_gds_base_assign_module(&ginfo, 1);
+    PMIX_INFO_DESTRUCT(&ginfo);
+
+    if ((ssize_t) local_cred_sz != write(sd, local_cred, local_cred_sz) ||
+        !read_u32(sd, &u32)) {
+        free(local_cred);
+        local_cred = NULL;
+        local_cred_sz = 0;
+        fprintf(stdout, "    the client was dropped\n");
+        return CHILD_FAIL;
+    }
+    free(local_cred);
+    local_cred = NULL;
+    local_cred_sz = 0;
+    close(sd);
+    if (PMIX_SUCCESS != (pmix_status_t) u32) {
+        return expect_status("a client told shmem3 whose namespace switched to hash",
+                             (pmix_status_t) u32, PMIX_SUCCESS);
+    }
+    if (NULL == ns->compat.gds || 0 != strcmp(ns->compat.gds->name, AC_GDS)) {
+        fprintf(stdout, "    the namespace is on %s\n",
+                (NULL == ns->compat.gds) ? "nothing" : ns->compat.gds->name);
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+
+/* A client over TCP is never given gds/shmem3, which needs the local
+ * socket: one naming it, and another, is given the other */
+static int case_tcp_not_shmem3(void)
+{
+    pmix_namespace_t *ns;
+    pmix_status_t reply;
+    char *msg;
+    size_t sz;
+    int sd = -1;
+
+    if (PMIX_SUCCESS != start_server(&mymodule, true, getuid())) {
+        return CHILD_SETUP;
+    }
+    if (!have_shmem3()) {
+        return CHILD_SKIP;
+    }
+    ack_gds = "shmem3," AC_GDS;
+    msg = build_ack(PMIX_SIMPLE_CLIENT, AC_NSPACE, 0, "native", NULL, false, &sz);
+    reply = send_ack(msg, sz, &sd);
+    free(msg);
+    ack_gds = AC_GDS;
+    if (PMIX_SUCCESS != reply) {
+        fprintf(stdout, "    the client was refused: %s\n", PMIx_Error_string(reply));
+        return CHILD_FAIL;
+    }
+    usleep(200000);
+    ns = find_ns(AC_NSPACE);
+    if (NULL == ns || NULL == ns->compat.gds) {
+        return CHILD_SETUP;
+    }
+    if (0 != strcmp(ns->compat.gds->name, AC_GDS)) {
+        fprintf(stdout, "    the namespace was given %s\n", ns->compat.gds->name);
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+
+/* A client over TCP that asks to change its namespace's datastore to
+ * gds/shmem3 (PMIX_GDS_FALLBACK_CMD) is refused, as it would be at
+ * connect: the namespace stays as it was */
+static int case_tcp_fallback_not_shmem3(void)
+{
+    pmix_bfrops_module_t *mod;
+    pmix_namespace_t *ns;
+    pmix_buffer_t buf;
+    pmix_cmd_t cmd = PMIX_GDS_FALLBACK_CMD;
+    pmix_ptl_hdr_t hdr;
+    pmix_status_t reply;
+    const char *name = "shmem3";
+    char *msg;
+    size_t sz;
+    uint32_t index;
+    int sd = -1;
+    bool ok;
+
+    if (PMIX_SUCCESS != start_server(&mymodule, true, getuid())) {
+        return CHILD_SETUP;
+    }
+    if (!have_shmem3()) {
+        return CHILD_SKIP;
+    }
+    msg = build_ack(PMIX_SIMPLE_CLIENT, AC_NSPACE, 0, "native", NULL, false, &sz);
+    reply = send_ack(msg, sz, &sd);
+    free(msg);
+    if (PMIX_SUCCESS != reply || !read_u32(sd, &index)) {
+        fprintf(stdout, "    the client was refused: %s\n", PMIx_Error_string(reply));
+        return CHILD_SETUP;
+    }
+    usleep(200000);
+    ns = find_ns(AC_NSPACE);
+    if (NULL == ns || NULL == ns->compat.gds || 0 != strcmp(ns->compat.gds->name, AC_GDS)) {
+        return CHILD_SETUP;
+    }
+
+    mod = pmix_bfrops_base_assign_module(eff_bfrops());
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    buf.type = PMIX_BFROP_BUFFER_NON_DESC;
+    ok = NULL != mod && PMIX_SUCCESS == mod->pack(&buf, &cmd, 1, PMIX_COMMAND) &&
+         PMIX_SUCCESS == mod->pack(&buf, &name, 1, PMIX_STRING);
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.pindex = htonl(index);
+    hdr.tag = htonl(PMIX_PTL_TAG_DYNAMIC + 1);
+    hdr.nbytes = htonl((uint32_t) buf.bytes_used);
+    ok = ok && (ssize_t) sizeof(hdr) == write(sd, &hdr, sizeof(hdr)) &&
+         (ssize_t) buf.bytes_used == write(sd, buf.base_ptr, buf.bytes_used);
+    PMIX_DESTRUCT(&buf);
+    if (!ok) {
+        close(sd);
+        return CHILD_SETUP;
+    }
+    usleep(300000);
+    close(sd);
+    if (NULL == ns->compat.gds || 0 != strcmp(ns->compat.gds->name, AC_GDS)) {
+        fprintf(stdout, "    the namespace was switched to %s\n",
+                (NULL == ns->compat.gds) ? "nothing" : ns->compat.gds->name);
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+
+/* A client over TCP cannot join a namespace that is on gds/shmem3, which
+ * its peers read over the local socket - it is refused, whatever else it
+ * names */
+static int case_tcp_refused_by_shmem3(void)
+{
+    pmix_namespace_t *ns;
+    pmix_info_t ginfo;
+    pmix_status_t reply;
+    char *msg;
+    size_t sz;
+    int sd = -1;
+
+    if (PMIX_SUCCESS != start_server(&mymodule, true, getuid())) {
+        return CHILD_SETUP;
+    }
+    if (!have_shmem3()) {
+        return CHILD_SKIP;
+    }
+    ns = find_ns(AC_NSPACE);
+    if (NULL == ns) {
+        return CHILD_SETUP;
+    }
+    /* as its first peer, on the local socket, would have left it */
+    PMIX_INFO_LOAD(&ginfo, PMIX_GDS_MODULE, "shmem3", PMIX_STRING);
+    ns->compat.gds = pmix_gds_base_assign_module(&ginfo, 1);
+    PMIX_INFO_DESTRUCT(&ginfo);
+
+    ack_gds = "shmem3," AC_GDS;
+    msg = build_ack(PMIX_SIMPLE_CLIENT, AC_NSPACE, 0, "native", NULL, false, &sz);
+    reply = send_ack(msg, sz, &sd);
+    free(msg);
+    ack_gds = AC_GDS;
+    if (0 <= sd) {
+        close(sd);
+    }
+    return expect_status("a client over TCP of a namespace on shmem3", reply,
+                         PMIX_ERR_NOT_SUPPORTED);
+}
+
+/* Nor can a tool over TCP: one naming a rank of a namespace on
+ * gds/shmem3 would take its datastore, and be sent descriptors its
+ * transport cannot carry */
+static int case_tcp_tool_refused_by_shmem3(void)
+{
+    pmix_namespace_t *ns;
+    pmix_info_t ginfo;
+    pmix_status_t reply;
+    char *msg;
+    size_t sz;
+    int sd = -1;
+
+    if (PMIX_SUCCESS != start_server(&mymodule, true, getuid())) {
+        return CHILD_SETUP;
+    }
+    if (!have_shmem3()) {
+        return CHILD_SKIP;
+    }
+    ns = find_ns(AC_NSPACE);
+    if (NULL == ns) {
+        return CHILD_SETUP;
+    }
+    PMIX_INFO_LOAD(&ginfo, PMIX_GDS_MODULE, "shmem3", PMIX_STRING);
+    ns->compat.gds = pmix_gds_base_assign_module(&ginfo, 1);
+    PMIX_INFO_DESTRUCT(&ginfo);
+
+    ack_gds = "shmem3," AC_GDS;
+    msg = build_ack(PMIX_TOOL_GIVEN_ID, AC_NSPACE, 0, "native", NULL, false, &sz);
+    reply = send_ack(msg, sz, &sd);
+    free(msg);
+    ack_gds = AC_GDS;
+    if (0 <= sd) {
+        close(sd);
+    }
+    return expect_status("a tool over TCP naming a rank of a namespace on shmem3", reply,
+                         PMIX_ERR_NOT_SUPPORTED);
 }
 
 /* A list of more than PMIX_PTL_OFFER_MAX_NAMES names, or a name longer
@@ -5874,6 +6189,8 @@ static void run_case(const char *name, case_fn_t fn)
         report(name, 0, detail);
     } else if (CHILD_SETUP == WEXITSTATUS(status)) {
         report(name, 0, "test setup failed");
+    } else if (CHILD_SKIP == WEXITSTATUS(status)) {
+        fprintf(stdout, "  SKIP: %s\n", name);
     } else {
         report(name, CHILD_PASS == WEXITSTATUS(status), "see above");
     }
@@ -6254,6 +6571,18 @@ int main(int argc, char **argv)
              case_offer_other_rank);
     run_case("a client over TCP naming a rank registered as another uid is answered as one "
              "naming a rank not registered", case_tcp_other_rank);
+    run_case("a peer on the local transport offering gds/shmem3 is given it",
+             case_local_gets_shmem3);
+    run_case("a local client told shmem3 whose namespace switches to hash is still taken",
+             case_local_switch_mid_handshake);
+    run_case("a client over TCP naming gds/shmem3 is given another datastore",
+             case_tcp_not_shmem3);
+    run_case("a client over TCP cannot switch its namespace to gds/shmem3",
+             case_tcp_fallback_not_shmem3);
+    run_case("a client over TCP of a namespace on gds/shmem3 is refused",
+             case_tcp_refused_by_shmem3);
+    run_case("a tool over TCP naming a rank of a namespace on gds/shmem3 is refused",
+             case_tcp_tool_refused_by_shmem3);
     run_case("an offer with too many names, or too long a name, is refused",
              case_offer_oversized);
     run_case("a client whose connection closes while its process runs on is lost at once",

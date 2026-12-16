@@ -860,7 +860,7 @@ regression coverage in `test/unit/client_api.c`.
 
 - `PMIX_PTL_SEND_RECV` failure paths leaked the message in `PMIx_Init`,
   `PMIx_Finalize`, `PMIx_Abort`, `_commitfn`, `get_data`,
-  `refresh_cache`, `fallback_to_next_gds` and both `PMIx_Resolve_*`.
+  `refresh_cache`, `fallback_to_hash` and both `PMIx_Resolve_*`.
 - `get_data()` left `cb2` undestructed when a GDS fetch failed.
 - `PMIx_Connect_nb` leaked `cb2` on the info-list error paths, and
   constructed a `pmix_buffer_t pbkt` it never used.
