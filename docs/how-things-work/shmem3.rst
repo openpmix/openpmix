@@ -286,9 +286,10 @@ The four kinds of segment
        segment's key index.
    * - ``LOCAL``
      - ``shared_modex_data_t``
-     - ``hashtab`` holding what the server's own clients committed at
-       ``PMIX_LOCAL`` and ``PMIX_GLOBAL`` since the previous local
-       generation, and the segment's key index. See `Local data`_.
+     - what the server's own clients committed since the previous local
+       generation: ``hashtab`` holding what they put at ``PMIX_LOCAL``,
+       ``globaltab`` what they put at ``PMIX_GLOBAL``, and the segment's
+       key index, which both tables share. See `Local data`_.
 
 Each is placed, created and attached by
 ``shmem3_segment_create_and_attach()``, and each carries its own
@@ -692,8 +693,9 @@ Local data
 A ``gds/shmem3`` client answers a ``PMIx_Get`` from its server's segments
 without asking the server. The modex chain holds what the fences
 collected: the ``PMIX_REMOTE`` and ``PMIX_GLOBAL`` data of each process
-that is not one of the server's own clients. That is the right answer for a peer on another node and the wrong one for a
-peer on the reader's node, whose ``PMIX_REMOTE`` data it must never be
+that is not one of the server's own clients. That is the right answer
+for a peer on another node and the wrong one for a peer on the reader's
+node, whose ``PMIX_REMOTE`` data it must never be
 shown. A same-node peer used to get exactly that ``PMIX_REMOTE`` copy
 (openmpi#14873).
 
@@ -714,7 +716,8 @@ The two differ only in what goes in and who reads it:
      - the ``PMIX_REMOTE`` and ``PMIX_GLOBAL`` data of every process
        that is not one of the server's own clients
      - the server's own clients' ``PMIX_LOCAL`` and ``PMIX_GLOBAL`` data,
-       which is what ``gds/hash``'s ``local`` table holds
+       each scope in a table of its own, as ``gds/hash``'s ``local`` and
+       ``global`` tables hold them
    * - Built from
      - the fence's collected modex
      - the server's own ``gds/hash`` store
@@ -723,9 +726,20 @@ The two differ only in what goes in and who reads it:
      - a target on the reader's node
 
 A same-node get reads only the local chain and an other-node get reads
-only the modex chain. ``PMIX_GLOBAL`` data is in both, so each reader
-finds it in the one chain it reads. (``gds/hash`` holds it once, in a
-table of its own that both kinds of reader read.)
+only the modex chain. A process's ``PMIX_GLOBAL`` data is in the one
+chain its readers read: the local chain for the server's own clients,
+the modex chain for everyone else.
+
+A local generation keeps the two scopes apart: ``hashtab`` holds what
+was put at ``PMIX_LOCAL`` and ``globaltab`` what was put at
+``PMIX_GLOBAL``, each filled by an exact read of the matching
+``gds/hash`` table. A same-node reader reads both. A read asking for
+exactly one scope (``scope_exact`` on the fetch) reads only that
+scope's table, and that read is what lets the server tell a value it
+may send to another node from one it may not. A value is in only one of
+the tables, as in ``gds/hash``, and a tombstone, which names a key,
+hides it in both. The modex chain does not keep the scopes apart, so an
+exact read at ``PMIX_REMOTE`` reads as an ordinary one.
 
 When a generation is built
 """"""""""""""""""""""""""

@@ -1080,7 +1080,7 @@ chain_rank_bound(
     pmix_rank_t bound
 ) {
     pmix_gds_shmem3_seg_t *seg;
-    pmix_hash_table_t *ht;
+    pmix_hash_table_t *ht, *gt;
     pmix_rank_t r;
 
     for (seg = pmix_gds_shmem3_chain_head(chain);
@@ -1092,6 +1092,15 @@ chain_rank_bound(
             ht = ((pmix_gds_shmem3_shared_job_data_t *)seg->smdata)->local_hashtab;
         } else {
             ht = ((pmix_gds_shmem3_shared_modex_data_t *)seg->smdata)->hashtab;
+            /* a local generation's PMIX_GLOBAL table can hold a rank its
+             * PMIX_LOCAL one does not */
+            gt = ((pmix_gds_shmem3_shared_modex_data_t *)seg->smdata)->globaltab;
+            if (NULL != gt) {
+                r = pmix_hash_rank_bound(gt);
+                if (bound < r) {
+                    bound = r;
+                }
+            }
         }
         if (NULL == ht) {
             continue;
@@ -1299,14 +1308,22 @@ pmix_gds_shmem3_modex_held(
     return modex_fetch(job, rank, NULL, NULL, 0, kvs);
 }
 
+/* Which of a local generation's two tables a read consults. */
+#define LOCAL_TAB_LOCAL  0x1u
+#define LOCAL_TAB_GLOBAL 0x2u
+#define LOCAL_TAB_BOTH   (LOCAL_TAB_LOCAL | LOCAL_TAB_GLOBAL)
+
 /* Read the local chain, newest generation first - the modex walk again,
  * over what the server's own clients put at PMIX_LOCAL and PMIX_GLOBAL
  * scope. Each generation holds only what was committed since the one
  * before, so a NULL-key read consults all of them and drops what a newer
- * one already supplied. See "Local data" in shmem3.rst. */
+ * one already supplied. A generation keeps the two scopes in two tables,
+ * "tables" naming which to read; a value is in only one of them, as in
+ * our store. See "Local data" in shmem3.rst. */
 static pmix_status_t
-local_fetch(
+local_fetch_tables(
     pmix_gds_shmem3_job_t *job,
+    unsigned tables,
     pmix_rank_t rank,
     const char *key,
     pmix_info_t *qualifiers,
@@ -1321,16 +1338,29 @@ local_fetch(
     for (seg = pmix_gds_shmem3_chain_head(&job->local_chain);
          NULL != seg; seg = seg->prior) {
         pmix_gds_shmem3_shared_modex_data_t *const sm = seg->smdata;
+        bool any = false;
+
         if (NULL == sm) {
             continue;
         }
         mark = pmix_list_get_size(kvs);
-        r2 = pmix_hash_fetch(sm->hashtab, rank, key, qualifiers,
-                             nqual, kvs, sm->keyindex);
-        if (PMIX_ERR_NOMEM == r2) {
-            return r2;
+        if (0 != (tables & LOCAL_TAB_LOCAL) && NULL != sm->hashtab) {
+            r2 = pmix_hash_fetch(sm->hashtab, rank, key, qualifiers,
+                                 nqual, kvs, sm->keyindex);
+            if (PMIX_ERR_NOMEM == r2) {
+                return r2;
+            }
+            any = any || (PMIX_SUCCESS == r2);
         }
-        if (PMIX_SUCCESS != r2) {
+        if (0 != (tables & LOCAL_TAB_GLOBAL) && NULL != sm->globaltab) {
+            r2 = pmix_hash_fetch(sm->globaltab, rank, key, qualifiers,
+                                 nqual, kvs, sm->keyindex);
+            if (PMIX_ERR_NOMEM == r2) {
+                return r2;
+            }
+            any = any || (PMIX_SUCCESS == r2);
+        }
+        if (!any) {
             continue;
         }
         drop_tombstoned(job, rank, kvs, seg->generation, TS_LOCAL, mark);
@@ -1344,6 +1374,19 @@ local_fetch(
         rc = PMIX_SUCCESS;
     }
     return rc;
+}
+
+/* Both tables: what the rank put at PMIX_LOCAL and PMIX_GLOBAL scope. */
+static pmix_status_t
+local_fetch(
+    pmix_gds_shmem3_job_t *job,
+    pmix_rank_t rank,
+    const char *key,
+    pmix_info_t *qualifiers,
+    size_t nqual,
+    pmix_list_t *kvs
+) {
+    return local_fetch_tables(job, LOCAL_TAB_BOTH, rank, key, qualifiers, nqual, kvs);
 }
 
 /* Did the server leave a value out of any segment this job's reads
@@ -1734,6 +1777,7 @@ shmem3_fetch_from_job(
     size_t nqual,
     pmix_realm_t realm,
     bool visibility,
+    bool exact,
     pmix_list_t *kvs
 ) {
     PMIX_GDS_SHMEM3_VVOUT_HERE();
@@ -1920,6 +1964,18 @@ shmem3_fetch_from_job(
         return visible_fetch_rank(job, proc->rank, scope, key, qualifiers, nqual, kvs);
     }
 
+    /* What a rank on this node put at exactly PMIX_LOCAL or PMIX_GLOBAL
+     * scope: the one table of the local chain that holds it. Only a local
+     * generation keeps the scopes apart - the modex chain holds a
+     * process's PMIX_REMOTE and PMIX_GLOBAL values together - so an exact
+     * read at another scope is answered as any other. */
+    if (exact && PMIX_RANK_IS_VALID(proc->rank) &&
+        (PMIX_LOCAL == scope || PMIX_GLOBAL == scope)) {
+        return local_fetch_tables(job,
+                                  (PMIX_LOCAL == scope) ? LOCAL_TAB_LOCAL : LOCAL_TAB_GLOBAL,
+                                  proc->rank, key, qualifiers, nqual, kvs);
+    }
+
     /* Everything else reads the stores as the scope names them: the job's
      * data, the local chain (PMIX_LOCAL and PMIX_GLOBAL puts by this
      * node's processes), the modex (PMIX_REMOTE and PMIX_GLOBAL puts by
@@ -2030,10 +2086,6 @@ pmix_gds_shmem3_fetch(
     pmix_gds_shmem3_job_t *job;
     pmix_status_t rc;
 
-    /* shmem3 keeps no per-scope record a commit reads - it is never a
-     * process's own datastore - so an exact fetch reads as any other */
-    PMIX_HIDE_UNUSED_PARAMS(exact);
-
     const uint64_t ticket = pmix_gds_shmem3_read_begin();
     job = pmix_gds_shmem3_find_job_reading(proc->nspace);
     if (PMIX_UNLIKELY(NULL == job)) {
@@ -2041,7 +2093,7 @@ pmix_gds_shmem3_fetch(
     }
     else {
         rc = shmem3_fetch_from_job(job, pr, proc, scope, copy, key,
-                                   qualifiers, nqual, realm, visibility, kvs);
+                                   qualifiers, nqual, realm, visibility, exact, kvs);
     }
     pmix_gds_shmem3_read_end(ticket);
     return rc;

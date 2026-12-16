@@ -1392,7 +1392,8 @@ shared_modex_construct(
     pmix_shmem_t *shm,
     pmix_gds_shmem3_shared_modex_data_t **out,
     size_t htsize,
-    size_t nkeys
+    size_t nkeys,
+    bool scoped
 ) {
     pmix_status_t rc = PMIX_SUCCESS;
     // Setup the shared information structure. It will be at the base address of
@@ -1429,8 +1430,22 @@ shared_modex_construct(
         PMIX_ERROR_LOG(rc);
         return rc;
     }
+    // A local generation keeps its PMIX_GLOBAL values apart.
+    if (scoped) {
+        sm->globaltab = PMIX_NEW(pmix_hash_table_t, tma);
+        if (!sm->globaltab) {
+            rc = PMIX_ERR_NOMEM;
+            PMIX_ERROR_LOG(rc);
+            return rc;
+        }
+        rc = pmix_hash_table_init(sm->globaltab, htsize);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_ERROR_LOG(rc);
+            return rc;
+        }
+    }
 
-    // The indices stored in that table are meaningless without the
+    // The indices stored in those tables are meaningless without the
     // translation, and the translation cannot be the process-global one
     // because clients do not share our numbering. Build it here, in the
     // segment, so it travels with the data it describes.
@@ -1457,7 +1472,7 @@ modex_smdata_construct(
     size_t nkeys
 ) {
     pmix_status_t rc = shared_modex_construct(job->modex_shmem3, &job->smmodex,
-                                              htsize, nkeys);
+                                              htsize, nkeys, false);
     if (PMIX_SUCCESS == rc) {
         pmix_gds_shmem3_vout_smmodex(job);
     }
@@ -5266,19 +5281,28 @@ local_chain_holds(
     for (pmix_gds_shmem3_seg_t *seg = pmix_gds_shmem3_chain_head(&job->local_chain);
          NULL != seg; seg = seg->prior) {
         pmix_gds_shmem3_shared_modex_data_t *const sm = seg->smdata;
-        pmix_list_t kvs;
-        bool found;
+        pmix_hash_table_t *tabs[2];
 
-        if (NULL == sm || NULL == sm->hashtab) {
+        if (NULL == sm) {
             continue;
         }
-        PMIX_CONSTRUCT(&kvs, pmix_list_t);
-        found = (PMIX_SUCCESS == pmix_hash_fetch(sm->hashtab, rank, key, quals, nquals,
-                                                 &kvs, sm->keyindex)) &&
-                0 < pmix_list_get_size(&kvs);
-        PMIX_LIST_DESTRUCT(&kvs);
-        if (found) {
-            return true;
+        tabs[0] = sm->hashtab;
+        tabs[1] = sm->globaltab;
+        for (size_t t = 0; t < 2; t++) {
+            pmix_list_t kvs;
+            bool found;
+
+            if (NULL == tabs[t]) {
+                continue;
+            }
+            PMIX_CONSTRUCT(&kvs, pmix_list_t);
+            found = (PMIX_SUCCESS == pmix_hash_fetch(tabs[t], rank, key, quals, nquals,
+                                                     &kvs, sm->keyindex)) &&
+                    0 < pmix_list_get_size(&kvs);
+            PMIX_LIST_DESTRUCT(&kvs);
+            if (found) {
+                return true;
+            }
         }
     }
     return false;
@@ -5359,20 +5383,24 @@ local_is_pending(
     return found;
 }
 
-/* One rank's pending values, fetched from our own store. */
+/* One rank's pending values, fetched from our own store: what it put at
+ * PMIX_LOCAL scope, and what it put at PMIX_GLOBAL. */
 typedef struct {
     pmix_list_item_t super;
     pmix_rank_t rank;
     pmix_list_t kvs;
+    pmix_list_t gkvs;
 } local_rank_kvs_t;
 static void lrkcon(local_rank_kvs_t *p)
 {
     p->rank = PMIX_RANK_INVALID;
     PMIX_CONSTRUCT(&p->kvs, pmix_list_t);
+    PMIX_CONSTRUCT(&p->gkvs, pmix_list_t);
 }
 static void lrkdes(local_rank_kvs_t *p)
 {
     PMIX_LIST_DESTRUCT(&p->kvs);
+    PMIX_LIST_DESTRUCT(&p->gkvs);
 }
 static PMIX_CLASS_INSTANCE(local_rank_kvs_t, pmix_list_item_t, lrkcon, lrkdes);
 
@@ -5397,10 +5425,9 @@ local_rank_entry(
     return lrk;
 }
 
-/* Gather what the next local generation holds: each rank's
- * PMIX_LOCAL-scope data in our store - which a PMIX_LOCAL read answers
- * from gds/hash's local and global tables, so it includes its
- * PMIX_GLOBAL data.
+/* Gather what the next local generation holds: each rank's data in our
+ * store's PMIX_LOCAL and PMIX_GLOBAL tables, each read exactly, so the
+ * generation keeps them apart as our store does.
  *
  * Ordinarily kept to the ranks and keys the pending record names: what
  * was committed since the last generation. A key deleted since it was
@@ -5440,17 +5467,26 @@ local_gather(
         for (pmix_gds_shmem3_seg_t *seg = pmix_gds_shmem3_chain_head(&job->local_chain);
              NULL != seg; seg = seg->prior) {
             pmix_gds_shmem3_shared_modex_data_t *const sm = seg->smdata;
+            pmix_hash_table_t *tabs[2];
             uint32_t rank;
             void *pd, *node;
 
-            if (NULL == sm || NULL == sm->hashtab) {
+            if (NULL == sm) {
                 continue;
             }
-            for (int r = pmix_hash_table_get_first_key_uint32(sm->hashtab, &rank, &pd, &node);
-                 PMIX_SUCCESS == r;
-                 r = pmix_hash_table_get_next_key_uint32(sm->hashtab, &rank, &pd, node, &node)) {
-                if (NULL == local_rank_entry(ranks, (pmix_rank_t) rank)) {
-                    return PMIX_ERR_NOMEM;
+            tabs[0] = sm->hashtab;
+            tabs[1] = sm->globaltab;
+            for (size_t t = 0; t < 2; t++) {
+                if (NULL == tabs[t]) {
+                    continue;
+                }
+                for (int r = pmix_hash_table_get_first_key_uint32(tabs[t], &rank, &pd, &node);
+                     PMIX_SUCCESS == r;
+                     r = pmix_hash_table_get_next_key_uint32(tabs[t], &rank, &pd, node,
+                                                             &node)) {
+                    if (NULL == local_rank_entry(ranks, (pmix_rank_t) rank)) {
+                        return PMIX_ERR_NOMEM;
+                    }
                 }
             }
         }
@@ -5458,32 +5494,38 @@ local_gather(
 
     PMIX_CONSTRUCT(&sizer, pmix_buffer_t);
     PMIX_LIST_FOREACH (lrk, ranks, local_rank_kvs_t) {
+        static const pmix_scope_t scopes[2] = {PMIX_LOCAL, PMIX_GLOBAL};
         pmix_proc_t proc;
-        pmix_cb_t cb;
-        pmix_kval_t *kv;
 
         PMIX_LOAD_PROCID(&proc, job->nspace_id, lrk->rank);
-        PMIX_CONSTRUCT(&cb, pmix_cb_t);
-        cb.proc = &proc;
-        cb.key = NULL;
-        cb.scope = PMIX_LOCAL;
-        cb.copy = true;
-        PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
-        rc = PMIX_SUCCESS;
-        while (NULL != (kv = (pmix_kval_t *) pmix_list_remove_first(&cb.kvs))) {
-            if (!whole && !local_is_pending(job->local_pending, lrk->rank, kv->key)) {
-                PMIX_RELEASE(kv);
-                continue;
+        for (size_t s = 0; s < 2 && PMIX_SUCCESS == rc; s++) {
+            pmix_list_t *const dest = (PMIX_LOCAL == scopes[s]) ? &lrk->kvs : &lrk->gkvs;
+            pmix_cb_t cb;
+            pmix_kval_t *kv;
+
+            PMIX_CONSTRUCT(&cb, pmix_cb_t);
+            cb.proc = &proc;
+            cb.key = NULL;
+            cb.scope = scopes[s];
+            cb.scope_exact = true;
+            cb.copy = true;
+            PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+            rc = PMIX_SUCCESS;
+            while (NULL != (kv = (pmix_kval_t *) pmix_list_remove_first(&cb.kvs))) {
+                if (!whole && !local_is_pending(job->local_pending, lrk->rank, kv->key)) {
+                    PMIX_RELEASE(kv);
+                    continue;
+                }
+                PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &sizer, kv, 1, PMIX_KVAL);
+                if (PMIX_SUCCESS != rc) {
+                    PMIX_RELEASE(kv);
+                    break;
+                }
+                *nkeys += 1;
+                pmix_list_append(dest, &kv->super);
             }
-            PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &sizer, kv, 1, PMIX_KVAL);
-            if (PMIX_SUCCESS != rc) {
-                PMIX_RELEASE(kv);
-                break;
-            }
-            *nkeys += 1;
-            pmix_list_append(&lrk->kvs, &kv->super);
+            PMIX_DESTRUCT(&cb);
         }
-        PMIX_DESTRUCT(&cb);
         if (PMIX_SUCCESS != rc) {
             break;
         }
@@ -5520,12 +5562,13 @@ local_write(
     size_t seg_size;
 
     /* The same terms as the modex estimate, with the payload in hand
-     * rather than guessed: the table and its per-rank structures, the key
-     * index and the key strings it copies, and the values themselves. */
+     * rather than guessed: the two tables and their per-rank structures,
+     * the key index and the key strings it copies, and the values
+     * themselves. */
     seg_size = sizeof(pmix_gds_shmem3_shared_modex_data_t);
-    seg_size += sizeof(pmix_hash_table_t);
-    seg_size += pmix_hash_table_sizeof_storage(nranks);
-    seg_size += nranks * pmix_hash_sizeof_proc_storage();
+    seg_size += 2 * sizeof(pmix_hash_table_t);
+    seg_size += 2 * pmix_hash_table_sizeof_storage(nranks);
+    seg_size += 2 * nranks * pmix_hash_sizeof_proc_storage();
     seg_size += pmix_keyindex_sizeof_storage(nkeys);
     seg_size += nkeys * (sizeof(pmix_kval_t) + sizeof(pmix_value_t)
                          + pmix_hash_sizeof_key_entry(0));
@@ -5545,7 +5588,7 @@ local_write(
         PMIX_ERROR_LOG(rc);
         return rc;
     }
-    rc = shared_modex_construct(job->local_shmem3, &job->smlocal, nranks, nkeys);
+    rc = shared_modex_construct(job->local_shmem3, &job->smlocal, nranks, nkeys, true);
     if (local_build_exhausted(job)) {
         return PMIX_ERR_SILENT;
     }
@@ -5554,26 +5597,31 @@ local_write(
     }
 
     PMIX_LIST_FOREACH (lrk, ranks, local_rank_kvs_t) {
-        PMIX_LIST_FOREACH (kv, &lrk->kvs, pmix_kval_t) {
-            if (pmix_gds_shmem3_hold_back(kv->value)) {
-                /* stays in our own store, which answers for it - see
-                 * pmix_gds_shmem3_segment_can_hold() */
-                job->smlocal->incomplete = true;
-                continue;
-            }
-            if (PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE)) {
-                rc = pmix_gds_shmem3_store_qualified(job->smlocal->hashtab, lrk->rank,
-                                                     kv->value, job->smlocal->keyindex);
-            } else {
-                rc = pmix_hash_store(job->smlocal->hashtab, lrk->rank, kv, NULL, 0,
-                                     job->smlocal->keyindex);
-            }
-            if (local_build_exhausted(job)) {
-                return PMIX_ERR_SILENT;
-            }
-            if (PMIX_SUCCESS != rc) {
-                PMIX_ERROR_LOG(rc);
-                return rc;
+        for (size_t t = 0; t < 2; t++) {
+            pmix_list_t *const src = (0 == t) ? &lrk->kvs : &lrk->gkvs;
+            pmix_hash_table_t *const ht =
+                (0 == t) ? job->smlocal->hashtab : job->smlocal->globaltab;
+
+            PMIX_LIST_FOREACH (kv, src, pmix_kval_t) {
+                if (pmix_gds_shmem3_hold_back(kv->value)) {
+                    /* stays in our own store, which answers for it - see
+                     * pmix_gds_shmem3_segment_can_hold() */
+                    job->smlocal->incomplete = true;
+                    continue;
+                }
+                if (PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE)) {
+                    rc = pmix_gds_shmem3_store_qualified(ht, lrk->rank, kv->value,
+                                                         job->smlocal->keyindex);
+                } else {
+                    rc = pmix_hash_store(ht, lrk->rank, kv, NULL, 0, job->smlocal->keyindex);
+                }
+                if (local_build_exhausted(job)) {
+                    return PMIX_ERR_SILENT;
+                }
+                if (PMIX_SUCCESS != rc) {
+                    PMIX_ERROR_LOG(rc);
+                    return rc;
+                }
             }
         }
     }
