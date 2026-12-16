@@ -409,6 +409,18 @@ PMIX_EXPORT pmix_status_t pmix_server_notify_event_from_peer(const struct pmix_p
                                                              pmix_data_range_t range,
                                                              const pmix_info_t info[], size_t ninfo,
                                                              pmix_op_cbfunc_t cbfunc, void *cbdata);
+/* As pmix_server_notify_event_from_peer, for an event this server raises
+ * on behalf of a connected client or tool - a monitor alert, say - rather
+ * than one the peer raised: the peer is sent the event too, though it is
+ * the source, and an event of a range beyond this node is posted to the
+ * host. Its info must carry the peer's PMIX_USERID, which the caller
+ * stamps with pmix_server_add_requester_id(). Progress thread only */
+PMIX_EXPORT pmix_status_t pmix_server_notify_event_for_peer(const struct pmix_peer_t *raiser,
+                                                            pmix_status_t status,
+                                                            const pmix_proc_t *source,
+                                                            pmix_data_range_t range,
+                                                            const pmix_info_t info[], size_t ninfo,
+                                                            pmix_op_cbfunc_t cbfunc, void *cbdata);
 PMIX_EXPORT pmix_status_t pmix_notify_server_of_event(pmix_status_t status, const pmix_proc_t *source,
                                                       pmix_data_range_t range, const pmix_info_t info[],
                                                       size_t ninfo, pmix_op_cbfunc_t cbfunc, void *cbdata,

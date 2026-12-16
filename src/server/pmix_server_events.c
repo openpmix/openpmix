@@ -116,8 +116,10 @@ static void _replay_cached_events(int sd, short args, void *cbdata)
         if (NULL != cd->targets) {
             /* if the source of the event is the same peer just registered, then ignore it
              * as the event notification system will have already locally
-             * processed it */
-            if (PMIX_CHECK_NAMES(&cd->source, &scd->peer->info->pname)) {
+             * processed it - unless we raised it on that peer's behalf
+             * (a monitor's alert, say), which it has never seen. The live
+             * dispatch makes the same exception */
+            if (!cd->proxy && PMIX_CHECK_NAMES(&cd->source, &scd->peer->info->pname)) {
                 continue;
             }
             matched = false;
