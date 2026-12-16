@@ -229,3 +229,19 @@ through a pointer or dlsym() should instead call
   %s
 
 with sizeof(pmix_server_module_t) as its size.
+#
+[gds-client-dropped]
+The PMIx server on host %s has closed its connection to process %s:%u.
+
+That process is using the datastore gds/%s, but its job on this host
+switched to gds/%s after another of its processes there could not map
+gds/%s. Every process of a job on a host must use the same datastore,
+so this process cannot go on.
+
+The usual cause is that the address the shared-memory datastore is
+mapped at is already in use in some of the job's processes. To run the
+job without the shared-memory datastore, set
+
+    PMIX_MCA_gds=hash
+
+in the environment of every process of the job.

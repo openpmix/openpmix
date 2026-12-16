@@ -544,7 +544,7 @@ static bool try_local_fetch(pmix_cb_t *cb, pmix_get_logic_t *lg)
         return false;
     }
     /* Resolve the module every time rather than caching the answer:
-     * fallback_to_next_gds() re-points this peer at a different one at
+     * fallback_to_hash() re-points the server's namespace at hash at
      * run time, and a stale answer here would be a read of a store this
      * process has abandoned. */
     PMIX_GDS_FETCH_IS_TSAFE(rc, pmix_client_globals.myserver);
@@ -1994,7 +1994,14 @@ static void get_data(int sd, short args, void *cbdata)
 doget:
     cb->info = iptr;
     cb->ninfo = nfo;
-    PMIX_GDS_FETCH_KV(rc, pmix_client_globals.myserver, cb);
+    if (pmix_gds_base_reads_committed()) {
+        /* the host's own get: what a client posted may be held by its
+         * namespace's module rather than our store - see
+         * pmix_gds_base_fetch_committed() */
+        rc = pmix_gds_base_fetch_committed(NULL, cb);
+    } else {
+        PMIX_GDS_FETCH_KV(rc, pmix_client_globals.myserver, cb);
+    }
     if (PMIX_SUCCESS == rc) {
         pmix_output_verbose(5, pmix_client_globals.get_output,
                             "pmix:client data found in server-provided data");

@@ -69,7 +69,10 @@
  *    request until the target commits again.
  *
  * Reads the datastore as stored - this is not a PMIx_Get, and the reader
- * is owed exactly the data the target posted for other nodes. */
+ * is owed exactly the data the target posted for other nodes. Read
+ * through pmix_gds_base_fetch_committed(): for a namespace served by
+ * gds/shmem3, a fence may have moved the target's PMIX_LOCAL and
+ * PMIX_GLOBAL values out of our own store into its local chain. */
 pmix_status_t pmix_server_dmodex_answer(const pmix_proc_t *proc,
                                         const pmix_info_t *info, size_t ninfo,
                                         char **data, size_t *sz, bool *wait)
@@ -98,14 +101,14 @@ pmix_status_t pmix_server_dmodex_answer(const pmix_proc_t *proc,
         cb.proc = (pmix_proc_t *) proc;
         cb.key = (char *) required;
         cb.scope = PMIX_REMOTE;
-        PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+        rc = pmix_gds_base_fetch_committed(NULL, &cb);
         PMIX_DESTRUCT(&cb);
         if (PMIX_SUCCESS != rc) {
             PMIX_CONSTRUCT(&cb, pmix_cb_t);
             cb.proc = (pmix_proc_t *) proc;
             cb.key = (char *) required;
             cb.scope = PMIX_LOCAL;
-            PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+            rc = pmix_gds_base_fetch_committed(NULL, &cb);
             PMIX_DESTRUCT(&cb);
             if (PMIX_SUCCESS == rc) {
                 return PMIX_ERR_EXISTS_OUTSIDE_SCOPE;
@@ -119,7 +122,7 @@ pmix_status_t pmix_server_dmodex_answer(const pmix_proc_t *proc,
     cb.proc = (pmix_proc_t *) proc;
     cb.scope = PMIX_REMOTE;
     cb.copy = true;
-    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+    rc = pmix_gds_base_fetch_committed(NULL, &cb);
     if (PMIX_SUCCESS == rc) {
         PMIX_CONSTRUCT(&pbkt, pmix_buffer_t);
         PMIX_LIST_FOREACH (kv, &cb.kvs, pmix_kval_t) {

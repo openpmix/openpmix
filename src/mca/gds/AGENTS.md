@@ -84,8 +84,8 @@ The binding works like this:
    `src/tool/pmix_tool.c`, and
    `src/mca/ptl/base/ptl_base_connection_hdlr.c` for the call sites.)
 4. Thereafter, back-end code reaches "the right module for this peer"
-   through the `PMIX_GDS_*` macros, which read the peer's own module,
-   `peer->gds` (see below).
+   through the `PMIX_GDS_*` macros, which read the peer's namespace's
+   module (see below).
 
 So a module's `assign_module` return value — not the component's static
 priority — is what actually decides who serves a peer, and it can depend on
@@ -94,32 +94,59 @@ name a module, `shmem3` (priority 20) is assigned over `hash` (priority 10)
 wherever `shmem3` is available; when the caller passes
 `PMIX_GDS_MODULE="hash"`, `hash` bids 100 and wins.
 
-### The per-peer module and the fallback path
+### One datastore per namespace
 
-Every peer has its own module, `peer->gds`, set wherever the peer is
-given one: the server's own peer and the client's and tool's peers for
-their servers at init, a server's peer for each client or tool when it is
-accepted (`adopt_modules`, from the module chosen in the handshake), and a
-tool's peer for each server it attaches to. The namespace's module
-(`nptr->compat.gds`) is a default for code that has a namespace but no
-peer. [`PMIX_GDS_PEER_MODULE(p)`](gds.h) is the peer's:
+A namespace has one datastore, `nptr->compat.gds`, and every peer of it
+uses that one. [`PMIX_GDS_PEER_MODULE(p)`](gds.h) is the peer's
+namespace's:
 
 ```c
-#define PMIX_GDS_PEER_MODULE(p) ((p)->gds)
+#define PMIX_GDS_PEER_MODULE(p) ((p)->nptr->compat.gds)
 ```
 
-A peer built anywhere else must set `peer->gds` itself - nothing falls
-back to the namespace's module. A peer can differ from the rest of its
-namespace: peers of one namespace may connect with different modules, and
-the **GDS fallback** moves one client: if a client was assigned `shmem3`
-but cannot attach the shared segment at the required fixed address,
-`fallback_to_next_gds()` (in `src/client/pmix_client.c`) calls
-`pmix_gds_base_get_fallback_module()` — the highest-priority active
-module *other than* the failing one — points `myserver->gds` (and, on the
-client, `nptr->compat.gds`) at it, and re-requests the job data from the
-server via `PMIX_GDS_FALLBACK_CMD`. This is why no operation should assume
-`nptr->compat.gds` and `peer->gds` are the same; always resolve through
-`PMIX_GDS_PEER_MODULE` (or the macros, which already do).
+There is no per-peer module. A job made of processes with different
+datastores has never been supported, any more than one mixing PMIx
+libraries.
+
+**At connect.** The first peer of a namespace to connect sets its module
+(`adopt_modules()` in `src/mca/ptl/base/ptl_base_connection_hdlr.c`). A
+later peer must use the same one: `choose()` refuses a peer whose offered
+list does not name it, and `accept_client()` a peer that names another.
+
+**When a client cannot map shmem3.** A client is sent its job data in its
+namespace's datastore, in answer to `PMIX_REQ_CMD`. If that is `shmem3`
+and the client cannot map the segment at the address it needs,
+`fallback_to_hash()` in `src/client/pmix_client.c` switches the client to
+`hash` and reports it with `PMIX_GDS_FALLBACK_CMD`. The server's answer
+depends on whether another client of the namespace is using `shmem3`:
+
+- The server records, for each client, the datastore its job data went
+  out in (`peer->jobdata_gds`).
+- A client puts the namespace's datastore in use (`nptr->gds_in_use`)
+  the first time it sends a command other than `PMIX_REQ_CMD`,
+  `PMIX_GDS_FALLBACK_CMD` or `PMIX_ABORT_CMD`, holding job data in that
+  datastore.
+- **A report of the namespace's datastore** is answered with the job
+  data.
+- **A report of another, while the datastore is not in use**, switches
+  the namespace to it and is answered with the job data in the new
+  format.
+- **A report of another, once the datastore is in use**, is refused. The
+  client's `PMIx_Init` fails with the `gds-fallback-refused` help message.
+- **Any other command from a client whose job data went out before the
+  namespace switched**, an abort aside, closes that client's connection
+  with the `gds-client-dropped` help message. Its job data is in a
+  datastore the server no longer updates. The server handles the close
+  as the loss of the client and tells the host.
+
+So when every client of a node fails to map, the first report switches
+the namespace and the rest agree with it, and the job runs on `hash`. When
+some map and some do not, one side fails, and the job with it. The help
+messages tell the user to set `PMIX_MCA_gds=hash` for every process of
+the job. All of this is in `pmix_server_switchyard.c`.
+
+The record is checked only on an incoming command, and costs one pointer
+comparison there; nothing else reads it.
 
 ## Module interface (`pmix_gds_base_module_t`)
 
@@ -132,7 +159,8 @@ explicit fallbacks for the `NULL` case (see below).
 | Field | Signature (typedef) | Role | Purpose |
 |-------|---------------------|------|---------|
 | `name` | `const char *` | both | module name string (`"hash"`, `"shmem3"`) — the identity used in `assign_module` and the handshake |
-| `is_tsafe` | `const bool` | both | whether `fetch` may run outside the progress thread; both shipped modules set `false` |
+| `is_tsafe` | `const bool` | both | whether `fetch` may run outside the progress thread |
+| `local_only` | `const bool` | both | whether the module hands its clients descriptors (`pmix_buffer_t.fds`), which only the local socket carries: a peer on another transport is never given it, and one joining a namespace that has it is refused. `shmem3` sets it |
 | `init` / `finalize` | `init_fn_t` / `fini_fn_t` | both | per-module setup/teardown; `init` may reject (module can't run) |
 | `assign_module` | `assign_module_fn_t` | both | bid to serve a peer given its directives; returns a priority (see selection) |
 | `cache_job_info` | `cache_job_info_fn_t` | server | stash an nspace's job-level `pmix_info_t` until a local client's module is known |
@@ -172,11 +200,9 @@ you are touching:
    shipped component and are not guarded.
 
    Every peer-resolved macro goes through `PMIX_GDS_PEER_MODULE(p)`, not
-   through `p->nptr->compat.gds` directly. Four of them used to do the
-   latter, which silently ignored the `peer->gds` override — so a client
-   that had just fallen back to another module would have those
-   operations handed back to the module it abandoned. If you add a
-   macro, resolve it the same way.
+   through `p->nptr->compat.gds` directly. If you add a macro, resolve it
+   the same way, so that what "the peer's module" means stays in one
+   place.
 
 2. **Peer-resolved with a `NULL`-function fallback.** `PMIX_GDS_STORE_KV`,
    `PMIX_GDS_ASSEMB_KVS_REQ`, and `PMIX_GDS_ACCEPT_KVS_RESP` first resolve
@@ -264,12 +290,25 @@ false for a server - see `get_applies_visibility()` in
 and its direct-modex check looks for exactly the data a same-node target
 posted for other nodes.
 
-Two module slots exist for a datastore that shares local clients' data
-outside the server's own store, and both are optional (`hash` leaves them
-NULL): `local_committed` (`PMIX_GDS_LOCAL_COMMITTED`, from
-`pmix_server_commit` for every `PMIX_LOCAL`/`PMIX_GLOBAL` value) and
-`build_local` (`PMIX_GDS_BUILD_LOCAL`, from the fence completion on every
-path, before the reply). `gds/shmem3` builds its local chain with them.
+Four module slots exist for a datastore that shares local clients' data
+outside the server's own store. All are optional, and a module that does
+not need one leaves it NULL:
+
+| Slot | Macro | Filled by | Called from |
+|---|---|---|---|
+| `local_committing` | `PMIX_GDS_LOCAL_COMMITTING` | `shmem3` | `pmix_server_commit`, for every value, before anything is stored |
+| `local_committed` | `PMIX_GDS_LOCAL_COMMITTED` | `shmem3` | `pmix_server_commit`, for every `PMIX_LOCAL`/`PMIX_GLOBAL` value, after it is stored |
+| `build_local` | `PMIX_GDS_BUILD_LOCAL` | `shmem3` | the fence completion on every path, before the reply |
+| `drop_published` | `PMIX_GDS_DROP_PUBLISHED` | `hash` | `shmem3`, for each value after a local generation is published |
+
+The first three are resolved from the namespace's own module
+(`nptr->compat.gds`), the last from `mypeer`'s. `gds/shmem3` builds its
+local chain with them, and once a generation is published the chain is
+the server's only copy of what it holds, so the server reads its
+clients' data through `pmix_gds_base_fetch_committed()` (see
+[`base/AGENTS.md`](base/AGENTS.md)). Adding `local_committing` and
+`drop_published` took the framework version to 4.0.0. Components fill
+the module by slot name, so a slot goes wherever it reads best.
 
 Adding the parameter changed the module interface, so the framework version
 went to 3.0.0. This was openmpi#14873, where a same-node peer was handed the
@@ -323,15 +362,13 @@ the selection story above:
 - **`pmix_gds_base_get_available_modules()`** — returns a `strdup` of
   `all_mods` (the priority-ordered comma list), used to build the server's
   handshake advertisement.
-- **`pmix_gds_base_assign_module(info, ninfo)`** — the per-peer chooser.
+- **`pmix_gds_base_assign_module(info, ninfo)`** — the chooser.
   Walks the actives, calls each `assign_module(info, ninfo, &pri)`, and
   keeps the highest returned priority (a module returning `pri < 0` falls
   back to its component priority). Returns the winning module or `NULL`.
-- **`pmix_gds_base_get_fallback_module(failing)`** — the highest-priority
-  active module whose `name` differs from `failing->name`, chosen purely by
-  the recorded component priority (it does **not** consult `assign_module`).
-  No module names are hard-coded; with today's two modules this returns
-  `hash` when `shmem3` fails. Used by the client fallback path.
+  `pmix_gds_base_assign_module_for(info, ninfo, local_socket)` is the same
+  for a connecting peer, and skips a `local_only` module for one that is
+  not on the local socket.
 - **`pmix_gds_base_setup_fork(proc, &env)`** — rotates across *all* active
   modules, giving each its `setup_fork` turn (a fan-out, like
   add/del_nspace), tolerating `PMIX_ERR_NOT_AVAILABLE`.
@@ -387,7 +424,7 @@ src/mca/gds/
 │   ├── base.h              Internal base API: globals, active-module wrapper
 │   ├── gds_base_frame.c    open/close, framework decl (no MCA params), class instance
 │   ├── gds_base_select.c   query components → build priority-ordered actives list
-│   └── gds_base_fns.c      available-modules, assign/fallback module, setup_fork, store_modex
+│   └── gds_base_fns.c      available-modules, assign module, setup_fork, store_modex
 ├── hash/                   in-process hash-table store (always available)
 └── shmem3/                 shared-memory store (server writes, clients read-only)
 ```
@@ -434,10 +471,9 @@ golden rule does not usually bite here.
 ## When working in this framework
 
 - **Resolve modules through the macros / `PMIX_GDS_PEER_MODULE`, never by
-  hand.** A peer's module can be its nspace default *or* a per-peer
-  override; the macros already encode that, plus the `NULL`-function
-  fallbacks. Reaching into `nptr->compat.gds` directly will miss the
-  `peer->gds` fallback case.
+  hand.** The macros encode the routing patterns above, the
+  `NULL`-function fallbacks among them, and keep what "a peer's module"
+  means in one place.
 - **`assign_module`, not component priority, chooses a peer's module.**
   When adding a component, implement `assign_module` to bid a high priority
   only when the caller explicitly names you (via `PMIX_GDS_MODULE`) or when
@@ -516,14 +552,17 @@ golden rule does not usually bite here.
   the datastore derives from the maps is only a default: the host's own
   `PMIX_PROC_INFO_ARRAY` wins, but per rank and per key, so a host that
   described some procs or some keys still gets the rest filled in.
-- **`test/unit/gds_fallback`** — `pmix_gds_base_get_fallback_module()` and
-  `PMIX_GDS_PEER_MODULE()`.
+- **`test/unit/gds_fallback`** — "One datastore per namespace":
+  `PMIX_GDS_PEER_MODULE()`, the record a job-data request makes, the
+  switch on a hash report while the datastore is not in use, the refusal
+  once it is, and the closed connection of a client whose job data went
+  out before a switch.
 - **`test/unit/proc_array_id`** — `pmix_gds_base_proc_array_id()`.
 - **`contrib/dockerswarm/run-gds-tests.sh`** — everything a single
   process cannot reach: `shmem3` itself (it does not build on macOS, so a
   developer there gives it no compiler coverage at all, let alone
   runtime), a client fetching a peer's data from a *different* server,
-  and the fixed-address attach failure that drives the GDS fallback.
+  and the fixed-address attach failure that drives a switch to `hash`.
 
 ### A note on what is *not* cleaned up
 

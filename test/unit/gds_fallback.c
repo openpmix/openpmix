@@ -28,21 +28,25 @@
  */
 
 /*
- * Unit tests for the GDS per-peer fallback infrastructure:
+ * Unit tests for "one datastore per namespace":
  *
- *   - pmix_gds_base_get_fallback_module(): returns the highest-priority
- *     active module other than the failing one (no module names are
- *     hard-coded), or NULL when none remains.
- *   - PMIX_GDS_PEER_MODULE(): resolves a peer's GDS module, preferring a
- *     per-peer override (peer->gds) over the nspace-level default
- *     (peer->nptr->compat.gds).
+ *   - PMIX_GDS_PEER_MODULE() is the peer's namespace's module.
+ *   - PMIX_REQ_CMD records the datastore the client's job data went out
+ *     in.
+ *   - PMIX_GDS_FALLBACK_CMD: a client that could not use the datastore
+ *     its job data went out in reports hash. The server switches the
+ *     namespace to hash while no client is using the namespace's
+ *     datastore, and answers with the job data in the new format; once a
+ *     client is, it refuses, and the namespace keeps its module. A
+ *     module the server does not have is refused too.
+ *   - Any other command from a client whose job data is in the
+ *     namespace's datastore puts it in use. One from a client whose job
+ *     data went out before the namespace switched closes the client's
+ *     connection, and is not answered. An abort is let through.
  *
- * These exercise the framework primitives that let a single client fall
- * back to another GDS module at runtime. The full two-process,
- * attach-failure-driven fallback path (a shmem3 client that cannot map a
- * fixed-address segment and re-requests its job data via hash) depends on
- * divergent per-process virtual-memory layouts and is an integration
- * scenario, not something this unit test can reproduce.
+ * The connect-time half - a client that does not offer its namespace's
+ * datastore is refused - is in ptl_base_connection_hdlr.c's choose() and
+ * accept_client(), reached only through a real handshake.
  */
 
 #include "src/include/pmix_config.h"
@@ -51,11 +55,19 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <fcntl.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "src/class/pmix_list.h"
+#include "src/mca/bfrops/bfrops.h"
 #include "src/mca/gds/gds.h"
 #include "src/mca/gds/base/base.h"
+#include "src/mca/ptl/ptl_types.h"
+#include "src/server/pmix_server_ops.h"
+
+#define FBNS "gds-fb-ut"
 
 static int failures = 0;
 
@@ -69,149 +81,282 @@ static void check(const char *what, int ok)
 
 static pmix_server_module_t mymodule = {0};
 
+/* a datastore of the server's that is not hash: the namespace's module
+ * before a client switches it. Never called - only compared */
+static pmix_gds_base_module_t other = {.name = "unit-other"};
+
+/* what the server answered a command with */
+typedef enum {
+    NO_ANSWER,
+    JOB_DATA,
+    OTHER_ANSWER
+} answer_t;
+
+static pmix_status_t register_job(void)
+{
+    pmix_info_t info[3];
+    pmix_nspace_t ns;
+    char *nodelist = NULL, *noderegex = NULL, *ppnregex = NULL;
+    uint32_t nprocs = 2;
+    pmix_status_t rc;
+
+    nodelist = strdup(pmix_globals.hostname);
+    PMIx_generate_regex(nodelist, &noderegex);
+    PMIx_generate_ppn("0,1", &ppnregex);
+    PMIX_INFO_LOAD(&info[0], PMIX_NODE_MAP, noderegex, PMIX_REGEX);
+    PMIX_INFO_LOAD(&info[1], PMIX_PROC_MAP, ppnregex, PMIX_REGEX);
+    PMIX_INFO_LOAD(&info[2], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
+    PMIX_LOAD_NSPACE(ns, FBNS);
+    rc = PMIx_server_register_nspace(ns, 2, info, 3, NULL, NULL);
+    /* and its clients, as the host registers them before starting them */
+    for (pmix_rank_t r = 0; r < 2 && (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc);
+         r++) {
+        pmix_proc_t proc;
+
+        PMIX_LOAD_PROCID(&proc, FBNS, r);
+        rc = PMIx_server_register_client(&proc, geteuid(), getegid(), NULL, NULL, NULL);
+    }
+    if (PMIX_OPERATION_SUCCEEDED == rc) {
+        rc = PMIX_SUCCESS;
+    }
+    PMIX_INFO_DESTRUCT(&info[0]);
+    PMIX_INFO_DESTRUCT(&info[1]);
+    PMIX_INFO_DESTRUCT(&info[2]);
+    free(nodelist);
+    free(noderegex);
+    free(ppnregex);
+    return rc;
+}
+
+static pmix_namespace_t *find_job(void)
+{
+    pmix_namespace_t *nptr;
+
+    PMIX_LIST_FOREACH (nptr, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (PMIX_CHECK_NSPACE(nptr->nspace, FBNS)) {
+            return nptr;
+        }
+    }
+    return NULL;
+}
+
+/* The client of "rank", connected: its namespace has the wire format
+ * its connection would have given it */
+static pmix_peer_t *client_of(pmix_namespace_t *nptr, pmix_rank_t rank)
+{
+    pmix_peer_t *peer;
+    pmix_rank_info_t *rinfo, *found = NULL;
+
+    PMIX_LIST_FOREACH (rinfo, &nptr->ranks, pmix_rank_info_t) {
+        if (rank == rinfo->pname.rank) {
+            found = rinfo;
+            break;
+        }
+    }
+    if (NULL == found) {
+        return NULL;
+    }
+    peer = PMIX_NEW(pmix_peer_t);
+    if (NULL == peer) {
+        return NULL;
+    }
+    nptr->compat.bfrops = pmix_globals.mypeer->nptr->compat.bfrops;
+    nptr->compat.type = pmix_globals.mypeer->nptr->compat.type;
+    nptr->compat.psec = pmix_globals.mypeer->nptr->compat.psec;
+    PMIX_RETAIN(nptr);
+    peer->nptr = nptr;
+    PMIX_RETAIN(found);
+    peer->info = found;
+    peer->proc_type.type = PMIX_PROC_CLIENT;
+    peer->sd = -1;
+    return peer;
+}
+
+/* Send "cmd" from "peer" - with "modname" after it if given, as
+ * PMIX_GDS_FALLBACK_CMD carries. Any other command goes with no body,
+ * which its handler answers with an error. Says what was answered */
+static answer_t send_cmd(pmix_peer_t *peer, pmix_cmd_t cmd, const char *modname)
+{
+    pmix_buffer_t *buf;
+    pmix_ptl_hdr_t hdr;
+    pmix_ptl_send_t *snd;
+    char *name = (char *) modname, *nspace = NULL;
+    int32_t cnt = 1;
+    pmix_status_t rc;
+    answer_t ans = OTHER_ANSWER;
+
+    buf = PMIX_NEW(pmix_buffer_t);
+    PMIX_BFROPS_PACK(rc, peer, buf, &cmd, 1, PMIX_COMMAND);
+    if (PMIX_SUCCESS == rc && NULL != name) {
+        PMIX_BFROPS_PACK(rc, peer, buf, &name, 1, PMIX_STRING);
+    }
+    if (PMIX_SUCCESS != rc) {
+        PMIX_RELEASE(buf);
+        return NO_ANSWER;
+    }
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.tag = PMIX_PTL_TAG_DYNAMIC + 7;
+    pmix_server_message_handler(peer, &hdr, buf, NULL);
+    PMIX_RELEASE(buf);
+
+    snd = (pmix_ptl_send_t *) peer->send_msg;
+    peer->send_msg = NULL;
+    if (NULL == snd || NULL == snd->data) {
+        return NO_ANSWER;
+    }
+    /* the job data opens with the namespace; a refusal is a status. The
+     * buffer may also be gds/hash's cache of the job data, which the next
+     * client is given a copy of from where it is read to - so it is read
+     * and then put back as it was */
+    {
+        char *mark = snd->data->unpack_ptr;
+
+        PMIX_BFROPS_UNPACK(rc, peer, snd->data, &nspace, &cnt, PMIX_STRING);
+        snd->data->unpack_ptr = mark;
+    }
+    if (PMIX_SUCCESS == rc && NULL != nspace && PMIX_CHECK_NSPACE(nspace, FBNS)) {
+        ans = JOB_DATA;
+    }
+    free(nspace);
+    PMIX_RELEASE(snd);
+    return ans;
+}
+
+/* The namespace on "mod", with no client using it yet, and both
+ * clients sent their job data in it */
+static void reset(pmix_namespace_t *nptr, pmix_gds_base_module_t *mod,
+                  pmix_peer_t *a, pmix_peer_t *b)
+{
+    nptr->compat.gds = mod;
+    nptr->gds_in_use = false;
+    a->jobdata_gds = mod;
+    b->jobdata_gds = mod;
+}
+
 int main(int argc, char **argv)
 {
     pmix_status_t rc;
-    pmix_gds_base_module_t *top, *fb, *fb2;
-    pmix_gds_base_active_module_t *active;
-    size_t nactive = 0;
+    pmix_namespace_t *nptr;
+    pmix_gds_base_module_t *hash;
+    pmix_peer_t *a = NULL, *b = NULL;
+    pmix_info_t ginfo;
+    int sv[2];
+    char c;
     PMIX_HIDE_UNUSED_PARAMS(argc, argv);
 
-    /* server_init brings up the GDS framework and populates the list of
-     * active modules that the fallback helper selects from */
     if (PMIX_SUCCESS != (rc = PMIx_server_init(&mymodule, NULL, 0))) {
         fprintf(stderr, "PMIx_server_init failed: %s\n", PMIx_Error_string(rc));
         return 1;
     }
+    fprintf(stdout, "=== one datastore per namespace ===\n\n");
 
-    fprintf(stdout, "=== gds fallback unit tests ===\n\n");
+    PMIX_INFO_LOAD(&ginfo, PMIX_GDS_MODULE, "hash", PMIX_STRING);
+    hash = pmix_gds_base_assign_module(&ginfo, 1);
+    PMIX_INFO_DESTRUCT(&ginfo);
+    check("the server has gds/hash", NULL != hash && 0 == strcmp(hash->name, "hash"));
 
-    PMIX_LIST_FOREACH (active, &pmix_gds_globals.actives, pmix_gds_base_active_module_t) {
-        ++nactive;
+    rc = register_job();
+    nptr = find_job();
+    check("the job is registered", PMIX_SUCCESS == rc && NULL != nptr);
+    if (NULL == hash || NULL == nptr) {
+        goto done;
     }
-    fprintf(stdout, "  (%zu active GDS modules)\n", nactive);
-
-    top = pmix_gds_base_assign_module(NULL, 0);
-    check("assign_module returns a module", NULL != top);
-
-    check("get_fallback_module(NULL) is NULL",
-          NULL == pmix_gds_base_get_fallback_module(NULL));
-
-    /* Exercise the selection logic deterministically by injecting two
-     * synthetic active modules. This is necessary because some platforms
-     * activate only a single real GDS module -- e.g. macOS has no
-     * /proc/self/maps, so shmem3's component_query fails and it never
-     * activates -- which would otherwise leave the multi-module path
-     * untested. The synthetic modules are given the two highest
-     * priorities so the expected fallbacks are unambiguous regardless of
-     * which real modules are present. They are removed again before
-     * PMIx_server_finalize so the framework tears down cleanly. */
-    {
-        static pmix_gds_base_module_t fake_lo = {.name = "unit-fake-lo"};
-        static pmix_gds_base_module_t fake_hi = {.name = "unit-fake-hi"};
-        pmix_gds_base_active_module_t *a_lo, *a_hi;
-        int maxpri = 0;
-
-        PMIX_LIST_FOREACH (active, &pmix_gds_globals.actives, pmix_gds_base_active_module_t) {
-            if (active->pri > maxpri) {
-                maxpri = active->pri;
-            }
-        }
-        a_lo = PMIX_NEW(pmix_gds_base_active_module_t);
-        a_lo->module = &fake_lo;
-        a_lo->pri = maxpri + 500;
-        pmix_list_append(&pmix_gds_globals.actives, &a_lo->super);
-        a_hi = PMIX_NEW(pmix_gds_base_active_module_t);
-        a_hi->module = &fake_hi;
-        a_hi->pri = maxpri + 1000;
-        pmix_list_append(&pmix_gds_globals.actives, &a_hi->super);
-
-        /* fake_hi is the global maximum, so it is the fallback for every
-         * other module. */
-        check("fallback for a non-top module is the global highest",
-              &fake_hi == pmix_gds_base_get_fallback_module(&fake_lo));
-
-        /* fake_lo is the second highest, so it is the fallback for the
-         * top (fake_hi) module. */
-        check("fallback for the top module is the next highest",
-              &fake_lo == pmix_gds_base_get_fallback_module(&fake_hi));
-
-        /* The helper must never return the module it was told is failing,
-         * for any active module in the list. */
-        {
-            int ok = 1;
-            PMIX_LIST_FOREACH (active, &pmix_gds_globals.actives,
-                               pmix_gds_base_active_module_t) {
-                fb = pmix_gds_base_get_fallback_module(active->module);
-                if (NULL != fb && 0 == strcmp(fb->name, active->module->name)) {
-                    ok = 0;
-                }
-            }
-            check("get_fallback_module never returns the failing module", ok);
-        }
-
-        /* Chaining off a fallback must not loop back to it. */
-        fb = pmix_gds_base_get_fallback_module(&fake_hi); // == fake_lo
-        fb2 = pmix_gds_base_get_fallback_module(fb);
-        check("chained fallback never returns its own failing module",
-              NULL == fb2 || 0 != strcmp(fb2->name, fb->name));
-
-        // restore the actives list before finalize
-        pmix_list_remove_item(&pmix_gds_globals.actives, &a_hi->super);
-        pmix_list_remove_item(&pmix_gds_globals.actives, &a_lo->super);
-        PMIX_RELEASE(a_hi);
-        PMIX_RELEASE(a_lo);
+    a = client_of(nptr, 0);
+    b = client_of(nptr, 1);
+    if (NULL == a || NULL == b) {
+        check("two client peers", false);
+        goto done;
     }
 
-    /* PMIX_GDS_PEER_MODULE is the peer's own module, whatever the
-     * nspace-level default is. Build minimal stack objects and read only
-     * the fields involved (peer->gds, peer->nptr->compat.gds). */
-    {
-        /* Designated initializers (not plain declarations) so the const
-         * is_tsafe member is initialized; a bare declaration trips
-         * -Wdefault-const-init-field-unsafe under -Werror. */
-        pmix_gds_base_module_t moda = {.name = "modA"};
-        pmix_gds_base_module_t modb = {.name = "modB"};
-        pmix_namespace_t ns;
-        pmix_peer_t peer;
+    nptr->compat.gds = &other;
+    check("a peer's module is its namespace's", &other == PMIX_GDS_PEER_MODULE(a));
 
-        memset(&ns, 0, sizeof(ns));
-        memset(&peer, 0, sizeof(peer));
-        ns.compat.gds = &moda;
-        peer.nptr = &ns;
+    /* the job-data request records the datastore it went out in */
+    nptr->compat.gds = hash;
+    check("a job-data request gets the job data", JOB_DATA == send_cmd(a, PMIX_REQ_CMD, NULL));
+    check("...and records its datastore", hash == a->jobdata_gds);
+    check("...which does not put it in use", !nptr->gds_in_use);
 
-        peer.gds = &moda;
-        check("PMIX_GDS_PEER_MODULE is the peer's module when it matches the nspace's",
-              &moda == PMIX_GDS_PEER_MODULE(&peer));
+    /* every client fails: the first switches, the rest agree */
+    reset(nptr, &other, a, b);
+    check("the first client to report hash switches its namespace, and gets its job data",
+          JOB_DATA == send_cmd(a, PMIX_GDS_FALLBACK_CMD, "hash"));
+    check("...the namespace is on hash now", hash == nptr->compat.gds);
+    check("...and so is the peer", hash == PMIX_GDS_PEER_MODULE(a));
+    check("...whose job data is recorded as hash", hash == a->jobdata_gds);
+    check("the next client to report hash gets its job data",
+          JOB_DATA == send_cmd(b, PMIX_GDS_FALLBACK_CMD, "hash"));
+    check("...and the namespace keeps hash", hash == nptr->compat.gds);
+    check("a client with hash job data is answered", OTHER_ANSWER == send_cmd(a, PMIX_QUERY_CMD, NULL));
+    check("...and puts hash in use", nptr->gds_in_use);
+    check("a client reporting the namespace's datastore once it is in use gets its job data",
+          JOB_DATA == send_cmd(b, PMIX_GDS_FALLBACK_CMD, "hash"));
 
-        peer.gds = &modb;
-        check("PMIX_GDS_PEER_MODULE is the peer's module when it differs from the nspace's",
-              &modb == PMIX_GDS_PEER_MODULE(&peer));
+    /* a client is using the namespace's datastore: a switch is refused */
+    reset(nptr, &other, a, b);
+    check("a client with job data in the namespace's datastore is answered",
+          OTHER_ANSWER == send_cmd(a, PMIX_QUERY_CMD, NULL));
+    check("...and puts it in use", nptr->gds_in_use);
+    check("a client reporting hash once another uses the namespace's datastore is refused",
+          OTHER_ANSWER == send_cmd(b, PMIX_GDS_FALLBACK_CMD, "hash"));
+    check("...and the namespace keeps its module", &other == nptr->compat.gds);
+    check("...and the client's record is unchanged", &other == b->jobdata_gds);
+
+    /* a client with no job data yet does not put the datastore in use */
+    reset(nptr, &other, a, b);
+    a->jobdata_gds = NULL;
+    check("a client with no job data is answered", OTHER_ANSWER == send_cmd(a, PMIX_QUERY_CMD, NULL));
+    check("...and does not put the datastore in use", !nptr->gds_in_use);
+
+    /* a module the server does not have */
+    reset(nptr, &other, a, b);
+    check("a module the server does not have is refused",
+          OTHER_ANSWER == send_cmd(a, PMIX_GDS_FALLBACK_CMD, "no-such-gds-module"));
+    check("...and the namespace keeps its module", &other == nptr->compat.gds);
+
+    /* one client switches before the other, which got its job data in
+     * the old datastore, sends anything */
+    reset(nptr, &other, a, b);
+    check("a client reporting hash before another sends a command switches the namespace",
+          JOB_DATA == send_cmd(b, PMIX_GDS_FALLBACK_CMD, "hash"));
+    check("...to hash", hash == nptr->compat.gds);
+    check("a client with job data from before the switch may still abort",
+          OTHER_ANSWER == send_cmd(a, PMIX_ABORT_CMD, NULL));
+    if (0 != socketpair(AF_UNIX, SOCK_STREAM, 0, sv)) {
+        check("a socket pair", false);
+        goto done;
     }
+    /* neither end may wait: a read of one left open fails at once */
+    fcntl(sv[0], F_SETFL, fcntl(sv[0], F_GETFL, 0) | O_NONBLOCK);
+    fcntl(sv[1], F_SETFL, fcntl(sv[1], F_GETFL, 0) | O_NONBLOCK);
+    a->sd = sv[0];
+    /* a reply queued to a peer with a socket starts its send event, which
+     * this peer has none of: say it is running, so that a reply - which
+     * there should not be - stays queued for send_cmd() to find */
+    a->send_ev_active = true;
+    check("any other command from it is not answered",
+          NO_ANSWER == send_cmd(a, PMIX_QUERY_CMD, NULL));
+    check("...the client sees its connection close", 0 == read(sv[1], &c, 1));
+    check("...and so does the server's end, which handles it as the client's loss",
+          0 == read(sv[0], &c, 1));
+    check("...and hash is not put in use", !nptr->gds_in_use);
+    a->sd = -1;
+    a->send_ev_active = false;
+    close(sv[0]);
+    close(sv[1]);
 
-    /* The server's PMIX_GDS_FALLBACK_CMD handler resolves the client-named
-     * module with pmix_gds_base_assign_module() and rejects the request
-     * (PMIX_ERR_NOT_SUPPORTED) unless the returned module's name matches.
-     * Modules always offer themselves (a requested name only bumps that
-     * module's priority), so an unknown name resolves to some default
-     * module whose name does not match - confirm that, so the handler's
-     * rejection branch is real rather than dead. */
-    {
-        pmix_info_t ginfo;
-        pmix_gds_base_module_t *m;
+    nptr->compat.gds = hash;
 
-        PMIX_INFO_LOAD(&ginfo, PMIX_GDS_MODULE, "no-such-gds-module", PMIX_STRING);
-        m = pmix_gds_base_assign_module(&ginfo, 1);
-        PMIX_INFO_DESTRUCT(&ginfo);
-        check("an unknown module name does not resolve to that module",
-              NULL == m || 0 != strcmp(m->name, "no-such-gds-module"));
+done:
+    if (NULL != a) {
+        PMIX_RELEASE(a);
     }
-
+    if (NULL != b) {
+        PMIX_RELEASE(b);
+    }
     fprintf(stdout, "\nResults: %d failed\n", failures);
-
     if (PMIX_SUCCESS != (rc = PMIx_server_finalize())) {
         fprintf(stderr, "PMIx_server_finalize failed: %s\n", PMIx_Error_string(rc));
     }
-
     return (0 == failures) ? 0 : 1;
 }

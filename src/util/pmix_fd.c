@@ -450,3 +450,18 @@ int pmix_fd_dup2(int src, int target)
 #endif
     return ret;
 }
+
+static void fd_holder_construct(pmix_fd_holder_t *h)
+{
+    h->fd = -1;
+}
+
+static void fd_holder_destruct(pmix_fd_holder_t *h)
+{
+    if (0 <= h->fd) {
+        (void) close(h->fd);
+        h->fd = -1;
+    }
+}
+
+PMIX_CLASS_INSTANCE(pmix_fd_holder_t, pmix_object_t, fd_holder_construct, fd_holder_destruct);

@@ -230,8 +230,11 @@ static void do_client(void *arg)
     p->nptr = nptr;
     PMIX_RETAIN(found);
     p->info = found;
-    /* the completion stores and fetches through the peer's datastore */
-    p->gds = pmix_globals.mypeer->gds;
+    /* the completion stores and fetches through the namespace's datastore,
+     * which a connected client gives it */
+    if (NULL == p->nptr->compat.gds) {
+        p->nptr->compat.gds = pmix_globals.mypeer->nptr->compat.gds;
+    }
     memcpy(&p->proc_type, &pmix_globals.mypeer->proc_type, sizeof(pmix_proc_type_t));
     p->sd = -1;
     p->index = pmix_pointer_array_add(&pmix_server_globals.clients, p);

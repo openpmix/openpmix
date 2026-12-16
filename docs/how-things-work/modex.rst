@@ -622,10 +622,14 @@ receiver keeps the last value it is sent for each key.
 process commits at ``PMIX_REMOTE`` or ``PMIX_GLOBAL`` scope goes on its
 ``modex_log``, stamped with an increasing id, and a mark is the highest id
 that set has been sent. The entry holds the key, not the value: the value
-is stored once, in the server's own datastore (``mypeer``'s ``gds/hash``
-module, which a read at ``PMIX_REMOTE`` answers from its remote and global
-tables), and a contribution reads it from there
-when it is packed. The one exception is a qualified value, which is
+is stored once, and a contribution reads it when it is packed. For most
+jobs that one copy is the server's own datastore (``mypeer``'s
+``gds/hash`` module, which a read at ``PMIX_REMOTE`` answers from its
+remote and global tables). For a job served by ``gds/shmem3``, a fence
+moves the process's ``PMIX_GLOBAL`` values out of ``gds/hash`` and into
+the node's local chain (see :doc:`shmem3`, "The server's one copy"), so
+a contribution reads through ``pmix_gds_base_fetch_committed()``, which
+reads ``gds/hash`` and then the job's own module. The one exception is a qualified value, which is
 identified by its key and qualifiers together rather than by the
 ``PMIX_QUALIFIED_VALUE`` key they all travel under, and so keeps its value
 on its entry. Distinct qualified values do not replace one another.
@@ -784,10 +788,10 @@ stale value second.
 
 Three properties make that work without disturbing the read path:
 
-* Dropping the server's handle on a segment unlinks only the backing file's
-  name, so a client that still has the segment mapped keeps a valid
-  mapping.
-* Clients tell generations apart by backing path, which the segment blob
+* Dropping the server's handle on a segment closes only the server's
+  descriptor on it, so a client that still has the segment mapped keeps
+  a valid mapping.
+* Clients tell generations apart by segment name, which the segment blob
   carries.
 * Each segment carries its own key index, so a generation is self-describing
   and no two generations need to agree about numbering.

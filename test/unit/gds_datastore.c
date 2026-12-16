@@ -2483,7 +2483,6 @@ static pmix_peer_t *mkgdspeer(const char *nspace, pmix_rank_t nprocs,
     memcpy(&ns->compat, &pmix_globals.mypeer->nptr->compat, sizeof(ns->compat));
     ns->compat.gds = mod;
     p->nptr = ns;
-    p->gds = mod;
     p->info = PMIX_NEW(pmix_rank_info_t);
     p->info->pname.nspace = strdup(nspace);
     p->info->pname.rank = 0;
@@ -2511,9 +2510,9 @@ static pmix_peer_t *mkgdspeer(const char *nspace, pmix_rank_t nprocs,
  *     eight-byte allocation.
  *   - PMIX_USERID as a value that is neither a number nor a name (a byte
  *     object). add_nspace read the union directly, so the low half of a
- *     pointer became the job's uid AND set chown, which the segment's
- *     backing files were then handed to. (A string is a user name, which
- *     registration resolves - or refuses, if it names nobody.)
+ *     pointer became the job's uid - which says whose copy of a session
+ *     the job reads. (A string is a user name, which registration
+ *     resolves - or refuses, if it names nobody.)
  *   - a session array, so the session segment is built too.
  */
 static void test_shmem3_job_segment(void)
@@ -2677,6 +2676,49 @@ static size_t buffer_count(pmix_buffer_t *b, const char *needle)
     return n;
 }
 
+/* Job data at init that describes no segment - what the server packs once
+ * the namespace has switched to hash after this client was told shmem3 -
+ * is answered PMIX_ERR_TAKE_NEXT_OPTION, so the client reports hash rather
+ * than coming up with nothing stored. */
+static void test_shmem3_job_data_without_segments(void)
+{
+    pmix_gds_base_module_t *mod;
+    pmix_info_t dir;
+    pmix_buffer_t *buf;
+    pmix_kval_t kv;
+    pmix_value_t val;
+    pmix_status_t rc;
+    uint32_t nprocs = 2;
+
+    fprintf(stdout, "\n-- shmem3 job data in another module's format --\n");
+
+    PMIX_INFO_LOAD(&dir, PMIX_GDS_MODULE, "shmem3", PMIX_STRING);
+    mod = pmix_gds_base_assign_module(&dir, 1);
+    PMIX_INFO_DESTRUCT(&dir);
+    if (NULL == mod || 0 != strcmp(mod->name, "shmem3")) {
+        fprintf(stdout, "    SKIP  shmem3 is not available in this build\n");
+        return;
+    }
+
+    buf = PMIX_NEW(pmix_buffer_t);
+    val.type = PMIX_UINT32;
+    val.data.uint32 = nprocs;
+    kv.key = (char *) PMIX_JOB_SIZE;
+    kv.value = &val;
+    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &kv, 1, PMIX_KVAL);
+    if (PMIX_SUCCESS == rc) {
+        rc = mod->store_job_info("gds-shmem3-nosegs", buf);
+    }
+    report("job data at init that describes no segment is answered TAKE_NEXT_OPTION",
+           PMIX_ERR_TAKE_NEXT_OPTION == rc);
+    if (PMIX_ERR_TAKE_NEXT_OPTION != rc) {
+        fprintf(stdout, "        (store_job_info: %s)\n", PMIx_Error_string(rc));
+    }
+    PMIX_RELEASE(buf);
+}
+
+static size_t count_segments(const char *nspace, const char *kind);
+
 /* A cached job-info reply that is dropped must be described again, not
  * rebuilt.
  *
@@ -2746,6 +2788,36 @@ static void test_shmem3_reply_refresh_keeps_job_segment(void)
     PMIX_RELEASE(reply);
     report("refresh: the first reply names the job segment once",
            PMIX_SUCCESS == rc && 1 == first);
+
+    /* Replies waiting to be sent share the segment's one descriptor:
+     * fifty of them held at once leave the server with one on it */
+    {
+        pmix_buffer_t *held[50];
+        size_t nheld = 0, nfds;
+        int i;
+
+        for (i = 0; i < 50; i++) {
+            held[i] = PMIX_NEW(pmix_buffer_t);
+            PMIX_GDS_REGISTER_JOB_INFO(rc, peer, held[i]);
+            if (PMIX_SUCCESS == rc && 0 < held[i]->nfds) {
+                ++nheld;
+            }
+        }
+        nfds = count_segments("gds-shmem3-rereg", "jobdata");
+        if (SIZE_MAX == nfds) {
+            fprintf(stdout, "    SKIP  replies share a descriptor (no /proc/self/fd)\n");
+        } else {
+            report("refresh: fifty replies waiting to be sent hold one descriptor between them",
+                   50 == nheld && 1 == nfds);
+            if (50 != nheld || 1 != nfds) {
+                fprintf(stdout, "        (%zu replies carry descriptors, %zu held)\n", nheld,
+                        nfds);
+            }
+        }
+        for (i = 0; i < 50; i++) {
+            PMIX_RELEASE(held[i]);
+        }
+    }
 
     /* something a later client must be told about: drops the reply */
     PMIX_LOAD_PROCID(&proc, "gds-shmem3-rereg", 0);
@@ -3656,39 +3728,43 @@ static void fold_read_all(pmix_peer_t *peer, size_t *nsame, size_t *nqual)
     PMIX_DESTRUCT(&cb);
 }
 
-/* How many of this process's modex backing files exist for the job -
- * one per generation the server still holds. See
- * get_shmem3_backing_path() in gds_shmem3.c for the name, and
- * pmix_tmp_directory() for where it goes when the host names no
- * directory. */
+/* How many of this process's segments of a kind it holds for the job -
+ * one per generation the server still holds. A segment has no name on
+ * disk once it is made: what holds it is the server's descriptor on it,
+ * which /proc/self/fd shows under the name it was made with and
+ * " (deleted)". See get_shmem3_backing_path() in gds_shmem3.c for that
+ * name. SIZE_MAX if this process's descriptors cannot be read. */
 static size_t count_segments(const char *nspace, const char *kind)
 {
-    const char *dir = getenv("TMPDIR");
-    char want[256], tail[32];
+    char want[256], tail[32], target[PMIX_PATH_MAX];
     struct dirent *de;
-    size_t n = 0;
+    size_t n = 0, len, tlen;
+    ssize_t got;
+    char *del;
     DIR *d;
 
-    if (NULL == dir) {
-        dir = getenv("TEMP");
-    }
-    if (NULL == dir) {
-        dir = getenv("TMP");
-    }
-    if (NULL == dir) {
-        dir = "/tmp";
-    }
     snprintf(want, sizeof(want), "-%s.%s.", nspace, kind);
     snprintf(tail, sizeof(tail), ".%d", (int) getpid());
-    d = opendir(dir);
+    tlen = strlen(tail);
+    d = opendir("/proc/self/fd");
     if (NULL == d) {
         return SIZE_MAX;
     }
     while (NULL != (de = readdir(d))) {
-        const size_t len = strlen(de->d_name);
-        const size_t tlen = strlen(tail);
-        if (NULL != strstr(de->d_name, want) && len > tlen &&
-            0 == strcmp(de->d_name + len - tlen, tail)) {
+        if ('.' == de->d_name[0]) {
+            continue;
+        }
+        got = readlinkat(dirfd(d), de->d_name, target, sizeof(target) - 1);
+        if (0 >= got) {
+            continue;
+        }
+        target[got] = '\0';
+        if (NULL != (del = strstr(target, " (deleted)"))) {
+            *del = '\0';
+        }
+        len = strlen(target);
+        if (NULL != strstr(target, want) && len > tlen &&
+            0 == strcmp(target + len - tlen, tail)) {
             ++n;
         }
     }
@@ -3715,13 +3791,13 @@ static size_t fold_count_segments(void)
  *
  * Every collecting fence used to add a generation, and every one was kept
  * mapped for the life of the job - a read walked all of them, and the
- * address space and backing files grew with the number of fences. Now
+ * address space and segments grew with the number of fences. Now
  * the generation that would be one too many is built whole: everything
  * the chain answers for, replayed oldest first, with the contribution on
  * top. It replaces the chain, which is given back.
  *
- * So after 2K+1 generations the server must hold no more than K backing
- * files (it holds one: the last generation was a whole one), and the
+ * So after 2K+1 generations the server must hold no more than K
+ * segments (it holds one: the last generation was a whole one), and the
  * fold must lose nothing and duplicate nothing:
  *
  *   - a key published only in the first generation still reads back;
@@ -3893,7 +3969,7 @@ static void test_shmem3_modex_fold(void)
     nfiles = fold_count_segments();
     report("fold: no more than max_generations generations are kept", nfiles <= K);
     if (nfiles > K) {
-        fprintf(stdout, "        (%zu backing files, max_generations %zu)\n", nfiles, K);
+        fprintf(stdout, "        (%zu segments, max_generations %zu)\n", nfiles, K);
     }
 
     ok = fold_read(peer, "gds.fold.gen1", &got) && 1 == got;
@@ -3959,7 +4035,7 @@ static bool own_modex_holds(pmix_peer_t *peer, pmix_rank_t rank, const char *key
  * fence result's blob for one of our ranks is not stored there:
  *
  *   - a result carrying only our own ranks builds no generation at all -
- *     no backing file appears;
+ *     no segment appears;
  *   - a result carrying one of ours and a rank on another node builds one
  *     generation, which holds the other node's rank and not ours.
  */
@@ -4098,26 +4174,44 @@ static void test_shmem3_modex_skips_own(void)
     PMIX_RELEASE(peer);
 }
 
-/* Commit one uint32 value for a local client, as pmix_server_commit
- * does: into our own store, then tell the namespace's module. */
-static pmix_status_t lscope_commit(pmix_peer_t *peer, pmix_rank_t rank,
+/* Commit one value for a local client, as pmix_server_commit does: tell
+ * the namespace's module a change is coming, apply it to our own store,
+ * then tell the module what was committed. A delete (PMIX_DEL_*) carries
+ * no value; "val" is ignored for it. */
+static pmix_status_t lscope_change(pmix_peer_t *peer, const char *nspace, pmix_rank_t rank,
                                    pmix_scope_t scope, const char *key, uint32_t val)
 {
     pmix_proc_t proc;
     pmix_kval_t *kv;
     pmix_status_t rc;
+    const bool del = (PMIX_DEL_LOCAL == scope || PMIX_DEL_REMOTE == scope ||
+                      PMIX_DEL_GLOBAL == scope);
 
-    PMIX_LOAD_PROCID(&proc, "gds-localscope", rank);
+    PMIX_LOAD_PROCID(&proc, nspace, rank);
     kv = PMIX_NEW(pmix_kval_t);
     kv->key = strdup(key);
-    PMIX_VALUE_CREATE(kv->value, 1);
-    PMIX_VALUE_LOAD(kv->value, &val, PMIX_UINT32);
-    PMIX_GDS_STORE_KV(rc, pmix_globals.mypeer, &proc, scope, kv);
+    if (!del) {
+        PMIX_VALUE_CREATE(kv->value, 1);
+        PMIX_VALUE_LOAD(kv->value, &val, PMIX_UINT32);
+    }
+    PMIX_GDS_LOCAL_COMMITTING(rc, peer->nptr, peer, &proc, scope, kv);
     if (PMIX_SUCCESS == rc) {
+        PMIX_GDS_STORE_KV(rc, pmix_globals.mypeer, &proc, scope, kv);
+    }
+    if (PMIX_SUCCESS == rc && (PMIX_LOCAL == scope || PMIX_GLOBAL == scope)) {
         PMIX_GDS_LOCAL_COMMITTED(rc, peer->nptr, peer, &proc, kv);
+    }
+    if (PMIX_SUCCESS == rc && del) {
+        PMIX_GDS_DEL_KEY(rc, peer->nptr, &proc, kv->key);
     }
     PMIX_RELEASE(kv);
     return rc;
+}
+
+static pmix_status_t lscope_commit(pmix_peer_t *peer, pmix_rank_t rank,
+                                   pmix_scope_t scope, const char *key, uint32_t val)
+{
+    return lscope_change(peer, "gds-localscope", rank, scope, key, val);
 }
 
 /* Read one key of a rank's through the shmem3 module. "vis" asks for the
@@ -4335,6 +4429,427 @@ static void test_shmem3_local_scope(void)
     PMIX_GDS_DEL_NSPACE(rc, "gds-localscope");
     report("lscope: deregistering releases the generations",
            PMIX_SUCCESS == rc && 0 == count_local_segments("gds-localscope"));
+    PMIX_RELEASE(peer);
+}
+
+/* ---------------------------------------------------------------------
+ * The server holds one copy of what its own clients committed.
+ * ------------------------------------------------------------------- */
+#define OCNS "gds-shm3copy"
+
+/* Does our own store hold this key of a rank's, at exactly this scope? */
+static bool sc_hash_holds(pmix_rank_t rank, const char *key, pmix_scope_t scope)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_status_t rc;
+    bool found;
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, OCNS, rank);
+    cb.proc = &proc;
+    cb.key = (char *) key;
+    cb.scope = scope;
+    cb.scope_exact = true;
+    cb.copy = true;
+    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+    found = (PMIX_SUCCESS == rc && 0 < pmix_list_get_size(&cb.kvs));
+    cb.key = NULL;
+    cb.proc = NULL;
+    PMIX_DESTRUCT(&cb);
+    return found;
+}
+
+/* The server's read of a rank's key at a scope - our own store, then the
+ * namespace's module. True if found, with its uint32 value in "*val". */
+static bool sc_read(pmix_rank_t rank, const char *key, pmix_scope_t scope, uint32_t *val)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+    bool found = false;
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, OCNS, rank);
+    cb.proc = &proc;
+    cb.key = (char *) key;
+    cb.scope = scope;
+    cb.copy = true;
+    rc = pmix_gds_base_fetch_committed(NULL, &cb);
+    if (PMIX_SUCCESS == rc && 1 == pmix_list_get_size(&cb.kvs)) {
+        kv = (pmix_kval_t *) pmix_list_get_first(&cb.kvs);
+        if (NULL != kv->value && PMIX_UINT32 == kv->value->type) {
+            *val = kv->value->data.uint32;
+            found = true;
+        }
+    }
+    cb.key = NULL;
+    cb.proc = NULL;
+    PMIX_DESTRUCT(&cb);
+    return found;
+}
+
+/* Is "key" read at "scope" with value "want"? want 0: not read at all. */
+static bool sc_is(pmix_rank_t rank, const char *key, pmix_scope_t scope, uint32_t want)
+{
+    uint32_t got = 0;
+    const bool found = sc_read(rank, key, scope, &got);
+
+    return (0 == want) ? !found : (found && want == got);
+}
+
+/* How many "oc." keys a NULL-key server read of a rank at a scope returns,
+ * and whether "key" is among them. */
+static size_t sc_count(pmix_rank_t rank, pmix_scope_t scope, const char *key, bool *has)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+    size_t n = 0;
+
+    *has = false;
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, OCNS, rank);
+    cb.proc = &proc;
+    cb.scope = scope;
+    cb.copy = true;
+    rc = pmix_gds_base_fetch_committed(NULL, &cb);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_LIST_FOREACH (kv, &cb.kvs, pmix_kval_t) {
+            if (NULL != kv->key && 0 == strncmp(kv->key, "oc.", 3)) {
+                n++;
+                if (0 == strcmp(kv->key, key)) {
+                    *has = true;
+                }
+            }
+        }
+    }
+    cb.proc = NULL;
+    PMIX_DESTRUCT(&cb);
+    return n;
+}
+
+/* What a client on this node is shown: a read through the job's own
+ * module, which reads the chain. True if "key" is read with value "val". */
+static bool sc_chain_shows(pmix_peer_t *peer, pmix_rank_t rank, const char *key,
+                           pmix_scope_t scope, uint32_t val)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+    bool shown = false;
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, OCNS, rank);
+    cb.proc = &proc;
+    cb.key = (char *) key;
+    cb.scope = scope;
+    cb.get_visibility = true;
+    cb.copy = true;
+    PMIX_GDS_FETCH_KV(rc, peer, &cb);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_LIST_FOREACH (kv, &cb.kvs, pmix_kval_t) {
+            if (NULL != kv->value && PMIX_UINT32 == kv->value->type &&
+                val == kv->value->data.uint32) {
+                shown = true;
+            }
+        }
+    }
+    cb.key = NULL;
+    cb.proc = NULL;
+    PMIX_DESTRUCT(&cb);
+    return shown;
+}
+
+/* Answer a direct modex for rank 1, as for another node's server. Returns
+ * the status; "*has" says whether the answer carries "key". */
+static pmix_status_t sc_dmodex(const char *required, const char *key, bool *has)
+{
+    pmix_proc_t proc;
+    pmix_info_t info;
+    pmix_buffer_t buf;
+    pmix_kval_t *kv;
+    pmix_status_t rc, urc;
+    char *data = NULL;
+    size_t sz = 0;
+    int32_t cnt;
+    bool wait;
+
+    *has = false;
+    PMIX_LOAD_PROCID(&proc, OCNS, 1);
+    if (NULL != required) {
+        PMIX_INFO_LOAD(&info, PMIX_REQUIRED_KEY, required, PMIX_STRING);
+    }
+    rc = pmix_server_dmodex_answer(&proc, (NULL == required) ? NULL : &info,
+                                   (NULL == required) ? 0 : 1, &data, &sz, &wait);
+    if (NULL != required) {
+        PMIX_INFO_DESTRUCT(&info);
+    }
+    if (PMIX_SUCCESS != rc || NULL == data) {
+        return rc;
+    }
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    PMIX_LOAD_BUFFER(pmix_globals.mypeer, &buf, data, sz);
+    do {
+        kv = PMIX_NEW(pmix_kval_t);
+        cnt = 1;
+        PMIX_BFROPS_UNPACK(urc, pmix_globals.mypeer, &buf, kv, &cnt, PMIX_KVAL);
+        if (PMIX_SUCCESS == urc && NULL != kv->key && 0 == strcmp(kv->key, key)) {
+            *has = true;
+        }
+        PMIX_RELEASE(kv);
+    } while (PMIX_SUCCESS == urc);
+    PMIX_DESTRUCT(&buf);
+    return rc;
+}
+
+/* Each change to a key whose PMIX_GLOBAL value the chain holds alone
+ * leaves every reader the value it should see. */
+static bool sc_matrix(void)
+{
+    return sc_is(1, "oc.g1", PMIX_LOCAL, 11) && sc_is(1, "oc.g1", PMIX_REMOTE, 10) &&
+           sc_is(1, "oc.g2", PMIX_LOCAL, 20) && sc_is(1, "oc.g2", PMIX_REMOTE, 21) &&
+           sc_is(1, "oc.g3", PMIX_LOCAL, 0) && sc_is(1, "oc.g3", PMIX_REMOTE, 30) &&
+           sc_is(1, "oc.g4", PMIX_LOCAL, 40) && sc_is(1, "oc.g4", PMIX_REMOTE, 0);
+}
+
+/* Once a fence publishes what a server's own clients committed at
+ * PMIX_LOCAL and PMIX_GLOBAL, the local chain holds the only copy:
+ *
+ *   - our own store no longer holds it, but keeps what the rank put at
+ *     PMIX_REMOTE and what a segment cannot hold;
+ *   - the server's reads - pmix_gds_base_fetch_committed() - find each
+ *     value at the scopes it was put for, and only those;
+ *   - a direct modex answers with the PMIX_GLOBAL value, and says a
+ *     PMIX_LOCAL-only key exists outside the reader's scope;
+ *   - a change to a key whose PMIX_GLOBAL value the chain holds alone is
+ *     applied as our store would have applied it: a PMIX_LOCAL put keeps
+ *     the old value for other nodes, a PMIX_REMOTE put keeps it for this
+ *     one, a PMIX_DEL_LOCAL keeps it for other nodes, a PMIX_DEL_REMOTE
+ *     for this one - before the next fence, after it, and after a whole
+ *     generation is built.
+ */
+static void test_shmem3_one_copy(void)
+{
+    pmix_gds_base_module_t *mod, *was;
+    pmix_info_t *info, dir;
+    pmix_nspace_t ns;
+    pmix_peer_t *peer;
+    pmix_buffer_t *reply;
+    pmix_namespace_t *nsptr, *jobns = NULL;
+    pmix_status_t rc;
+    uint32_t nprocs = 4;
+    char *nodemap, *procmap;
+    const size_t *kp = NULL;
+    size_t K = 4, n;
+    int idx;
+    bool has, ok;
+
+    fprintf(stdout, "\n-- shmem3: the server holds one copy of its clients' data --\n");
+
+    PMIX_INFO_LOAD(&dir, PMIX_GDS_MODULE, "shmem3", PMIX_STRING);
+    mod = pmix_gds_base_assign_module(&dir, 1);
+    PMIX_INFO_DESTRUCT(&dir);
+    if (NULL == mod || 0 != strcmp(mod->name, "shmem3")) {
+        fprintf(stdout, "    SKIP  shmem3 is not available in this build\n");
+        return;
+    }
+
+    /* ranks 0-1 on our node, 2-3 on another */
+    if (0 > asprintf(&nodemap, "%s,gds-shm3copy-node1", pmix_globals.hostname)) {
+        return;
+    }
+    procmap = strdup("0-1;2-3");
+    PMIX_INFO_CREATE(info, 4);
+    PMIX_INFO_LOAD(&info[0], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_NODE_MAP, nodemap, PMIX_STRING);
+    PMIX_INFO_LOAD(&info[2], PMIX_PROC_MAP, procmap, PMIX_STRING);
+    {
+        /* the host's own word about rank 1, so the job's data answers for
+         * it as it does in a real job */
+        pmix_data_array_t *da = PMIx_Data_array_create(2, PMIX_INFO);
+        pmix_info_t *iptr = (pmix_info_t *) da->array;
+        pmix_rank_t r1 = 1;
+        uint16_t lr = 1;
+
+        PMIX_INFO_LOAD(&iptr[0], PMIX_RANK, &r1, PMIX_PROC_RANK);
+        PMIX_INFO_LOAD(&iptr[1], PMIX_LOCAL_RANK, &lr, PMIX_UINT16);
+        PMIX_LOAD_KEY(info[3].key, PMIX_PROC_INFO_ARRAY);
+        info[3].value.type = PMIX_DATA_ARRAY;
+        info[3].value.data.darray = da;
+    }
+    PMIX_LOAD_NSPACE(ns, OCNS);
+    rc = PMIx_server_register_nspace(ns, 2, info, 4, NULL, NULL);
+    PMIX_INFO_FREE(info, 4);
+    free(nodemap);
+    free(procmap);
+    if (!registered(rc)) {
+        report("onecopy: a two-node job registers", false);
+        return;
+    }
+    PMIX_LIST_FOREACH (nsptr, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (0 == strcmp(nsptr->nspace, OCNS)) {
+            jobns = nsptr;
+            break;
+        }
+    }
+    if (NULL == jobns) {
+        report("onecopy: the job's namespace is known", false);
+        return;
+    }
+    /* what its clients' connection gives the namespace */
+    was = jobns->compat.gds;
+    jobns->compat.gds = mod;
+
+    peer = mkgdspeer(OCNS, nprocs, mod);
+    reply = PMIX_NEW(pmix_buffer_t);
+    PMIX_GDS_REGISTER_JOB_INFO(rc, peer, reply);
+    PMIX_RELEASE(reply);
+    if (PMIX_SUCCESS != rc) {
+        report("onecopy: its job segment builds", false);
+        goto cleanup;
+    }
+
+    rc = lscope_change(peer, OCNS, 1, PMIX_LOCAL, "oc.l", 1);
+    if (PMIX_SUCCESS == rc) {
+        rc = lscope_change(peer, OCNS, 1, PMIX_GLOBAL, "oc.g", 2);
+    }
+    if (PMIX_SUCCESS == rc) {
+        rc = lscope_change(peer, OCNS, 1, PMIX_REMOTE, "oc.r", 3);
+    }
+    for (n = 1; n <= 4 && PMIX_SUCCESS == rc; n++) {
+        char key[16];
+        snprintf(key, sizeof(key), "oc.g%zu", n);
+        rc = lscope_change(peer, OCNS, 1, PMIX_GLOBAL, key, (uint32_t) (10 * n));
+    }
+    if (PMIX_SUCCESS == rc) {
+        /* a value no segment can hold */
+        pmix_proc_t proc;
+        pmix_kval_t *kv;
+        pmix_data_buffer_t *db = PMIx_Data_buffer_create();
+
+        PMIX_LOAD_PROCID(&proc, OCNS, 1);
+        PMIx_Data_buffer_load(db, strdup("bytes"), 6);
+        kv = PMIX_NEW(pmix_kval_t);
+        kv->key = strdup("oc.buf");
+        PMIX_VALUE_CREATE(kv->value, 1);
+        PMIX_VALUE_LOAD(kv->value, db, PMIX_DATA_BUFFER);
+        PMIx_Data_buffer_release(db);
+        PMIX_GDS_LOCAL_COMMITTING(rc, peer->nptr, peer, &proc, PMIX_LOCAL, kv);
+        if (PMIX_SUCCESS == rc) {
+            PMIX_GDS_STORE_KV(rc, pmix_globals.mypeer, &proc, PMIX_LOCAL, kv);
+        }
+        if (PMIX_SUCCESS == rc) {
+            PMIX_GDS_LOCAL_COMMITTED(rc, peer->nptr, peer, &proc, kv);
+        }
+        PMIX_RELEASE(kv);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_GDS_BUILD_LOCAL(rc, peer->nptr);
+    }
+    report("onecopy: a local generation is published", PMIX_SUCCESS == rc);
+
+    report("onecopy: our store no longer holds a published PMIX_LOCAL value",
+           !sc_hash_holds(1, "oc.l", PMIX_LOCAL));
+    report("onecopy: ...nor a published PMIX_GLOBAL one",
+           !sc_hash_holds(1, "oc.g", PMIX_GLOBAL));
+    report("onecopy: ...but keeps the PMIX_REMOTE one", sc_hash_holds(1, "oc.r", PMIX_REMOTE));
+    report("onecopy: ...and one a segment cannot hold", sc_hash_holds(1, "oc.buf", PMIX_LOCAL));
+
+    report("onecopy: a server read at PMIX_LOCAL finds the PMIX_LOCAL value",
+           sc_is(1, "oc.l", PMIX_LOCAL, 1));
+    report("onecopy: ...and the PMIX_GLOBAL one", sc_is(1, "oc.g", PMIX_LOCAL, 2));
+    report("onecopy: ...and not the PMIX_REMOTE one", sc_is(1, "oc.r", PMIX_LOCAL, 0));
+    report("onecopy: a server read at PMIX_REMOTE finds the PMIX_GLOBAL value",
+           sc_is(1, "oc.g", PMIX_REMOTE, 2));
+    report("onecopy: ...and the PMIX_REMOTE one", sc_is(1, "oc.r", PMIX_REMOTE, 3));
+    report("onecopy: ...and not the PMIX_LOCAL one", sc_is(1, "oc.l", PMIX_REMOTE, 0));
+    n = sc_count(1, PMIX_REMOTE, "oc.l", &has);
+    report("onecopy: a NULL-key read at PMIX_REMOTE returns the six values for other nodes",
+           6 == n && !has);
+    if (6 != n || has) {
+        fprintf(stdout, "        (%zu values, PMIX_LOCAL one %s)\n", n, has ? "among them" : "not");
+    }
+    n = sc_count(1, PMIX_LOCAL, "oc.r", &has);
+    report("onecopy: a NULL-key read at PMIX_LOCAL returns the seven values for this node",
+           7 == n && !has);
+    if (7 != n || has) {
+        fprintf(stdout, "        (%zu values, PMIX_REMOTE one %s)\n", n, has ? "among them" : "not");
+    }
+
+    rc = sc_dmodex("oc.g", "oc.g", &has);
+    report("onecopy: a direct modex for the PMIX_GLOBAL key answers with it",
+           PMIX_SUCCESS == rc && has);
+    rc = sc_dmodex("oc.l", "oc.l", &has);
+    report("onecopy: ...and for a PMIX_LOCAL-only key says it is out of scope",
+           PMIX_ERR_EXISTS_OUTSIDE_SCOPE == rc);
+    rc = sc_dmodex(NULL, "oc.g", &has);
+    ok = (PMIX_SUCCESS == rc && has);
+    rc = sc_dmodex(NULL, "oc.l", &has);
+    report("onecopy: ...and for everything carries the PMIX_GLOBAL value, not the PMIX_LOCAL",
+           ok && PMIX_SUCCESS == rc && !has);
+
+    /* change each published PMIX_GLOBAL value a different way */
+    rc = lscope_change(peer, OCNS, 1, PMIX_LOCAL, "oc.g1", 11);
+    if (PMIX_SUCCESS == rc) {
+        rc = lscope_change(peer, OCNS, 1, PMIX_REMOTE, "oc.g2", 21);
+    }
+    if (PMIX_SUCCESS == rc) {
+        rc = lscope_change(peer, OCNS, 1, PMIX_DEL_LOCAL, "oc.g3", 0);
+    }
+    if (PMIX_SUCCESS == rc) {
+        rc = lscope_change(peer, OCNS, 1, PMIX_DEL_REMOTE, "oc.g4", 0);
+    }
+    report("onecopy: four changes to published PMIX_GLOBAL values commit", PMIX_SUCCESS == rc);
+    report("onecopy: ...and each reader sees what it should", sc_matrix());
+    report("onecopy: ...and a client reading the chain is not shown a replaced value",
+           sc_chain_shows(peer, 1, "oc.l", PMIX_LOCAL, 1) &&
+           !sc_chain_shows(peer, 1, "oc.g1", PMIX_LOCAL, 10));
+    PMIX_GDS_BUILD_LOCAL(rc, peer->nptr);
+    report("onecopy: ...and still does after the next fence publishes them",
+           PMIX_SUCCESS == rc && sc_matrix());
+
+    idx = pmix_mca_base_var_find("pmix", "gds", "shmem3", "max_generations");
+    if (0 <= idx && PMIX_SUCCESS == pmix_mca_base_var_get_value(idx, &kp, NULL, NULL) &&
+        NULL != kp && 0 < *kp) {
+        K = *kp;
+    }
+    for (n = 0; n <= K && PMIX_SUCCESS == rc; n++) {
+        rc = lscope_change(peer, OCNS, 1, PMIX_LOCAL, "oc.tick", (uint32_t) (n + 1));
+        if (PMIX_SUCCESS == rc) {
+            PMIX_GDS_BUILD_LOCAL(rc, peer->nptr);
+        }
+    }
+    report("onecopy: a whole generation is built from the chain",
+           PMIX_SUCCESS == rc && count_local_segments(OCNS) <= K);
+    report("onecopy: ...and each reader still sees what it should", sc_matrix());
+    report("onecopy: ...including the values published first",
+           sc_is(1, "oc.l", PMIX_LOCAL, 1) && sc_is(1, "oc.g", PMIX_REMOTE, 2) &&
+           sc_is(1, "oc.l", PMIX_REMOTE, 0));
+    report("onecopy: ...and our store still holds none of them",
+           !sc_hash_holds(1, "oc.l", PMIX_LOCAL) && !sc_hash_holds(1, "oc.g", PMIX_GLOBAL) &&
+           !sc_hash_holds(1, "oc.tick", PMIX_LOCAL));
+
+    /* a PMIX_REMOTE put over a key the chain holds only at PMIX_LOCAL
+     * changes nothing this node reads, so the chain keeps answering */
+    rc = lscope_change(peer, OCNS, 1, PMIX_REMOTE, "oc.l", 5);
+    report("onecopy: a PMIX_REMOTE put over a published PMIX_LOCAL-only key commits",
+           PMIX_SUCCESS == rc);
+    report("onecopy: ...and a client reading the chain still reads the PMIX_LOCAL value",
+           sc_chain_shows(peer, 1, "oc.l", PMIX_LOCAL, 1));
+    report("onecopy: ...and the server reads each scope's value",
+           sc_is(1, "oc.l", PMIX_LOCAL, 1) && sc_is(1, "oc.l", PMIX_REMOTE, 5));
+    report("onecopy: ...and our store took only the new PMIX_REMOTE value",
+           !sc_hash_holds(1, "oc.l", PMIX_LOCAL) && sc_hash_holds(1, "oc.l", PMIX_REMOTE));
+
+cleanup:
+    jobns->compat.gds = was;
+    PMIX_GDS_DEL_NSPACE(rc, OCNS);
+    report("onecopy: deregistering releases the generations",
+           PMIX_SUCCESS == rc && 0 == count_local_segments(OCNS));
     PMIX_RELEASE(peer);
 }
 
@@ -5399,6 +5914,7 @@ int main(int argc, char **argv)
     test_one_copy();
     test_realm_classifiers();
     test_shmem3_job_segment();
+    test_shmem3_job_data_without_segments();
     test_shmem3_reply_refresh_keeps_job_segment();
     test_shmem3_shared_session();
     test_shmem3_modex_generations();
@@ -5406,6 +5922,7 @@ int main(int argc, char **argv)
     test_shmem3_modex_fold();
     test_shmem3_modex_skips_own();
     test_shmem3_local_scope();
+    test_shmem3_one_copy();
     test_session_registration();
     test_session_registration_from_progress_thread();
     test_session_update();

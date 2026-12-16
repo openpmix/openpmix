@@ -154,7 +154,6 @@ static pmix_peer_t *standin(void)
         standin_peer = PMIX_NEW(pmix_peer_t);
         PMIX_RETAIN(pmix_globals.mypeer->nptr);
         standin_peer->nptr = pmix_globals.mypeer->nptr;
-        standin_peer->gds = pmix_globals.mypeer->gds;
         PMIX_RETAIN(pmix_globals.mypeer->info);
         standin_peer->info = pmix_globals.mypeer->info;
         memcpy(&standin_peer->proc_type, &pmix_globals.mypeer->proc_type,
@@ -411,6 +410,14 @@ typedef struct {
     pmix_server_trkr_t *trk;
 } trkbuild_t;
 
+/* A datastore that cannot describe the collected data to anyone */
+static pmix_status_t fail_mark_modex_complete(struct pmix_peer_t *peer, pmix_list_t *nslist,
+                                              pmix_buffer_t *buff)
+{
+    PMIX_HIDE_UNUSED_PARAMS(peer, nslist, buff);
+    return PMIX_ERR_OUT_OF_RESOURCE;
+}
+
 static void build_tracker(int sd, short args, void *cbdata)
 {
     trkbuild_t *b = (trkbuild_t *) cbdata;
@@ -635,7 +642,6 @@ static void join_late_tracker(int sd, short args, void *cbdata)
         l->latepeer = PMIX_NEW(pmix_peer_t);
         PMIX_RETAIN(nptr);
         l->latepeer->nptr = nptr;
-        l->latepeer->gds = nptr->compat.gds;
         pmix_server_trk_join(l->trk, l->latepeer);
         l->nlocal_after = l->trk->nlocal;
     }
@@ -1053,7 +1059,6 @@ static void check_deletion(int sd, short args, void *cbdata)
     peer = PMIX_NEW(pmix_peer_t);
     PMIX_RETAIN(nptr);
     peer->nptr = nptr;
-    peer->gds = nptr->compat.gds;
     PMIX_RETAIN(rinfo);
     peer->info = rinfo;
 
@@ -1231,7 +1236,6 @@ static pmix_peer_t *get_commit_peer(void)
             commit_peer = PMIX_NEW(pmix_peer_t);
             PMIX_RETAIN(ns);
             commit_peer->nptr = ns;
-            commit_peer->gds = ns->compat.gds;
             PMIX_RETAIN(rinfo);
             commit_peer->info = rinfo;
             memcpy(&commit_peer->proc_type, &pmix_globals.mypeer->proc_type,
@@ -1935,6 +1939,288 @@ static void kv_run(kvrun_t *k, const pmix_proc_t *proc, const char *key, const c
     PMIX_DESTRUCT_LOCK(&k->lock);
 }
 
+/* --------------------------------------------------------------------
+ * A contribution sends a value the local chain holds alone.
+ *
+ * For a namespace served by gds/shmem3, a fence publishes what its local
+ * clients committed at PMIX_LOCAL and PMIX_GLOBAL into a local generation
+ * and drops it from our own store, which reads it from the chain from
+ * then on. A contribution to the next fence, connect or group reads a
+ * rank's values for other nodes - its PMIX_REMOTE and PMIX_GLOBAL ones -
+ * and must still find the PMIX_GLOBAL ones; one it could not find would
+ * be sent as deleted.
+ *
+ * Driven through pmix_server_commit, PMIX_GDS_BUILD_LOCAL and
+ * pmix_server_collect_data, on the progress thread. Linux only: shmem3
+ * is not built elsewhere.
+ * -------------------------------------------------------------------- */
+#define SHNS "fence-shmem3-ns"
+
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    int step;             /* 0: set up and commit; 1: collect */
+    int nbulk;            /* step 0: how many more PMIX_GLOBAL keys */
+    const char *dkey;     /* step 0: delete this key instead */
+    pmix_scope_t dscope;  /* ...at this scope */
+    const char *key;      /* step 1: the key to look for */
+    bool skip;
+    pmix_status_t status;
+    bool hash_global;     /* step 0: our store still holds sh.g at PMIX_GLOBAL */
+    delchk_t d;
+} shrun_t;
+
+static pmix_peer_t *sh_peer = NULL;
+
+static void run_shmem3(int sd, short args, void *cbdata)
+{
+    shrun_t *c = (shrun_t *) cbdata;
+    pmix_namespace_t *ns, *nptr = NULL;
+    pmix_rank_info_t *rinfo;
+    pmix_info_t dir;
+    pmix_gds_base_module_t *mod;
+    pmix_buffer_t *msg, *reply, buf;
+    pmix_kval_t kvs[3];
+    pmix_value_t v[3];
+    pmix_proc_t p;
+    pmix_cb_t cb;
+    char key[64];
+    int i;
+
+    (void) sd;
+    (void) args;
+
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (0 == strcmp(ns->nspace, SHNS)) {
+            nptr = ns;
+            break;
+        }
+    }
+    if (NULL == nptr || 0 == pmix_list_get_size(&nptr->ranks)) {
+        c->status = PMIX_ERR_NOT_FOUND;
+        goto done;
+    }
+    PMIX_LOAD_PROCID(&p, SHNS, 0);
+
+    if (0 == c->step) {
+        if (NULL == sh_peer) {
+            PMIX_INFO_LOAD(&dir, PMIX_GDS_MODULE, "shmem3", PMIX_STRING);
+            mod = pmix_gds_base_assign_module(&dir, 1);
+            PMIX_INFO_DESTRUCT(&dir);
+            if (NULL == mod || 0 != strcmp(mod->name, "shmem3")) {
+                c->skip = true;
+                goto done;
+            }
+            /* what a client's connection would have given the namespace */
+            memcpy(&nptr->compat, &pmix_globals.mypeer->nptr->compat,
+                   sizeof(pmix_personality_t));
+            nptr->compat.gds = mod;
+            rinfo = (pmix_rank_info_t *) pmix_list_get_first(&nptr->ranks);
+            sh_peer = PMIX_NEW(pmix_peer_t);
+            PMIX_RETAIN(nptr);
+            sh_peer->nptr = nptr;
+            PMIX_RETAIN(rinfo);
+            sh_peer->info = rinfo;
+            memcpy(&sh_peer->proc_type, &pmix_globals.mypeer->proc_type,
+                   sizeof(pmix_proc_type_t));
+            reply = PMIX_NEW(pmix_buffer_t);
+            PMIX_GDS_REGISTER_JOB_INFO(c->status, sh_peer, reply);
+            PMIX_RELEASE(reply);
+            if (PMIX_SUCCESS != c->status) {
+                goto done;
+            }
+        }
+        msg = PMIX_NEW(pmix_buffer_t);
+        if (NULL != c->dkey) {
+            /* a delete carries an empty value, as pack_delete_scope
+             * sends it */
+            PMIX_VALUE_CONSTRUCT(&v[0]);
+            kvs[0].key = (char *) c->dkey;
+            kvs[0].value = &v[0];
+            if (!commit_block(msg, c->dscope, &kvs[0], 1)) {
+                c->status = PMIX_ERR_PACK_FAILURE;
+            }
+        } else if (0 == c->nbulk) {
+            PMIX_VALUE_LOAD(&v[0], "gv", PMIX_STRING);
+            kvs[0].key = (char *) "sh.g";
+            kvs[0].value = &v[0];
+            PMIX_VALUE_LOAD(&v[1], "lv", PMIX_STRING);
+            kvs[1].key = (char *) "sh.l";
+            kvs[1].value = &v[1];
+            PMIX_VALUE_LOAD(&v[2], "rv", PMIX_STRING);
+            kvs[2].key = (char *) "sh.r";
+            kvs[2].value = &v[2];
+            if (!commit_block(msg, PMIX_GLOBAL, &kvs[0], 1) ||
+                !commit_block(msg, PMIX_LOCAL, &kvs[1], 1) ||
+                !commit_block(msg, PMIX_REMOTE, &kvs[2], 1)) {
+                c->status = PMIX_ERR_PACK_FAILURE;
+            }
+            for (i = 0; i < 3; i++) {
+                PMIX_VALUE_DESTRUCT(&v[i]);
+            }
+        } else {
+            for (i = 0; i < c->nbulk && PMIX_SUCCESS == c->status; i++) {
+                snprintf(key, sizeof(key), "sh.b%d", i);
+                PMIX_VALUE_LOAD(&v[0], key, PMIX_STRING);
+                kvs[0].key = key;
+                kvs[0].value = &v[0];
+                if (!commit_block(msg, PMIX_GLOBAL, &kvs[0], 1)) {
+                    c->status = PMIX_ERR_PACK_FAILURE;
+                }
+                PMIX_VALUE_DESTRUCT(&v[0]);
+            }
+        }
+        if (PMIX_SUCCESS == c->status) {
+            c->status = pmix_server_commit(sh_peer, msg);
+        }
+        PMIX_RELEASE(msg);
+        if (PMIX_SUCCESS == c->status) {
+            PMIX_GDS_BUILD_LOCAL(c->status, nptr);
+        }
+        PMIX_CONSTRUCT(&cb, pmix_cb_t);
+        cb.proc = &p;
+        cb.key = (char *) "sh.g";
+        cb.scope = PMIX_GLOBAL;
+        cb.scope_exact = true;
+        cb.copy = true;
+        PMIX_GDS_FETCH_KV(c->d.status, pmix_globals.mypeer, &cb);
+        c->hash_global = (PMIX_SUCCESS == c->d.status && 0 < pmix_list_get_size(&cb.kvs));
+        cb.key = NULL;
+        cb.proc = NULL;
+        PMIX_DESTRUCT(&cb);
+        goto done;
+    }
+
+    /* a fence whose participants include a rank on another node */
+    {
+        pmix_server_trkr_t *trk;
+        pmix_server_caddy_t *cd;
+
+        trk = PMIX_NEW(pmix_server_trkr_t);
+        trk->type = PMIX_FENCENB_CMD;
+        trk->collect_type = PMIX_COLLECT_YES;
+        trk->nlocal = 1;
+        trk->def_complete = true;
+        trk->npcs = 2;
+        trk->pcs = (pmix_proc_t *) calloc(trk->npcs, sizeof(pmix_proc_t));
+        PMIX_LOAD_PROCID(&trk->pcs[0], SHNS, 0);
+        PMIX_LOAD_PROCID(&trk->pcs[1], OTHERNS, 0);
+        cd = PMIX_NEW(pmix_server_caddy_t);
+        PMIX_RETAIN(sh_peer);
+        cd->peer = sh_peer;
+        pmix_list_append(&trk->local_cbs, &cd->super);
+        c->d.key = c->key;
+        PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+        c->status = pmix_server_collect_data(trk, &buf);
+        if (PMIX_SUCCESS == c->status) {
+            inspect_bucket(&buf, &c->d);
+        }
+        PMIX_DESTRUCT(&buf);
+        PMIX_RELEASE(trk);
+    }
+
+done:
+    PMIX_WAKEUP_THREAD(&c->lock);
+}
+
+static void shmem3_delete(shrun_t *c, const char *key, pmix_scope_t scope)
+{
+    memset(c, 0, sizeof(*c));
+    c->dkey = key;
+    c->dscope = scope;
+    PMIX_CONSTRUCT_LOCK(&c->lock);
+    PMIX_THREADSHIFT(c, run_shmem3);
+    PMIX_WAIT_THREAD(&c->lock);
+    PMIX_DESTRUCT_LOCK(&c->lock);
+}
+
+static void shmem3_run(shrun_t *c, int step, int nbulk, const char *key)
+{
+    memset(c, 0, sizeof(*c));
+    c->step = step;
+    c->nbulk = nbulk;
+    c->key = key;
+    PMIX_CONSTRUCT_LOCK(&c->lock);
+    PMIX_THREADSHIFT(c, run_shmem3);
+    PMIX_WAIT_THREAD(&c->lock);
+    PMIX_DESTRUCT_LOCK(&c->lock);
+}
+
+static void test_shmem3_contribution(void)
+{
+    pmix_proc_t pr;
+    pmix_nspace_t ns;
+    pmix_info_t info[3];
+    uint32_t one = 1;
+    char *nodemap = NULL;
+    shrun_t c;
+
+    fprintf(stdout, "\n-- a contribution sends a value the local chain holds alone --\n");
+
+    if (0 > asprintf(&nodemap, "%s", pmix_globals.hostname)) {
+        return;
+    }
+    PMIX_LOAD_PROCID(&pr, SHNS, 0);
+    PMIx_server_register_client(&pr, geteuid(), getegid(), NULL, NULL, NULL);
+    PMIX_INFO_LOAD(&info[0], PMIX_JOB_SIZE, &one, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_NODE_MAP, nodemap, PMIX_STRING);
+    PMIX_INFO_LOAD(&info[2], PMIX_PROC_MAP, "0", PMIX_STRING);
+    PMIX_LOAD_NSPACE(ns, SHNS);
+    PMIx_server_register_nspace(ns, 1, info, 3, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&info[0]);
+    PMIX_INFO_DESTRUCT(&info[1]);
+    PMIX_INFO_DESTRUCT(&info[2]);
+    free(nodemap);
+    progress_barrier();
+
+    shmem3_run(&c, 0, 0, NULL);
+    if (c.skip) {
+        fprintf(stdout, "    SKIP  shmem3 is not available in this build\n");
+        goto cleanup;
+    }
+    report("a commit to a shmem3 namespace is published", PMIX_SUCCESS == c.status);
+    report("...and its PMIX_GLOBAL value leaves our own store", !c.hash_global);
+
+    shmem3_run(&c, 1, 0, "sh.g");
+    report("a contribution sends the PMIX_GLOBAL value, not a deletion",
+           PMIX_SUCCESS == c.status && 1 == c.d.nkey && !c.d.last_undef &&
+           0 == strcmp(c.d.lastval, "gv"));
+    shmem3_run(&c, 1, 0, "sh.r");
+    report("...and the PMIX_REMOTE one",
+           PMIX_SUCCESS == c.status && 1 == c.d.nkey && 0 == strcmp(c.d.lastval, "rv"));
+    shmem3_run(&c, 1, 0, "sh.l");
+    report("...and not the PMIX_LOCAL one", PMIX_SUCCESS == c.status && 0 == c.d.nkey);
+
+    /* enough entries that the contribution reads them in one fetch */
+    shmem3_run(&c, 0, 20, NULL);
+    report("twenty more PMIX_GLOBAL values are published", PMIX_SUCCESS == c.status);
+    shmem3_run(&c, 1, 0, "sh.b7");
+    report("a contribution read in one fetch sends a published PMIX_GLOBAL value",
+           PMIX_SUCCESS == c.status && 1 == c.d.nkey && !c.d.last_undef &&
+           0 == strcmp(c.d.lastval, "sh.b7"));
+
+    /* deletes, as a client sends them, of published PMIX_GLOBAL values */
+    shmem3_delete(&c, "sh.b3", PMIX_DEL_LOCAL);
+    report("a PMIX_DEL_LOCAL of a published PMIX_GLOBAL value commits", PMIX_SUCCESS == c.status);
+    shmem3_run(&c, 1, 0, "sh.b3");
+    report("...and a contribution still sends the value, which other nodes keep",
+           PMIX_SUCCESS == c.status && 1 == c.d.nkey && !c.d.last_undef &&
+           0 == strcmp(c.d.lastval, "sh.b3"));
+    shmem3_delete(&c, "sh.b4", PMIX_DEL_REMOTE);
+    report("a PMIX_DEL_REMOTE of a published PMIX_GLOBAL value commits", PMIX_SUCCESS == c.status);
+    shmem3_run(&c, 1, 0, "sh.b4");
+    report("...and a contribution sends it as deleted",
+           PMIX_SUCCESS == c.status && 1 == c.d.nkey && c.d.last_undef);
+
+cleanup:
+    if (NULL != sh_peer) {
+        PMIX_RELEASE(sh_peer);
+        sh_peer = NULL;
+    }
+    PMIx_server_deregister_nspace(ns, NULL, NULL);
+    progress_barrier();
+}
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
@@ -2073,6 +2359,46 @@ int main(int argc, char **argv)
             report("the completion leaves no tracker behind",
                    0 == pmix_list_get_size(&pmix_server_globals.collectives));
         }
+    }
+
+    /* --- a participant whose result cannot be described is told so --- *
+     * The datastore fails to add what a participant needs to read the
+     * collected data (gds/shmem3 does when it cannot duplicate a segment's
+     * descriptor). Each participant is still answered - with that error -
+     * rather than left waiting in PMIx_Fence for good. */
+    {
+        trkbuild_t b;
+        pmix_status_t st1, st2;
+        pmix_gds_base_module_t *orig = standin()->nptr->compat.gds, *failing;
+
+        failing = (pmix_gds_base_module_t *) malloc(sizeof(*failing));
+        memcpy(failing, orig, sizeof(*failing));
+        failing->mark_modex_complete = fail_mark_modex_complete;
+        standin()->nptr->compat.gds = failing;
+
+        memset(&b, 0, sizeof(b));
+        PMIX_CONSTRUCT_LOCK(&b.lock);
+        b.nparticipants = 2;
+        PMIX_THREADSHIFT(&b, build_tracker);
+        PMIX_WAIT_THREAD(&b.lock);
+        PMIX_DESTRUCT_LOCK(&b.lock);
+
+        report("a two-participant tracker was built", NULL != b.trk);
+        if (NULL != b.trk) {
+            while (NULL != take_queued_reply()) {
+                continue;
+            }
+            pmix_server_modex_cbfunc(PMIX_SUCCESS, NULL, 0, b.trk, NULL, NULL);
+            progress_barrier();
+
+            st1 = next_reply_status();
+            st2 = next_reply_status();
+            report("a participant the datastore cannot describe the data to is told why",
+                   PMIX_ERR_OUT_OF_RESOURCE == st1);
+            report("...and so is the next", PMIX_ERR_OUT_OF_RESOURCE == st2);
+        }
+        standin()->nptr->compat.gds = orig;
+        free(failing);
     }
 
     /* --- a registration updates each pending tracker independently --- *
@@ -2866,6 +3192,8 @@ int main(int argc, char **argv)
         PMIX_RELEASE(commit_peer);
         commit_peer = NULL;
     }
+
+    test_shmem3_contribution();
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
 

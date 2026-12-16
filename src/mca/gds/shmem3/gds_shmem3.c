@@ -50,7 +50,13 @@
 #define SHMEM3_SEG_BLOB_KEY "PMIX_GDS_SHMEM3_SEG_BLOB"
 #define SHMEM3_SEG_NSID_KEY "PMIX_GDS_SHMEM3_NSPACEID"
 #define SHMEM3_SEG_SMID_KEY "PMIX_GDS_SHMEM3_SMSEGID"
+/* The segment's name. Nothing by that name exists - the server removes
+ * it as soon as the segment is made - so a client never opens it: it is
+ * how a client tells the segments it holds from the ones it does not. */
 #define SHMEM3_SEG_PATH_KEY "PMIX_GDS_SHMEM3_SEG_PATH"
+/* Where in the message's descriptor list (pmix_buffer_t.fds) the
+ * read-only descriptor a client maps the segment from sits. */
+#define SHMEM3_SEG_FDIX_KEY "PMIX_GDS_SHMEM3_SEG_FDIX"
 #define SHMEM3_SEG_SIZE_KEY "PMIX_GDS_SHMEM3_SEG_SIZE"
 #define SHMEM3_SEG_HADR_KEY "PMIX_GDS_SHMEM3_SEG_HADR"
 /* Session id, on a SESSION blob only. A client needs it to decide which
@@ -141,6 +147,10 @@ typedef struct {
     char *nsid;
     pmix_gds_shmem3_job_shmem3_id_t smid;
     char *seg_path;
+    /** The descriptor to map the segment from, taken out of the message
+     *  that carried the blob; -1 if there was none. Closed with the blob
+     *  unless it is handed to a segment handle first. */
+    int seg_fd;
     size_t seg_size;
     size_t seg_hadr;
     /** Session id from a SESSION blob; UINT32_MAX if none was sent. */
@@ -169,6 +179,7 @@ unpacked_seg_blob_construct(
     ub->nsid = NULL;
     ub->smid = PMIX_GDS_SHMEM3_INVALID_ID;
     ub->seg_path = NULL;
+    ub->seg_fd = -1;
     ub->seg_size = 0;
     ub->seg_hadr = 0;
     ub->ssid = UINT32_MAX;
@@ -185,6 +196,9 @@ unpacked_seg_blob_destruct(
 ) {
     free(ub->nsid);
     free(ub->seg_path);
+    if (0 <= ub->seg_fd) {
+        (void)close(ub->seg_fd);
+    }
 }
 
 PMIX_CLASS_INSTANCE(
@@ -332,6 +346,20 @@ tma_get_alloc_ctx(
     return tma->data_context;
 }
 
+/* Let go of the allocator context a segment's tma points to. The tma is
+ * in the segment, which is sealed once it is published, so its pointer is
+ * read and never written: PMIX_RELEASE() of tma->data_context itself
+ * would clear it, a write the seal faults. */
+static inline void
+tma_release_alloc_ctx(
+    pmix_tma_t *tma
+) {
+    pmix_gds_shmem3_alloc_ctx_t *ctx = tma_get_alloc_ctx(tma);
+    if (NULL != ctx) {
+        PMIX_RELEASE(ctx);
+    }
+}
+
 static inline void *
 tma_get_curraddr(
     pmix_tma_t *tma
@@ -411,7 +439,7 @@ tma_alloc_header(
  * header. The caller owns initializing the returned storage.
  *
  * Nothing zeroes the block, and nothing needs to: pmix_shmem_segment_create()
- * truncates its backing file from empty, so every page of a fresh segment
+ * makes a new memfd, sized from empty, so every page of a fresh segment
  * reads as zero and every block this hands out comes from space no caller has
  * yet touched. Writing zeros over zeros only forced the whole segment
  * resident up front - the largest avoidable cost in building one - instead of
@@ -630,9 +658,6 @@ job_construct(
     PMIX_GDS_SHMEM3_VVOUT_HERE();
     // Backing store ownership
     job->uid = geteuid();
-    job->gid = getegid();
-    job->chown = false;
-    job->chgrp = false;
     // Namespace identification
     job->nspace_id = NULL;
     job->nspace = NULL;
@@ -724,7 +749,7 @@ emit_segment_usage_stats(
  *
  * Readers reach a generation only through publish_modex_generation(), so
  * nothing can have this one mapped, and it can be unmapped and its
- * backing file removed outright. Leaves job->modex_shmem3 NULL.
+ * memory given back outright. Leaves job->modex_shmem3 NULL.
  */
 static void
 release_modex_build(
@@ -741,7 +766,7 @@ release_modex_build(
             get_shmem3_id_name(PMIX_GDS_SHMEM3_MODEX_ID)
         );
         // Points to a pmix_gds_shmem3_alloc_ctx_t.
-        PMIX_RELEASE(job->smmodex->tma.data_context);
+        tma_release_alloc_ctx(&job->smmodex->tma);
     }
     /* Releases memory for the structures located in shared-memory.
      * This will also unmap in case we need to later remap something
@@ -767,7 +792,7 @@ release_local_build(
             job->local_shmem3, &job->smlocal->tma,
             get_shmem3_id_name(PMIX_GDS_SHMEM3_LOCAL_ID)
         );
-        PMIX_RELEASE(job->smlocal->tma.data_context);
+        tma_release_alloc_ctx(&job->smlocal->tma);
     }
     PMIX_RELEASE(job->local_shmem3);
     job->local_shmem3 = NULL;
@@ -800,7 +825,7 @@ job_destruct(
     pmix_gds_shmem3_chain_destruct(&job->modex_chain);
     pmix_gds_shmem3_chain_destruct(&job->local_chain);
     if (NULL != job->local_pending) {
-        PMIx_Argv_free(job->local_pending);
+        PMIX_RELEASE(job->local_pending);
         job->local_pending = NULL;
     }
     /* Nothing can still be reading these - we are the destructor, which
@@ -833,7 +858,7 @@ job_destruct(
                 job->shmem3, &job->smdata->tma,
                 get_shmem3_id_name(PMIX_GDS_SHMEM3_JOB_ID)
             );
-            PMIX_RELEASE(job->smdata->tma.data_context);
+            tma_release_alloc_ctx(&job->smdata->tma);
         }
         PMIX_RELEASE(job->shmem3);
         job->shmem3 = NULL;
@@ -909,7 +934,7 @@ pmix_gds_shmem3_seg_release(
                     break;
             }
             if (NULL != tma) {
-                PMIX_RELEASE(tma->data_context);
+                tma_release_alloc_ctx(tma);
             }
         }
         PMIX_RELEASE(seg->shmem3);
@@ -945,10 +970,23 @@ pmix_gds_shmem3_chain_destruct(
  *
  * A whole generation - see job->modex_build_whole - is published with no
  * ->prior and the chain it replaces is retired: given back once no read
- * can still be walking it. On the server, giving one back unlinks its
- * backing file and frees its arena slot; a client that has it mapped
+ * can still be walking it. On the server, giving one back closes its
+ * descriptors and frees its arena slot; a client that has it mapped
  * keeps its mapping until it gives back its own copy.
  */
+/* A segment this process built is sealed before anyone is told of it, so
+ * that from then on no one - this process included - can write it. One it
+ * attached as a reader needs nothing: it was sealed by its maker. */
+static pmix_status_t
+seal_if_built_here(
+    pmix_shmem_t *shmem3
+) {
+    if (NULL == shmem3 || !shmem3->creator || shmem3->sealed) {
+        return PMIX_SUCCESS;
+    }
+    return pmix_shmem_segment_seal(shmem3);
+}
+
 static pmix_status_t
 publish_modex_generation(
     pmix_gds_shmem3_job_t *job
@@ -956,6 +994,10 @@ publish_modex_generation(
     if (!pmix_gds_shmem3_has_status(job, PMIX_GDS_SHMEM3_MODEX_ID,
                                     PMIX_GDS_SHMEM3_ATTACHED)) {
         return PMIX_SUCCESS;
+    }
+    pmix_status_t rc = seal_if_built_here(job->modex_shmem3);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
     }
     pmix_gds_shmem3_seg_t *seg = pmix_calloc(1, sizeof(*seg));
     if (PMIX_UNLIKELY(NULL == seg)) {
@@ -1005,6 +1047,10 @@ publish_local_generation(
     if (!pmix_gds_shmem3_has_status(job, PMIX_GDS_SHMEM3_LOCAL_ID,
                                     PMIX_GDS_SHMEM3_ATTACHED)) {
         return PMIX_SUCCESS;
+    }
+    pmix_status_t rc = seal_if_built_here(job->local_shmem3);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
     }
     pmix_gds_shmem3_seg_t *seg = pmix_calloc(1, sizeof(*seg));
     if (PMIX_UNLIKELY(NULL == seg)) {
@@ -1061,6 +1107,10 @@ pmix_gds_shmem3_publish_job_segment(
     if (NULL == job->smdata) {
         return PMIX_SUCCESS;
     }
+    pmix_status_t rc = seal_if_built_here(job->shmem3);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
     pmix_gds_shmem3_seg_t *seg = pmix_calloc(1, sizeof(*seg));
     if (PMIX_UNLIKELY(NULL == seg)) {
         return PMIX_ERR_NOMEM;
@@ -1096,6 +1146,10 @@ pmix_gds_shmem3_publish_session_segment(
     if (NULL == sesh || NULL == sesh->smdata) {
         return PMIX_SUCCESS;
     }
+    pmix_status_t rc = seal_if_built_here(sesh->shmem3);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
     pmix_gds_shmem3_seg_t *seg = pmix_calloc(1, sizeof(*seg));
     if (PMIX_UNLIKELY(NULL == seg)) {
         return PMIX_ERR_NOMEM;
@@ -1120,7 +1174,7 @@ pmix_gds_shmem3_publish_session_segment(
  * Note that this job has taken on a new modex generation.
  *
  * Both ends do this, and for different reasons: the server needs a
- * number that names the next backing file, and both need one that dates
+ * number that names the next segment, and both need one that dates
  * a tombstone. See pmix_gds_shmem3_job_t.modex_generation - a client
  * that never advanced it made every tombstone shadow every generation.
  */
@@ -1223,7 +1277,7 @@ session_destruct(
                 s->shmem3, &s->smdata->tma,
                 get_shmem3_id_name(PMIX_GDS_SHMEM3_SESSION_ID)
             );
-            PMIX_RELEASE(s->smdata->tma.data_context);
+            tma_release_alloc_ctx(&s->smdata->tma);
         }
         PMIX_RELEASE(s->shmem3);
         s->shmem3 = NULL;
@@ -1480,112 +1534,20 @@ modex_smdata_construct(
 }
 
 /**
- * Returns the base temp directory for a segment of job's.
- *
- * A job's own segments go in the job's directory (PMIX_NSDIR), which the
- * host removes when the job ends. A session's segment must not: the
- * session outlives the job that happened to describe it first, and every
- * later job in the session is given that same segment - so once the first
- * job's directory is gone, a client of a later job cannot open its own
- * session's segment, and falls back to another datastore. A session's
- * segment goes in the server's directory (PMIX_TMPDIR) instead, which
- * lasts as long as the server; the session object removes the file when
- * the last job of its user in the session ends, or the session does
- * (pmix_gds_shmem3_session_t.uid).
- */
-static inline const char *
-fetch_base_tmpdir(
-    pmix_gds_shmem3_job_t *job,
-    bool session
-) {
-    pmix_status_t rc = PMIX_SUCCESS;
-
-    static char fetched_path[PMIX_PATH_MAX] = {'\0'};
-    // Keys we may fetch, in priority order.
-    char *fetch_keys[] = {
-        PMIX_NSDIR,
-        PMIX_TMPDIR,
-        NULL
-    };
-    // Did we get a usable fetched key/value?
-    bool fetched_kv = false;
-
-    for (int i = (session ? 1 : 0); NULL != fetch_keys[i]; ++i) {
-        pmix_cb_t cb;
-        PMIX_CONSTRUCT(&cb, pmix_cb_t);
-
-        pmix_proc_t wildcard;
-        PMIX_LOAD_PROCID(
-            &wildcard,
-            job->nspace->nspace,
-            PMIX_RANK_WILDCARD
-        );
-
-        cb.key = fetch_keys[i];
-        cb.proc = &wildcard;
-        cb.copy = true;
-        cb.scope = PMIX_LOCAL;
-
-        PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
-        if (rc != PMIX_SUCCESS) {
-            PMIX_DESTRUCT(&cb);
-            break;
-        }
-        // Get a pointer to the first item in the list. These used to be
-        // assert()s, which compile away in the builds anyone ships - so
-        // the checks were absent exactly where a wrong answer would be
-        // dereferenced rather than caught.
-        pmix_kval_t *kv = (pmix_kval_t *)pmix_list_get_first(&cb.kvs);
-        if (NULL == kv || NULL == kv->value ||
-            PMIX_STRING != kv->value->type ||
-            NULL == kv->value->data.string) {
-            PMIX_DESTRUCT(&cb);
-            continue;
-        }
-        // Copy the value over.
-        size_t nw = snprintf(
-            fetched_path, PMIX_PATH_MAX, "%s",
-            kv->value->data.string
-        );
-        PMIX_DESTRUCT(&cb);
-        if (nw >= PMIX_PATH_MAX) {
-            // Try another.
-            continue;
-        }
-        else {
-            // We got a usable fetched key.
-            fetched_kv = true;
-            break;
-        }
-    }
-    // Didn't find a specific temp basedir, so just use a general one.
-    if (!fetched_kv) {
-        const char *tmpdir = getenv("TMPDIR");
-        if (NULL == tmpdir) {
-            tmpdir = "/tmp";
-        }
-        return tmpdir;
-    }
-    else {
-        return fetched_path;
-    }
-}
-
-/**
- * Returns a valid path or NULL on error.
+ * The name of a segment: unique on this host, and the same in every
+ * process that holds the segment, since a client tells one generation of
+ * a segment from the next by it. It names a memfd, not a file - nothing
+ * is ever opened by it. Returns NULL on error.
  */
 static inline const char *
 get_shmem3_backing_path(
     pmix_gds_shmem3_job_t *job,
-    const char *id,
-    bool session
+    const char *id
 ) {
     static char path[PMIX_PATH_MAX] = {'\0'};
-    const char *basedir = fetch_base_tmpdir(job, session);
-    // Now that we have the base path, append unique name.
     size_t nw = snprintf(
-        path, PMIX_PATH_MAX, "%s/%s-gds-%s.%s-%s.%s.%d",
-        basedir, PACKAGE_NAME, PMIX_GDS_SHMEM3_NAME,
+        path, PMIX_PATH_MAX, "%s-gds-%s.%s-%s.%s.%d",
+        PACKAGE_NAME, PMIX_GDS_SHMEM3_NAME,
         pmix_globals.hostname, job->nspace_id, id, getpid()
     );
     if (nw >= PMIX_PATH_MAX) {
@@ -1604,7 +1566,7 @@ get_shmem3_session_name(
 ) {
     static char name[64] = {'\0'};
     /* The generation has to be in the name, for the same reason it is in
-     * a modex segment's: the backing paths are built from it, so two
+     * a modex segment's: segment names are built from it, so two
      * segments describing one session would collide. It is also what a
      * client tells the generations apart by. */
     size_t nw = snprintf(
@@ -1711,9 +1673,10 @@ addr_in_arena(
  *
  * At INIT the client is inside PMIx_Init reading the job-info reply. A
  * segment it cannot map is answered by abandoning this module wholesale:
- * PMIX_ERR_TAKE_NEXT_OPTION travels up to fallback_to_next_gds(), which
- * re-points the peer at gds/hash and re-requests the job data in that
- * module's format. Dropping the tracker is part of that - nothing will
+ * PMIX_ERR_TAKE_NEXT_OPTION travels up to fallback_to_hash(), which
+ * re-points the namespace at gds/hash and re-requests the job data in that
+ * module's format - which the server allows only while this is the one
+ * client of the namespace, failing PMIx_Init otherwise. Dropping the tracker is part of that - nothing will
  * read it again.
  *
  * Afterwards there is no such move to make. A modex generation cannot be
@@ -1831,7 +1794,7 @@ shmem3_attach(
     );
     if (PMIX_UNLIKELY(pmix_gds_shmem3_force_client_attach_failure)) {
         // Testing only: pretend the fixed-address attach failed so the
-        // client exercises the GDS fallback path. The shared "out" cleanup
+        // client exercises the switch to hash. The shared "out" cleanup
         // below detaches the segment if the real attach actually succeeded.
         rc = PMIX_ERR_NOT_AVAILABLE;
     }
@@ -1844,11 +1807,6 @@ shmem3_attach(
          * client leaves PMIx_Init on hash, and the modex one is scoped to
          * the modex. */
         rc = PMIX_ERR_NOT_AVAILABLE;
-    }
-    if (PMIX_UNLIKELY(pmix_gds_shmem3_force_attach_denied)) {
-        /* Testing only: the status a backing file whose mode does not
-         * admit this client produces */
-        rc = PMIX_ERR_FILE_OPEN_FAILURE;
     }
     if (PMIX_UNLIKELY(pmix_gds_shmem3_force_modex_attach_failure &&
                       PMIX_GDS_SHMEM3_MODEX_ID == shmem3_id)) {
@@ -1874,12 +1832,11 @@ shmem3_attach(
             rc = PMIX_ERR_TAKE_NEXT_OPTION;
         }
         else if (PMIX_ERR_FILE_OPEN_FAILURE == rc) {
-            // The backing file's mode does not admit us - it belongs to
-            // another user, or the server could not give it to ours. The
-            // server holds the same data and answers for it, applying
-            // the access rule as it does; take it from there.
+            // The server described the segment but sent no descriptor to
+            // map it from. It holds the same data and answers for it,
+            // applying the access rule as it does; take it from there.
             PMIX_GDS_SHMEM3_VOUT(
-                "%s: cannot open segment backing file; falling back to "
+                "%s: no descriptor for the segment; falling back to "
                 "the next GDS module", __func__
             );
             rc = PMIX_ERR_TAKE_NEXT_OPTION;
@@ -2049,6 +2006,13 @@ shmem3_segment_attach_and_init(
     pmix_string_copy(shmem3->backing_path, seginfo->seg_path, buffmax);
     // Initialize the segment size.
     shmem3->size = seginfo->seg_size;
+    /* And what to map it from, which the handle now owns: it is closed
+     * once the segment is mapped, or with the handle */
+    if (0 <= shmem3->fd) {
+        (void)close(shmem3->fd);
+    }
+    shmem3->fd = seginfo->seg_fd;
+    seginfo->seg_fd = -1;
 
     const uintptr_t req_addr = (uintptr_t)seginfo->seg_hadr;
     rc = shmem3_attach(job, seginfo->smid, req_addr, ctx);
@@ -2088,63 +2052,6 @@ shmem3_segment_attach_and_init(
             "%s: could not drop write access to %s (continuing read-write)",
             __func__, shmem3->backing_path
         );
-    }
-    return rc;
-}
-
-/**
- * Give the backing file to the job's owner, readable by its owner - and by
- * a group the job's access list names - and by no one else.
- *
- * A session's segment is the exception to the group: it is a copy of the
- * session for the job's user alone (pmix_gds_shmem3_session_t.uid), shared
- * by every job of that user in the session, and one job's access list says
- * nothing about who may read what the others share. A member of the
- * group running a job of their own gets a copy of their own.
- *
- * Only the server writes a segment; clients open it read-only (see
- * pmix_shmem_segment_attach), so no mode here grants write access, and
- * our own mapping was made before the mode changed. A client the mode
- * does not admit - of another user's job, or of a job this server could
- * not give the file to - fails to open it and takes the data from the
- * server instead, where the access rule is applied. See
- * docs/hosts/access-control.rst.
- */
-static pmix_status_t
-shmem3_segment_fix_perms(
-    pmix_gds_shmem3_job_t *job,
-    pmix_shmem_t *shmem3,
-    bool session
-) {
-    pmix_status_t rc = PMIX_SUCCESS;
-    uid_t uid = job->chown ? job->uid : (uid_t)-1;
-    gid_t gid = job->chgrp ? job->gid : (gid_t)-1;
-    bool listed = false;
-
-    /* a group the owner allowed is the one to give read access to */
-    if (!session && NULL != job->nspace && 0 < job->nspace->access.ngids) {
-        gid = (gid_t)job->nspace->access.gids[0];
-        listed = true;
-    }
-    if ((uid_t)-1 != uid || (gid_t)-1 != gid) {
-        rc = pmix_shmem_segment_chown(shmem3, uid, gid);
-        if (PMIX_SUCCESS != rc && (uid_t)-1 != uid && (gid_t)-1 != gid) {
-            /* A server not running as root cannot give the file away, but
-             * may still be able to set its group */
-            rc = pmix_shmem_segment_chown(shmem3, (uid_t)-1, gid);
-        }
-        if (PMIX_SUCCESS != rc) {
-            /* the file stays ours alone: the job's clients take the data
-             * from us instead */
-            PMIX_GDS_SHMEM3_VOUT("%s: could not give %s to uid %ld gid %ld - "
-                                 "readable by this server alone",
-                                 __func__, shmem3->backing_path, (long)(int)uid, (long)(int)gid);
-            listed = false;
-        }
-    }
-    rc = pmix_shmem_segment_chmod(shmem3, listed ? (S_IRUSR | S_IRGRP) : S_IRUSR);
-    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-        PMIX_ERROR_LOG(rc);
     }
     return rc;
 }
@@ -2403,17 +2310,15 @@ shmem3_segment_create_and_attach(
     pmix_status_t rc = PMIX_SUCCESS;
     // Pad given size to fill remaining space on the last page.
     const size_t real_segsize = pmix_shmem_utils_pad_to_page(segment_size);
-    // Find a unique path for the shared-memory backing file.
-    const char *segment_path = get_shmem3_backing_path(
-        job, segment_name, PMIX_GDS_SHMEM3_SESSION_ID == shmem3_id
-    );
+    // The segment's name, unique on this host.
+    const char *segment_path = get_shmem3_backing_path(job, segment_name);
     if (PMIX_UNLIKELY(!segment_path)) {
         rc = PMIX_ERROR;
         PMIX_ERROR_LOG(rc);
         goto out;
     }
     PMIX_GDS_SHMEM3_VOUT(
-        "%s: segment backing file path is %s (size=%zd B)",
+        "%s: segment name is %s (size=%zd B)",
         __func__, segment_path, real_segsize
     );
     // Get a handle to the appropriate shmem3.
@@ -2550,23 +2455,6 @@ shmem3_segment_create_and_attach(
         }
     }
     pmix_gds_shmem3_set_status(job, shmem3_id, PMIX_GDS_SHMEM3_ATTACHED);
-    /* Fix up the backing file's permissions. A failure here is reported
-     * and then dropped, deliberately: the segment is created, mapped and
-     * perfectly usable by US, and what a client loses is the ability to
-     * open the backing file - which it reports as a failed attach and
-     * answers by falling back to hash. Propagating it instead failed the
-     * whole of register_job_info(), so no client got job data at all,
-     * while leaving this segment attached and NOT marked MINE - so the
-     * teardown below skipped its allocator context. Degrade, do not
-     * break. */
-    if (PMIX_UNLIKELY(PMIX_SUCCESS != shmem3_segment_fix_perms(
-                          job, shmem3, PMIX_GDS_SHMEM3_SESSION_ID == shmem3_id))) {
-        PMIX_GDS_SHMEM3_VOUT(
-            "%s: could not set permissions on %s; a client that cannot "
-            "open it will fall back to another GDS module",
-            __func__, shmem3->backing_path
-        );
-    }
 out:
     if (PMIX_SUCCESS == rc) {
         // I created it, so note that it is mine.
@@ -2576,13 +2464,19 @@ out:
     }
     return rc;
 out_release:
-    /* Take the backing file with the failed segment.
-     * pmix_shmem_segment_create() made it and shmem_destruct() only
-     * unlinks a segment it managed to ATTACH, so a failure between the
-     * two left the file in the session tmpdir for the life of the node -
-     * and the path is built from a pid, which gets reused. */
-    (void)pmix_shmem_segment_unlink(shmem3);
+    /* Let go of the failed segment. It is a memfd, never sealed, so what
+     * holds its memory is the handle's descriptors: closing them gives it
+     * back, rather than leaving it held for as long as the handle sits in
+     * its slot. */
     (void)pmix_shmem_segment_detach(shmem3);
+    if (0 <= shmem3->fd) {
+        (void)close(shmem3->fd);
+        shmem3->fd = -1;
+    }
+    if (0 <= shmem3->wfd) {
+        (void)close(shmem3->wfd);
+        shmem3->wfd = -1;
+    }
 
     /* WHETHER THE TRACKER GOES depends on which case this is, and the
      * caller is the only one that knows - the same distinction, for the
@@ -2614,6 +2508,24 @@ module_init(
 ) {
     PMIX_HIDE_UNUSED_PARAMS(info, ninfo);
     PMIX_GDS_SHMEM3_VVOUT_HERE();
+
+    /* Every segment is a memfd, sealed once it is written, and only a
+     * server or launcher makes them. Where that cannot be done - an old
+     * kernel, or a sandbox that blocks memfd or /proc - this module is
+     * not used at all, and the data is kept in another one: there is no
+     * unsealed way to hand a segment out. A client or tool only maps the
+     * descriptors it is handed, which needs none of that, so it does not
+     * ask. */
+    if (PMIX_PEER_IS_SERVER(pmix_globals.mypeer) ||
+        PMIX_PEER_IS_LAUNCHER(pmix_globals.mypeer)) {
+        pmix_status_t rc = pmix_shmem_probe();
+        if (PMIX_SUCCESS != rc) {
+            pmix_output_verbose(2, pmix_gds_base_framework.framework_output,
+                                "gds:shmem3: segments cannot be made here (%s): not used",
+                                PMIx_Error_string(rc));
+            return PMIX_ERR_NOT_SUPPORTED;
+        }
+    }
 
     PMIX_CONSTRUCT(&pmix_mca_gds_shmem3_component.jobs, pmix_list_t);
     PMIX_CONSTRUCT(&pmix_mca_gds_shmem3_component.retired, pmix_list_t);
@@ -2856,13 +2768,17 @@ prepare_shmem3_stores_for_local_job_data(
     return rc;
 }
 
+/* Describe one segment into buffer, and put a copy of its read-only
+ * descriptor on msg - the message the description will travel in -
+ * recording where in msg's list it went. */
 static inline pmix_status_t
 pack_shmem3_connection_info(
     pmix_gds_shmem3_job_t *job,
     pmix_gds_shmem3_job_shmem3_id_t shmem3_id,
     pmix_gds_shmem3_seg_t *which,
     pmix_peer_t *peer,
-    pmix_buffer_t *buffer
+    pmix_buffer_t *buffer,
+    pmix_buffer_t *msg
 ) {
     pmix_status_t rc = PMIX_SUCCESS;
 
@@ -2943,7 +2859,7 @@ pack_shmem3_connection_info(
             break;
         }
         PMIX_DESTRUCT(&kv);
-        // Pack the backing file path.
+        // Pack the segment's name.
         PMIX_CONSTRUCT(&kv, pmix_kval_t);
         kv.key = strdup(SHMEM3_SEG_PATH_KEY);
         kv.value = (pmix_value_t *)pmix_calloc(1, sizeof(pmix_value_t));
@@ -2954,6 +2870,38 @@ pack_shmem3_connection_info(
         }
         kv.value->type = PMIX_STRING;
         kv.value->data.string = strdup(shmem3->backing_path);
+        PMIX_BFROPS_PACK(rc, peer, buffer, &kv, 1, PMIX_KVAL);
+        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+            PMIX_ERROR_LOG(rc);
+            break;
+        }
+        PMIX_DESTRUCT(&kv);
+        // The descriptor to map it from, and where it sits in the message.
+        size_t fdix;
+        // Only a sealed segment is ever handed out, and by reference: every
+        // reply that carries it shares the one descriptor the segment holds.
+        rc = pmix_bfrops_base_buffer_add_fd_ref(
+            msg, pmix_shmem_segment_reader(shmem3), &fdix
+        );
+        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+            PMIX_ERROR_LOG(rc);
+            break;
+        }
+        PMIX_CONSTRUCT(&kv, pmix_kval_t);
+        kv.key = strdup(SHMEM3_SEG_FDIX_KEY);
+        kv.value = (pmix_value_t *)pmix_calloc(1, sizeof(pmix_value_t));
+        if (PMIX_UNLIKELY(NULL == kv.value)) {
+            rc = PMIX_ERR_NOMEM;
+            PMIX_ERROR_LOG(rc);
+            break;
+        }
+        kv.value->type = PMIX_STRING;
+        nw = pmix_asprintf(&kv.value->data.string, "%zu", fdix);
+        if (PMIX_UNLIKELY(nw == -1)) {
+            rc = PMIX_ERR_NOMEM;
+            PMIX_ERROR_LOG(rc);
+            break;
+        }
         PMIX_BFROPS_PACK(rc, peer, buffer, &kv, 1, PMIX_KVAL);
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
             PMIX_ERROR_LOG(rc);
@@ -3186,6 +3134,7 @@ vout_unpacked_seg_blob(
 static inline pmix_status_t
 unpack_shmem3_connection_info(
     pmix_kval_t *kvbo,
+    pmix_buffer_t *msg,
     pmix_gds_shmem3_unpacked_seg_blob_t *usb
 ) {
     pmix_status_t rc = PMIX_SUCCESS;
@@ -3255,6 +3204,21 @@ unpack_shmem3_connection_info(
                 PMIX_ERROR_LOG(rc);
                 break;
             }
+        }
+        else if (PMIX_CHECK_KEY(&kv, SHMEM3_SEG_FDIX_KEY)) {
+            /* taken out of the message, so this blob owns it whatever
+             * becomes of the blob; a second index for one blob replaces
+             * the first */
+            size_t fdix;
+            rc = strtost(val, 10, &fdix);
+            if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+                PMIX_ERROR_LOG(rc);
+                break;
+            }
+            if (0 <= usb->seg_fd) {
+                (void)close(usb->seg_fd);
+            }
+            usb->seg_fd = pmix_bfrops_base_buffer_take_fd(msg, fdix);
         }
         else if (PMIX_CHECK_KEY(&kv, SHMEM3_SEG_SIZE_KEY)) {
             rc = strtost(val, 16, &usb->seg_size);
@@ -3478,7 +3442,7 @@ pack_one_seg_blob(
         PMIX_CONSTRUCT(&buff, pmix_buffer_t);
 
         rc = pack_shmem3_connection_info(
-            job, shmem3_id, which, peer, &buff
+            job, shmem3_id, which, peer, &buff, reply
         );
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
             PMIX_ERROR_LOG(rc);
@@ -3819,9 +3783,18 @@ server_register_job_info(
         }
     } while (false);
 
+    /* Copy the cached description, and the descriptors it points into,
+     * over to the reply. The description names each descriptor by where
+     * it sits in the cache's list, so the reply must carry none ahead of
+     * them. */
+    if (PMIX_LIKELY(PMIX_SUCCESS == rc) && 0 != reply->nfds) {
+        rc = PMIX_ERR_BAD_PARAM;
+    }
     if (PMIX_LIKELY(PMIX_SUCCESS == rc)) {
-        // Copy reply over to send the connection info to the given peer.
         PMIX_BFROPS_COPY_PAYLOAD(rc, peer, reply, job->conni);
+    }
+    if (PMIX_LIKELY(PMIX_SUCCESS == rc)) {
+        rc = pmix_bfrops_base_buffer_copy_fds(reply, job->conni);
     }
     else {
         PMIX_ERROR_LOG(rc);
@@ -4002,6 +3975,7 @@ client_admit_generation(
 static pmix_status_t
 unpack_shmem3_seg_blob_and_attach_if_necessary(
     pmix_kval_t *kvbo,
+    pmix_buffer_t *msg,
     pmix_gds_shmem3_attach_ctx_t ctx
 ) {
     PMIX_GDS_SHMEM3_VVOUT_HERE();
@@ -4010,7 +3984,7 @@ unpack_shmem3_seg_blob_and_attach_if_necessary(
     pmix_gds_shmem3_unpacked_seg_blob_t usb;
     PMIX_CONSTRUCT(&usb, pmix_gds_shmem3_unpacked_seg_blob_t);
     do {
-        rc = unpack_shmem3_connection_info(kvbo, &usb);
+        rc = unpack_shmem3_connection_info(kvbo, msg, &usb);
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
             PMIX_ERROR_LOG(rc);
             break;
@@ -4152,8 +4126,8 @@ unpack_shmem3_seg_blob_and_attach_if_necessary(
             if (NULL != cur && 0 == strcmp(cur->backing_path, usb.seg_path)) {
                 break;
             }
-            /* A newer one. Let go of ours before mapping it: the old
-             * segment's backing file is reference counted, so dropping
+            /* A newer one. Let go of ours before mapping it: each process
+             * holds the old segment through its own mapping, so dropping
              * our handle cannot disturb a peer that is still on it. */
             PMIX_GDS_SHMEM3_VOUT(
                 "%s: replacing segment %s with %s for namespace=%s",
@@ -4398,6 +4372,8 @@ client_connect_to_shmem3_from_buffi(
      * chain is whole again. Progress-thread only: both callers -
      * store_job_info() and client_accept_update() - run there. */
     shmem3_delivery_refused = false;
+    /* whether this delivery described any segment at all */
+    bool described = false;
 
     pmix_kval_t kval;
     while (true) {
@@ -4413,7 +4389,8 @@ client_connect_to_shmem3_from_buffi(
         }
 
         if (PMIX_CHECK_KEY(&kval, SHMEM3_SEG_BLOB_KEY)) {
-            rc = unpack_shmem3_seg_blob_and_attach_if_necessary(&kval, ctx);
+            described = true;
+            rc = unpack_shmem3_seg_blob_and_attach_if_necessary(&kval, buff, ctx);
             if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
                 break;
             }
@@ -4446,14 +4423,24 @@ client_connect_to_shmem3_from_buffi(
     PMIX_DESTRUCT(&kval);
 
     // A segment could not be attached at its required fixed address;
-    // propagate the signal unchanged so the client falls back to the next
-    // GDS module rather than treating it as a fatal unpack failure.
+    // propagate the signal unchanged so the client switches to hash
+    // rather than treating it as a fatal unpack failure.
     if (PMIX_ERR_TAKE_NEXT_OPTION == rc) {
         return rc;
     }
     if (PMIX_UNLIKELY(PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER != rc)) {
         rc = PMIX_ERR_UNPACK_FAILURE;
         return rc;
+    }
+    // The job data at init always describes the job's segments. One that
+    // describes none was written for another module: the namespace
+    // switched datastores after this client was told shmem3. Report hash,
+    // as for a failed attach - the server takes it, being on hash already.
+    if (PMIX_GDS_SHMEM3_ATTACH_INIT == ctx && !described) {
+        PMIX_GDS_SHMEM3_VOUT(
+            "%s: job data describes no segment", __func__
+        );
+        return PMIX_ERR_TAKE_NEXT_OPTION;
     }
     return PMIX_SUCCESS;
 }
@@ -4931,7 +4918,7 @@ server_store_modex_cb(pmix_proc_t *proc,
          * published the moment it completed, and the build slot has been
          * empty since. Its existence is what says this is not the first
          * one, and therefore that the counter has to move: the number
-         * names the next backing file and dates a tombstone. */
+         * names the next segment and dates a tombstone. */
         if (NULL != pmix_gds_shmem3_chain_head(&job->modex_chain)) {
             PMIX_GDS_SHMEM3_VOUT(
                 "%s: modex generation %u complete; starting %u for namespace=%s",
@@ -5269,60 +5256,173 @@ local_real_key(
     return info[0].key;
 }
 
-/* Does a published local generation of this job hold this value? */
-static bool
-local_chain_holds(
+/* Record "rank:key" for the next local generation. The record is a set,
+ * so a key committed again is noted once, and noting and looking up cost
+ * the same however many keys are pending. The terminating NUL is part of
+ * the stored key, so a walk of the table reads each entry as a string. */
+static pmix_status_t
+local_note_pending(
     pmix_gds_shmem3_job_t *job,
     pmix_rank_t rank,
-    const char *key,
-    pmix_info_t *quals,
-    size_t nquals
+    const char *key
 ) {
-    for (pmix_gds_shmem3_seg_t *seg = pmix_gds_shmem3_chain_head(&job->local_chain);
-         NULL != seg; seg = seg->prior) {
-        pmix_gds_shmem3_shared_modex_data_t *const sm = seg->smdata;
-        pmix_hash_table_t *tabs[2];
+    char *entry = NULL;
+    void *found;
+    int rc;
 
-        if (NULL == sm) {
-            continue;
+    if (NULL == job->local_pending) {
+        job->local_pending = PMIX_NEW(pmix_hash_table_t);
+        if (NULL == job->local_pending) {
+            return PMIX_ERR_NOMEM;
         }
-        tabs[0] = sm->hashtab;
-        tabs[1] = sm->globaltab;
-        for (size_t t = 0; t < 2; t++) {
-            pmix_list_t kvs;
-            bool found;
-
-            if (NULL == tabs[t]) {
-                continue;
-            }
-            PMIX_CONSTRUCT(&kvs, pmix_list_t);
-            found = (PMIX_SUCCESS == pmix_hash_fetch(tabs[t], rank, key, quals, nquals,
-                                                     &kvs, sm->keyindex)) &&
-                    0 < pmix_list_get_size(&kvs);
-            PMIX_LIST_DESTRUCT(&kvs);
-            if (found) {
-                return true;
-            }
+        if (PMIX_SUCCESS != pmix_hash_table_init(job->local_pending, 64)) {
+            PMIX_RELEASE(job->local_pending);
+            job->local_pending = NULL;
+            return PMIX_ERR_NOMEM;
         }
     }
-    return false;
+    if (0 > pmix_asprintf(&entry, "%u:%s", (unsigned) rank, key)) {
+        return PMIX_ERR_NOMEM;
+    }
+    rc = pmix_hash_table_get_value_ptr(job->local_pending, entry, strlen(entry) + 1, &found);
+    if (PMIX_SUCCESS != rc) {
+        /* the value is only a marker: the key is the record */
+        rc = pmix_hash_table_set_value_ptr(job->local_pending, entry, strlen(entry) + 1, job);
+    }
+    free(entry);
+    return (PMIX_SUCCESS == rc) ? PMIX_SUCCESS : PMIX_ERR_NOMEM;
 }
 
-/* A local client committed a value at PMIX_LOCAL or PMIX_GLOBAL scope,
- * and it is in our own store.
+/* Put back into our own store what one table of the local chain holds of
+ * "rkey" for this rank - every value of it, plain and qualified - and
+ * record each for the next generation. Says whether there was any. */
+static pmix_status_t
+local_restore_table(
+    pmix_gds_shmem3_job_t *job,
+    const pmix_proc_t *proc,
+    const char *rkey,
+    bool global,
+    bool *restored
+) {
+    pmix_list_t held;
+    pmix_kval_t *kv;
+    pmix_info_t *quals;
+    size_t nquals;
+    const char *vkey;
+    pmix_status_t rc = PMIX_SUCCESS;
+
+    PMIX_CONSTRUCT(&held, pmix_list_t);
+    if (PMIX_ERR_NOMEM == pmix_gds_shmem3_local_held(job, proc->rank, global, &held)) {
+        PMIX_LIST_DESTRUCT(&held);
+        return PMIX_ERR_NOMEM;
+    }
+    PMIX_LIST_FOREACH (kv, &held, pmix_kval_t) {
+        vkey = local_real_key(kv, &quals, &nquals);
+        if (NULL == vkey || 0 != strcmp(vkey, rkey)) {
+            continue;
+        }
+        PMIX_GDS_STORE_KV(rc, pmix_globals.mypeer, proc, global ? PMIX_GLOBAL : PMIX_LOCAL, kv);
+        if (PMIX_SUCCESS == rc) {
+            rc = local_note_pending(job, proc->rank, kv->key);
+        }
+        if (PMIX_SUCCESS != rc) {
+            break;
+        }
+        *restored = true;
+    }
+    PMIX_LIST_DESTRUCT(&held);
+    return rc;
+}
+
+/* A local client is about to change "kv" - a put at any scope, or a
+ * delete - and its change has not reached our own store yet. See
+ * PMIX_GDS_LOCAL_COMMITTING in gds.h.
  *
- * Record it for the next local generation. And if a generation already
- * published holds the key, that copy is now stale - and stays readable
- * until the next fence publishes the new value. So withdraw it: a
- * tombstone here (which dates it against the generations already
- * published, so the next one is not shadowed), and the same notice a
- * delete sends to every other local client, which records its own
- * tombstone and drops any copy of the key it had cached. Their next read
- * misses and asks us, and we have the new value.
+ * Once a local generation is published, our own store no longer keeps
+ * the values it holds (see server_build_local()). But our store is what
+ * applies a change, and how it applies one depends on what else it holds
+ * of the key: a PMIX_LOCAL put over a PMIX_GLOBAL value keeps the old
+ * value readable from other nodes, a PMIX_DEL_REMOTE keeps it readable on
+ * this one. So whatever the chain holds of the key goes back into our
+ * store first, and is recorded for the next generation, which carries
+ * whatever our store then holds. A put that changes no value the chain
+ * holds - a key first committed since the last fence, or a PMIX_REMOTE
+ * put over a key the chain holds only at PMIX_LOCAL - leaves the chain
+ * as it is.
+ *
+ * The chain's copy is withdrawn: a tombstone here, which dates it against
+ * the generations already published so the next one is not shadowed, and
+ * the notice a delete sends to every other local client, which records
+ * its own tombstone and drops any copy it had cached. Their next read
+ * misses and asks us, and we have the current value. A delete is
+ * withdrawn by the commit path itself (PMIX_GDS_DEL_KEY), so not here.
  *
  * The committing client itself is not told: its own data is read from
  * its own store, never from a shared chain, and the notice would remove
  * the value it just put there. */
+static pmix_status_t
+server_local_committing(
+    struct pmix_namespace_t *ns,
+    struct pmix_peer_t *pr,
+    const pmix_proc_t *proc,
+    pmix_scope_t scope,
+    const pmix_kval_t *kv
+) {
+    pmix_namespace_t *nptr = (pmix_namespace_t *) ns;
+    pmix_gds_shmem3_job_t *job;
+    pmix_info_t *quals = NULL;
+    size_t nquals = 0;
+    const char *rkey;
+    bool restored = false, del;
+    pmix_status_t rc;
+
+    if (NULL == nptr || NULL == proc || NULL == kv || NULL == kv->key ||
+        !PMIX_RANK_IS_VALID(proc->rank)) {
+        return PMIX_SUCCESS;
+    }
+    if (PMIX_SUCCESS != pmix_gds_shmem3_get_job_tracker(nptr->nspace, false, &job) ||
+        NULL == pmix_gds_shmem3_chain_head(&job->local_chain)) {
+        return PMIX_SUCCESS;
+    }
+    del = (PMIX_DEL_LOCAL == scope || PMIX_DEL_REMOTE == scope || PMIX_DEL_GLOBAL == scope);
+    /* a delete names only the key, and its value is empty */
+    rkey = del ? kv->key : local_real_key(kv, &quals, &nquals);
+    if (NULL == rkey) {
+        return PMIX_SUCCESS;
+    }
+    /* A put changes what our store holds of its own identity only - the
+     * key with exactly its qualifiers - and a PMIX_REMOTE put changes only
+     * a PMIX_GLOBAL value of it: a PMIX_LOCAL one stays what this node
+     * reads. So unless the chain holds that, there is nothing to put back
+     * or withdraw, and a lookup says so without copying the rank's data.
+     * A delete takes every value of the key. */
+    if (!del &&
+        !pmix_gds_shmem3_local_holds(job, proc->rank, true, rkey, quals, nquals) &&
+        (PMIX_REMOTE == scope ||
+         !pmix_gds_shmem3_local_holds(job, proc->rank, false, rkey, quals, nquals))) {
+        return PMIX_SUCCESS;
+    }
+    rc = local_restore_table(job, proc, rkey, false, &restored);
+    if (PMIX_SUCCESS == rc) {
+        rc = local_restore_table(job, proc, rkey, true, &restored);
+    }
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    if (!restored || del) {
+        return PMIX_SUCCESS;
+    }
+    PMIX_GDS_SHMEM3_VOUT("%s: %s changes key=%s a local generation holds; withdrawing it",
+                         __func__, PMIX_NAME_PRINT(proc), rkey);
+    (void) del_key(proc, rkey);
+    pmix_server_notify_deleted(proc, PMIX_DEL_LOCAL, rkey, (pmix_peer_t *) pr);
+    return PMIX_SUCCESS;
+}
+
+/* A local client committed a value at PMIX_LOCAL or PMIX_GLOBAL scope,
+ * and it is in our own store: record it for the next local generation.
+ * Any copy a published generation held was withdrawn before the store -
+ * see server_local_committing(). */
 static pmix_status_t
 server_local_committed(
     struct pmix_namespace_t *ns,
@@ -5332,53 +5432,34 @@ server_local_committed(
 ) {
     pmix_namespace_t *nptr = (pmix_namespace_t *) ns;
     pmix_gds_shmem3_job_t *job;
-    pmix_info_t *quals;
-    size_t nquals;
-    const char *rkey;
-    char *entry = NULL;
 
+    PMIX_HIDE_UNUSED_PARAMS(pr);
     if (NULL == nptr || NULL == proc || NULL == kv || NULL == kv->key) {
         return PMIX_SUCCESS;
     }
     if (PMIX_SUCCESS != pmix_gds_shmem3_get_job_tracker(nptr->nspace, false, &job)) {
         return PMIX_SUCCESS;
     }
-    if (0 > pmix_asprintf(&entry, "%u:%s", (unsigned) proc->rank, kv->key)) {
-        return PMIX_ERR_NOMEM;
-    }
-    if (0 > PMIx_Argv_idx(job->local_pending, entry)) {
-        if (PMIX_SUCCESS != PMIx_Argv_append_nosize(&job->local_pending, entry)) {
-            free(entry);
-            return PMIX_ERR_NOMEM;
-        }
-    }
-    free(entry);
-
-    rkey = local_real_key(kv, &quals, &nquals);
-    if (NULL == rkey || !local_chain_holds(job, proc->rank, rkey, quals, nquals)) {
-        return PMIX_SUCCESS;
-    }
-    PMIX_GDS_SHMEM3_VOUT("%s: %s replaced key=%s a local generation holds; withdrawing it",
-                         __func__, PMIX_NAME_PRINT(proc), rkey);
-    (void) del_key(proc, rkey);
-    pmix_server_notify_deleted(proc, PMIX_DEL_LOCAL, rkey, (pmix_peer_t *) pr);
-    return PMIX_SUCCESS;
+    return local_note_pending(job, proc->rank, kv->key);
 }
 
 /* Is "rank:key" pending? */
 static bool
 local_is_pending(
-    char **pending,
+    pmix_hash_table_t *pending,
     pmix_rank_t rank,
     const char *key
 ) {
     char *entry = NULL;
+    void *value;
     bool found;
 
-    if (NULL == key || 0 > pmix_asprintf(&entry, "%u:%s", (unsigned) rank, key)) {
+    if (NULL == pending || NULL == key ||
+        0 > pmix_asprintf(&entry, "%u:%s", (unsigned) rank, key)) {
         return false;
     }
-    found = (0 <= PMIx_Argv_idx(pending, entry));
+    found = (PMIX_SUCCESS ==
+             pmix_hash_table_get_value_ptr(pending, entry, strlen(entry) + 1, &value));
     free(entry);
     return found;
 }
@@ -5435,9 +5516,12 @@ local_rank_entry(
  *
  * A whole generation holds everything instead - every rank the chain it
  * replaces has data for, as well as the pending ones, and every key
- * each holds. Our store is what the chain was built from and is
- * current, so a key the chain holds stale, or that was deleted, comes
- * out right without consulting the chain for anything but its ranks. */
+ * each holds. Our store no longer keeps what the chain published (see
+ * server_build_local()), so each rank's values are what our store holds,
+ * then what the chain holds that our store does not: newest value of
+ * each key, in its own scope's table, a withdrawn key left out. A key
+ * changed since it was published was put back into our store first (see
+ * server_local_committing()), so our store's copy is the current one. */
 static pmix_status_t
 local_gather(
     pmix_gds_shmem3_job_t *job,
@@ -5452,15 +5536,24 @@ local_gather(
 
     *nkeys = 0;
     *nbytes = 0;
-    for (size_t n = 0; NULL != job->local_pending && NULL != job->local_pending[n]; n++) {
-        char *end = NULL;
-        const unsigned long r = strtoul(job->local_pending[n], &end, 10);
+    if (NULL != job->local_pending) {
+        void *ekey, *value, *node;
+        size_t ksize;
 
-        if (NULL == end || ':' != *end || r >= PMIX_RANK_VALID) {
-            continue;
-        }
-        if (NULL == local_rank_entry(ranks, (pmix_rank_t) r)) {
-            return PMIX_ERR_NOMEM;
+        for (int r = pmix_hash_table_get_first_key_ptr(job->local_pending, &ekey, &ksize,
+                                                       &value, &node);
+             PMIX_SUCCESS == r;
+             r = pmix_hash_table_get_next_key_ptr(job->local_pending, &ekey, &ksize, &value,
+                                                  node, &node)) {
+            char *end = NULL;
+            const unsigned long rk = strtoul((const char *) ekey, &end, 10);
+
+            if (NULL == end || ':' != *end || rk >= PMIX_RANK_VALID) {
+                continue;
+            }
+            if (NULL == local_rank_entry(ranks, (pmix_rank_t) rk)) {
+                return PMIX_ERR_NOMEM;
+            }
         }
     }
     if (whole) {
@@ -5525,6 +5618,27 @@ local_gather(
                 pmix_list_append(dest, &kv->super);
             }
             PMIX_DESTRUCT(&cb);
+            if (whole && PMIX_SUCCESS == rc) {
+                const size_t mark = pmix_list_get_size(dest);
+                size_t n = 0;
+
+                if (PMIX_ERR_NOMEM == pmix_gds_shmem3_local_held(job, lrk->rank,
+                                                                PMIX_GLOBAL == scopes[s],
+                                                                dest)) {
+                    rc = PMIX_ERR_NOMEM;
+                    break;
+                }
+                PMIX_LIST_FOREACH (kv, dest, pmix_kval_t) {
+                    if (n++ < mark) {
+                        continue;
+                    }
+                    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &sizer, kv, 1, PMIX_KVAL);
+                    if (PMIX_SUCCESS != rc) {
+                        break;
+                    }
+                    *nkeys += 1;
+                }
+            }
         }
         if (PMIX_SUCCESS != rc) {
             break;
@@ -5629,6 +5743,39 @@ local_write(
     return PMIX_SUCCESS;
 }
 
+/* The generation just published holds these values, so it holds the
+ * only copy anyone needs: take them out of our own store, which reads
+ * them from the chain from now on (pmix_gds_base_fetch_committed()). A
+ * value the segment could not hold stayed out of it, so it stays here.
+ * A value that cannot be dropped is merely held twice. */
+static void
+local_drop_published(
+    pmix_gds_shmem3_job_t *job,
+    pmix_list_t *ranks
+) {
+    local_rank_kvs_t *lrk;
+    pmix_kval_t *kv;
+    pmix_proc_t proc;
+    pmix_status_t rc;
+
+    PMIX_LIST_FOREACH (lrk, ranks, local_rank_kvs_t) {
+        PMIX_LOAD_PROCID(&proc, job->nspace_id, lrk->rank);
+        for (size_t t = 0; t < 2; t++) {
+            PMIX_LIST_FOREACH (kv, (0 == t) ? &lrk->kvs : &lrk->gkvs, pmix_kval_t) {
+                if (!pmix_gds_shmem3_segment_can_hold(kv->value)) {
+                    continue;
+                }
+                PMIX_GDS_DROP_PUBLISHED(rc, &proc, (0 == t) ? PMIX_LOCAL : PMIX_GLOBAL, kv);
+                if (PMIX_SUCCESS != rc) {
+                    PMIX_GDS_SHMEM3_VOUT("%s: %s key=%s stays in our store too: %s",
+                                         __func__, PMIX_NAME_PRINT(&proc), kv->key,
+                                         PMIx_Error_string(rc));
+                }
+            }
+        }
+    }
+}
+
 /* A fence over this namespace has completed. Publish what its local
  * clients committed since the last local generation, as a new one - or
  * nothing, when nothing was. See PMIX_GDS_BUILD_LOCAL in gds.h. */
@@ -5663,7 +5810,7 @@ server_build_local(
         /* every pending key has been deleted since: nothing to publish */
         PMIX_LIST_DESTRUCT(&ranks);
         if (PMIX_SUCCESS == rc) {
-            PMIx_Argv_free(job->local_pending);
+            PMIX_RELEASE(job->local_pending);
             job->local_pending = NULL;
         }
         return rc;
@@ -5687,11 +5834,14 @@ server_build_local(
             break;
         }
     }
-    PMIX_LIST_DESTRUCT(&ranks);
     if (PMIX_SUCCESS == rc) {
         job->local_build_whole = whole;
         rc = publish_local_generation(job);
     }
+    if (PMIX_SUCCESS == rc) {
+        local_drop_published(job, &ranks);
+    }
+    PMIX_LIST_DESTRUCT(&ranks);
     if (PMIX_SUCCESS != rc) {
         if (pmix_gds_shmem3_has_status(job, PMIX_GDS_SHMEM3_LOCAL_ID,
                                        PMIX_GDS_SHMEM3_ATTACHED)) {
@@ -5707,7 +5857,7 @@ server_build_local(
         PMIX_ERROR_LOG(rc);
         return rc;
     }
-    PMIx_Argv_free(job->local_pending);
+    PMIX_RELEASE(job->local_pending);
     job->local_pending = NULL;
     /* the cached job-info reply describes the chain a client attaching now
      * is given - it is out of date */
@@ -5750,12 +5900,10 @@ server_add_nspace(
         return rc;
     }
 
-    /* These come from the host environment, which is not this project, so
-     * the key does not guarantee the type. Reading the union directly
-     * turned a PMIX_STRING into the low half of a pointer, and the
-     * resulting garbage id was not merely recorded - it set chown/chgrp,
-     * so shmem3_segment_fix_perms() later handed it to chown() on this
-     * job's backing files. Ask for a number and let the conversion fail. */
+    /* The job's user, which says whose copy of a session the job reads.
+     * It comes from the host environment, which is not this project, so
+     * the key does not guarantee the type: ask for a number and let the
+     * conversion fail. */
     for (size_t i = 0; i < ninfo; ++i) {
         if (PMIX_CHECK_KEY(&info[i], PMIX_USERID)) {
             uint32_t nuid;
@@ -5772,24 +5920,6 @@ server_add_nspace(
                 __func__, nspace, (size_t)job->uid, (size_t)nuid
             );
             job->uid = (uid_t)nuid;
-            job->chown = true;
-        }
-        else if (PMIX_CHECK_KEY(&info[i], PMIX_GRPID)) {
-            uint32_t ngid;
-            if (PMIX_SUCCESS != PMIx_Value_get_number(&info[i].value, &ngid,
-                                                      PMIX_UINT32)) {
-                PMIX_GDS_SHMEM3_VOUT(
-                    "%s: ignoring nspace=%s " PMIX_GRPID " of type %s",
-                    __func__, nspace, PMIx_Data_type_string(info[i].value.type)
-                );
-                continue;
-            }
-            PMIX_GDS_SHMEM3_VOUT(
-                "%s: updating nspace=%s GID from %zd to %zd",
-                __func__, nspace, (size_t)job->gid, (size_t)ngid
-            );
-            job->gid = (gid_t)ngid;
-            job->chgrp = true;
         }
     }
     return rc;
@@ -5841,6 +5971,13 @@ server_mark_modex_complete(
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
             PMIX_ERROR_LOG(rc);
             break;
+        }
+        /* A fence can span namespaces, and describing a segment hands the
+         * peer the means to read all of it - so only a peer the access
+         * rule admits to this namespace is told. One that is not asks us
+         * for what it needs, and the rule is applied to each request. */
+        if (!pmix_server_peer_may_access((pmix_peer_t *)peer, nsi->ns)) {
+            continue;
         }
         // Pack modex info, if it is ready to be shared.
         rc = pack_shmem3_seg_blob(
@@ -6793,6 +6930,7 @@ pmix_gds_base_module_t pmix_shmem3_module = {
      * them is immutable - a segment a client can see is never written
      * again. See pmix_gds_shmem3_fetch(). */
     .is_tsafe = true,
+    .local_only = true,
     .init = module_init,
     .finalize = module_finalize,
     .assign_module = assign_module,
@@ -6815,6 +6953,7 @@ pmix_gds_base_module_t pmix_shmem3_module = {
     .accept_kvs_resp = NULL,
     .mark_modex_complete = server_mark_modex_complete,
     .recv_modex_complete = client_recv_modex_complete,
+    .local_committing = server_local_committing,
     .local_committed = server_local_committed,
     .build_local = server_build_local
 };

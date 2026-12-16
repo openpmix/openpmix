@@ -6,19 +6,19 @@
 #
 # Additional copyrights may follow
 
-# Exercise the graceful GDS fallback. The gds/shmem3 client-side segment
-# attach is forced to fail, twice over: once as a fixed-address map that
-# could not be placed (gds_shmem3_force_client_attach_failure), and once
-# as a backing file whose mode does not admit the client
-# (gds_shmem3_force_attach_denied) - what a client meets when the file
-# belongs to another user. Each client must then fall back to the
-# next-priority GDS module (typically hash) and still complete PMIx_Init,
-# so the job runs to completion and pmix_test exits 0.
+# Exercise the switch to gds/hash. The gds/shmem3 client-side segment
+# attach is forced to fail in every client, as a fixed-address map that
+# could not be placed (gds_shmem3_force_client_attach_failure). A namespace
+# has one datastore: the first client to report hash switches its
+# namespace to it, since no client is using shmem3 yet, and the others
+# then agree. Every client must complete PMIx_Init, so the job runs to
+# completion and pmix_test exits 0. (When only some clients fail, the job
+# fails; test/unit/gds_fallback covers that.)
 #
 # On platforms where gds/shmem3 does not activate -- e.g. those without
 # /proc/self/maps -- shmem3 is never selected, the force-failure switch
 # has no effect, and the job simply runs on hash. The test still passes
-# there; it just does not exercise the fallback path.
+# there; it just does not exercise the switch.
 
 use strict;
 
@@ -66,8 +66,8 @@ foreach my $p (@paths) {
 
 sub run_case {
 my ($param) = @_;
-# Force shmem3 clients to fail their attach so the fallback path is taken
-# when shmem3 is the selected module.
+# Force every shmem3 client to fail its attach, so the switch to hash is
+# taken when shmem3 is the selected module.
 $ENV{"PMIX_MCA_gds_shmem3_$param"} = "1";
 print "=== $param\n";
 
@@ -116,34 +116,34 @@ print $output . "\n";
 print "CODE $status\n";
 
 # The job itself must complete: with shmem3 forced to fail its attach, the
-# clients can only finish PMIx_Init if the fallback works.
+# clients can only finish PMIx_Init if the switch works.
 if (0 != $status) {
     print "FAIL: pmix_test did not complete (exit $status)\n";
     return ($status == 0 ? 1 : $status);
 }
 
-# Confirm the fallback actually fired rather than passing vacuously. If
+# Confirm the switch actually happened rather than passing vacuously. If
 # shmem3 was selected (its name appears in the gds job-info traffic), the
-# forced attach failure must have driven a fallback to another module, so
-# that module's name must appear too. If shmem3 never activated (e.g. no
-# /proc/self/maps), there is nothing to fall back from and we pass without
-# having exercised the path.
+# forced attach failure must have driven a switch to hash, so hash's name
+# must appear too. If shmem3 never activated (e.g. no /proc/self/maps),
+# there is nothing to switch from and we pass without having exercised
+# the path.
 my $used_shmem3 = ($output =~ /JOB INFO WITH shmem3/);
 my $fell_back   = ($output =~ /JOB INFO WITH hash/);
 if ($used_shmem3 && !$fell_back) {
-    print "FAIL: shmem3 was used but no GDS fallback was observed\n";
+    print "FAIL: shmem3 was used but no switch to hash was observed\n";
     return 1;
 }
 if ($used_shmem3) {
-    print "PASS: observed shmem3 -> hash GDS fallback\n";
+    print "PASS: observed the switch from shmem3 to hash\n";
 } else {
-    print "PASS: gds/shmem3 not active here; fallback not exercised\n";
+    print "PASS: gds/shmem3 not active here; the switch not exercised\n";
 }
 return 0;
 }
 
 my $rc = 0;
-foreach my $param ("force_client_attach_failure", "force_attach_denied") {
+foreach my $param ("force_client_attach_failure") {
     my $r = run_case($param);
     delete $ENV{"PMIX_MCA_gds_shmem3_$param"};
     $rc = $r if (0 != $r && 0 == $rc);

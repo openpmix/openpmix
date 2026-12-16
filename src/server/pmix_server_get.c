@@ -106,7 +106,6 @@ static pmix_status_t create_local_tracker(char nspace[], pmix_rank_t rank, char 
 static pmix_status_t get_job_data(pmix_namespace_t *nptr, pmix_server_caddy_t *cd,
                                   char *key, bool may_skip, pmix_buffer_t *pbkt);
 static void get_timeout(int sd, short args, void *cbdata);
-static pmix_peer_t *local_peer_of_nspace(pmix_namespace_t *nptr);
 static bool list_has_key(pmix_list_t *kvs, const char *key);
 
 /* The release function we hand to the reply path along with a payload we
@@ -740,40 +739,19 @@ pmix_status_t pmix_server_get(pmix_buffer_t *buf, pmix_modex_cbfunc_t cbfunc, vo
     cb.key = key;
     /* answering a PMIx_Get: see the note on pmix_cb_t.get_visibility */
     cb.get_visibility = true;
-    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
-    if (PMIX_SUCCESS != rc && PMIX_ERR_EXISTS_OUTSIDE_SCOPE != rc) {
-        /* Not in our own store - but that does not mean it is not
-         * here, and the same reasoning applies as in
-         * _satisfy_request() below. A server assigns ITSELF "hash",
-         * while a modex is stored through the module of the nspace
-         * that contributed it: PMIX_GDS_STORE_MODEX resolves from a
-         * local peer of that nspace (pmix_server_op_replies.c). So
-         * for a job whose clients negotiated gds/shmem3 the fence
-         * data went into a shared-memory segment our module knows
-         * nothing about, and we have just searched the wrong store.
-         * For a "hash" job the two are one module and this changes
-         * nothing.
-         *
-         * Left unasked, every remote get for such a job missed here
-         * and was pushed up to the host as a direct modex - for data
-         * this server already held. Slow when it works, and it does
-         * not always work: the up-call chases the proc that owns the
-         * key, so a straggler asking for a peer that has already
-         * called PMIx_Finalize waits on an answer nobody is left to
-         * give. The remote request below deliberately carries no
-         * timeout - we cannot know how long a host may legitimately
-         * take - so that wait never ends. */
-        pmix_peer_t *nspeer = local_peer_of_nspace(nptr);
-        if (NULL != nspeer &&
-            !PMIX_GDS_CHECK_PEER_COMPONENT(nspeer, pmix_globals.mypeer)) {
-            pmix_kval_t *kvtmp;
-            /* a failed fetch may still have appended something */
-            while (NULL != (kvtmp = (pmix_kval_t *) pmix_list_remove_first(&cb.kvs))) {
-                PMIX_RELEASE(kvtmp);
-            }
-            PMIX_GDS_FETCH_KV(rc, nspeer, &cb);
-        }
-    }
+    /* Our own store, then the module of the target's namespace - see
+     * pmix_gds_base_fetch_committed(). For a job whose clients negotiated
+     * gds/shmem3, the fence data and its own clients' published values
+     * are kept in that module's segments only. Left unasked, every remote
+     * get for such a job missed here and was pushed up to the host as a
+     * direct modex - for data this server already held. Slow when it
+     * works, and it does not always work: the up-call chases the proc
+     * that owns the key, so a straggler asking for a peer that has
+     * already called PMIx_Finalize waits on an answer nobody is left to
+     * give. The remote request below deliberately carries no timeout - we
+     * cannot know how long a host may legitimately take - so that wait
+     * never ends. */
+    rc = pmix_gds_base_fetch_committed((struct pmix_namespace_t *) nptr, &cb);
     /* if the requested key was found, but in a different scope,
      * then we report this back as there is no point in waiting */
     if (PMIX_ERR_EXISTS_OUTSIDE_SCOPE == rc) {
@@ -1349,29 +1327,6 @@ static pmix_status_t get_job_data(pmix_namespace_t *nptr,
     return PMIX_SUCCESS;
 }
 
-/* Find a local client of this nspace so that its assigned gds module can
- * be resolved. Returns NULL when the nspace has no local clients - in
- * which case there is no other module here to ask. */
-static pmix_peer_t *local_peer_of_nspace(pmix_namespace_t *nptr)
-{
-    pmix_rank_info_t *rptr;
-    pmix_peer_t *peer;
-
-    if (NULL == nptr || 0 == nptr->nlocalprocs) {
-        return NULL;
-    }
-    PMIX_LIST_FOREACH (rptr, &nptr->ranks, pmix_rank_info_t) {
-        if (0 <= rptr->peerid) {
-            peer = (pmix_peer_t *) pmix_pointer_array_get_item(&pmix_server_globals.clients,
-                                                               rptr->peerid);
-            if (NULL != peer) {
-                return peer;
-            }
-        }
-    }
-    return NULL;
-}
-
 /* Does this fetch result already carry the given key? A fetch made with
  * a NULL key answers "everything this proc has", so its status cannot
  * say whether the key the caller actually wants is among what came
@@ -1397,7 +1352,6 @@ static pmix_status_t _satisfy_request(pmix_namespace_t *nptr, pmix_rank_t rank, 
 {
     pmix_status_t rc;
     bool found = false;
-    bool answered;
     pmix_buffer_t pbkt, pkt;
     pmix_proc_t proc;
     pmix_cb_t cb;
@@ -1446,85 +1400,21 @@ static pmix_status_t _satisfy_request(pmix_namespace_t *nptr, pmix_rank_t rank, 
     cb.ninfo = cd->ninfo;
     /* answering a PMIx_Get: see the note on pmix_cb_t.get_visibility */
     cb.get_visibility = true;
-    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
-    /* Did that answer the question? Only a fetch that named the key can
-     * say so from its status alone. The optimization above asks for a
-     * non-reserved key as cb.key == NULL - "give me everything this proc
-     * has" - and for a rank of a namespace we have registered, our own
-     * store always holds that rank's job-level keys. So success there
-     * means "we hold something for this rank", not "we hold what was
-     * asked for", and taking it for the latter is what left a
-     * cross-namespace get answered with pmix.grank and friends and no
-     * modex at all. */
-    answered = (PMIX_SUCCESS == rc);
-    if (answered && NULL == cb.key && NULL != key) {
-        answered = list_has_key(&cb.kvs, key);
-    }
-    if (NULL == key) {
-        /* The requester itself asked for everything. Success from our own
-         * store says only that it holds something - the host's data about
-         * the rank, at least - and for a job on another module the rest is
-         * in that module's store, so the two are always merged below. */
-        answered = false;
-    }
-    if (!answered) {
-        /* Not in our own store - but that does not mean it is not here.
-         * The target nspace's clients may be on a different gds module
-         * than we are: gds/shmem3 keeps their modex in a shared-memory
-         * segment that our module knows nothing about. A requester that
-         * cannot read that segment itself - a tool, which only ever has
-         * "hash" - still has to be able to ask us for the value, so
-         * consult the nspace's own module before giving up. */
-        pmix_peer_t *nspeer = local_peer_of_nspace(nptr);
-        if (NULL != nspeer && !PMIX_GDS_CHECK_PEER_COMPONENT(nspeer, pmix_globals.mypeer)) {
-            pmix_kval_t *kvtmp;
-            pmix_status_t rc2;
-            pmix_cb_t cb2;
-
-            if (PMIX_SUCCESS != rc) {
-                /* a failed fetch may still have appended something */
-                while (NULL != (kvtmp = (pmix_kval_t *) pmix_list_remove_first(&cb.kvs))) {
-                    PMIX_RELEASE(kvtmp);
-                }
-            }
-            /* Fetch into a list of its own and merge, rather than
-             * discarding what we already have and asking again. Neither
-             * store contains the other: the nspace's module holds the
-             * modex its own clients contributed, while ours holds what a
-             * cross-namespace direct modex put there - dmdx_cbfunc()
-             * stores a reply against mypeer whenever the requester's
-             * namespace differs from the target's. Where the two name
-             * the same key - each keeps its own copy of the job-level
-             * data - the copy we already have wins, because a key that
-             * appears twice reaches the client's process_values() as an
-             * aggregate and hands the application a PMIX_DATA_ARRAY
-             * where it asked for a scalar. */
-            PMIX_CONSTRUCT(&cb2, pmix_cb_t);
-            cb2.key = cb.key;
-            cb2.proc = &proc;
-            cb2.scope = scope;
-            cb2.get_visibility = true;
-            cb2.copy = cb.copy;
-            cb2.info = cd->info;
-            cb2.ninfo = cd->ninfo;
-            PMIX_GDS_FETCH_KV(rc2, nspeer, &cb2);
-            if (PMIX_SUCCESS == rc2) {
-                while (NULL != (kvtmp = (pmix_kval_t *) pmix_list_remove_first(&cb2.kvs))) {
-                    if (list_has_key(&cb.kvs, kvtmp->key)) {
-                        PMIX_RELEASE(kvtmp);
-                    } else {
-                        pmix_list_append(&cb.kvs, &kvtmp->super);
-                    }
-                }
-                rc = PMIX_SUCCESS;
-            }
-            /* the info array is the caller's and the key is ours */
-            cb2.info = NULL;
-            cb2.ninfo = 0;
-            cb2.key = NULL;
-            PMIX_DESTRUCT(&cb2);
-        }
-    }
+    /* Our own store, then the module of the target's namespace, merged -
+     * see pmix_gds_base_fetch_committed(). Neither contains the other.
+     * The target nspace's clients may be on a different gds module than
+     * we are: gds/shmem3 keeps their modex, and what they committed once
+     * a fence has published it, in shared-memory segments our module
+     * knows nothing about, and a requester that cannot read those itself
+     * - a tool, which only ever has "hash" - still has to be able to ask
+     * us. Ours holds what a cross-namespace direct modex put there -
+     * dmdx_cbfunc() stores a reply against mypeer whenever the
+     * requester's namespace differs from the target's. Where the two name
+     * the same key - each keeps its own copy of the job-level data - the
+     * copy we already have wins, because a key that appears twice reaches
+     * the client's process_values() as an aggregate and hands the
+     * application a PMIX_DATA_ARRAY where it asked for a scalar. */
+    rc = pmix_gds_base_fetch_committed((struct pmix_namespace_t *) nptr, &cb);
     if (PMIX_SUCCESS != rc) {
         PMIX_DESTRUCT(&cb);
         goto complete;

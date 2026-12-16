@@ -62,21 +62,32 @@ typedef struct pmix_shmem_t {
     void *hdr_address;
     /** Base data address of shared memory segment. */
     void *data_address;
-    /** Buffer holding path to backing store. */
+    /** The segment's name. A segment is a memfd, so this names nothing on
+     *  disk: it is what the creator called the segment, and what a reader
+     *  tells one segment from another by. */
     char backing_path[PMIX_PATH_MAX];
-    /** True once pmix_shmem_segment_create() has recorded the identity of
-     *  the file it made, below. The name in backing_path can come to mean
-     *  some other file afterwards; this is what the file really was. It
-     *  also marks the creator's handle: the only one that maps the segment
-     *  writable, and the one whose detach removes the backing file. */
-    bool have_backing_id;
-    dev_t backing_dev;
-    ino_t backing_ino;
-    /** In the process that created the segment, a descriptor on the
-     *  directory it was created in, so it is re-opened and removed there
-     *  rather than wherever backing_path comes to lead. -1 elsewhere: a
-     *  process that only attached knows the segment by its path. */
-    int backing_dirfd;
+    /** True in the process that created the segment: the only one that
+     *  ever maps it writable, and only until it seals it. */
+    bool creator;
+    /** True once the creator has sealed the segment: from then on no one,
+     *  the creator included, can write it, map it writable or resize it.
+     *  Only a sealed segment's descriptor is handed out. */
+    bool sealed;
+    /** A read-only descriptor on the segment. The creator holds one from
+     *  the create until it seals the segment, when it moves to reader; a
+     *  reader holds the one it was handed until it has mapped the
+     *  segment. -1 when there is none. */
+    int fd;
+    /** The creator's writable descriptor, held from the create until it
+     *  seals the segment. -1 otherwise. */
+    int wfd;
+    /** The creator's read-only descriptor once the segment is sealed,
+     *  for the segment's life: what it hands to the processes that are to
+     *  read it. A message that carries it takes a reference on the holder
+     *  rather than a copy of the descriptor (see
+     *  pmix_bfrops_base_buffer_add_fd_ref()), so the descriptor lasts
+     *  until this handle and every such message are gone. NULL otherwise. */
+    struct pmix_fd_holder_t *reader;
 } pmix_shmem_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_shmem_t);
 
@@ -96,14 +107,26 @@ PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_shmem_t);
  * go in), not hand-maintained. A number someone has to remember to bump is
  * a number that will not get bumped.
  *
- * A created segment is NOT attached: the file exists, its header is
- * stamped, and nothing is mapped. The creator attaches it with
- * pmix_shmem_segment_attach() like anybody else, and gets the only
- * writable mapping; when the creator detaches, the backing file is
- * removed.
+ * A created segment is NOT attached: its header is stamped and nothing
+ * is mapped. The creator attaches it with pmix_shmem_segment_attach()
+ * like anybody else, and gets the only writable mapping; once it has
+ * written what the segment holds it seals it (pmix_shmem_segment_seal()),
+ * and only then hands it out.
  *
- * On failure nothing is left behind: any file this call created is
- * removed again, and the handle's backing path is cleared.
+ * The segment is a memfd, so it has no name anyone can open. The handle
+ * holds two descriptors on it: the writable one (shmem->wfd) until the
+ * seal, and a read-only one (shmem->fd) that is the only way in for
+ * anyone else - a process is given a copy of it to read the segment. The
+ * memory goes back to the system when the last mapping and the last
+ * descriptor are gone. backing_path is only a name: the last component
+ * of it names the memfd.
+ *
+ * Returns PMIX_ERR_NOT_SUPPORTED where a sealable memfd cannot be made,
+ * or no read-only descriptor can be opened on one (that takes
+ * /proc/self/fd): the caller is to keep its data some other way. On
+ * failure the handle holds nothing. A handle that is attached is refused
+ * with PMIX_ERR_BAD_PARAM; one that is not gives up any descriptors it
+ * held from an earlier, failed, create or attach.
  */
 PMIX_EXPORT pmix_status_t
 pmix_shmem_segment_create(
@@ -123,8 +146,8 @@ pmix_shmem_segment_create(
  * me" and fall back, not as fatal.
  *
  * Two fields of the handle are INPUTS here, and a process attaching to a
- * segment somebody else created has to fill them in itself: backing_path,
- * and size. "size" is the mapped footprint - the value the CREATOR's
+ * segment somebody else created has to fill them in itself: fd, the
+ * descriptor it was given, and size. "size" is the mapped footprint - the value the CREATOR's
  * handle carried after pmix_shmem_segment_create() returned, which is
  * pmix_shmem_utils_segment_footprint() of what it asked to store, not
  * what it asked to store. Pass the smaller number and the mapping ends a
@@ -133,12 +156,14 @@ pmix_shmem_segment_create(
  * gds/shmem3 puts the creator's shmem->size on the wire for exactly this
  * reason.
  *
- * The creator's handle maps the segment read-write. Any other handle
- * opens the backing file read-only and maps it read-only: only the
- * creator writes a segment, so the file's mode need grant no one else
- * write access. A reader that cannot open the file - its mode does not
- * admit it - gets PMIX_ERR_FILE_OPEN_FAILURE, and is expected to get the
- * data some other way.
+ * The creator's handle maps the segment read-write, from its writable
+ * descriptor, which it keeps until it seals the segment. Any other handle
+ * maps it read-only from the read-only descriptor it was given, and
+ * closes that once the mapping is made: the segment is sealed, and the
+ * descriptor read-only, so no mapping made from it can be writable. A
+ * reader with no descriptor gets PMIX_ERR_FILE_OPEN_FAILURE, and is
+ * expected to get the data some other way. A failed attach keeps the
+ * descriptor, so it can be tried again.
  *
  * Undo with pmix_shmem_segment_detach() or by releasing the handle. On
  * failure nothing is mapped and the address fields read NULL.
@@ -156,12 +181,9 @@ pmix_shmem_segment_attach(
 );
 
 /**
- * Drop this process's mapping of the segment.
- *
- * For the creator's handle this also unlinks the backing file: once the
- * process that made the segment lets it go, nobody else is to attach.
- * Readers already mapping it keep a valid mapping - only the name goes.
- * A reader's detach removes nothing.
+ * Drop this process's mapping of the segment. Other processes' mappings
+ * are unaffected. The descriptors the handle holds stay with it until it
+ * is released.
  *
  * Detaching a handle that never completed a public attach - including
  * one whose attach failed - releases nothing, so it is safe to call on
@@ -173,65 +195,48 @@ pmix_shmem_segment_detach(
 );
 
 /**
- * Remove the segment's backing file by name.
+ * Seal a segment its creator has finished writing: the creator's own
+ * mapping becomes read-only, in place, and the segment is sealed against
+ * every write, writable mapping and resize, by anyone, for good. The
+ * writable descriptor is closed. A segment's contents are written once,
+ * before anyone else can see it, so nothing needs to write it after this.
  *
- * Only the name goes: a process that has the segment mapped keeps a
- * valid mapping afterwards, which is what lets one generation of a
- * segment be handed off while readers are still on the previous one.
- *
- * Ordinarily nothing calls this - the creator's detach does it - and the
- * exception is a caller unwinding a segment it created but never managed
- * to attach.
- *
- * The handle's backing path is cleared either way, so the handle no
- * longer names a file after this returns.
+ * Only the creator, attached, can seal; anything else is refused with
+ * PMIX_ERR_BAD_PARAM. On failure the segment must not be handed out.
  */
 PMIX_EXPORT pmix_status_t
-pmix_shmem_segment_unlink(
+pmix_shmem_segment_seal(
     pmix_shmem_t *shmem
 );
 
 /**
- * Change ownership of the segment's backing file.
- *
- * Acts only on the file this handle created. Refusing a symlink at the
- * name - which lchown(2) did, and all it did - checks the last
- * component of the path and nothing else: every directory above it is
- * resolved normally, so if a directory along the way was replaced, or a
- * hard link to another file was put at the name, the change was applied
- * to whatever file the path then led to.
- *
- * So the file is opened, and changed through that descriptor only if it
- * is the regular file pmix_shmem_segment_create() made - same device and
- * inode - and has no other name. A file already owned as requested
- * answers success without being touched, so this can be repeated.
- * (uid_t)-1 and (gid_t)-1 leave that half unchanged, as for chown(2).
- *
- * @retval PMIX_ERR_NO_PERMISSIONS The name no longer leads to that file.
- * @retval PMIX_ERR_BAD_PARAM      The handle did not create a segment.
+ * Whether segments can be made here: a sealable memfd created, reopened
+ * read-only, mapped and sealed, as every segment is. PMIX_SUCCESS if so,
+ * else the status of the step that failed - a kernel without memfd or
+ * its seals, or no /proc to reopen one through. A caller that cannot
+ * have segments keeps its data some other way.
  */
 PMIX_EXPORT pmix_status_t
-pmix_shmem_segment_chown(
-    pmix_shmem_t *shmem,
-    uid_t owner,
-    gid_t group
+pmix_shmem_probe(void);
+
+/**
+ * What to hand a reader: the holder of the read-only descriptor, once the
+ * segment is sealed. NULL before that - an unsealed segment is never
+ * handed out. The handle keeps its reference; a caller that keeps the
+ * holder takes one of its own.
+ */
+PMIX_EXPORT struct pmix_fd_holder_t *
+pmix_shmem_segment_reader(
+    const pmix_shmem_t *shmem
 );
 
 /**
- * Change permissions of the segment's backing file.
- *
- * Under the same rule as pmix_shmem_segment_chown(), and with the same
- * answers: only the file this handle created, reached through a
- * descriptor, is changed.
- *
- * Readers open the file read-only, so a mode need grant them only read
- * access - and should grant no one but the creator write access. The
- * creator's own mapping was made when it attached, and is unaffected.
+ * The descriptor pmix_shmem_segment_reader() holds, or -1. Still the
+ * handle's: a caller that keeps it duplicates it.
  */
-PMIX_EXPORT pmix_status_t
-pmix_shmem_segment_chmod(
-    pmix_shmem_t *shmem,
-    mode_t mode
+PMIX_EXPORT int
+pmix_shmem_segment_reader_fd(
+    const pmix_shmem_t *shmem
 );
 
 /**

@@ -13,15 +13,18 @@
  * gds/shmem3 gives a session a shared-memory segment of its own, built
  * the first time a job in the session needs its segments - when the
  * job's first client connects - and handed to every later job in it.
- * The segment's backing file was put where that job's own segments go -
- * the job's directory, PMIX_NSDIR - and a host removes that directory
- * when the job ends. Every later job in the session was then left with
- * a segment whose file no longer existed: depending on where that was
- * found out, the server gave the job another gds module, or its clients
- * could not open the file and fell back from shmem3.
+ * When segments were files, the session's was put where that job's own
+ * segments went - the job's directory, PMIX_NSDIR - and a host removes
+ * that directory when the job ends. Every later job in the session was
+ * then left with a segment whose file no longer existed: depending on
+ * where that was found out, the server gave the job another gds module,
+ * or its clients could not open the file and fell back from shmem3.
+ * Segments are memfds now, in no directory, but the case stays: what a
+ * later job of the session gets must not depend on the first job still
+ * being there.
  *
- * Nothing about that is visible to a plain PMIx_Get: the fallback module
- * asks the server, which has the data. It shows as every later job in
+ * Nothing about that is visible to a plain PMIx_Get: hash, which the
+ * job switches to, asks the server, which has the data. It shows as every later job in
  * the session losing shmem3 - and as a modex that a fence delivered
  * through shmem3 never reaching those clients' own datastores.
  *
@@ -33,13 +36,18 @@
  * ended up with: shmem3 is the answer for both, and B's being anything
  * else when A's was shmem3 is the defect.
  *
- * A session's segment is also given to one user, readable by that user
- * alone, so each user's jobs in a session share a copy of the session of
- * their own - and a user's copy goes with the last of that user's jobs in
- * it, rather than leaving a file of theirs behind. Between A and B the
- * session's server directory must hold no session file at all. Where the server does not use shmem3 at all (it needs fixed
- * address mapping, which not every platform gives it), there is nothing
- * to test and the case says so.
+ * A session's segment is also given to one user alone, so each user's
+ * jobs in a session share a copy of the session of their own - and a
+ * user's copy goes with the last of that user's jobs in it. A segment has
+ * no name on disk - the server removes it as soon as it is made - so
+ * what holds a copy is the server's descriptor on it: between A and B the
+ * server must hold none on a session segment.
+ *
+ * Where the server does not have shmem3 at all (it needs fixed address
+ * mapping, which not every platform gives it), there is nothing to test
+ * and the case says so. That is the server's to say: a client that could
+ * not map its segment switches its namespace to hash, so the client sees
+ * only which module it ended up with.
  */
 
 #include "src/include/pmix_config.h"
@@ -49,6 +57,7 @@
 #include "src/client/pmix_client_ops.h"
 #include "src/include/pmix_globals.h"
 #include "src/mca/gds/gds.h"
+#include "src/mca/gds/base/base.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -69,7 +78,6 @@ extern char **environ;
 
 /* exit codes the client reports with */
 #define CLIENT_ON_SHMEM3   0
-#define CLIENT_FELL_BACK   2
 #define CLIENT_NOT_SHMEM3  3
 #define CLIENT_ERROR       1
 
@@ -94,7 +102,7 @@ static int run_client(void)
     pmix_proc_t myproc;
     pmix_status_t rc;
     pmix_peer_t *srv;
-    const char *mine, *assigned;
+    const char *mine;
     int ret;
 
     rc = PMIx_Init(&myproc, NULL, 0);
@@ -102,8 +110,9 @@ static int run_client(void)
         fprintf(stderr, "  client: PMIx_Init failed: %s\n", PMIx_Error_string(rc));
         return CLIENT_ERROR;
     }
-    /* The module the server assigned this namespace, and the one this
-     * client is using - the per-peer override a fallback sets */
+    /* The module this client ended up with: its namespace's, which is
+     * hash if the server gave it another or it could not map its
+     * segment and switched */
     srv = pmix_client_globals.myserver;
     if (NULL == srv || NULL == srv->nptr || NULL == srv->nptr->compat.gds ||
         NULL == PMIX_GDS_PEER_MODULE(srv)) {
@@ -111,13 +120,10 @@ static int run_client(void)
         PMIx_Finalize(NULL, 0);
         return CLIENT_ERROR;
     }
-    assigned = srv->nptr->compat.gds->name;
     mine = PMIX_GDS_PEER_MODULE(srv)->name;
-    fprintf(stdout, "  client: assigned %s, using %s\n", assigned, mine);
-    if (0 != strcmp(assigned, "shmem3")) {
+    fprintf(stdout, "  client: using %s\n", mine);
+    if (0 != strcmp(mine, "shmem3")) {
         ret = CLIENT_NOT_SHMEM3;
-    } else if (0 != strcmp(mine, "shmem3")) {
-        ret = CLIENT_FELL_BACK;
     } else {
         ret = CLIENT_ON_SHMEM3;
     }
@@ -224,20 +230,31 @@ static void remove_dir(const char *dir)
     (void) rmdir(dir);
 }
 
-/* How many session segment files are in dir */
-static int count_session_files(const char *dir)
+/* How many descriptors this process holds on a session segment, which
+ * is what keeps one alive - see /proc/self/fd. -1 if it cannot tell. */
+static int count_session_segments(void)
 {
     DIR *d;
     struct dirent *ent;
+    char target[PMIX_PATH_MAX];
+    ssize_t len;
     int n = 0;
 
-    d = opendir(dir);
+    d = opendir("/proc/self/fd");
     if (NULL == d) {
-        return 0;
+        return -1;
     }
     while (NULL != (ent = readdir(d))) {
-        if (NULL != strstr(ent->d_name, "-gds-shmem3.") &&
-            NULL != strstr(ent->d_name, ".session.")) {
+        if ('.' == ent->d_name[0]) {
+            continue;
+        }
+        len = readlinkat(dirfd(d), ent->d_name, target, sizeof(target) - 1);
+        if (0 >= len) {
+            continue;
+        }
+        target[len] = '\0';
+        if (NULL != strstr(target, "-gds-shmem3.") &&
+            NULL != strstr(target, ".session.")) {
             n++;
         }
     }
@@ -331,6 +348,28 @@ int main(int argc, char **argv)
         fprintf(stderr, "PMIx_server_init failed: %s\n", PMIx_Error_string(rc));
         return 1;
     }
+    {
+        char *mods = pmix_gds_base_get_available_modules();
+        bool have = false;
+
+        if (NULL != mods) {
+            char **list = PMIx_Argv_split(mods, ',');
+
+            for (int i = 0; NULL != list && NULL != list[i]; i++) {
+                if (0 == strcmp(list[i], "shmem3")) {
+                    have = true;
+                }
+            }
+            PMIx_Argv_free(list);
+            free(mods);
+        }
+        if (!have) {
+            fprintf(stdout, "  SKIP: the server does not have gds/shmem3 here\n");
+            nskip++;
+            completed = true;
+            goto done;
+        }
+    }
 
     /* Job H holds the session for the whole run. It is registered but never
      * runs a client here, as a host's own daemons' job does not, so it
@@ -355,14 +394,14 @@ int main(int argc, char **argv)
         report("a client of the first job ran", false);
         goto done;
     }
-    if (CLIENT_NOT_SHMEM3 == WEXITSTATUS(status)) {
-        fprintf(stdout, "  SKIP: the server does not use gds/shmem3 here\n");
-        nskip++;
-        completed = true;
-        goto done;
-    }
     report("a client of the first job in the session is on shmem3",
            CLIENT_ON_SHMEM3 == WEXITSTATUS(status));
+    /* and the server holds a copy of the session for it - which is what
+     * makes the check below that the copy has gone a check at all */
+    if (0 <= count_session_segments()) {
+        report("the server holds the session's copy while the job is there",
+               0 < count_session_segments());
+    }
     PMIX_LOAD_PROCID(&proc, NSPACE_A, 0);
     PMIx_server_deregister_client(&proc, NULL, NULL);
     PMIx_server_deregister_nspace(proc.nspace, NULL, NULL);
@@ -376,13 +415,18 @@ int main(int argc, char **argv)
         int left = 0;
 
         for (int i = 0; i < 100; i++) {
-            left = count_session_files(topdir);
+            left = count_session_segments();
             if (0 == left) {
                 break;
             }
             usleep(20000);
         }
-        report("the session's file went with the last job of its user", 0 == left);
+        if (0 > left) {
+            fprintf(stdout, "  SKIP: cannot read /proc/self/fd here\n");
+            nskip++;
+        } else {
+            report("the session's copy went with the last job of its user", 0 == left);
+        }
     }
 
     /* job B joins the same session, and runs a client */
@@ -397,14 +441,12 @@ int main(int argc, char **argv)
     } else {
         report("a client of a later job in the session stays on shmem3",
                CLIENT_ON_SHMEM3 == WEXITSTATUS(status));
-        if (CLIENT_FELL_BACK == WEXITSTATUS(status)) {
-            fprintf(stdout, "        (it could not map its session's segment, "
-                            "and fell back)\n");
-        } else if (CLIENT_NOT_SHMEM3 == WEXITSTATUS(status)) {
-            /* the first job's client was on shmem3, so the server took it
-             * away from this one */
-            fprintf(stdout, "        (the server could not give it its session's "
-                            "segment, and assigned it another module)\n");
+        if (CLIENT_NOT_SHMEM3 == WEXITSTATUS(status)) {
+            /* the first job's client was on shmem3, so either the server
+             * gave this one another module, or it could not map its
+             * session's segment and switched to hash */
+            fprintf(stdout, "        (it is not on shmem3: the server did not give it "
+                            "its session's segment, or it could not map it)\n");
         } else if (CLIENT_ON_SHMEM3 != WEXITSTATUS(status)) {
             fprintf(stdout, "        (client exited %d)\n", WEXITSTATUS(status));
         }

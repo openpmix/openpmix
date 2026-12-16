@@ -405,6 +405,12 @@ char *pmix_gds_base_legacy_modules(const char *modules)
 /* Select a gds module per the given directives */
 pmix_gds_base_module_t *pmix_gds_base_assign_module(pmix_info_t *info, size_t ninfo)
 {
+    return pmix_gds_base_assign_module_for(info, ninfo, true);
+}
+
+pmix_gds_base_module_t *pmix_gds_base_assign_module_for(pmix_info_t *info, size_t ninfo,
+                                                        bool local_socket)
+{
     pmix_gds_base_active_module_t *active;
     pmix_gds_base_module_t *mod = NULL;
     int pri, priority = -1;
@@ -415,6 +421,9 @@ pmix_gds_base_module_t *pmix_gds_base_assign_module(pmix_info_t *info, size_t ni
 
     PMIX_LIST_FOREACH (active, &pmix_gds_globals.actives, pmix_gds_base_active_module_t) {
         if (NULL == active->module->assign_module) {
+            continue;
+        }
+        if (active->module->local_only && !local_socket) {
             continue;
         }
         if (PMIX_SUCCESS == active->module->assign_module(info, ninfo, &pri)) {
@@ -430,38 +439,6 @@ pmix_gds_base_module_t *pmix_gds_base_assign_module(pmix_info_t *info, size_t ni
     }
 
     return mod;
-}
-
-/* Return the highest-priority active module whose name differs from the
- * failing one, selecting purely by the recorded component priority
- * (active->pri). Unlike pmix_gds_base_assign_module(), this does not
- * consult each module's assign_module callback. No module names are
- * hard-coded. With the modules that ship today (shmem3 at higher priority
- * than hash) the failing module is the highest priority, so this returns
- * the next one down; the general contract is "the highest-priority active
- * module other than the failing one." */
-pmix_gds_base_module_t *
-pmix_gds_base_get_fallback_module(pmix_gds_base_module_t *failing)
-{
-    pmix_gds_base_active_module_t *active;
-    pmix_gds_base_module_t *best = NULL;
-    int best_pri = -1;
-
-    if (!pmix_gds_globals.initialized || NULL == failing) {
-        return NULL;
-    }
-
-    PMIX_LIST_FOREACH (active, &pmix_gds_globals.actives, pmix_gds_base_active_module_t) {
-        if (0 == strcmp(active->module->name, failing->name)) {
-            continue;
-        }
-        if (active->pri > best_pri) {
-            best = active->module;
-            best_pri = active->pri;
-        }
-    }
-
-    return best; // NULL if no other module is available
 }
 
 pmix_status_t pmix_gds_base_setup_fork(const pmix_proc_t *proc, char ***env)
@@ -1135,4 +1112,151 @@ pmix_status_t pmix_gds_base_node_identity(const char *key, const char *hostname,
     }
     pmix_list_append(kvs, &kv->super);
     return PMIX_SUCCESS;
+}
+
+/* Is "kv" one of the first "n" entries of "kvs"? A plain value is named
+ * by its key and a qualified one, which carries its key and qualifiers
+ * inside its value, is compared whole. With "by_value", a plain value
+ * must have the same value as well: see pmix_gds_base_fetch_committed(). */
+static bool committed_dup(pmix_list_t *kvs, size_t n, const pmix_kval_t *kv, bool by_value)
+{
+    pmix_kval_t *have;
+    size_t m = 0;
+
+    PMIX_LIST_FOREACH (have, kvs, pmix_kval_t) {
+        if (m++ >= n) {
+            break;
+        }
+        if (!PMIx_Check_key(have->key, kv->key)) {
+            continue;
+        }
+        if (!by_value && !PMIx_Check_key(kv->key, PMIX_QUALIFIED_VALUE)) {
+            return true;
+        }
+        if (NULL != have->value && NULL != kv->value &&
+            PMIX_EQUAL == PMIx_Value_compare(have->value, kv->value)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void committed_drain(pmix_cb_t *cb)
+{
+    pmix_kval_t *kv;
+
+    while (NULL != (kv = (pmix_kval_t *) pmix_list_remove_first(&cb->kvs))) {
+        PMIX_RELEASE(kv);
+    }
+}
+
+/* One read of our own store and then of "theirs", merged. */
+static pmix_status_t committed_read(pmix_gds_base_module_t *theirs, pmix_cb_t *cb, bool by_value)
+{
+    pmix_kval_t *kv;
+    pmix_list_t more;
+    pmix_status_t rc, rc2;
+    size_t ours;
+
+    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, cb);
+    if (PMIX_ERR_NOMEM == rc || (PMIX_SUCCESS == rc && NULL != cb->key && !by_value)) {
+        return rc;
+    }
+    if (PMIX_SUCCESS != rc) {
+        /* a failed fetch may still have appended something */
+        committed_drain(cb);
+    }
+    ours = pmix_list_get_size(&cb->kvs);
+    PMIX_CONSTRUCT(&more, pmix_list_t);
+    /* the realm was worked out by the fetch above */
+    rc2 = theirs->fetch((struct pmix_peer_t *) pmix_globals.mypeer, cb->proc, cb->scope,
+                        cb->copy, cb->key, cb->info, cb->ninfo, cb->realm, cb->get_visibility,
+                        cb->scope_exact, &more);
+    if (PMIX_SUCCESS == rc2) {
+        while (NULL != (kv = (pmix_kval_t *) pmix_list_remove_first(&more))) {
+            if (committed_dup(&cb->kvs, ours, kv, by_value)) {
+                PMIX_RELEASE(kv);
+            } else {
+                pmix_list_append(&cb->kvs, &kv->super);
+            }
+        }
+        rc = PMIX_SUCCESS;
+    } else if (PMIX_ERR_NOMEM == rc2) {
+        rc = rc2;
+    } else if (PMIX_SUCCESS != rc && PMIX_ERR_EXISTS_OUTSIDE_SCOPE == rc2) {
+        rc = rc2;
+    }
+    PMIX_LIST_DESTRUCT(&more);
+    return rc;
+}
+
+bool pmix_gds_base_reads_committed(void)
+{
+    pmix_peer_t *srv = pmix_client_globals.myserver;
+
+    if (!PMIX_PEER_IS_SERVER(pmix_globals.mypeer)) {
+        return false;
+    }
+    /* A launcher is a tool as well; connected to a server of its own, it
+     * reads that one's store the same way unless the two differ */
+    return (NULL == srv || srv == pmix_globals.mypeer || NULL == srv->nptr ||
+            srv->nptr->compat.gds == pmix_globals.mypeer->nptr->compat.gds);
+}
+
+pmix_status_t pmix_gds_base_fetch_committed(struct pmix_namespace_t *ns, pmix_cb_t *cb)
+{
+    pmix_namespace_t *nptr = (pmix_namespace_t *) ns;
+    pmix_gds_base_module_t *theirs;
+    const pmix_scope_t asked = cb->scope;
+    pmix_status_t rc;
+    bool every;
+
+    if (NULL == nptr && NULL != cb->proc) {
+        pmix_namespace_t *tmp;
+        PMIX_LIST_FOREACH (tmp, &pmix_globals.nspaces, pmix_namespace_t) {
+            if (PMIX_CHECK_NSPACE_STRICT(tmp->nspace, cb->proc->nspace)) {
+                nptr = tmp;
+                break;
+            }
+        }
+    }
+    theirs = (NULL == nptr) ? NULL : nptr->compat.gds;
+    if (NULL == theirs || NULL == theirs->fetch ||
+        theirs == pmix_globals.mypeer->nptr->compat.gds) {
+        PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, cb);
+        return rc;
+    }
+
+    /* A read that applies no visibility rule - the host's own - sees a
+     * key the process put at both PMIX_LOCAL and PMIX_REMOTE as our store
+     * would have shown it before a fence moved the PMIX_LOCAL value into
+     * the other module. Our store alone would now answer with the
+     * PMIX_REMOTE copy, the only one it still holds. So a keyed read with
+     * no scope asks both stores for the PMIX_LOCAL view first, then the
+     * PMIX_REMOTE view, as gds/hash orders its tables; a reserved key is
+     * the host's and is read as asked. */
+    if (NULL != cb->key && !cb->get_visibility && PMIX_SCOPE_UNDEF == asked &&
+        !cb->scope_exact && NULL != cb->proc && PMIX_RANK_IS_VALID(cb->proc->rank) &&
+        !PMIX_CHECK_RESERVED_KEY(cb->key)) {
+        const pmix_scope_t views[2] = {PMIX_LOCAL, PMIX_REMOTE};
+
+        for (size_t v = 0; v < 2; v++) {
+            cb->scope = views[v];
+            rc = committed_read(theirs, cb, false);
+            if (PMIX_SUCCESS == rc || PMIX_ERR_NOMEM == rc) {
+                cb->scope = asked;
+                return rc;
+            }
+            committed_drain(cb);
+        }
+        cb->scope = asked;
+    }
+
+    /* A read for everything - a NULL key, or PMIX_GLOBAL, which collects
+     * every copy - returns each copy of a key once, as gds/hash does: the
+     * two stores share the job's data, which is kept once, but a key put
+     * at two scopes is two copies, now one in each store. With the
+     * visibility rule only one of them is ever visible. */
+    every = !cb->get_visibility && (NULL == cb->key || PMIX_GLOBAL == asked);
+    return committed_read(theirs, cb, every);
 }
