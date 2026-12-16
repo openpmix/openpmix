@@ -14,7 +14,10 @@
 #include "src/include/pmix_config.h"
 #include "pmix_common.h"
 
+#include "src/event/pmix_event.h"
 #include "src/include/pmix_globals.h"
+#include "src/server/pmix_server_ops.h"
+#include "src/threads/pmix_threads.h"
 #include "src/util/pmix_error.h"
 #include "src/util/pmix_output.h"
 
@@ -150,4 +153,101 @@ void pmix_psensor_base_unclaim(pmix_peer_t *peer)
         }
     }
     pmix_mutex_unlock(&pmix_psensor_base.lock);
+}
+
+/* An alert on its way from the monitor thread to the progress thread.
+ * Everything it points at is the component's, held until cbfunc */
+typedef struct {
+    pmix_object_t super;
+    pmix_event_t ev;
+    pmix_peer_t *requestor;
+    pmix_status_t status;
+    pmix_data_range_t range;
+    pmix_info_t **info;
+    size_t *ninfo;
+    pmix_op_cbfunc_t cbfunc;
+    void *cbdata;
+} psensor_alert_t;
+static PMIX_CLASS_INSTANCE(psensor_alert_t, pmix_object_t, NULL, NULL);
+
+static void raise_alert(int sd, short args, void *cbdata)
+{
+    psensor_alert_t *al = (psensor_alert_t *) cbdata;
+    pmix_data_range_t range = al->range;
+    pmix_info_t *grown;
+    pmix_proc_t source;
+    bool stays = true;
+    size_t n;
+    pmix_status_t rc;
+
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+    PMIX_ACQUIRE_OBJECT(al);
+
+    PMIX_LOAD_PROCID(&source, al->requestor->info->pname.nspace,
+                     al->requestor->info->pname.rank);
+    /* the user and groups of the process that asked: who the alert may
+     * reach is decided by them, as for an event of its own */
+    rc = pmix_server_add_requester_id(al->requestor, al->info, al->ninfo);
+    if (PMIX_SUCCESS != rc) {
+        goto done;
+    }
+    if (PMIX_RANGE_UNDEF == range || PMIX_RANGE_PROC_LOCAL == range) {
+        /* no range asked for, or the requester's own process: the
+         * requester alone, and not beyond this node - it is a client or
+         * tool of ours */
+        n = *al->ninfo;
+        grown = PMIx_Info_create(n + 2);
+        if (NULL == grown) {
+            rc = PMIX_ERR_NOMEM;
+            goto done;
+        }
+        if (0 < n) {
+            /* moved, not copied - only the old block is left to release */
+            memcpy(grown, *al->info, n * sizeof(pmix_info_t));
+            free(*al->info);
+        }
+        PMIX_INFO_LOAD(&grown[n], PMIX_EVENT_CUSTOM_RANGE, &source, PMIX_PROC);
+        PMIX_INFO_LOAD(&grown[n + 1], PMIX_EVENT_STAYS_LOCAL, &stays, PMIX_BOOL);
+        *al->info = grown;
+        *al->ninfo = n + 2;
+        range = PMIX_RANGE_CUSTOM;
+    }
+    rc = pmix_server_notify_event_for_peer(al->requestor, al->status, &source, range,
+                                           *al->info, *al->ninfo, al->cbfunc, al->cbdata);
+
+done:
+    if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        al->cbfunc(rc, al->cbdata);
+    }
+    PMIX_RELEASE(al);
+}
+
+pmix_status_t pmix_psensor_base_alert(pmix_peer_t *requestor, pmix_status_t status,
+                                      pmix_data_range_t range, pmix_info_t **info,
+                                      size_t *ninfo, pmix_op_cbfunc_t cbfunc, void *cbdata)
+{
+    psensor_alert_t *al;
+
+    if (NULL == requestor || NULL == requestor->info || NULL == cbfunc) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    /* finalize stops the progress thread while a monitor may still fire,
+     * and an event posted to it then never runs */
+    if (pmix_atomic_check_bool(&pmix_globals.progress_thread_stopped)) {
+        return PMIX_ERR_NOT_AVAILABLE;
+    }
+    al = PMIX_NEW(psensor_alert_t);
+    if (NULL == al) {
+        return PMIX_ERR_NOMEM;
+    }
+    al->requestor = requestor;
+    al->status = status;
+    al->range = range;
+    al->info = info;
+    al->ninfo = ninfo;
+    al->cbfunc = cbfunc;
+    al->cbdata = cbdata;
+    PMIX_THREADSHIFT(al, raise_alert);
+    return PMIX_SUCCESS;
 }

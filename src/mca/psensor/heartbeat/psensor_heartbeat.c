@@ -52,8 +52,7 @@ typedef struct {
     uint32_t ndrops;
     uint32_t nmissed;
     pmix_status_t error;
-    pmix_data_range_t range;
-    pmix_proc_t source;
+    pmix_data_range_t range;  // PMIX_RANGE_UNDEF: none asked for - see pmix_psensor_base_alert
     bool claimed;  // holds one of the requestor's monitors - see pmix_psensor_base_claim
     bool stopped;
 } pmix_heartbeat_trkr_t;
@@ -72,8 +71,7 @@ static void ft_constructor(pmix_heartbeat_trkr_t *ft)
     ft->ndrops = 0;
     ft->nmissed = 0;
     ft->error = PMIX_SUCCESS;
-    ft->range = PMIX_RANGE_NAMESPACE;
-    PMIX_PROC_CONSTRUCT(&ft->source);
+    ft->range = PMIX_RANGE_UNDEF;
     ft->claimed = false;
     ft->stopped = false;
 }
@@ -345,7 +343,7 @@ static void opcbfunc(pmix_status_t status, void *cbdata)
 /* What the alert says about the monitor that tripped: its ID, if the
  * request named one, its settings, and how many beats were missed. A
  * monitor can trip again once beats resume and stop again, so each alert
- * carries an array of its own, which PMIx_Notify_event borrows until
+ * carries an array of its own, which the alert borrows until
  * opcbfunc */
 static pmix_cb_t *alert_info(pmix_heartbeat_trkr_t *ft)
 {
@@ -418,12 +416,8 @@ static void check_heartbeat(int fd, short dummy, void *cbdata)
             ft->nbeats = 0;
             return;
         }
-        /* generate an event - the source proc lives in the tracker (not
-         * on the stack) because PMIx_Notify_event borrows the pointer and
-         * processes the event asynchronously, after we return */
-        pmix_strncpy(ft->source.nspace, ft->requestor->info->pname.nspace, PMIX_MAX_NSLEN);
-        ft->source.rank = ft->requestor->info->pname.rank;
-        /* ensure the tracker remains throughout the process */
+        /* generate an event, as the requestor's - ensure the tracker
+         * remains throughout the process */
         PMIX_RETAIN(ft);
         /* mark that the process appears stopped so we don't
          * continue to report it */
@@ -436,15 +430,15 @@ static void check_heartbeat(int fd, short dummy, void *cbdata)
             return;
         }
         cb->cbdata = ft;
-        rc = PMIx_Notify_event((PMIX_SUCCESS == ft->error) ? PMIX_MONITOR_HEARTBEAT_ALERT
-                                                            : ft->error,
-                               &ft->source, ft->range, cb->info,
-                               cb->ninfo, opcbfunc, cb);
+        rc = pmix_psensor_base_alert(ft->requestor,
+                                     (PMIX_SUCCESS == ft->error) ? PMIX_MONITOR_HEARTBEAT_ALERT
+                                                                 : ft->error,
+                                     ft->range, &cb->info, &cb->ninfo, opcbfunc, cb);
         if (PMIX_SUCCESS != rc) {
             PMIX_RELEASE(cb);
             PMIX_ERROR_LOG(rc);
-            /* opcbfunc is not going to run - PMIx_Notify_event rejects a
-             * request outright (PMIX_ERR_NOT_AVAILABLE once the progress
+            /* opcbfunc is not going to run - the alert is refused
+             * outright (PMIX_ERR_NOT_AVAILABLE once the progress
              * thread has stopped, which finalize does while our sampler
              * may still be firing) without ever reaching the callback.
              * Give back the reference we just took; the list still holds

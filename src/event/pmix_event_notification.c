@@ -1828,6 +1828,18 @@ pmix_status_t pmix_server_notify_event_from_peer(const pmix_peer_t *raiser,
     return notify_event(status, source, range, info, ninfo, false, raiser, cbfunc, cbdata);
 }
 
+pmix_status_t pmix_server_notify_event_for_peer(const pmix_peer_t *raiser,
+                                                pmix_status_t status, const pmix_proc_t *source,
+                                                pmix_data_range_t range,
+                                                const pmix_info_t info[], size_t ninfo,
+                                                pmix_op_cbfunc_t cbfunc, void *cbdata)
+{
+    if (NULL == raiser) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    return notify_event(status, source, range, info, ninfo, true, raiser, cbfunc, cbdata);
+}
+
 static pmix_status_t notify_event(pmix_status_t status, const pmix_proc_t *source,
                                   pmix_data_range_t range, const pmix_info_t info[],
                                   size_t ninfo, bool proxy, const pmix_peer_t *raiser,

@@ -185,10 +185,41 @@ sub run_scenario {
         print "FAIL[$label]: observer never reported on the capped/cancelled monitors\n";
         return 1;
     }
+    # A monitor asked for with no PMIX_RANGE alerts its requester alone:
+    # the observer must get its own alert, and the monitored rank, which
+    # is registered for the same code, must not
+    if ($output =~ /SELF ALERT TEST FAILED/) {
+        print "FAIL[$label]: a monitor with no range did not alert its requester\n";
+        return 1;
+    }
+    if ($output !~ /SELF ALERT TEST PASSED/) {
+        print "FAIL[$label]: observer never reported on its own monitor\n";
+        return 1;
+    }
+    if ($output =~ /PRIVATE ALERT TEST FAILED/) {
+        print "FAIL[$label]: a monitor with no range alerted another process\n";
+        return 1;
+    }
+    if ($output !~ /PRIVATE ALERT TEST PASSED/) {
+        print "FAIL[$label]: monitored rank never reported on the observer's alert\n";
+        return 1;
+    }
+    # ...and is kept for it when it has no handler yet, as for an event
+    # of its own
+    if ($output =~ /LATE ALERT TEST FAILED/) {
+        print "FAIL[$label]: an alert raised before its handler was not delivered\n";
+        return 1;
+    }
+    if ($output !~ /LATE ALERT TEST PASSED/) {
+        print "FAIL[$label]: observer never reported on its late handler\n";
+        return 1;
+    }
     print "PASS[$label]: heartbeat monitor raised the expected alert\n";
     print "PASS[$label]: file monitor raised the expected alert\n";
     print "PASS[$label]: blocking PMIx_Process_monitor(SEND_HEARTBEAT) returned\n";
     print "PASS[$label]: capped and cancelled monitors stayed silent\n";
+    print "PASS[$label]: a monitor with no range alerted its requester alone\n";
+    print "PASS[$label]: an alert raised before its handler reached it later\n";
     return 0;
 }
 
