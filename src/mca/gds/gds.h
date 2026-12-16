@@ -484,8 +484,10 @@ typedef pmix_status_t (*pmix_gds_base_module_recv_modex_complete_fn_t)(pmix_buff
  *                then leaves out PMIX_GLOBAL data. The client's commit
  *                uses it to send each value in the block for its own
  *                scope. A module that keeps no per-scope record may
- *                ignore it (gds/shmem3 does; it is never a process's
- *                own datastore).
+ *                ignore it. gds/shmem3 honors it at PMIX_LOCAL and
+ *                PMIX_GLOBAL, for a rank on this node, from its local
+ *                chain, which keeps the two apart; its modex chain does
+ *                not, so at other scopes it reads as without it.
  *
  * @param kvs     pointer to a list that will be populated with the
  *                returned pmix_kval_t data

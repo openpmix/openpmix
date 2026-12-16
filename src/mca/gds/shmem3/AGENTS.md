@@ -751,8 +751,8 @@ either - it can be newer than the blob (see `src/server/AGENTS.md`).
 ### Same-node peers are answered from the local chain
 
 The modex carries the `PMIX_REMOTE` and `PMIX_GLOBAL` data of processes
-that are not our own clients, and nothing else, and a peer on the reader's node must never be shown its
-`PMIX_REMOTE` data (see "What a `PMIx_Get` may see" in
+that are not our own clients, and nothing else, and a peer on the
+reader's node must never be shown its `PMIX_REMOTE` data (see "What a `PMIx_Get` may see" in
 [`../AGENTS.md`](../AGENTS.md)). So the modex cannot answer for a
 same-node peer at all. Before this was fixed it did, and a key put at
 both scopes came back as its `PMIX_REMOTE` copy (openmpi#14873).
@@ -771,8 +771,18 @@ own clients put at `PMIX_LOCAL` and `PMIX_GLOBAL` scope. The design is in
   (`server_mark_modex_complete()`) is what tells clients the generation
   exists. `server_build_local()` writes only the `"rank:key"` entries
   `server_local_committed()` recorded on `job->local_pending` since the
-  last build, re-read from the server's own `hash` store at `PMIX_LOCAL`
-  scope, so a fence with nothing new adds no generation.
+  last build, re-read from the server's own `hash` store, so a fence with
+  nothing new adds no generation.
+- **A local generation keeps scope.** `local_gather()` reads each rank's
+  `hash` `local` and `global` tables exactly (`cb.scope_exact`), and
+  `local_write()` stores them in the segment's `hashtab` and `globaltab`.
+  Anything that walks a local generation - `local_fetch_tables()`,
+  `local_chain_holds()`, `chain_rank_bound()`, the rank listing of a
+  whole build in `local_gather()` - must visit both tables, or a rank or
+  key that is only `PMIX_GLOBAL` goes missing. A modex generation leaves
+  `globaltab` NULL. An exact fetch at `PMIX_LOCAL` or `PMIX_GLOBAL` reads
+  only the matching table; that read is how the server tells a value it
+  may send off the node from one it may not.
 - **Replacing a key between fences withdraws it.** The newest generation
   holding a key keeps answering until the next fence, so
   `server_local_committed()` tombstones a key a published generation
@@ -782,8 +792,8 @@ own clients put at `PMIX_LOCAL` and `PMIX_GLOBAL` scope. The design is in
   (see below), and the notice would delete the value it just put there.
 - **A tombstone is dated per chain.** `local_generation` is one past the
   number of the newest local generation held when it was made
-  (`pmix_gds_shmem3_local_count()`) and shadows only those below it, so the next generation, which carries
-  the new value, is not shadowed - and a tombstone made before any local
+  (`pmix_gds_shmem3_local_count()`) and shadows only those below it, so
+  the next generation, which carries the new value, is not shadowed - and a tombstone made before any local
   generation shadows none. The modex keeps its own `generation`.
 - **A client numbers local generations as the server does.** The seg blob
   carries the server's number (`SHMEM3_SEG_GEN_KEY`, now sent for the
