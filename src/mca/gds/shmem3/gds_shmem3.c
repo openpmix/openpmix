@@ -4768,13 +4768,8 @@ modex_build_exhausted(
 /* The keys a complete blob no longer carries, stored as tombstones into
  * the generation being built - see server_store_modex_cb. What we hold is
  * the published chain plus our own hash copy, where a direct modex and
- * the values the segment cannot hold land.
- *
- * For a rank of our own ("own"), the hash copy is left alone: it is what
- * our modex log reads that rank's values from, and it can be newer than
- * the blob - the rank may have committed while the fence was in flight.
- * Only the segment is brought into line with the blob, and nobody is told
- * of a deletion, since the rank deleted nothing.
+ * the values the segment cannot hold land. A rank of our own never gets
+ * here: its blob is not stored at all.
  *
  * A rebuild after the segment fills (PMIX_ERR_SILENT) walks the payload
  * again, and this with it. The keys still in the chain are tombstoned
@@ -4786,8 +4781,7 @@ static pmix_status_t
 store_stale_tombstones(pmix_gds_shmem3_job_t *job,
                        pmix_proc_t *proc,
                        pmix_buffer_t *pbkt,
-                       pmix_hash_table_t *ht,
-                       bool own)
+                       pmix_hash_table_t *ht)
 {
     const pmix_rank_t rank = (PMIX_RANK_UNDEF == proc->rank) ? 0 : proc->rank;
     pmix_list_t held;
@@ -4806,21 +4800,19 @@ store_stale_tombstones(pmix_gds_shmem3_job_t *job,
         PMIX_LIST_DESTRUCT(&held);
         return rc;
     }
-    if (!own) {
-        PMIX_CONSTRUCT(&cb, pmix_cb_t);
-        cb.proc = &dproc;
-        cb.scope = PMIX_REMOTE;
-        cb.copy = true;
-        PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
-        cb.proc = NULL;
-        if (PMIX_ERR_NOMEM == rc) {
-            PMIX_DESTRUCT(&cb);
-            PMIX_LIST_DESTRUCT(&held);
-            return rc;
-        }
-        pmix_list_join(&held, pmix_list_get_end(&held), &cb.kvs);
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    cb.proc = &dproc;
+    cb.scope = PMIX_REMOTE;
+    cb.copy = true;
+    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+    cb.proc = NULL;
+    if (PMIX_ERR_NOMEM == rc) {
         PMIX_DESTRUCT(&cb);
+        PMIX_LIST_DESTRUCT(&held);
+        return rc;
     }
+    pmix_list_join(&held, pmix_list_get_end(&held), &cb.kvs);
+    PMIX_DESTRUCT(&cb);
 
     rc = pmix_gds_base_modex_stale(pbkt, &held, &stale);
     PMIX_LIST_DESTRUCT(&held);
@@ -4838,9 +4830,6 @@ store_stale_tombstones(pmix_gds_shmem3_job_t *job,
         PMIX_DESTRUCT(&tomb);
         if (PMIX_SUCCESS != rc || modex_build_exhausted(job)) {
             break;
-        }
-        if (own) {
-            continue;
         }
         /* a view of the key, so it must not be destructed */
         dkv.key = stale[n];
@@ -4893,6 +4882,20 @@ server_store_modex_cb(pmix_proc_t *proc,
         PMIX_NAME_PRINT(&pmix_globals.myid),
         proc->nspace
     );
+
+    /* A rank of our own (PMIX_GDS_MODEX_OWN) is not stored here at all.
+     * Our own hash store holds its data, current, at every scope - our
+     * modex log reads it from there - and nothing reads it from this
+     * chain: a reader on our node reads that rank from the local chain,
+     * and a reader on another node reads its own server's modex. Storing
+     * it here made a second copy of the rank's PMIX_REMOTE data and a
+     * third of its PMIX_GLOBAL data. Nor may anything here touch our hash
+     * copy or tell our clients of a deletion: the blob was packed before
+     * any later commit, and the rank's own commits already told them.
+     * So a payload of nothing but our own ranks builds no generation. */
+    if (0 != (flags & PMIX_GDS_MODEX_OWN)) {
+        return PMIX_SUCCESS;
+    }
 
     const bool attached = pmix_gds_shmem3_has_status(
         job, PMIX_GDS_SHMEM3_MODEX_ID, PMIX_GDS_SHMEM3_ATTACHED
@@ -4971,24 +4974,13 @@ server_store_modex_cb(pmix_proc_t *proc,
     }
 
     pmix_hash_table_t *const ht = job->smmodex->hashtab;
-    /* A rank of our own (PMIX_GDS_MODEX_OWN): its blob goes into the
-     * segment like any other, but nothing here may write to our own hash
-     * copy of its data. That copy is what our modex log reads the rank's
-     * values from when it builds a contribution, and it can be newer than
-     * this blob - the rank may have committed, or deleted and committed
-     * again, while the fence was in flight. Taking a key out of it, or
-     * storing the blob's older value over it, would have the next
-     * contribution send the older value, or a tombstone for a key the
-     * rank still holds. Nor are our clients told of a deletion: the
-     * rank's own commit told them when there was one. */
-    const bool own = (0 != (flags & PMIX_GDS_MODEX_OWN));
     /* A blob flagged complete is all of the process's data, so whatever
      * we hold for it that the blob does not carry is gone. Say so the way
      * a tombstone in the blob would - stored into this generation, so it
      * shadows the older ones, and taken out of our own hash copy and our
      * clients' caches. */
     if (0 != (flags & PMIX_GDS_MODEX_COMPLETE)) {
-        rc = store_stale_tombstones(job, proc, pbkt, ht, own);
+        rc = store_stale_tombstones(job, proc, pbkt, ht);
         if (PMIX_UNLIKELY(modex_build_exhausted(job))) {
             return PMIX_ERR_SILENT;
         }
@@ -5036,7 +5028,7 @@ server_store_modex_cb(pmix_proc_t *proc,
          * copy that answers the next such request: leaving it in place
          * let the server re-serve the deleted key to the very client it
          * had just told to drop it, which the client then cached again. */
-        if (NULL != kv.value && PMIX_UNDEF == kv.value->type && !own
+        if (NULL != kv.value && PMIX_UNDEF == kv.value->type
             && PMIX_PEER_IS_SERVER(pmix_globals.mypeer)) {
             pmix_proc_t dproc;
             pmix_kval_t dkv;
@@ -5063,14 +5055,11 @@ server_store_modex_cb(pmix_proc_t *proc,
             pmix_proc_t hproc;
             pmix_status_t hrc;
 
-            /* our own rank's value is already there, and may be newer */
-            if (!own) {
-                PMIX_LOAD_PROCID(&hproc, proc->nspace,
-                                 (PMIX_RANK_UNDEF == rank) ? 0 : rank);
-                PMIX_GDS_STORE_KV(hrc, pmix_globals.mypeer, &hproc, PMIX_REMOTE, &kv);
-                if (PMIX_SUCCESS != hrc) {
-                    PMIX_ERROR_LOG(hrc);
-                }
+            PMIX_LOAD_PROCID(&hproc, proc->nspace,
+                             (PMIX_RANK_UNDEF == rank) ? 0 : rank);
+            PMIX_GDS_STORE_KV(hrc, pmix_globals.mypeer, &hproc, PMIX_REMOTE, &kv);
+            if (PMIX_SUCCESS != hrc) {
+                PMIX_ERROR_LOG(hrc);
             }
             job->smmodex->incomplete = true;
             PMIX_DESTRUCT(&kv);
