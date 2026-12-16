@@ -32,7 +32,10 @@
  *                       says so, and runs as a singleton
  *   singleton later  -> a singleton's later PMIx_Init given the server's
  *                       URI makes its connection attempt on the
- *                       progress thread, not on the caller's
+ *                       progress thread, not on the caller's - and,
+ *                       as that server does not accept a singleton,
+ *                       reports the refusal rather than success, and
+ *                       is not counted
  *   server attach    -> a server told to connect to another, by file or
  *                       by role, does so on a peer of its own and makes
  *                       it its server; its own name is unchanged
@@ -717,9 +720,12 @@ int main(int argc, char **argv)
              PMIx_Error_string(out[1]),
              (PMIX_SUCCESS == out[2]) ? "on the progress thread" : "not on the progress thread",
              PMIx_Error_string(out[3]));
-    report("a singleton's later init given a server URI connects on the progress thread",
-           PMIX_ERR_UNREACH == out[0] && PMIX_SUCCESS == out[1] && PMIX_SUCCESS == out[2] &&
-               PMIX_SUCCESS == out[3],
+    /* the server does not accept a singleton (above), so the later init
+     * is refused - and must say so, where it used to report success */
+    report("a singleton's later init given a server URI tries on the progress thread, "
+           "and reports the server's refusal",
+           PMIX_ERR_UNREACH == out[0] && PMIX_SUCCESS != out[1] && PMIX_ERR_UNREACH != out[1] &&
+               PMIX_SUCCESS == out[2] && PMIX_SUCCESS == out[3],
            detail);
 
     /* servers connecting to this one */
