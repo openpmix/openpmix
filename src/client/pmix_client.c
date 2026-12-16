@@ -1428,6 +1428,33 @@ pmix_status_t PMIx_Init(pmix_proc_t *proc,
                           !pmix_atomic_check_bool(&pmix_globals.connected))) {
             return PMIX_ERR_LOST_CONNECTION;
         }
+        /* A singleton tries to connect, on the progress thread: the
+         * connect rewrites myserver and the ptl globals, and arms the
+         * connection's events. This comes before anything else the call
+         * does, because its outcome decides whether the call succeeds.
+         *
+         * PMIX_ERR_UNREACH means no server was described to us - an
+         * ordinary repeat of PMIx_Init by a singleton - and it stays one,
+         * as before. Anything else means a server WAS described, by a
+         * PMIX_SERVER_URI directive or our environment, and we could not
+         * connect to it or it refused us: return that, as a first
+         * PMIx_Init does. Answering success instead left a caller that
+         * had asked to join a server - Open MPI's singleton, after it
+         * starts a DVM to spawn from - running on as a singleton that
+         * believed it was connected, with the server's refusal reported
+         * nowhere and the failure surfacing later as something else. */
+        if (PMIX_UNLIKELY(!pmix_atomic_check_bool(&pmix_globals.connected))) {
+            PMIX_CONSTRUCT(&cb, pmix_cb_t);
+            cb.info = info;
+            cb.ninfo = ninfo;
+            PMIX_THREADSHIFT(&cb, reinit_connect);
+            PMIX_WAIT_THREAD(&cb.lock);
+            rc = cb.status;
+            PMIX_DESTRUCT(&cb);
+            if (PMIX_SUCCESS != rc && PMIX_ERR_UNREACH != rc) {
+                return rc;
+            }
+        }
         /* Track the ref count - and only now, once the call is going to
          * succeed. Counting it up front left a caller that got an error
          * back owing a PMIx_Finalize it has no reason to make, and the
@@ -1443,17 +1470,6 @@ pmix_status_t PMIx_Init(pmix_proc_t *proc,
          * also have called init */
         if (NULL != info) {
             _check_for_notify(info, ninfo);
-        }
-        /* a singleton given connection info tries to connect, on the
-         * progress thread: the connect rewrites myserver and the ptl
-         * globals, and arms the connection's events */
-        if (PMIX_UNLIKELY(!pmix_atomic_check_bool(&pmix_globals.connected))) {
-            PMIX_CONSTRUCT(&cb, pmix_cb_t);
-            cb.info = info;
-            cb.ninfo = ninfo;
-            PMIX_THREADSHIFT(&cb, reinit_connect);
-            PMIX_WAIT_THREAD(&cb.lock);
-            PMIX_DESTRUCT(&cb);
         }
         return PMIX_SUCCESS;
 

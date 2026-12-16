@@ -62,6 +62,26 @@
  *                                         - the client freed a pointer into the
  *                                         directive's copy, and aborted
  *
+ * The same contract holds for a later PMIx_Init by a process that came up
+ * as a singleton - the path Open MPI takes when a singleton starts a DVM to
+ * spawn from and then joins it with a PMIX_SERVER_URI directive. That call
+ * used to report success whatever became of the connection, leaving a
+ * singleton that believed it had joined a server. Now:
+ *
+ *   - a repeat with no server described
+ *                                      -> PMIX_SUCCESS, counted
+ *   - a PMIX_SERVER_URI directive
+ *     naming a port with nothing
+ *     listening                        -> PMIX_ERR_COMM_FAILURE
+ *   - ...or a server that accepts and
+ *     closes without a reply           -> PMIX_ERR_COMM_FAILURE
+ *   - ...or a directive naming no URI
+ *     variable before the URI          -> PMIX_ERR_BAD_PARAM
+ *
+ * and a call that fails is not counted: the process is still the
+ * singleton it was, with the same identity, still able to fence on its
+ * own, and its one PMIx_Finalize finalizes the library.
+ *
  * In a PMIx built without legacy server support, every server here that
  * is reached over TCP is of an earlier release (v4.1, by the variable it is
  * named in), and is refused before any connection: PMIX_ERR_NOT_SUPPORTED,
@@ -436,6 +456,133 @@ static void directive_case(const char *name, int kind)
            0);
 }
 
+/* A singleton's later PMIx_Init, given (or not given) a server */
+typedef struct {
+    int first;         /* status of the first PMIx_Init */
+    int second;        /* status of the later one */
+    int same_id;       /* the later one left the identity as it was */
+    int fence;         /* status of a fence afterwards, alone */
+    int init_after1;   /* initialized after one PMIx_Finalize */
+} reinit_result_t;
+
+enum { REINIT_NONE, REINIT_DEAD_PORT, REINIT_DROPPED, REINIT_BAD_DIRECTIVE };
+
+static void child_reinit(int wfd, int kind, int port)
+{
+    pmix_proc_t first, second;
+    pmix_info_t info;
+    reinit_result_t res;
+    char uri[160];
+    ssize_t w;
+
+    memset(&res, 0, sizeof(res));
+    memset(&second, 0, sizeof(second));
+    res.first = PMIx_Init(&first, NULL, 0);
+    if (REINIT_NONE == kind) {
+        res.second = PMIx_Init(&second, NULL, 0);
+    } else {
+        if (REINIT_BAD_DIRECTIVE == kind) {
+            snprintf(uri, sizeof(uri), ";" SERVER_ID ";tcp4://127.0.0.1:%d", port);
+        } else {
+            snprintf(uri, sizeof(uri), "PMIX_SERVER_URI41;" SERVER_ID ";tcp4://127.0.0.1:%d",
+                     port);
+        }
+        PMIX_INFO_LOAD(&info, PMIX_SERVER_URI, uri, PMIX_STRING);
+        res.second = PMIx_Init(&second, &info, 1);
+        PMIX_INFO_DESTRUCT(&info);
+        if (PMIX_SUCCESS != res.second) {
+            /* a failed call reports no identity - compare the one the
+             * library holds now */
+            PMIX_LOAD_PROCID(&second, first.nspace, first.rank);
+        }
+    }
+    res.same_id = PMIX_CHECK_PROCID(&first, &second) ? 1 : 0;
+    res.fence = PMIx_Fence(NULL, 0, NULL, 0);
+    /* one finalize for the first call, and one for the later call only
+     * if it succeeded */
+    if (PMIX_SUCCESS == res.second) {
+        PMIx_Finalize(NULL, 0);
+    }
+    PMIx_Finalize(NULL, 0);
+    res.init_after1 = PMIx_Initialized() ? 1 : 0;
+    w = write(wfd, &res, sizeof(res));
+    (void) w;
+    _exit(0);
+}
+
+static void reinit_case(const char *name, int kind, pmix_status_t want)
+{
+    int fds[2], port = 0, lsd = -1, csd, status;
+    pid_t child;
+    reinit_result_t res;
+    struct pollfd pfd;
+    ssize_t r = -1;
+    char detail[384], buf[4096];
+
+    if (REINIT_DROPPED == kind) {
+        lsd = bound_socket(&port, true);
+    } else {
+        port = dead_port();
+    }
+    if (0 > port || (REINIT_DROPPED == kind && 0 > lsd) || 0 != pipe(fds)) {
+        report(name, 0, "setup failed");
+        if (0 <= lsd) {
+            close(lsd);
+        }
+        return;
+    }
+    child = fork();
+    if (0 == child) {
+        close(fds[0]);
+        if (0 <= lsd) {
+            close(lsd);
+        }
+        clear_server_env();
+        child_reinit(fds[1], kind, port);
+    }
+    close(fds[1]);
+    if (0 <= lsd) {
+        /* accept the connection and close it without a reply */
+        pfd.fd = lsd;
+        pfd.events = POLLIN;
+        if (0 < poll(&pfd, 1, 30000)) {
+            csd = accept(lsd, NULL, NULL);
+            if (0 <= csd) {
+                pfd.fd = csd;
+                if (0 < poll(&pfd, 1, 2000)) {
+                    ssize_t rr = read(csd, buf, sizeof(buf));
+                    (void) rr;
+                }
+                close(csd);
+            }
+        }
+        close(lsd);
+    }
+    pfd.fd = fds[0];
+    pfd.events = POLLIN;
+    if (0 < poll(&pfd, 1, 60000)) {
+        r = read(fds[0], &res, sizeof(res));
+    }
+    close(fds[0]);
+    if ((ssize_t) sizeof(res) != r) {
+        kill(child, SIGKILL);
+        waitpid(child, &status, 0);
+        report(name, 0, "the child hung or died without reporting");
+        return;
+    }
+    waitpid(child, &status, 0);
+    snprintf(detail, sizeof(detail),
+             "first PMIx_Init %s, later one %s (expected %s), identity %s, fence %s, "
+             "library %s after its finalizes",
+             PMIx_Error_string(res.first), PMIx_Error_string(res.second),
+             PMIx_Error_string(want), res.same_id ? "kept" : "changed",
+             PMIx_Error_string(res.fence), res.init_after1 ? "still initialized" : "finalized");
+    report(name,
+           PMIX_ERR_UNREACH == res.first && want == res.second && res.same_id &&
+               PMIX_SUCCESS == res.fence && !res.init_after1,
+           detail);
+}
+
 #if PMIX_ENABLE_LEGACY_SERVERS
 /* A server that answers the connect-ack with a request for a security
  * handshake, and then holds the connection open, waiting for the
@@ -533,6 +680,14 @@ int main(void)
                    "launcher's", 3);
     directive_case("a directive naming a wire format this PMIx lacks fails, and does not "
                    "abort", 4);
+    reinit_case("a singleton's repeat PMIx_Init with no server succeeds", REINIT_NONE,
+                PMIX_SUCCESS);
+    reinit_case("a singleton's later PMIx_Init at a port with nothing listening fails",
+                REINIT_DEAD_PORT, OVER_TCP(PMIX_ERR_COMM_FAILURE));
+    reinit_case("...as does one at a server that closes without a reply", REINIT_DROPPED,
+                OVER_TCP(PMIX_ERR_COMM_FAILURE));
+    reinit_case("...and one whose directive names no URI variable", REINIT_BAD_DIRECTIVE,
+                PMIX_ERR_BAD_PARAM);
 
     fprintf(stdout, "client_connect_fail: %d passed, %d failed\n", npass, nfail);
     return (0 == nfail) ? 0 : 1;

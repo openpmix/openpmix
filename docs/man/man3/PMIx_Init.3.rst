@@ -105,7 +105,12 @@ encountered.
 A later call made after the connection to the server was lost returns
 ``PMIX_ERR_LOST_CONNECTION`` and is not counted: it needs no matching
 ``PMIx_Finalize``. A later call in a singleton that carries a
-``PMIX_SERVER_URI`` directive tries to connect to the server it names.
+``PMIX_SERVER_URI`` directive tries to connect to the server it names. If it
+cannot connect, or the server refuses it, the call returns the error a first
+call would (``PMIX_ERR_COMM_FAILURE``, for example) and is not counted: it
+needs no matching ``PMIx_Finalize``, and the process remains the singleton
+the earlier call made it. A later call in a singleton that describes no
+server succeeds as before.
 
 The identity variables
 ^^^^^^^^^^^^^^^^^^^^^^
