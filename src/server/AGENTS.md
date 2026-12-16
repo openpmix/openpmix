@@ -2320,10 +2320,23 @@ in `pmix_server_grpmbr.c`, and a v7.0 client connected to it keeps none
   (openpmix#3850): its `procs` lists only some of the participants, but
   it does include the caller. A bootstrap leader names its own ID, and an
   add-members leader names the leaders. Only a follower, which names
-  nobody, is exempt. Those `procs` go to the host unexpanded, so the check
-  runs on the array as given and, only if the caller is not named there,
-  on a `pmix_server_grp_expand` copy. Without this, a bootstrap leader
-  could pass another process's ID and reach the host as that process.
+  nobody, is exempt. An add-members leader's `procs` are expanded first,
+  as the collective method's are, so a group named among the leaders
+  stands for its members in the check, in the comparison of leaders and
+  at the host. A bootstrap leader's go to the host unexpanded, so for it
+  the check runs on the array as given and, only if the caller is not
+  named there, on a `pmix_server_grp_expand` copy. Without this, a
+  bootstrap leader could pass another process's ID and reach the host
+  as that process.
+- **An add-members construct's ID is in use while it is collecting.**
+  `get_tracker` records the first add-members call's (expanded) leaders
+  as `blk->listed`, and another add-members leader joins only by naming
+  the same set (`grp_lists_match`). Any other construct of the ID - other
+  leaders, the collective method, a bootstrap call
+  (`grp_addmembers_collecting`) - is `PMIX_ERR_EXISTS`. The server cannot
+  tell which first caller is the right one: a process that calls first
+  under an ID it knows makes the leaders' calls fail, but is not joined
+  by them.
   The library has no way to judge the rest of such a construct: whether
   the followers who call are the members the leaders announced, or
   whether all of them called. That is the host's decision, made from the
