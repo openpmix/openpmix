@@ -471,6 +471,9 @@ typedef struct {
      * when it joins pmix_ptl_base.tool_queue until it leaves that queue
      * and tool_asking both, or is released */
     bool uid_counted;
+    /* ... and, for a uid other than those pmix_ptl_base_host_side_uid
+     * names, among pmix_ptl_base.foreign_tools too */
+    bool foreign_counted;
     /* when the peer began to wait for the reply it reads next - the
      * connection's arrival - on a clock that only goes forward */
     struct timeval waiting;

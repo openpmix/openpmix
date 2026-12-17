@@ -759,12 +759,13 @@ limit the oldest connection still delivering its request is dropped, and
 at the others a further tool or client is refused; default an eighth of the descriptor limit for
 each, -1 for no limit; a user other than the server's, root and the
 host's ``PMIX_USERID`` may have at most a quarter of the waiting tools,
-at least one),
+at least one, and all such users together three quarters),
 ``max_pending_bytes`` (the most bytes allocated, between them, for
 connection requests still arriving; each request's buffer starts at 4 KB
-and doubles as its bytes arrive, up to the length it names, and a request
-whose buffer cannot grow within the limit is dropped; default 16 MiB, 0
-for no limit), and
+and doubles as its bytes arrive, up to the length it names; when one
+cannot grow within the limit the oldest requests are dropped until it
+can, and one too large for the limit alone is dropped itself; default
+16 MiB, 0 for no limit), and
 ``report_uri``. Inspect the current values
 for a build with::
 

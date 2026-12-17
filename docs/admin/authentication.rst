@@ -178,14 +178,15 @@ These MCA parameters adjust the checks PMIx makes on connections:
        means an eighth of the process's file-descriptor limit, for each;
        -1 means no limit. A user other than the server's, root and the
        host's ``PMIX_USERID`` may have at most a quarter of the waiting
-       tools (at least one).
+       tools (at least one), and all such users together three quarters.
    * - ``ptl_base_max_pending_bytes``
      - 16777216
      - Most bytes the server allocates, between them, for connection
        requests still arriving. Each request's buffer starts at 4 KB and
-       doubles as its bytes arrive, up to the length it names; a request
-       whose buffer cannot grow within the limit is closed. 0 means no
-       limit.
+       doubles as its bytes arrive, up to the length it names. When a
+       buffer cannot grow within the limit, the oldest requests still
+       arriving are closed until it can; a request too large for the
+       limit on its own is closed itself. 0 means no limit.
    * - ``bfrops_base_max_unpack_size``
      - 0
      - Optional ceiling on every size read from another process: the
