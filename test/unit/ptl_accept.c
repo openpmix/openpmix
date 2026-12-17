@@ -67,9 +67,10 @@
  * the oldest handshake when handshakes reach their share of that cap.
  * The payload buffers of unfinished connections grow as their bytes
  * arrive, and hold no more than ptl_base_max_pending_bytes between them:
- * a connection whose buffer would take them past it is dropped with
- * PMIX_ERR_OUT_OF_RESOURCE, the total returns to zero as they close, and
- * a client still connects.
+ * when a buffer would take them past it the oldest connections holding
+ * payload are dropped with PMIX_ERR_OUT_OF_RESOURCE, one that could not
+ * fit the whole limit is dropped itself, the total returns to zero as
+ * they close, and a client still connects.
  *
  * What the host may change while it is asked is re-checked: a client
  * deregistered, or its job deregistered, during its handshake is refused
@@ -5368,6 +5369,99 @@ static int case_tool_uid_share(void)
     return CHILD_PASS;
 }
 
+/* Tools of uids other than the host's side - root, the server's own, the
+ * host's PMIX_USERID - may hold no more than three quarters of the
+ * waiting-tool cap between them: at a cap of eight, six. Three such uids
+ * fill that with two tools each, their quarter share, and a tool of a
+ * fourth is then refused with PMIX_ERR_OUT_OF_RESOURCE before the host is
+ * asked, though it is under its own share. A tool of the server's uid
+ * still gets in, twice, filling the cap. Once the host answers one of the
+ * foreign tools, the fourth uid has room; and once it has answered every
+ * one, none is counted */
+static int case_tool_foreign_reserve(void)
+{
+    uid_t me = getuid(), u[4];
+    int sd[16], n, k, nsd = 0;
+    pmix_rank_t rank = 0;
+    pmix_status_t reply;
+
+    pmix_psec_base_gid_ops.pwuid = any_user_pwuid;
+    setenv("PMIX_MCA_ptl_base_max_pending_connections", "8", 1);
+    host_mode = HOST_DEFERS_TOOLS;
+    max_deferred = NDEFER;
+    allow_foreign = true;
+    for (n = 0; n < 4; n++) {
+        u[n] = me + 101 + n;
+    }
+    if (PMIX_SUCCESS != start_server(&mymodule, false, getuid())) {
+        return CHILD_SETUP;
+    }
+    if (8 != pmix_ptl_base.pending_cap) {
+        return CHILD_SETUP;
+    }
+    for (n = 0; n < 3; n++) {
+        for (k = 0; k < 2; k++) {
+            if (!tool_of(u[n], rank++, PMIX_SUCCESS, &sd[nsd++])) {
+                fprintf(stdout, "    tool %d of uid %lu was not held for the host\n", k,
+                        (unsigned long) u[n]);
+                return CHILD_FAIL;
+            }
+        }
+    }
+    if (6 != ntool_connected || 6 != pmix_ptl_base.foreign_tools) {
+        fprintf(stdout, "    the host was asked about %d tools, %lu counted foreign\n",
+                ntool_connected, (unsigned long) pmix_ptl_base.foreign_tools);
+        return CHILD_FAIL;
+    }
+    if (!tool_of(u[3], rank++, PMIX_ERR_OUT_OF_RESOURCE, &sd[nsd++]) || 6 != ntool_connected) {
+        fprintf(stdout, "    a foreign tool beyond three quarters of the cap was not refused "
+                        "with PMIX_ERR_OUT_OF_RESOURCE before the host was asked\n");
+        return CHILD_FAIL;
+    }
+    /* the quarter kept for the host's side */
+    for (n = 0; n < 2; n++) {
+        if (!tool_of(me, rank++, PMIX_SUCCESS, &sd[nsd++])) {
+            fprintf(stdout, "    tool %d of the server's uid did not get in beside the "
+                            "foreign tools\n", n);
+            return CHILD_FAIL;
+        }
+    }
+    if (8 != ntool_connected || 6 != pmix_ptl_base.foreign_tools) {
+        fprintf(stdout, "    with the server's tools, the host was asked about %d tools, %lu "
+                        "counted foreign\n",
+                ntool_connected, (unsigned long) pmix_ptl_base.foreign_tools);
+        return CHILD_FAIL;
+    }
+    /* an answer to a foreign tool makes room for the fourth uid */
+    answer_tool(0, PMIX_ERR_NO_PERMISSIONS, NULL);
+    reply = tool_outcome(sd[0], false);
+    if (PMIX_ERR_NO_PERMISSIONS != reply) {
+        return expect_status("the answered tool", reply, PMIX_ERR_NO_PERMISSIONS);
+    }
+    usleep(200000);
+    if (5 != pmix_ptl_base.foreign_tools) {
+        fprintf(stdout, "    with one foreign tool answered, %lu are counted\n",
+                (unsigned long) pmix_ptl_base.foreign_tools);
+        return CHILD_FAIL;
+    }
+    if (!tool_of(u[3], rank++, PMIX_SUCCESS, &sd[nsd++]) || 9 != ntool_connected) {
+        fprintf(stdout, "    the fourth uid could not have a tool waiting in the room an "
+                        "answer made\n");
+        return CHILD_FAIL;
+    }
+    for (n = 1; n < ndeferred_tools; n++) {
+        answer_tool(n, PMIX_ERR_NO_PERMISSIONS, NULL);
+    }
+    usleep(300000);
+    if (0 != pmix_ptl_base_waiting_tools() || 0 != pmix_ptl_base.foreign_tools) {
+        fprintf(stdout, "    with every tool answered, %lu wait and %lu are counted foreign\n",
+                (unsigned long) pmix_ptl_base_waiting_tools(),
+                (unsigned long) pmix_ptl_base.foreign_tools);
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+
 /* Without PMIX_SERVER_ALLOW_FOREIGN_TOOLS, a tool of a uid other than the
  * server's is refused with PMIX_ERR_NOT_SUPPORTED before the host is asked
  * - but not one of the uid the host named to PMIx_server_init as
@@ -5531,20 +5625,24 @@ static int case_tool_queue_scan(void)
 
 /* The payload of a connect-ack is allocated as it arrives, and the bytes
  * allocated for all connections still sending theirs are bounded by
- * ptl_base_max_pending_bytes - 32 KiB here. Twelve connections each name a
- * payload of PMIX_MAX_CRED_SIZE and send ten bytes of it: each of the
- * first eight is given 4 KiB, which fills the limit, and the other four
- * are dropped with PMIX_ERR_OUT_OF_RESOURCE. One of the eight that sends
- * enough to need more room is dropped too. A client still connects in the
- * room that leaves, and gives it back; and once the others close, nothing
- * is held */
+ * ptl_base_max_pending_bytes - 32 KiB here. When a step does not fit, the
+ * oldest connections holding payload are dropped until it does, as at the
+ * pending-connection cap, so that whoever fills the limit cannot keep
+ * everyone out. Twelve connections each name a payload of
+ * PMIX_MAX_CRED_SIZE and send ten bytes of it: each is given 4 KiB, eight
+ * fill the limit, and each of the last four drops one of the first four
+ * with PMIX_ERR_OUT_OF_RESOURCE. The newest, sending enough to need more
+ * room, drops the oldest left. A client still connects, dropping the next
+ * oldest, and gives its room back. Once the others close nothing is held,
+ * and a connection whose payload outgrows the whole limit is dropped
+ * itself */
 static int case_pending_bytes(void)
 {
     pmix_ptl_hdr_t hdr;
-    char bytes[5000];
+    char bytes[40000];
     char *msg;
     size_t sz;
-    int sd[12], csd = -1, n;
+    int sd[12], csd = -1, big = -1, n;
     uint32_t st;
     pmix_status_t reply;
 
@@ -5577,41 +5675,51 @@ static int case_pending_bytes(void)
         return CHILD_FAIL;
     }
     for (n = 0; n < 12; n++) {
-        if (8 > n && closes_within(sd[n], 50)) {
-            fprintf(stdout, "    connection %d, within the limit, was dropped\n", n);
+        if (4 <= n && closes_within(sd[n], 50)) {
+            fprintf(stdout, "    connection %d, one of the newest eight, was dropped\n", n);
             return CHILD_FAIL;
         }
-        if (8 <= n) {
+        if (4 > n) {
             if (!read_u32(sd[n], &st)) {
-                fprintf(stdout, "    connection %d, beyond the limit, was not dropped\n", n);
+                fprintf(stdout, "    connection %d, one of the oldest four, was not dropped\n",
+                        n);
                 return CHILD_FAIL;
             }
             if (PMIX_ERR_OUT_OF_RESOURCE != (pmix_status_t) st) {
-                return expect_status("a connection beyond the limit", (pmix_status_t) st,
+                return expect_status("one of the oldest connections", (pmix_status_t) st,
                                      PMIX_ERR_OUT_OF_RESOURCE);
             }
         }
     }
-    /* one of the eight needs more room than the limit leaves */
-    if ((ssize_t) sizeof(bytes) != write(sd[0], bytes, sizeof(bytes))) {
+    /* the newest needs more room: the oldest left goes */
+    if (5000 != write(sd[11], bytes, 5000)) {
         return CHILD_SETUP;
     }
-    if (!read_u32(sd[0], &st) || PMIX_ERR_OUT_OF_RESOURCE != (pmix_status_t) st) {
-        fprintf(stdout, "    a connection whose payload outgrew the limit was not dropped\n");
+    if (!read_u32(sd[4], &st) || PMIX_ERR_OUT_OF_RESOURCE != (pmix_status_t) st) {
+        fprintf(stdout, "    the oldest connection was not dropped to let the newest grow\n");
+        return CHILD_FAIL;
+    }
+    if (closes_within(sd[11], 50)) {
+        fprintf(stdout, "    the connection that grew was dropped\n");
         return CHILD_FAIL;
     }
     usleep(100000);
-    if (7 * 4096 != pmix_ptl_base.pending_bytes) {
-        fprintf(stdout, "    after a drop, %lu bytes are held, not %d\n",
-                (unsigned long) pmix_ptl_base.pending_bytes, 7 * 4096);
+    if (8 * 4096 != pmix_ptl_base.pending_bytes) {
+        fprintf(stdout, "    after the newest grew, %lu bytes are held, not %d\n",
+                (unsigned long) pmix_ptl_base.pending_bytes, 8 * 4096);
         return CHILD_FAIL;
     }
-    /* an ordinary client still connects, and gives its room back */
+    /* an ordinary client still connects, dropping the next oldest, and
+     * gives its room back */
     msg = build_ack(PMIX_SIMPLE_CLIENT, AC_NSPACE, 0, "native", NULL, false, &sz);
     reply = send_ack(msg, sz, &csd);
     free(msg);
     if (PMIX_SUCCESS != reply || 1 != nclient_connected) {
         return expect_status("a client beside the held connections", reply, PMIX_SUCCESS);
+    }
+    if (!read_u32(sd[5], &st) || PMIX_ERR_OUT_OF_RESOURCE != (pmix_status_t) st) {
+        fprintf(stdout, "    the oldest connection was not dropped to let a client in\n");
+        return CHILD_FAIL;
     }
     usleep(100000);
     if (7 * 4096 != pmix_ptl_base.pending_bytes) {
@@ -5625,6 +5733,22 @@ static int case_pending_bytes(void)
     usleep(300000);
     if (0 != pmix_ptl_base.pending_bytes) {
         fprintf(stdout, "    with every connection closed, %lu bytes are held\n",
+                (unsigned long) pmix_ptl_base.pending_bytes);
+        return CHILD_FAIL;
+    }
+    /* one whose payload would need more than the whole limit */
+    if (!connect_server(&big) || (ssize_t) sizeof(hdr) != write(big, &hdr, sizeof(hdr)) ||
+        (ssize_t) sizeof(bytes) != write(big, bytes, sizeof(bytes))) {
+        return CHILD_SETUP;
+    }
+    if (!read_u32(big, &st) || PMIX_ERR_OUT_OF_RESOURCE != (pmix_status_t) st) {
+        fprintf(stdout, "    a connection outgrowing the whole limit was not dropped\n");
+        return CHILD_FAIL;
+    }
+    close(big);
+    usleep(100000);
+    if (0 != pmix_ptl_base.pending_bytes) {
+        fprintf(stdout, "    after the large connection, %lu bytes are held\n",
                 (unsigned long) pmix_ptl_base.pending_bytes);
         return CHILD_FAIL;
     }
@@ -6748,6 +6872,9 @@ int main(int argc, char **argv)
     run_case("a uid other than the server's and root's may have a quarter of the waiting "
              "tools, and a further one is refused",
              case_tool_uid_share);
+    run_case("tools of users other than the host's hold at most three quarters of the "
+             "waiting-tool cap, and a tool of the server's uid still gets in",
+             case_tool_foreign_reserve);
     run_case("a tool of the uid the host named as PMIX_USERID, or of root's, is put to the "
              "host without PMIX_SERVER_ALLOW_FOREIGN_TOOLS; one of another uid is refused",
              case_tool_host_user);
@@ -6756,7 +6883,8 @@ int main(int argc, char **argv)
              case_tool_host_user_share);
     run_case("each time the tool queue is run, it is passed over once", case_tool_queue_scan);
     run_case("connections still sending their connect-ack hold no more than "
-             "ptl_base_max_pending_bytes between them, and a client still connects",
+             "ptl_base_max_pending_bytes between them, the oldest are dropped to make "
+             "room, and a client still connects",
              case_pending_bytes);
     run_case("at the pending-connection cap, a client whose offer was answered is not the "
              "oldest", case_offer_not_oldest);

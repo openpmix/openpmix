@@ -1174,13 +1174,24 @@ size_t pmix_ptl_base_waiting_tools_of(uid_t uid)
     return (size_t) (uintptr_t) value;
 }
 
+bool pmix_ptl_base_host_side_uid(uid_t uid)
+{
+    return 0 == uid || pmix_globals.uid == uid ||
+           (pmix_ptl_base.host_uid_given && uid == pmix_ptl_base.host_uid);
+}
+
 /* Count a tool joining the tools waiting on the host among its uid's.
  * Only a uid other than the server's and root's is counted: those two are
- * bounded by the cap on all waiting tools alone */
+ * bounded by the cap on all waiting tools alone. A uid not on the host's
+ * side is counted among the foreign tools as well */
 void pmix_ptl_base_count_tool(pmix_pending_connection_t *pnd)
 {
     size_t n;
 
+    if (!pnd->foreign_counted && !pmix_ptl_base_host_side_uid(pnd->uid)) {
+        ++pmix_ptl_base.foreign_tools;
+        pnd->foreign_counted = true;
+    }
     if (pnd->uid_counted || 0 == pnd->uid || pmix_globals.uid == pnd->uid) {
         return;
     }
@@ -1201,6 +1212,15 @@ void pmix_ptl_base_uncount_tool(pmix_pending_connection_t *pnd)
 {
     size_t n;
 
+    if (pnd->foreign_counted) {
+        pnd->foreign_counted = false;
+        if (0 < pmix_ptl_base.foreign_tools) {
+            --pmix_ptl_base.foreign_tools;
+        } else {
+            /* every tool counted is uncounted once, so this cannot happen */
+            PMIX_ERROR_LOG(PMIX_ERROR);
+        }
+    }
     if (!pnd->uid_counted) {
         return;
     }

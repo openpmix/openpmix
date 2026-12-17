@@ -170,9 +170,12 @@ ignored. The client's identity is the one the credential establishes.
   ``ptl_base_max_pending_connections`` of them may wait at once, and a
   tool of a uid other than the server's, root's and the ``PMIX_USERID``
   the host gave ``PMIx_server_init`` may have at most a quarter of that
-  number waiting (at least one). A tool beyond either
-  limit is refused with ``PMIX_ERR_OUT_OF_RESOURCE``, and the host is not
-  asked about it.
+  number waiting (at least one). Tools of all such users together may
+  have at most three quarters of it waiting: the last quarter is kept
+  for tools of the server's user, root and that ``PMIX_USERID``, so that
+  tools of other users cannot keep them out. A tool beyond any of these
+  limits is refused with ``PMIX_ERR_OUT_OF_RESOURCE``, and the host is
+  not asked about it.
 * **The host decides on one tool of a name at a time.** A tool that
   brings its own namespace and rank waits while the host decides on a
   tool of that name, so the host never decides on two tools for one
