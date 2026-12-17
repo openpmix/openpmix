@@ -354,8 +354,9 @@ static int pmix_ptl_register(pmix_mca_base_register_flag_t flags)
 
     (void) pmix_mca_base_var_register("pmix", "ptl", "base", "server_access",
                                       "Servers a client or tool will talk to over the local "
-                                      "transport besides one running as its own user or root, "
-                                      "when no server it was started by names itself: "
+                                      "transport besides one running as its own user (or as "
+                                      "root, where PMIX_SERVER_UID names uid 0), when no "
+                                      "server it was started by names itself: "
                                       "\"users=<list>,groups=<list>\", each list of names or "
                                       "numbers separated by ':' - a server whose uid is in users, "
                                       "or whose effective gid is in groups, is allowed",
@@ -907,7 +908,8 @@ static pmix_status_t pmix_ptl_open(pmix_mca_base_open_flag_t flags)
         }
     }
 
-    /* the servers we may talk to besides our own user's and root's */
+    /* the servers we may talk to besides our own user's - and root's,
+     * where a connect names uid 0 */
     rc = pmix_ptl_base_parse_server_access(pmix_ptl_base.server_access);
     if (PMIX_SUCCESS != rc) {
         goto error;

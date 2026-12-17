@@ -193,14 +193,18 @@ during initialization.
 * ``PMIX_SERVER_UID`` (uint32_t) |mdash| the effective uid the server must run
   as. The tool connects only to a server the kernel reports running as that
   uid, and fails with ``PMIX_ERR_INVALID_CRED`` otherwise |mdash| including
-  when the server is root, and when the kernel cannot say who runs the
-  server, whatever its address came from. It narrows the servers the tool
-  would otherwise connect to; it never widens them. It describes only the
-  server being connected to: it never sets or describes the tool's own uid,
-  nor that of a server the tool hosts itself (``PMIX_LAUNCHER``,
-  ``PMIX_SERVER_SCHEDULER``). Without it, the tool takes a server running as
-  its own user, as root, or as a user ``ptl_base_server_access`` names. A
-  value that is not a uint32 is ``PMIX_ERR_BAD_PARAM``.
+  when the kernel cannot say who runs the server, whatever its address came
+  from. The uid must also be one the tool takes: its own, one
+  ``ptl_base_server_access`` names, or 0. Naming 0 is how a tool is told to
+  take a server running as root. It
+  describes only the server being connected to: it never sets or describes
+  the tool's own uid, nor that of a server the tool hosts itself
+  (``PMIX_LAUNCHER``, ``PMIX_SERVER_SCHEDULER``). Without it, the tool takes
+  a server running as its own user or as a user ``ptl_base_server_access``
+  names, and never one running as root unless ``ptl_base_server_access``
+  names root |mdash| not even when it asks for the system server, the
+  scheduler or the system controller. A value that is not a uint32 is
+  ``PMIX_ERR_BAD_PARAM``.
 * ``PMIX_SERVER_NSPACE`` (char\*) |mdash| connect to the server of the given
   namespace.
 * ``PMIX_SERVER_PIDINFO`` (pid_t) |mdash| connect to the server embedded in the
