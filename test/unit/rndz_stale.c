@@ -41,8 +41,10 @@
 
 #include "include/pmix.h"
 #include "include/pmix_server.h"
+#include "src/mca/ptl/base/base.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -74,6 +76,11 @@ static int made_case = 0;
 /* set by a case that points the server at a longer tmpdir than the
  * rest, and so handles CHILD_TOOLONG itself */
 static bool may_be_too_long = false;
+/* set by a case that looks at a running server's files: the child says
+ * on hold_ready that it is up, and reads from hold_go whether to finalize
+ * ('f') or to go without (anything else) */
+static int hold_ready = -1;
+static int hold_go = -1;
 
 static void cleanup(void);
 
@@ -329,6 +336,13 @@ static void child(bool clean)
     if (PMIX_SUCCESS != rc) {
         _exit(CHILD_INITFAIL);
     }
+    if (0 <= hold_ready) {
+        char c = 'r';
+
+        if (1 != write(hold_ready, &c, 1) || 1 != read(hold_go, &c, 1) || 'f' != c) {
+            _exit(CHILD_OK);
+        }
+    }
     if (!clean) {
         _exit(CHILD_OK);
     }
@@ -441,6 +455,194 @@ static int run_child(bool clean)
         exit((0 < nfail) ? 1 : 77);
     }
     return WEXITSTATUS(status);
+}
+
+/* The value of a rendezvous file's lock line, or NULL if it has none */
+static char *lock_value(const char *path)
+{
+    char line[1024], *value = NULL;
+    FILE *fp = fopen(path, "r");
+
+    if (NULL == fp) {
+        return NULL;
+    }
+    while (NULL == value && NULL != fgets(line, sizeof(line), fp)) {
+        line[strcspn(line, "\n")] = '\0';
+        if (0 == strncmp(line, PMIX_PTL_LOCK_TAG, strlen(PMIX_PTL_LOCK_TAG))) {
+            value = strdup(line + strlen(PMIX_PTL_LOCK_TAG));
+        }
+    }
+    fclose(fp);
+    return value;
+}
+
+/* What a reader makes of the lock a rendezvous file names */
+static pmix_ptl_lock_state_t file_lock_state(const char *path)
+{
+    pmix_ptl_lock_state_t state = PMIX_PTL_LOCK_UNKNOWN;
+    struct stat st;
+    char *value = lock_value(path);
+
+    if (NULL != value && 0 == stat(path, &st)) {
+        state = pmix_ptl_base_lock_state(AT_FDCWD, path, st.st_uid, value);
+    }
+    free(value);
+    return state;
+}
+
+/* Something the server may not use at the name of the lock beside its
+ * rendezvous file - here a directory, as another user's file would be in
+ * a tmpdir others share. The server takes a lock of a name of its own,
+ * which the file names, and a reader finds it held while the server runs
+ * and gone once it has gone; the next server takes the file, and removes
+ * its own lock at finalize, leaving what was at the name */
+static void case_lock_elsewhere(const char *path)
+{
+    const char *base = strrchr(path, '/') + 1;
+    char lname[PMIX_PATH_MAX + 16], prefix[PMIX_PATH_MAX], bad[PMIX_PATH_MAX + 64];
+    char *value, go;
+    int ready[2], gofd[2], status;
+    pid_t pid;
+    bool started;
+
+    snprintf(lname, sizeof(lname), "%.*s.%s.lock", (int) (base - path), path, base);
+    snprintf(prefix, sizeof(prefix), ".%s.lock.", base);
+    unlink(path);
+    if (0 != mkdir(lname, 0700)) {
+        report("a lock name taken: setup", 0, strerror(errno));
+        return;
+    }
+    if (0 != pipe(ready) || 0 != pipe(gofd)) {
+        report("a lock name taken: setup", 0, strerror(errno));
+        rmdir(lname);
+        return;
+    }
+    fflush(stdout);
+    fflush(stderr);
+    pid = fork();
+    if (0 == pid) {
+        close(ready[0]);
+        close(gofd[1]);
+        hold_ready = ready[1];
+        hold_go = gofd[0];
+        child(true);
+        _exit(CHILD_INITFAIL);
+    }
+    close(ready[1]);
+    close(gofd[0]);
+    started = (0 < pid && 1 == read(ready[0], &go, 1));
+    report("a server starts though a file it may not use is at its lock's name", started,
+           "init failed");
+    if (started) {
+        value = lock_value(path);
+        report("...its file names a lock of a name of its own",
+               NULL != value &&
+                   0 == strncmp(value, PMIX_PTL_LOCK_FLOCK_AT, strlen(PMIX_PTL_LOCK_FLOCK_AT)) &&
+                   0 == strncmp(value + strlen(PMIX_PTL_LOCK_FLOCK_AT), prefix, strlen(prefix)) &&
+                   pmix_ptl_base_lock_alt_ok(path, value + strlen(PMIX_PTL_LOCK_FLOCK_AT)),
+               (NULL == value) ? "no lock line" : value);
+        free(value);
+        report("...which a reader finds held while the server runs",
+               PMIX_PTL_LOCK_HELD == file_lock_state(path), "not held");
+        /* the file at the usual name goes: another server now takes the
+         * usual lock, which says nothing of the running one's. Here the
+         * running server's pid refuses its file too; from another pid
+         * namespace only the lock would - see case_held_elsewhere */
+        rmdir(lname);
+        report("a server taking the usual lock refuses a running one's file whose lock has "
+               "a name of its own",
+               CHILD_INITFAIL == run_child(true), "init should have failed");
+        report("...and leaves the file", file_exists(path), "file was removed");
+        if (0 != mkdir(lname, 0700)) {
+            report("a lock name taken: setup again", 0, strerror(errno));
+        }
+    }
+    /* gone without finalizing, as a server that is killed */
+    go = 'k';
+    if (1 != write(gofd[1], &go, 1)) {
+        report("a lock name taken: telling the server to go", 0, strerror(errno));
+    }
+    close(gofd[1]);
+    close(ready[0]);
+    if (0 < pid) {
+        (void) waitpid(pid, &status, 0);
+    }
+    if (started) {
+        report("...and gone once the server is", PMIX_PTL_LOCK_GONE == file_lock_state(path),
+               "not gone");
+        report("the next server takes the file", CHILD_OK == run_child(true), "init failed");
+        report("...and at finalize removes the file and its own lock",
+               !file_exists(path) && !has_entry(tmpdir, prefix), "something left");
+    }
+    {
+        struct stat st;
+
+        report("...leaving what was at the lock's name", 0 == stat(lname, &st) &&
+               S_ISDIR(st.st_mode), "removed");
+    }
+    rmdir(lname);
+    /* a reader takes only a name a server could have chosen for this
+     * file: beside it, with the file's own name in it */
+    snprintf(bad, sizeof(bad), "%s0123456789abcdef", prefix);
+    report("a lock of a name of its own: the name a server chooses is taken",
+           pmix_ptl_base_lock_alt_ok(path, bad), bad);
+    snprintf(bad, sizeof(bad), "%s0123456789abcde", prefix);
+    report("...one digit short is not", !pmix_ptl_base_lock_alt_ok(path, bad), bad);
+    snprintf(bad, sizeof(bad), "%s0123456789abcdef0", prefix);
+    report("...nor one digit long", !pmix_ptl_base_lock_alt_ok(path, bad), bad);
+    snprintf(bad, sizeof(bad), "%s0123456789ABCDEF", prefix);
+    report("...nor upper-case digits", !pmix_ptl_base_lock_alt_ok(path, bad), bad);
+    snprintf(bad, sizeof(bad), "../%s0123456789abcdef", prefix);
+    report("...nor one in another directory", !pmix_ptl_base_lock_alt_ok(path, bad), bad);
+    report("...nor another file's",
+           !pmix_ptl_base_lock_alt_ok(path, ".pmix.other.lock.0123456789abcdef"), "taken");
+    report("...and a reader takes no lock line naming one that is not",
+           PMIX_PTL_LOCK_UNKNOWN == pmix_ptl_base_lock_state(AT_FDCWD, path, getuid(),
+                                                             PMIX_PTL_LOCK_FLOCK_AT "../x"),
+           "taken");
+}
+
+/* A file whose lock has a name of its own that something holds, and whose
+ * pid is gone - as a server's in another pid namespace looks. A server
+ * starting at the name takes the usual lock, which says nothing of that
+ * one: the file is in use, and kept */
+static void case_held_elsewhere(const char *path)
+{
+    const char *base = strrchr(path, '/') + 1;
+    char alt[PMIX_PATH_MAX], apath[PMIX_PATH_MAX * 2];
+    FILE *fp;
+    int lockfd;
+
+    snprintf(alt, sizeof(alt), ".%s.lock.0123456789abcdef", base);
+    snprintf(apath, sizeof(apath), "%.*s%s", (int) (base - path), path, alt);
+    fp = fopen(path, "w");
+    if (NULL == fp) {
+        report("a lock held under its own name: setup", 0, strerror(errno));
+        return;
+    }
+    fprintf(fp, "testns.0;tcp4://127.0.0.1:1\n%s\n%lu\n%lu:%lu\nsome time\n%s%s%s\n",
+            PMIX_VERSION, (unsigned long) reaped(), (unsigned long) getuid(),
+            (unsigned long) getgid(), PMIX_PTL_LOCK_TAG, PMIX_PTL_LOCK_FLOCK_AT, alt);
+    fclose(fp);
+    lockfd = open(apath, O_RDWR | O_CREAT | O_EXCL, 0600);
+    if (0 > lockfd || 0 != flock(lockfd, LOCK_EX | LOCK_NB)) {
+        report("a lock held under its own name: setup", 0, "could not lock it");
+    } else {
+        report("a file whose lock under a name of its own is held is in use, though its pid "
+               "is gone",
+               CHILD_INITFAIL == run_child(true), "init should have failed");
+        report("...and is preserved", file_exists(path), "file was removed");
+    }
+    if (0 <= lockfd) {
+        close(lockfd);
+    }
+    /* and with nothing holding it, the file is stale, and goes with its
+     * lock */
+    report("...and once nothing holds it, is reclaimed", CHILD_OK == run_child(true),
+           "init failed");
+    report("...its lock with it", !file_exists(apath), "lock file left");
+    unlink(path);
+    unlink(apath);
 }
 
 /* remove what the servers we killed left in the tmpdir: the directories
@@ -614,6 +816,9 @@ int main(void)
         unlink(path);
         unlink(lname);
     }
+
+    case_lock_elsewhere(path);
+    case_held_elsewhere(path);
 
     /* a file that was never completely written names no owner at all,
      * so it too must be reclaimed */

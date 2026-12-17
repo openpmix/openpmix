@@ -503,6 +503,21 @@ kernel reports it is
 but it was looked for, and its rendezvous file found, as pid %lu. The
 process answering at that address is not the one asked for.
 #
+[rndz-lock-elsewhere]
+This PMIx server found a file it may not use - another user's, a link,
+or one others can open - at the name of the lock beside its %s
+rendezvous file
+
+  %s
+
+so it holds its lock on a file of a name of its own in that directory,
+
+  %s
+
+and the rendezvous file names it. Tools of this release find the
+server as usual; the file at the usual name is left alone. Its owner,
+or an administrator, can remove it.
+#
 [rndz-file-foreign]
 This PMIx server did not write its %s rendezvous file
 
