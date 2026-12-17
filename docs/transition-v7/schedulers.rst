@@ -69,18 +69,24 @@ Being found
 order, the system temporary directory it was given, ``/run/pmix``,
 ``/var/run/pmix``, root's and its own user's directories, and the
 directories of the users its ``ptl_base_server_access`` parameter
-names. With legacy servers on (``ptl_base_legacy_servers``), it also looks in the system temporary
+names - root's places (``/run/pmix``, ``/var/run/pmix`` and root's
+directory) only when it runs as root or names uid 0 in
+``PMIX_SERVER_UID``. With legacy servers on (``ptl_base_legacy_servers``), it also looks in the system temporary
 directory, where a scheduler of an earlier release writes its file.
 
 **What a runtime believes.** It uses a file only if it was written by
-root, by its own user, or by a user ``ptl_base_server_access`` names -
-and only if the kernel confirms that the server behind the socket runs
-as the user who wrote the file.
+its own user or by a user ``ptl_base_server_access`` names - or by
+root, when it names uid 0 in ``PMIX_SERVER_UID`` - and only if the
+kernel confirms that the server behind the socket runs as the user who
+wrote the file.
 
 **So:**
 
-* a scheduler running as root, or as each runtime's own user, is found
-  with no configuration;
+* a scheduler running as each runtime's own user is found with no
+  configuration;
+* a scheduler running as root is found only by a runtime that names
+  uid 0 in ``PMIX_SERVER_UID`` when it connects, or whose
+  ``ptl_base_server_access`` names root;
 * a scheduler running as a service account - ``sched``, say - is found
   only by runtimes whose PMIx parameters name that account:
   ``ptl_base_server_access = users=sched`` in the parameter file of

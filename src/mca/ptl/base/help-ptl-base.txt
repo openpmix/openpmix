@@ -88,8 +88,9 @@ address came from a source that answers for it: the environment the
 server started this process with, a URI passed directly (PMIX_SERVER_URI
 or PMIX_TCP_URI), or the server's rendezvous file named by the caller
 ("file:<path>" or PMIX_TOOL_ATTACHMENT_FILE) - a file only its owner can
-write, owned by this process's user, root, or a user
-pmix_ptl_base_server_access names. A server found by searching for its
+write, owned by this process's user or a user
+pmix_ptl_base_server_access names (or by root, where PMIX_SERVER_UID
+names uid 0). A server found by searching for its
 file never qualifies. Name the server's file, or pass its URI.
 
 A server of v7.0 or later also listens on a local socket, where the

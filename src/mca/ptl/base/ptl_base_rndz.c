@@ -378,17 +378,25 @@ char **pmix_ptl_base_rndz_dirs(bool system_role)
         if (pmix_ptl_base.system_tmpdir_given) {
             add_dir(&dirs, strdup(pmix_ptl_base.system_tmpdir));
         }
-        add_dir(&dirs, strdup("/run/pmix"));
-        add_dir(&dirs, strdup("/var/run/pmix"));
-        /* root's own, where /run could not be used - and our own user's,
-         * and its runtime directory, for a system server our user runs */
-        add_dir(&dirs, pmix_ptl_base_user_dir(0));
+        /* where root's system server writes - /run/pmix, else its own
+         * pmix-user directory - only for root, or a connect told to take a
+         * server of root's; then our own user's, and its runtime
+         * directory, for a system server our user runs */
+        if (0 == geteuid() || pmix_ptl_base_root_requested()) {
+            add_dir(&dirs, strdup("/run/pmix"));
+            add_dir(&dirs, strdup("/var/run/pmix"));
+            add_dir(&dirs, pmix_ptl_base_user_dir(0));
+        }
         add_dir(&dirs, pmix_ptl_base_user_dir(geteuid()));
         add_dir(&dirs, pmix_ptl_base_runtime_dir());
     } else {
         add_dir(&dirs, pmix_ptl_base_user_dir(geteuid()));
         add_dir(&dirs, pmix_ptl_base_runtime_dir());
-        add_dir(&dirs, pmix_ptl_base_user_dir(0));
+        /* root's files are looked for only by a connect told to take a
+         * server running as root */
+        if (pmix_ptl_base_root_requested()) {
+            add_dir(&dirs, pmix_ptl_base_user_dir(0));
+        }
     }
     for (n = 0; n < pmix_ptl_base.naccess_uids; n++) {
         add_dir(&dirs, pmix_ptl_base_user_dir(pmix_ptl_base.access_uids[n]));
@@ -410,22 +418,28 @@ bool pmix_ptl_base_legacy_walk(void)
 #endif
 }
 
-bool pmix_ptl_base_system_owner_ok(const pmix_connection_t *cn)
+/* Whether `owner` is a user whose server we take: our own, one
+ * ptl_base_server_access names, or root when `root_ok` */
+static bool owner_taken(uid_t owner, bool root_ok)
 {
     size_t n;
 
-    if (!cn->owner_known) {
-        return false;
-    }
-    if (0 == cn->owner || geteuid() == cn->owner) {
+    if (geteuid() == owner || (root_ok && 0 == owner)) {
         return true;
     }
     for (n = 0; n < pmix_ptl_base.naccess_uids; n++) {
-        if (pmix_ptl_base.access_uids[n] == cn->owner) {
+        if (pmix_ptl_base.access_uids[n] == owner) {
             return true;
         }
     }
     return false;
+}
+
+bool pmix_ptl_base_system_owner_ok(const pmix_connection_t *cn)
+{
+    /* asking for a system server is no reason to take root's: only being
+     * told to is */
+    return cn->owner_known && owner_taken(cn->owner, pmix_ptl_base_root_requested());
 }
 
 bool pmix_ptl_base_search_owner_ok(const pmix_connection_t *cn)
@@ -441,7 +455,8 @@ bool pmix_ptl_base_search_owner_ok(const pmix_connection_t *cn)
                                                        &parent) &&
                 parent == (uint32_t) pmix_ptl_base.server_expect_uid);
     }
-    if (pmix_ptl_base_system_owner_ok(cn)) {
+    /* root's only where the connect asked for a server running as root */
+    if (owner_taken(cn->owner, pmix_ptl_base_root_requested())) {
         return true;
     }
     return NULL != cn->local_uri && 0 < pmix_ptl_base.naccess_gids;

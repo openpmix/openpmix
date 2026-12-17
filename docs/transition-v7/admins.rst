@@ -155,7 +155,9 @@ socket's mode to them (``PMIX_SOCKET_MODE``). How a host exposes this
 is in its own documentation.
 
 **Tools check the server too.** A tool talks to a server running as
-its own user or as root. To let users' tools reach a DVM run by a
+its own user - and to one running as root only when told to, by uid 0
+in ``PMIX_SERVER_UID`` or by root in ``ptl_base_server_access``: asking
+for a system server is not enough. To let users' tools reach a DVM run by a
 service account, name that account in ``ptl_base_server_access``
 (``users=<list>,groups=<list>``) in the users' parameter file.
 
