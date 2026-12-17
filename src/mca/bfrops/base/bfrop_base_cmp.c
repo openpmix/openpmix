@@ -48,6 +48,20 @@ do {                                \
     }                               \
 } while(0)
 
+/* Compare two timevals by their fields. A struct timeval can carry
+ * padding - on macOS a 32-bit tv_usec follows a 64-bit tv_sec - whose
+ * bytes a memcmp would compare too, and a copy need not reproduce */
+static int cmp_timeval(const struct timeval *t1, const struct timeval *t2)
+{
+    if (t1->tv_sec != t2->tv_sec) {
+        return (t1->tv_sec < t2->tv_sec) ? -1 : 1;
+    }
+    if (t1->tv_usec != t2->tv_usec) {
+        return (t1->tv_usec < t2->tv_usec) ? -1 : 1;
+    }
+    return 0;
+}
+
 static pmix_value_cmp_t cmp_string(char *s1, char *s2)
 {
     int ret;
@@ -806,7 +820,11 @@ static pmix_value_cmp_t cmp_darray(pmix_data_array_t *d1,
             PMIX_CHECK_SIMPLE(ret);
             break;
         case PMIX_TIMEVAL:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(struct timeval));
+            ret = 0;
+            for (n = 0; 0 == ret && n < d1->size; n++) {
+                ret = cmp_timeval(&((struct timeval *) d1->array)[n],
+                                  &((struct timeval *) d2->array)[n]);
+            }
             PMIX_CHECK_SIMPLE(ret);
             break;
         case PMIX_TIME:
@@ -1178,7 +1196,7 @@ pmix_value_cmp_t pmix_bfrops_base_value_cmp(pmix_value_t *p1,
         PMIX_CHECK_SIMPLE(ret);
         break;
     case PMIX_TIMEVAL:
-        ret = memcmp(&p1->data.tv, &p2->data.tv, sizeof(struct timeval));
+        ret = cmp_timeval(&p1->data.tv, &p2->data.tv);
         PMIX_CHECK_SIMPLE(ret);
         break;
     case PMIX_TIME:
