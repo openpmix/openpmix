@@ -780,8 +780,9 @@ The kinds of peer:
      - uid, gid
    * - 4
      - tool given an identifier
-     - a tool given ``PMIX_TOOL_NSPACE`` and ``PMIX_TOOL_RANK``; also a
-       server connecting to another server
+     - a tool given ``PMIX_TOOL_NSPACE`` and ``PMIX_TOOL_RANK`` - a rank
+       that is not valid included, which the server replaces (see
+       `Checks for a tool`_); also a server connecting to another server
      - uid, gid, namespace, rank
    * - 5
      - tool started by a server
@@ -809,7 +810,10 @@ earlier release sends none. From a tool it
 carries its pid, real and effective uid and gid, its roles
 (``PMIX_LAUNCHER``, ``PMIX_SERVER_SCHEDULER``,
 ``PMIX_SERVER_SYS_CONTROLLER``), its command line, and any directives it
-was given that are meant for the server.
+was given that are meant for the server. The server takes a tool's role
+from its kind, not from these: it drops the ``PMIX_LAUNCHER`` and
+``PMIX_SERVER_SCHEDULER`` the tool sent and gives the host its own (see
+`Calling the host`_).
 
 The credential
 ^^^^^^^^^^^^^^
@@ -843,6 +847,9 @@ A **tool** reads, in order:
 #. if requested, the security exchange;
 #. a status - the host's decision;
 #. if it asked for one, its assigned namespace and rank;
+#. if it named a namespace and no valid rank, the rank the server gave
+   it - a tool of this release only, on the local socket. A tool of an
+   earlier release is sent no rank and reads none;
 #. the server's namespace and rank;
 #. a final status.
 
@@ -980,6 +987,33 @@ A tool the host has not given an identity - a self-started tool with no
 namespace - gets a new namespace, created by the server and named by
 the host.
 
+**A tool that names a namespace and no valid rank** (kinds 4, 5, 7, 8
+and 10, with ``PMIX_RANK_WILDCARD``, ``PMIX_RANK_UNDEF`` or
+``PMIX_RANK_INVALID``) keeps the namespace, and is given a rank in it by
+the server:
+
+- kinds 5 and 8 - tool-clients - are taken as kinds 4 and 7: a rank that
+  is not valid is not one the host registered;
+- when its turn comes in the queue (see `Calling the host`_), the server
+  gives it the lowest rank of the namespace that has no entry there and
+  that no tool ahead of it holds - rank 0 in a namespace that is new -
+  so no tool is ahead of it by name;
+- it is then checked as any tool that names itself, with one
+  difference: a namespace the host registered is refused with
+  ``PMIX_ERR_EXISTS``, as no rank there was registered for it;
+- the host is told the namespace and the rank the server gave, and does
+  not choose either;
+- a tool of this release reads the rank back (see `The replies`_), and
+  takes it as its own. One of an earlier release cannot read it, is not
+  sent it, and knows itself by the rank it sent.
+
+An empty namespace is different: an earlier release sends one under
+kind 5, 8 or 10 where it should have asked for an identity, and is
+taken as asking for one - the host names it, and the name is not sent
+back. Any other connection request naming an empty namespace, or a
+client or singleton naming no valid rank, is refused with
+``PMIX_ERR_BAD_PARAM``.
+
 Settling the identity
 ^^^^^^^^^^^^^^^^^^^^^
 
@@ -1100,8 +1134,15 @@ information field, with these set by the server:
      - the name of the security component that settled them
      - the server
    * - ``PMIX_NSPACE``, ``PMIX_RANK``
-     - the identity the tool gave, if any
-     - the tool; checked as above where the server already knows it
+     - the identity the tool gave, if any - with the rank the server gave
+       it in place of one that was not valid
+     - the tool; checked as above where the server already knows it. The
+       rank, if the tool named none, from the server
+   * - ``PMIX_LAUNCHER``, ``PMIX_SERVER_SCHEDULER``
+     - the tool's role, true, once: ``PMIX_LAUNCHER`` for a launcher,
+       ``PMIX_SERVER_SCHEDULER`` for a scheduler, neither for a plain
+       tool. Every copy the tool sent is dropped
+     - the server, from the tool's kind
    * - ``PMIX_VERSION_INFO``
      - the tool's PMIx version
      - the tool's PMIx library, in its connection request
@@ -1116,8 +1157,8 @@ connection, and over TCP the process the server found holding it - in
 place of the pid the tool sent; where the kernel names none, the host is
 given no pid. The rest is passed on as the tool
 sent it: ``PMIX_REALUID`` and ``PMIX_REALGID``, which the tool's PMIx
-library obtains from the operating system; ``PMIX_CMD_LINE``; and the
-roles the tool asked for.
+library obtains from the operating system; ``PMIX_CMD_LINE``; and
+``PMIX_SERVER_SYS_CONTROLLER``, which no kind of connection carries.
 
 If the host provides neither connection up-call, a client is accepted,
 and so is a tool that brought its own identity. A tool that needs an
@@ -1262,7 +1303,11 @@ by the host or a job script - and connects as the same rank is a
   v7.0.0rc1 among them - in that position says instead that it is a tool
   on a client's rank, and sends an empty name: the server takes it as a
   tool that needs an identity, and the host names it, but the name is
-  not sent to the tool, which reads none. Any other connection that names
+  not sent to the tool, which reads none. A scheduler given no namespace
+  and rank asks for an identity in the same way
+  (``PMIX_SCHEDULER_NEEDS_ID``); one of an earlier release sends an empty
+  name instead, and is treated as an earlier release's tool is: named by
+  the host and sent no name. Any other connection that names
   itself with an empty namespace or an invalid rank is refused with
   ``PMIX_ERR_BAD_PARAM``: an empty namespace would match every namespace
   where names are compared.

@@ -150,6 +150,35 @@ ignored. The client's identity is the one the credential establishes.
   accepting the tool takes the name back: the tool's namespace and data
   go, its connections are closed, and the host's job is built fresh. A
   tool the host names may join the namespace the host registers for it.
+* **A tool that names a namespace but no valid rank keeps the namespace,
+  and the server gives it a rank.** Such a tool sends
+  ``PMIX_RANK_WILDCARD``, ``PMIX_RANK_UNDEF`` or ``PMIX_RANK_INVALID``
+  as its rank - a caller gave ``PMIx_tool_init`` that value as
+  ``PMIX_TOOL_RANK``, say - and the same goes for a launcher and a
+  scheduler. When the tool's turn comes, the server gives it the lowest
+  rank of that namespace that no process has and no tool waiting ahead
+  of it holds: rank 0 in a namespace that is new. The host is asked
+  about it as about any tool that named itself, with that namespace and
+  rank in ``PMIX_NSPACE`` and ``PMIX_RANK``; it does not choose the
+  rank, and a name it returns is not used. Things to know:
+
+  - **A namespace that is the host's is refused.** One the host
+    registered - a job of the host's - is refused with
+    ``PMIX_ERR_EXISTS`` before the host is asked, and so is a tool-client
+    (a tool whose environment named it) that sends no valid rank in such
+    a namespace. A namespace another user's tools hold is refused as for
+    any tool.
+  - **A tool of this release reads its rank back**, and from then on
+    knows itself by it: ``PMIx_tool_init`` and
+    ``PMIx_tool_attach_to_server`` return it.
+  - **A tool of an earlier release does not.** It cannot read the rank,
+    so it is not sent one. The server and the host know it by the rank
+    the server gave it; the tool still knows itself by the rank it sent.
+    Nothing can be done about this from the server's side.
+  - **A tool-client of an earlier release** - one whose environment held
+    a namespace but no valid rank - is not one of the ranks the host
+    registered, so it is taken as a tool that named itself, under the
+    same rules.
 * A tool joining a rank that already has a connection is refused with
   ``PMIX_ERR_EXISTS``, as a client is. A tool that execs is lost, as a
   client is - the host is sent ``PMIX_ERR_LOST_CONNECTION`` - and if its
@@ -166,6 +195,11 @@ ignored. The client's identity is the one the credential establishes.
   environment but no namespace and rank also arrives at
   ``tool_connected2`` with no ``PMIX_NSPACE``, and must be given an
   identity in the same way. The tool is not told the name it was given.
+* A scheduler given no namespace and rank arrives at
+  ``tool_connected2`` with no ``PMIX_NSPACE`` too, and must be given an
+  identity: one of this release asks for one and is told it, as a tool
+  is; one of an earlier release (v4.2 on) is not told the name it was
+  given.
 * While tools wait for the host's decision, at most
   ``ptl_base_max_pending_connections`` of them may wait at once, and a
   tool of a uid other than the server's, root's and the ``PMIX_USERID``
@@ -241,11 +275,28 @@ the tool sent, with these replaced by values PMIx established:
 never the pid the tool sent; a tool of an earlier release whose process
 the server may not look for (see "Clients and Tools of Earlier
 Releases" in :doc:`/how-things-work/authentication/native`) is given
-none. The
-rest is passed on as the tool sent it: ``PMIX_REALUID`` and
+none. ``PMIX_NSPACE`` and ``PMIX_RANK`` are the name the tool connected
+with - with the rank the server gave it, if it named none (above) - and
+are absent for a tool the host is to name.
+
+**The tool's role comes from the server too.** The server records a
+tool's role - tool, launcher or scheduler - from the kind of connection
+the tool made, and tells the host that role: ``PMIX_LAUNCHER`` (true)
+for a launcher, ``PMIX_SERVER_SCHEDULER`` (true) for a scheduler, once
+each, and neither for a plain tool. Any ``PMIX_LAUNCHER`` or
+``PMIX_SERVER_SCHEDULER`` the tool put in its own info is dropped, so
+the host and the server always agree on the role. This matters
+because a tool's own info can disagree with how it connected: a plain
+tool that passes ``PMIX_SERVER_SCHEDULER`` to
+``PMIx_tool_attach_to_server`` - where it describes a server the tool
+hosts, not the tool - connects as a plain tool, and the host is not
+told it is a scheduler. The role is still the tool's choice: decide
+whether its user may have it. ``PMIX_SERVER_SYS_CONTROLLER`` has no
+kind of connection of its own, and is passed on as the tool sent it.
+
+The rest is passed on as the tool sent it: ``PMIX_REALUID`` and
 ``PMIX_REALGID``, which the tool's PMIx library obtains from the
-operating system; ``PMIX_CMD_LINE``; and the roles the tool asked
-for.
+operating system, and ``PMIX_CMD_LINE``.
 
 Both are also given ``PMIX_TIMEOUT``: the number of seconds the host is
 asked to answer within. It is what the process has left of the time
