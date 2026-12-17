@@ -266,6 +266,7 @@ struct pmix_ptl_base_t {
     dev_t rndz_dev[PMIX_PTL_NLOCKS];
     ino_t rndz_ino[PMIX_PTL_NLOCKS];
     bool rndz_lockdir[PMIX_PTL_NLOCKS];  // the lock is in PMIX_PTL_LOCK_DIR
+    char *rndz_lockalt[PMIX_PTL_NLOCKS]; // the lock's own name, if not the usual one
     size_t nrndz_lockfd;
     /* support for peers of earlier releases, as the parameters ask:
      * ptl_base_legacy_clients - a server takes clients and tools of them;
@@ -532,6 +533,11 @@ PMIX_EXPORT pmix_status_t pmix_ptl_base_parse_server_access(const char *spec);
 #define PMIX_PTL_LOCK_TAG       "lock:"
 #define PMIX_PTL_LOCK_FLOCK     "flock"
 #define PMIX_PTL_LOCK_FLOCK_DIR "flock-dir"
+/* "lock:flock-at:<name>": the lock file is <name>, in the rendezvous
+ * file's directory - ".<file>.lock." and PMIX_PTL_LOCK_ALT_HEX hex digits,
+ * where a file the server may not use is at ".<file>.lock" */
+#define PMIX_PTL_LOCK_FLOCK_AT  "flock-at:"
+#define PMIX_PTL_LOCK_ALT_HEX   16
 #define PMIX_PTL_LOCK_SUFFIX    ".lock"
 #define PMIX_PTL_LOCK_DIR       ".lock"
 
@@ -598,14 +604,28 @@ PMIX_EXPORT bool pmix_ptl_base_server_gone(int dirfd, const char *name, uid_t ow
  * it. Caller frees; NULL if out of memory */
 PMIX_EXPORT char *pmix_ptl_base_lock_name(const char *name, bool in_dir);
 
+/* The same, for a lock that has a name of its own (`alt`, as
+ * pmix_ptl_base_take_lock gave it) when alt is not NULL */
+PMIX_EXPORT char *pmix_ptl_base_lock_path(const char *name, bool in_dir, const char *alt);
+
+/* Whether `alt` is a name pmix_ptl_base_take_lock could have given the
+ * lock of the rendezvous file `name` (a path, or a name alone): the
+ * file's name in the same directory, ".<file>.lock." before it and
+ * PMIX_PTL_LOCK_ALT_HEX lower-case hex digits after, and nothing else */
+PMIX_EXPORT bool pmix_ptl_base_lock_alt_ok(const char *name, const char *alt);
+
 /* Take and hold the lock file for the rendezvous file `name` in dirfd:
  * our own, created 0600 if it is not there. The descriptor;
  * PMIX_PTL_LOCK_BUSY when another server holds it - a reader's moment
  * with it is waited out; or -1 when the name is not ours to use, or the
  * file system does not lock, in which case a lock file this call made,
- * or one of ours there already, is removed */
+ * or one of ours there already, is removed. Beside the file (not
+ * `in_dir`), a file at the lock's name that we may not use - another
+ * user's, a link, one others can open - does not stop us: a lock file
+ * of a name of our own is made instead, and *alt is that name (caller
+ * frees). *alt is NULL otherwise */
 #define PMIX_PTL_LOCK_BUSY -2
-PMIX_EXPORT int pmix_ptl_base_take_lock(int dirfd, const char *name, bool in_dir);
+PMIX_EXPORT int pmix_ptl_base_take_lock(int dirfd, const char *name, bool in_dir, char **alt);
 
 typedef struct {
     pmix_list_item_t super;
