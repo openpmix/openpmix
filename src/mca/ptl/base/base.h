@@ -110,6 +110,14 @@ typedef struct {
 } pmix_ptl_base_active_t;
 PMIX_CLASS_DECLARATION(pmix_ptl_base_active_t);
 
+/* What the server that started us said of its user namespace, against
+ * ours: nothing, the same one, or another */
+typedef enum {
+    PMIX_PTL_USERNS_UNSTATED = 0,
+    PMIX_PTL_USERNS_SAME,
+    PMIX_PTL_USERNS_OTHER
+} pmix_ptl_userns_t;
+
 /* framework globals */
 struct pmix_ptl_base_t {
     bool initialized;
@@ -123,6 +131,11 @@ struct pmix_ptl_base_t {
     pmix_listener_t local_listener;
     uid_t local_uid;
     gid_t local_gid;
+    /* ... and the user namespace it was opened in (pmix_util_userns_id),
+     * when there is one to name: what PMIX_SERVER_LOCAL_URI says of it */
+    bool local_userns_known;
+    uint64_t local_userns_dev;
+    uint64_t local_userns_ino;
     /* Who the server a connection reaches on the local transport must be,
      * as the kernel reports it: the uid and gid the server that launched
      * us named, when it named them - else our own uid, or one that
@@ -138,6 +151,10 @@ struct pmix_ptl_base_t {
      * see pmix_ptl_base_judge_required */
     bool server_uid_given;
     uid_t server_uid;
+    /* whether that server said it runs in our user namespace, so that its
+     * uid and gid are numbered as the kernel numbers them for us - see
+     * pmix_ptl_base_expected_id */
+    pmix_ptl_userns_t server_expect_userns;
     /* whether the server may be connected to where the kernel cannot name
      * its user - its address came from a source that vouches for it: the
      * environment it started us with, a URI passed directly, or a file the
@@ -360,17 +377,33 @@ PMIX_EXPORT extern pmix_ptl_base_t pmix_ptl_base;
 
 /* The variable a server puts the same URI in for the processes it starts,
  * followed by ";<uid>:<gid>" - the identity the kernel must report for the
- * server at the far end. No released reader builds or reads this name */
+ * server at the far end - and ":<dev>.<ino>", the user namespace those
+ * ids are numbered in, where the server can name it. No released reader
+ * builds or reads this name */
 #define PMIX_PTL_LOCAL_URI_ENV "PMIX_SERVER_LOCAL_URI"
 
 /* Build the value of PMIX_SERVER_LOCAL_URI for our local listener, or
- * NULL if there is none */
+ * NULL if there is none: "<uri>;<uid>:<gid>", and ":<dev>.<ino>" after it
+ * naming our user namespace where there is one */
 PMIX_EXPORT char *pmix_ptl_base_local_uri_value(void);
 
-/* Split a PMIX_SERVER_LOCAL_URI value into the URI and the uid and gid the
- * server is to be. PMIX_ERR_BAD_PARAM if it is not that shape */
+/* Split a PMIX_SERVER_LOCAL_URI value into the URI, the uid and gid the
+ * server is to be, and the user namespace it is in - *ns_given false
+ * when the value names none. PMIX_ERR_BAD_PARAM if it is not that shape */
 PMIX_EXPORT pmix_status_t pmix_ptl_base_parse_local_uri(const char *value, char **uri,
-                                                        uid_t *uid, gid_t *gid);
+                                                        uid_t *uid, gid_t *gid, bool *ns_given,
+                                                        uint64_t *ns_dev, uint64_t *ns_ino);
+
+/* Whether `kid`, an id the kernel reports for the server at the far end,
+ * is `want`, the id the server that started us named in its own user
+ * namespace. In ours (PMIX_PTL_USERNS_SAME) the numbers are compared as
+ * they are; in another, the kernel's is first translated by `mapfile`
+ * (/proc/self/uid_map or gid_map) into our parent namespace's numbering,
+ * where the server's is. With no word on it (PMIX_PTL_USERNS_UNSTATED),
+ * the two numberings are taken to be one only where the map maps every
+ * id to itself */
+PMIX_EXPORT bool pmix_ptl_base_expected_id(const char *mapfile, uint32_t kid, uint32_t want,
+                                           pmix_ptl_userns_t userns);
 
 /* If the server that started us named its local transport's address, in
  * PMIX_SERVER_LOCAL_URI, give it in *uri (ours to free) and expect the
@@ -416,14 +449,15 @@ typedef enum {
  * by `vouched` alone.
  *
  * A named one must be the uid and gid the server that started us gave
- * (`given`) - directly, or as the ids the maps translate the kernel's to -
- * else our own user, or a user (or, with a gid, a group)
- * ptl_base_server_access names - and root only when `root_ok`: the caller
- * said to, by requiring uid 0 */
+ * (`given`), compared as pmix_ptl_base_expected_id compares them for the
+ * user namespace the server said it is in (`userns`) - else our own user,
+ * or a user (or, with a gid, a group) ptl_base_server_access names - and
+ * root only when `root_ok`: the caller said to, by requiring uid 0 */
 PMIX_EXPORT pmix_ptl_judgement_t pmix_ptl_base_judge_server(const char *uidmap,
                                                             const char *gidmap, bool answered,
                                                             uid_t kuid, bool havegid, gid_t kgid,
                                                             bool given, uid_t uid, gid_t gid,
+                                                            pmix_ptl_userns_t userns,
                                                             bool vouched, bool root_ok);
 
 /* Whether the connect under way was told to take a server running as

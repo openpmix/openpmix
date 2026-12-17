@@ -381,7 +381,12 @@ local socket.
      - name itself to the server
    * - ``PMIX_SERVER_LOCAL_URI``
      - the local socket's URI, then ``;<uid>:<gid>`` - the effective
-       uid and gid the server runs as
+       uid and gid the server runs as - and, on Linux, where
+       ``/proc/self/ns/user`` exists, ``:<dev>.<ino>`` naming the user
+       namespace it runs in (that file's device and inode). A client
+       passes over any field after another ``:``, which a later
+       release may add - after an empty namespace field where the
+       server has none
      - connect to the local socket, and check that the server there is
        the one that started it. Clients of earlier releases ignore it
    * - ``PMIX_CONNECT_TOKEN``
@@ -520,10 +525,17 @@ sends its request:
 
 * **A process the server started** was told who the server is, in
   ``PMIX_SERVER_LOCAL_URI``. The kernel's uid and gid must equal those.
-  A process in a user namespace of its own - a rootless container, say -
-  is shown the server's ids as its namespace maps them; it maps them back
-  to its parent namespace's, through ``/proc/self/uid_map`` and
-  ``gid_map``, before comparing. A server whose ids its namespace does
+  The value also says which user namespace the server runs in, and the
+  process compares that with its own once. In the same one the numbers
+  are compared as they are. A process in a user namespace of its own - a
+  rootless container, say - is shown the server's ids as its namespace
+  maps them; it maps them back to its parent namespace's, through
+  ``/proc/self/uid_map`` and ``gid_map``, and compares only those: a
+  process of its own namespace that happens to have the server's numbers
+  is not the server. The map goes up one level only, so a process whose
+  namespace is nested further below the server's is refused its server.
+  A value that names no namespace is compared as it is
+  only where the map maps every id to itself. A server whose ids its namespace does
   not map - the kernel shows them as the overflow id, 65534 - cannot be
   named; see "A server the kernel cannot name" below.
 * **Any other process** - a tool that found the server through a

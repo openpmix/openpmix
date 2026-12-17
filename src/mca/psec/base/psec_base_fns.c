@@ -176,10 +176,28 @@ static int sys_pwuid(uid_t uid, struct passwd *pwd, char *buf, size_t len,
 }
 
 #ifdef HAVE_GRP_H
-static int sys_grgid(gid_t gid, struct group *grp, char *buf, size_t len,
-                     struct group **result)
+/* getgrouplist, which macOS declares over int rather than gid_t */
+static int sys_grouplist(const char *name, gid_t base, gid_t *groups, int *ngroups)
 {
-    return getgrgid_r(gid, grp, buf, len, result);
+#    if defined(__APPLE__)
+    int *list, rc, i;
+
+    if (0 >= *ngroups) {
+        return -1;
+    }
+    list = (int *) malloc((size_t) *ngroups * sizeof(int));
+    if (NULL == list) {
+        return -1;
+    }
+    rc = getgrouplist(name, (int) base, list, ngroups);
+    for (i = 0; 0 <= rc && i < *ngroups; i++) {
+        groups[i] = (gid_t) list[i];
+    }
+    free(list);
+    return rc;
+#    else
+    return getgrouplist(name, base, groups, ngroups);
+#    endif
 }
 #endif
 
@@ -194,21 +212,24 @@ static time_t sys_now(void)
 pmix_psec_base_gid_ops_t pmix_psec_base_gid_ops = {
     .pwuid = sys_pwuid,
 #ifdef HAVE_GRP_H
-    .grgid = sys_grgid,
+    .grouplist = sys_grouplist,
 #else
-    .grgid = NULL,
+    .grouplist = NULL,
 #endif
     .now = sys_now
 };
 
-/* The cached (uid, gid) answers. An entry is live for
- * PMIX_PSEC_BASE_GID_CACHE_TTL seconds from `stamp`; `used` orders the
- * entries by their last use, for dropping the least recently used one,
- * and is zero in an empty entry */
+/* The cached answers, one per uid: whether it has a passwd entry, and if
+ * so its primary group and every group the group database lists it in.
+ * An entry is live for PMIX_PSEC_BASE_GID_CACHE_TTL seconds from `stamp`;
+ * `used` orders the entries by their last use, for dropping the least
+ * recently used one, and is zero in an empty entry */
 typedef struct {
     uid_t uid;
-    gid_t gid;
-    bool held;
+    bool known;
+    gid_t primary;
+    gid_t *gids;
+    int ngids;
     time_t stamp;
     uint64_t used;
 } gid_cache_entry_t;
@@ -216,9 +237,19 @@ typedef struct {
 static gid_cache_entry_t gid_cache[PMIX_PSEC_BASE_GID_CACHE_SIZE];
 static uint64_t gid_cache_tick = 0;
 
+static void gid_cache_clear(gid_cache_entry_t *e)
+{
+    free(e->gids);
+    memset(e, 0, sizeof(*e));
+}
+
 void pmix_psec_base_gid_cache_flush(void)
 {
-    memset(gid_cache, 0, sizeof(gid_cache));
+    size_t n;
+
+    for (n = 0; n < PMIX_PSEC_BASE_GID_CACHE_SIZE; n++) {
+        gid_cache_clear(&gid_cache[n]);
+    }
     gid_cache_tick = 0;
 }
 
@@ -227,8 +258,6 @@ static bool gid_cache_live(const gid_cache_entry_t *e, time_t now)
     return 0 != e->used && now - e->stamp < PMIX_PSEC_BASE_GID_CACHE_TTL;
 }
 
-/* Ask the passwd and group databases. *answered is false when a buffer
- * for the entry could not be allocated, so no lookup reached an answer */
 /* A lookup that failed (as opposed to one that found no entry) gives no
  * answer, so nothing is cached for it. POSIX lets "no entry" come back as
  * 0, ENOENT, ESRCH, EBADF or EPERM */
@@ -237,18 +266,25 @@ static bool lookup_answered(int rc)
     return 0 == rc || ENOENT == rc || ESRCH == rc || EBADF == rc || EPERM == rc;
 }
 
-static bool gid_lookup(uid_t uid, gid_t gid, bool *answered)
+/* Ask the passwd and group databases about uid, into `e`. False when no
+ * whole answer was reached - a lookup failed, or a buffer could not be
+ * allocated - and then it is not to be kept: `e` then holds what was
+ * learned, a passwd entry's primary group with no list, for this call
+ * alone, and the caller clears it */
+static bool uid_lookup(uid_t uid, gid_cache_entry_t *e)
 {
     struct passwd pwd, *pw = NULL;
-    char *pwbuf, *grbuf = NULL, *tmp;
-    size_t pwlen, grlen;
-    bool held = false;
+    char *pwbuf, *tmp;
+    size_t pwlen;
+    bool answered = false;
     int rc = 0;
 #ifdef HAVE_GRP_H
-    struct group grp, *gr = NULL;
+    gid_t *list;
+    int size, n;
 #endif
 
-    *answered = false;
+    memset(e, 0, sizeof(*e));
+    e->uid = uid;
 
     pwbuf = entry_buffer(_SC_GETPW_R_SIZE_MAX, &pwlen);
     while (NULL != pwbuf &&
@@ -263,56 +299,74 @@ static bool gid_lookup(uid_t uid, gid_t gid, bool *answered)
     if (NULL == pwbuf) {
         goto done;
     }
-    if (NULL == pw && !lookup_answered(rc)) {
-        goto done;
-    }
     if (NULL == pw) {
-        /* no passwd entry for this uid - nothing we can say it holds */
-        *answered = true;
+        /* no passwd entry for this uid - it holds no group - or no answer */
+        answered = lookup_answered(rc);
         goto done;
     }
-    if (pw->pw_gid == gid) {
-        held = true;
-        *answered = true;
-        goto done;
-    }
+    e->known = true;
+    e->primary = pw->pw_gid;
 
 #ifdef HAVE_GRP_H
-    grbuf = entry_buffer(_SC_GETGR_R_SIZE_MAX, &grlen);
-    while (NULL != grbuf &&
-           ERANGE == (rc = pmix_psec_base_gid_ops.grgid(gid, &grp, grbuf, grlen, &gr))) {
-        grlen *= 2;
-        tmp = (char *) realloc(grbuf, grlen);
-        if (NULL == tmp) {
+    /* every group it is listed in, in one look at the group database. The
+     * list is read whole or not at all: one too small for it fails, and is
+     * tried again larger */
+    for (size = 64; size <= PMIX_PSEC_BASE_MAX_GROUPS;) {
+        list = (gid_t *) malloc((size_t) size * sizeof(gid_t));
+        if (NULL == list) {
             goto done;
         }
-        grbuf = tmp;
+        n = size;
+        rc = pmix_psec_base_gid_ops.grouplist(pw->pw_name, pw->pw_gid, list, &n);
+        if (0 <= rc && 0 <= n && n <= size) {
+            e->gids = list;
+            e->ngids = n;
+            answered = true;
+            goto done;
+        }
+        free(list);
+        /* glibc says how many it needs; elsewhere, twice as many */
+        if (n > size && n <= PMIX_PSEC_BASE_MAX_GROUPS) {
+            size = n;
+        } else if (size < PMIX_PSEC_BASE_MAX_GROUPS && 2 * size > PMIX_PSEC_BASE_MAX_GROUPS) {
+            size = PMIX_PSEC_BASE_MAX_GROUPS;
+        } else {
+            size *= 2;
+        }
     }
-    if (NULL == grbuf) {
-        goto done;
-    }
-    if (NULL == gr && !lookup_answered(rc)) {
-        goto done;
-    }
-    if (NULL != gr && 0 <= PMIx_Argv_idx(gr->gr_mem, pw->pw_name)) {
-        held = true;
-    }
+    /* more groups than any system allows: no answer */
 #else
-    PMIX_HIDE_UNUSED_PARAMS(grlen);
+    answered = true;
 #endif
-    *answered = true;
 
 done:
     free(pwbuf);
-    free(grbuf);
-    return held;
+    return answered;
+}
+
+static bool entry_holds(const gid_cache_entry_t *e, gid_t gid)
+{
+    int n;
+
+    if (!e->known) {
+        return false;
+    }
+    if (e->primary == gid) {
+        return true;
+    }
+    for (n = 0; n < e->ngids; n++) {
+        if (e->gids[n] == gid) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool pmix_psec_base_gid_held(uid_t uid, gid_t gid)
 {
-    gid_cache_entry_t *e, *slot = NULL;
+    gid_cache_entry_t *e, *slot = NULL, fresh;
     time_t now;
-    bool held, answered;
+    bool held;
     size_t n;
 
     if (0 == uid) {
@@ -322,9 +376,9 @@ bool pmix_psec_base_gid_held(uid_t uid, gid_t gid)
     now = pmix_psec_base_gid_ops.now();
     for (n = 0; n < PMIX_PSEC_BASE_GID_CACHE_SIZE; n++) {
         e = &gid_cache[n];
-        if (gid_cache_live(e, now) && uid == e->uid && gid == e->gid) {
+        if (gid_cache_live(e, now) && uid == e->uid) {
             e->used = ++gid_cache_tick;
-            return e->held;
+            return entry_holds(e, gid);
         }
         /* the place for a new answer: an empty or expired entry, or
          * else the least recently used one */
@@ -334,14 +388,18 @@ bool pmix_psec_base_gid_held(uid_t uid, gid_t gid)
         }
     }
 
-    held = gid_lookup(uid, gid, &answered);
-    if (answered) {
-        /* the lookup may have taken a while */
-        slot->uid = uid;
-        slot->gid = gid;
-        slot->held = held;
-        slot->stamp = pmix_psec_base_gid_ops.now();
-        slot->used = ++gid_cache_tick;
+    if (!uid_lookup(uid, &fresh)) {
+        /* answered as far as it got - a primary group the passwd entry
+         * names is still held - and not kept */
+        held = entry_holds(&fresh, gid);
+        gid_cache_clear(&fresh);
+        return held;
     }
+    held = entry_holds(&fresh, gid);
+    gid_cache_clear(slot);
+    *slot = fresh;
+    /* the lookup may have taken a while */
+    slot->stamp = pmix_psec_base_gid_ops.now();
+    slot->used = ++gid_cache_tick;
     return held;
 }

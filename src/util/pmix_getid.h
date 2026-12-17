@@ -247,6 +247,11 @@ PMIX_EXPORT pmix_status_t pmix_util_id_to_parent(const char *mapfile, uint32_t i
  * each of them as the overflow id */
 PMIX_EXPORT bool pmix_util_id_map_is_identity(const char *mapfile);
 
+/* The user namespace this process runs in, as the kernel names it: the
+ * device and inode of /proc/self/ns/user. False where there is none to
+ * read - a platform without user namespaces, or no /proc */
+PMIX_EXPORT bool pmix_util_userns_id(uint64_t *dev, uint64_t *ino);
+
 /* The uid, and the gid, the kernel reports for an id not mapped into this
  * process's user namespace: /proc/sys/kernel/overflowuid and overflowgid,
  * 65534 where those cannot be read */

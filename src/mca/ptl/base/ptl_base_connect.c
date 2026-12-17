@@ -1676,6 +1676,7 @@ cleanup:
     /* an identity we were told to expect was for this connect alone, as
      * was its bound */
     pmix_ptl_base.server_expect_given = false;
+    pmix_ptl_base.server_expect_userns = PMIX_PTL_USERNS_UNSTATED;
     pmix_ptl_base.connect_wait = 0;
     pmix_ptl_base.server_named = false;
     pmix_ptl_base.server_release_vouched = false;

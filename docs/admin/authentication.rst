@@ -233,6 +233,14 @@ parameters, because they depend on how the host is deployed:
   own host's, and a server refuses a TCP peer at such an address.
 * **Clients are always checked** against the user and group the host
   registered them with. No setting changes that.
+* **A tool takes a system server by its user.** A tool looking for the
+  system server talks to one running as the tool's own user or as a user
+  ``ptl_base_server_access`` names, and to one running as root only when
+  told to: ``PMIX_SERVER_UID`` of 0, or ``ptl_base_server_access`` naming
+  root. A server started by a
+  process of the tool's own user is therefore taken as the system server
+  by that user's tools. This is by design: access is decided by user, and
+  a process of a user already acts as that user.
 
 Consult your host environment's documentation for how it exposes these
 choices.

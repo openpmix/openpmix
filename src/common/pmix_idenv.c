@@ -16,6 +16,7 @@
 #include "src/util/pmix_environ.h"
 #include "src/util/pmix_printf.h"
 
+#include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -80,6 +81,25 @@ static bool is_idvar(const char *s, size_t len)
     return false;
 }
 
+/* A pipe whose ends a program exec'd does not inherit: a host thread may
+ * fork and exec while it is open. Made so at once where pipe2 exists, and
+ * just after elsewhere */
+static int cloexec_pipe(int p[2])
+{
+#if defined(HAVE_PIPE2) && !defined(__APPLE__)
+    /* not on macOS: its SDK has pipe2 only from macOS 27, and a library
+     * built there may be run on an earlier release */
+    return pipe2(p, O_CLOEXEC);
+#else
+    if (0 != pipe(p)) {
+        return -1;
+    }
+    (void) fcntl(p[0], F_SETFD, FD_CLOEXEC);
+    (void) fcntl(p[1], F_SETFD, FD_CLOEXEC);
+    return 0;
+#endif
+}
+
 /* Overwrite s where it lies - unless this process may not write there, as
  * it may not a string a program handed putenv(). The kernel copies the
  * zeros in from a pipe, and refuses an address it cannot write with
@@ -90,7 +110,7 @@ static void wipe_in_place(char *s)
     size_t len, n;
     int p[2];
 
-    if (NULL == s || 0 == (len = strlen(s)) || 0 != pipe(p)) {
+    if (NULL == s || 0 == (len = strlen(s)) || 0 != cloexec_pipe(p)) {
         return;
     }
     memset(zeros, 0, sizeof(zeros));

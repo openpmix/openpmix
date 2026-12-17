@@ -152,6 +152,14 @@ such an owner as root, so these directories are not refused for their
 owner. They are still refused if others may write them and they are
 not sticky.
 
+A client or tool in a container with a user namespace of its own needs
+that namespace to be one level below the server's: the server's user and
+group mapped into it, and its parent the namespace the server runs in.
+One nested deeper - rootless Podman with ``--userns=keep-id``, for
+example - cannot check its server, and fails its initialization. See
+"Running a Peer in a Container" in
+:doc:`/how-things-work/authentication/native`.
+
 For more on PMIx temporary files, see "Temporary files" in
 :doc:`authentication`. :doc:`/how-things-work/ptl` describes the check
 in detail.
