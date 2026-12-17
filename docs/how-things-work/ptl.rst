@@ -475,7 +475,10 @@ most specific to least:
   the other. A system role's file is looked for in the system tmpdir the
   host named, else ``/run/pmix`` and ``/var/run/pmix``, then root's and
   the tool's own ``pmix-user`` directories, its ``$XDG_RUNTIME_DIR/pmix``,
-  and the ``pmix-user`` directories of the listed users. Only with legacy servers on (``ptl_base_legacy_servers``, in a
+  and the ``pmix-user`` directories of the listed users - root's places
+  (``/run/pmix``, ``/var/run/pmix`` and root's ``pmix-user`` directory)
+  only by a tool running as root, or one whose ``PMIX_SERVER_UID`` is 0,
+  for any lookup. Only with legacy servers on (``ptl_base_legacy_servers``, in a
   PMIx configured ``--enable-legacy-servers``) does a
   tool also walk the whole system tmpdir, ``ptl_base_search_depth``
   levels deep, and look at the system tmpdir itself for a system role -
@@ -740,7 +743,8 @@ the connect's ``PMIX_TIMEOUT`` says otherwise; the wait defaults to 60
 seconds, and 0 removes the bound; ``handshake_max_retries`` is accepted
 and no longer used),
 ``server_access`` (servers a client or tool will
-talk to over the local socket besides one of its own user or root, as
+talk to over the local socket besides one of its own user - and root's,
+where the connect names uid 0 in ``PMIX_SERVER_UID`` - as
 ``users=<list>,groups=<list>``, each list user or group names or numbers
 separated by ``:``; a name the system does not know, an empty list, or
 a directive given twice fails init),

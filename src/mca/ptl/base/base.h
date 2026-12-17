@@ -125,8 +125,10 @@ struct pmix_ptl_base_t {
     gid_t local_gid;
     /* Who the server a connection reaches on the local transport must be,
      * as the kernel reports it: the uid and gid the server that launched
-     * us named, when it named them - else our own uid, root, or one that
-     * ptl_base_server_access allows. See pmix_ptl_base_check_server */
+     * us named, when it named them - else our own uid, or one that
+     * ptl_base_server_access allows, and root only where the connect was
+     * told to take it (a PMIX_SERVER_UID of 0). See
+     * pmix_ptl_base_check_server */
     bool server_expect_given;
     uid_t server_expect_uid;
     gid_t server_expect_gid;
@@ -410,13 +412,19 @@ typedef enum {
  *
  * A named one must be the uid and gid the server that started us gave
  * (`given`) - directly, or as the ids the maps translate the kernel's to -
- * else our own user, root, or a user (or, with a gid, a group)
- * ptl_base_server_access names */
+ * else our own user, or a user (or, with a gid, a group)
+ * ptl_base_server_access names - and root only when `root_ok`: the caller
+ * said to, by requiring uid 0 */
 PMIX_EXPORT pmix_ptl_judgement_t pmix_ptl_base_judge_server(const char *uidmap,
                                                             const char *gidmap, bool answered,
                                                             uid_t kuid, bool havegid, gid_t kgid,
                                                             bool given, uid_t uid, gid_t gid,
-                                                            bool vouched);
+                                                            bool vouched, bool root_ok);
+
+/* Whether the connect under way was told to take a server running as
+ * root: its PMIX_SERVER_UID is 0. Asking for a system server is not
+ * enough. A uid 0 ptl_base_server_access names is taken apart from this */
+PMIX_EXPORT bool pmix_ptl_base_root_requested(void);
 
 /* What a judgement becomes when the caller requires the server to run as
  * `ruid` (PMIX_SERVER_UID): one taken stands only if the kernel named the
@@ -433,7 +441,8 @@ PMIX_EXPORT bool pmix_ptl_base_rndz_file_sound(const char *filename, const struc
 
 /* Whether a file the caller named vouches for its server: it is sound
  * (pmix_ptl_base_rndz_file_sound) and owned by the user we were told to
- * expect, our own user, root, a user ptl_base_server_access names, or an
+ * expect, our own user, root where the connect asked for it
+ * (pmix_ptl_base_root_requested), a user ptl_base_server_access names, or an
  * id from outside our user namespace - a process inside one cannot make a
  * file such an id owns, so it was made outside, and the user named it.
  * `uidmap` is the map that decides the last (/proc/self/uid_map) */
@@ -922,7 +931,10 @@ PMIX_EXPORT int pmix_ptl_base_open_system_dir(char **path);
  * /var/run/pmix, root's pmix-user directory, our own user's and our
  * $XDG_RUNTIME_DIR/pmix; for the others, our own user's, our
  * $XDG_RUNTIME_DIR/pmix and root's; and then the pmix-user directories of
- * the users ptl_base_server_access names. An argv the caller frees */
+ * the users ptl_base_server_access names. Root's places - /run/pmix,
+ * /var/run/pmix and its pmix-user directory - are looked in only by root,
+ * or where pmix_ptl_base_root_requested() (for the others, only the
+ * latter). An argv the caller frees */
 PMIX_EXPORT char **pmix_ptl_base_rndz_dirs(bool system_role);
 
 /* Whether a URI is a TCP one - by its scheme alone, so that a PMIx built
@@ -965,15 +977,16 @@ PMIX_EXPORT bool pmix_ptl_base_private_group(uid_t owner, gid_t group);
 PMIX_EXPORT pmix_status_t pmix_ptl_base_check_tmpdirs(void);
 
 /* Whether a system role's rendezvous file is one whose server a reader
- * takes: owned by root, our own user, or a user ptl_base_server_access
- * names */
+ * takes: owned by our own user, a user ptl_base_server_access names, or
+ * root where pmix_ptl_base_root_requested() */
 PMIX_EXPORT bool pmix_ptl_base_system_owner_ok(const pmix_connection_t *cn);
 
 /* Whether a rendezvous file a search found is one whose server this
  * process takes, by its owner - the uid pmix_ptl_base_check_server then
  * requires the kernel to name for the server: the uid the server that
- * started us named, when it named one; else root, our own user, or a user
- * ptl_base_server_access names - or, for a server on the local socket,
+ * started us named, when it named one; else our own user, or a user
+ * ptl_base_server_access names, and root only when the connect requires
+ * uid 0 (PMIX_SERVER_UID) - or, for a server on the local socket,
  * any owner while ptl_base_server_access names a group, which a file's
  * owner does not say. A file whose owner is not known is kept */
 PMIX_EXPORT bool pmix_ptl_base_search_owner_ok(const pmix_connection_t *cn);

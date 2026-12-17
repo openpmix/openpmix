@@ -80,8 +80,10 @@ Who the tool is, and whom it may reach
   the tool claims is replaced; a group it asks to be charged to stands
   only if it is one of the groups the kernel reports.
 * **The tool checks the server too.** It talks to a server running as
-  its own user or as root, or one that ``ptl_base_server_access``
-  names.
+  its own user, or one that ``ptl_base_server_access`` names - and to
+  one running as root only when told to, by uid 0 in
+  ``PMIX_SERVER_UID``. Asking for a system server, scheduler or system
+  controller is not enough.
 * **A server takes tools only if its host asked for tool support.**
 * **Tools of another user are refused by default.** The host must
   allow them; and a tool it allows sees only the jobs whose access

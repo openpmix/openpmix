@@ -7,6 +7,14 @@ series, in reverse chronological order.
 7.0.0 -- TBD
 ------------
 Detailed changes since v6.1.0:
+ - A tool or singleton connects to a server running as root only when
+   told to: by naming uid 0 in ``PMIX_SERVER_UID``, or by a
+   ``ptl_base_server_access`` that names root. It took one as readily
+   as a server of its own user, on any connect - by URI, pid, namespace
+   or named file, by the default search, and to the system server,
+   scheduler or system controller. Those servers are still taken when
+   they run as the tool's own user or one ``ptl_base_server_access``
+   names.
  - A tool can name the user its server must run as: given
    ``PMIX_SERVER_UID``, a new attribute, ``PMIx_tool_init`` and
    ``PMIx_tool_attach_to_server`` connect only to a server the kernel

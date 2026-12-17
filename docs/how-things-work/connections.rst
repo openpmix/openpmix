@@ -298,8 +298,8 @@ tools find it, in a directory only its user can write:
 own directory is at that name, ``$XDG_RUNTIME_DIR/pmix``, where that is a
 directory of its user's that no other user can write. A root system
 server, scheduler or system controller writes its file in ``/run/pmix``.
-A tool looks there,
-and in the directories of the other users whose servers it may talk to;
+A tool looks there only when it runs as root or is told to take a server
+of root's (``PMIX_SERVER_UID`` 0), and in the directories of the other users whose servers it may talk to;
 it walks the whole system tmpdir, as an earlier release did, only with
 legacy servers on (``ptl_base_legacy_servers``). The details are in :doc:`ptl`. Each file holds the URI, the
 server's version, pid, uid and gid, the local socket's URI, the wire
@@ -521,10 +521,19 @@ sends its request:
   not map - the kernel shows them as the overflow id, 65534 - cannot be
   named; see "A server the kernel cannot name" below.
 * **Any other process** - a tool that found the server through a
-  rendezvous file, say - talks to a server running as its own user or as
-  root, or as a user or group the ``ptl_base_server_access`` parameter
-  names (``users=<list>,groups=<list>``). The gid checked is the
-  server's effective gid.
+  rendezvous file, say - talks to a server running as its own user, or
+  as a user or group the ``ptl_base_server_access`` parameter names
+  (``users=<list>,groups=<list>``). The gid checked is the server's
+  effective gid. It talks to a server running as root only when told
+  to: by naming uid 0 in ``PMIX_SERVER_UID``, or by a
+  ``ptl_base_server_access`` that names root. Asking for the system
+  server, the scheduler or the system controller
+  (``PMIX_CONNECT_TO_SYSTEM``, ``PMIX_CONNECT_SYSTEM_FIRST``,
+  ``PMIX_CONNECT_TO_SCHEDULER``, ``PMIX_CONNECT_TO_SYS_CONTROLLER``) is
+  not enough: such a server of the tool's own user is taken, and one of
+  root's is not. Nor does a lookup look in ``/run/pmix``, ``/var/run/pmix``
+  or root's pmix-user directory, or take a file of root's, unless the
+  connect names uid 0 - or the process is root itself.
 
 A server that fails the check is not talked to. The process reports the
 uid and gid it found and what it expected.
@@ -532,8 +541,10 @@ uid and gid it found and what it expected.
 **A tool that names the server's user** - ``PMIX_SERVER_UID``, given to
 ``PMIx_tool_init`` or ``PMIx_tool_attach_to_server`` - narrows the rule
 above to that one uid: the kernel's uid must equal it, on the local
-socket and over TCP alike. Neither root nor a user
-``ptl_base_server_access`` names is taken in its place, and a server the
+socket and over TCP alike. The uid must be one the rule takes - the
+tool's own, one ``ptl_base_server_access`` names, or 0, which is how a
+connect is told to take a server running as root.
+No other uid is taken in its place, and a server the
 kernel cannot name is refused whatever its address came from (help topic
 ``server-uid-unnamed``): a source that vouches for the address says
 nothing of the server's user. Either refusal is
@@ -546,8 +557,9 @@ process that is not root only its own connections, the owner is the user
 the process holding the server's end runs as, and a process that is not
 root finds that only among its own user's processes: a server of another
 user is not found there. A process applies the same rule by
-user alone: a server running as its own user, as root, or as a user
-``ptl_base_server_access`` names. A server the table does not show is
+user alone: a server running as its own user, or as a user
+``ptl_base_server_access`` names - or as root, where the connect asked
+for it. A server the table does not show is
 refused (``PMIX_ERR_INVALID_CRED``), and so is one the process could not
 ask about because it is out of descriptors or memory. A table that
 cannot be read - ``/proc`` mounted with ``hidepid``, or kept from a
@@ -596,7 +608,8 @@ that **vouches** for it - one the user or the launcher answers for:
   - it is the file at the name, not a link to one nor one of several
     names for it, and a regular file only its owner can write;
   - its owner is the user the process was told to expect, the process's
-    own user, root, a user ``ptl_base_server_access`` names, or an id
+    own user, a user ``ptl_base_server_access`` names, root where the
+    connect requires uid 0 (``PMIX_SERVER_UID``), or an id
     from outside the process's user namespace. A process inside a
     namespace cannot make a file such an id owns, so the file was made
     outside, and the user named it.

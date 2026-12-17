@@ -20,8 +20,9 @@
 #
 # Neither is in the other's groups. Two settings let them meet: the DVM
 # takes tools of other users only with PRTE_MCA_pmix_no_foreign_tools=0,
-# and jobuser's prun talks to a server of another user only when
-# PMIX_MCA_ptl_base_server_access names it.
+# and jobuser's prun and tools talk to a server of another user - root
+# included - only when PMIX_MCA_ptl_base_server_access names it (ACCESS,
+# set for each DVM below).
 #
 # Cases, with a DVM of dvmsvc:
 #   0. a job of jobuser is refused (PMIX_ERR_NO_PERMISSIONS), and one
@@ -145,12 +146,12 @@ stop_dvm() {
     wait $DVMPID 2> /dev/null
     DVMPID=
 }
-# prun as jobuser against the DVM of $1
+# prun as jobuser against the DVM of $1, which ACCESS names
 run_job() {
     local tag=$1
     shift
     eval timeout $TMO runuser -u $JOBUSER -- env PATH=\"\$PATH\" LD_LIBRARY_PATH=\"\$LD_LIBRARY_PATH\" \
-        PMIX_MCA_ptl_base_server_access=users=$DVMUSER \
+        PMIX_MCA_ptl_base_server_access=$ACCESS \
         prun --dvm-uri file:$W/$tag/uri $JOBOPTS "$@"
 }
 # a directory of jobuser's own
@@ -202,6 +203,7 @@ files_cases() {
 
 echo
 echo "=== a DVM of $DVMUSER, prun of $JOBUSER ==="
+ACCESS=users=$DVMUSER
 echo
 
 if ! start_dvm $DVMUSER dvm; then
@@ -226,6 +228,7 @@ check "0: the DVM of $DVMUSER logs no PMIx error" eval '! grep -q "PMIX ERROR" $
 
 echo
 echo "=== a DVM of root, prun of $JOBUSER, output files ==="
+ACCESS=users=root
 echo
 
 if ! start_dvm root rootdvm --allow-run-as-root; then
@@ -266,6 +269,7 @@ check "4: ...and with --output for the parent too" owned_right $out
 mkdir $W/shared
 chmod 1777 $W/shared
 timeout $TMO runuser -u $JOBUSER -- env PATH="$PATH" LD_LIBRARY_PATH="$LD_LIBRARY_PATH" \
+    PMIX_MCA_ptl_base_server_access=$ACCESS \
     $W/cc/mu_spawn --tool $W/rootdvm/uri --nofwd --dir $W/shared -- $PRINT > $W/tool5.log 2>&1
 check "5: a tool's job forwarding no output to it runs" [ 0 -eq $? ]
 check "5: the DVM writes its files, as $JOBUSER" owned_right $W/shared

@@ -150,7 +150,9 @@ should. The sections after this one give the full tables.
    * - The server runs as a service account, not as root or as the
        users
      - users' tools will not talk to it: a tool talks only to a server
-       running as its own user or root, or one that started it.
+       running as its own user, or one that started it - and to one
+       running as root only when told to (uid 0 in ``PMIX_SERVER_UID``,
+       or root in ``ptl_base_server_access``).
      - Name the account in ``ptl_base_server_access``
        (``users=<account>``) in the users' parameter file.
    * - Something other than the server's own directory is at
@@ -395,10 +397,12 @@ directory* is ``PMIX_SYSTEM_TMPDIR`` when the host names one, else
 the server's user directory.
 
 **What a tool believes.** A tool reads a file only if its owner is the
-tool's own user, root, or a user ``ptl_base_server_access`` names, and
-talks only to a server that the kernel says runs as that user. A server
-whose files tools of another user are to find runs as root, or as that
-user, or is named in those users' ``ptl_base_server_access``.
+tool's own user or a user ``ptl_base_server_access`` names - or root,
+when the connect names uid 0 in ``PMIX_SERVER_UID`` - and talks only to
+a server that the kernel says runs as that user. A server whose files
+tools of another user are to find runs as that user, or is named in
+those users' ``ptl_base_server_access``. That holds for a system
+server, scheduler or system controller too, root's included.
 
 A server whose namespace, system role or session ID is already held by
 a running server on the node fails to initialize, rather than take over
