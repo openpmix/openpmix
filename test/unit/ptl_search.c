@@ -81,6 +81,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/time.h>
 
 #define NJUNK 30
 #define FDCHECK "fdcheck"
@@ -1095,17 +1096,38 @@ static void test_compat(void)
     PMIX_RELEASE(peer);
 }
 
+/* empty "pmix.*" files the walk passes over, each read once and never
+ * waited for */
+#define NEMPTY 50
+
 static void test_query_servers(void)
 {
     pmix_query_t query;
     pmix_info_t *results = NULL, *sdata;
     size_t nresults = 0, n, m, nservers = 0, ndata;
     pmix_status_t rc;
-    bool found = false;
+    bool found = false, made = true;
+    char name[64], path[PMIX_PATH_MAX + 128];
+    struct timeval t0, t1;
+    double secs;
 
+    for (n = 0; n < NEMPTY; n++) {
+        snprintf(name, sizeof(name), "pmix.test.empty%lu", (unsigned long) n);
+        made = (0 == write_file(name, "")) && made;
+    }
     PMIX_QUERY_CONSTRUCT(&query);
     PMIx_Argv_append_nosize(&query.keys, PMIX_QUERY_AVAIL_SERVERS);
+    gettimeofday(&t0, NULL);
     rc = PMIx_Query_info(&query, 1, &results, &nresults);
+    gettimeofday(&t1, NULL);
+    secs = (double) (t1.tv_sec - t0.tv_sec) + (double) (t1.tv_usec - t0.tv_usec) / 1e6;
+    for (n = 0; n < NEMPTY; n++) {
+        snprintf(path, sizeof(path), "%s/pmix.test.empty%lu", searchdir, (unsigned long) n);
+        (void) unlink(path);
+    }
+    /* a wait of even 10 ms for each would be half a second */
+    report("query avail servers: fifty empty contact files are passed over without waiting",
+           made && secs < 1.0, "the walk waited on the empty files");
     report("query avail servers: returns success past a FIFO, link loops and a server that is "
            "gone",
            PMIX_SUCCESS == rc, PMIx_Error_string(rc));

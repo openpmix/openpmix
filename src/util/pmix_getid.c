@@ -34,6 +34,9 @@
 #ifdef HAVE_SYS_TYPES_H
 #    include <sys/types.h>
 #endif
+#ifdef HAVE_SYS_STAT_H
+#    include <sys/stat.h>
+#endif
 /* SO_PEERCRED is what the route below is selected on, so the header
  * that spells it has to be in scope here and not merely reachable
  * through some other include's includes: were it to go missing, this
@@ -1809,4 +1812,19 @@ bool pmix_util_id_map_is_identity(const char *mapfile)
     }
     fclose(fp);
     return (1 == nlines && whole);
+}
+
+bool pmix_util_userns_id(uint64_t *dev, uint64_t *ino)
+{
+#if defined(__linux__)
+    struct stat st;
+
+    if (0 == stat("/proc/self/ns/user", &st)) {
+        *dev = (uint64_t) st.st_dev;
+        *ino = (uint64_t) st.st_ino;
+        return true;
+    }
+#endif
+    PMIX_HIDE_UNUSED_PARAMS(dev, ino);
+    return false;
 }

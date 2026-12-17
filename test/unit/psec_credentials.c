@@ -72,12 +72,13 @@
  *
  * 7. The cache in pmix_psec_base_gid_held(). The test replaces the
  *    lookups and the clock in pmix_psec_base_gid_ops with counting
- *    versions over a made-up user and group, and checks that one
- *    (uid, gid) pair is looked up once and then answered from the cache -
- *    held or not - until its PMIX_PSEC_BASE_GID_CACHE_TTL seconds are up;
- *    that a different pair is looked up; that with the cache full the
- *    least recently used pair is the one dropped; and that closing the
- *    framework empties it.
+ *    versions over made-up users and groups, and checks that a uid is
+ *    looked up once and every gid claimed for it is then answered from
+ *    the cache - held or not - until its PMIX_PSEC_BASE_GID_CACHE_TTL
+ *    seconds are up; that another uid is looked up; that a group list
+ *    larger than the first buffer is read whole; that with the cache full
+ *    the least recently used uid is the one dropped; that a failed lookup
+ *    is not kept; and that closing the framework empties it.
  *
  * 8. A process's groups on the local socket, over a real AF_UNIX
  *    connection read with pmix_ptl_base_read_groups(): the kernel's list
@@ -1640,20 +1641,25 @@ static void local_groups(void)
 /* ---------------------------------------------------------------- */
 
 #ifdef HAVE_GRP_H
-/* The made-up databases for the cache cases: user CACHE_UID, whose
- * primary group is CACHE_PRIMARY, belongs to every even gid at or above
- * CACHE_GID_BASE and to no odd one. CACHE_NOUSER has no passwd entry */
-#    define CACHE_UID      ((uid_t) 50000)
-#    define CACHE_NOUSER   ((uid_t) 50001)
-#    define CACHE_PRIMARY  ((gid_t) 40000)
-#    define CACHE_GID_BASE ((gid_t) 41000)
+/* The made-up databases for the cache cases: every uid from CACHE_UID to
+ * CACHE_UID + CACHE_NUSERS - 1 is user "pmixcacheuser", whose primary
+ * group is CACHE_PRIMARY, and who is listed in every even gid from
+ * CACHE_GID_BASE up, CACHE_NGROUPS of them - or CACHE_BIGGROUPS, more
+ * than the first buffer takes, while big_list is set. CACHE_NOUSER has no
+ * passwd entry */
+#    define CACHE_UID       ((uid_t) 50000)
+#    define CACHE_NUSERS    (PMIX_PSEC_BASE_GID_CACHE_SIZE + 8)
+#    define CACHE_NOUSER    ((uid_t) 49999)
+#    define CACHE_PRIMARY   ((gid_t) 40000)
+#    define CACHE_GID_BASE  ((gid_t) 41000)
+#    define CACHE_NGROUPS   20
+#    define CACHE_BIGGROUPS 300
 
 static int npw = 0;
 static int ngr = 0;
+static bool big_list = false;
 static time_t fake_time = 100000;
 static char cache_user[] = "pmixcacheuser";
-static char *cache_members[] = {cache_user, NULL};
-static char *no_members[] = {NULL};
 
 static int count_pwuid(uid_t uid, struct passwd *pwd, char *buf, size_t len,
                        struct passwd **result)
@@ -1663,7 +1669,7 @@ static int count_pwuid(uid_t uid, struct passwd *pwd, char *buf, size_t len,
 
     ++npw;
     *result = NULL;
-    if (CACHE_UID != uid) {
+    if (uid < CACHE_UID || CACHE_UID + CACHE_NUSERS <= uid) {
         return 0;
     }
     memset(pwd, 0, sizeof(*pwd));
@@ -1674,22 +1680,24 @@ static int count_pwuid(uid_t uid, struct passwd *pwd, char *buf, size_t len,
     return 0;
 }
 
-static int count_grgid(gid_t gid, struct group *grp, char *buf, size_t len,
-                       struct group **result)
+/* as getgrouplist: the base group and the listed ones, or -1 and the
+ * number needed when they do not fit */
+static int count_grouplist(const char *name, gid_t base, gid_t *groups, int *ngroups)
 {
-    (void) buf;
-    (void) len;
+    int want = 1 + (big_list ? CACHE_BIGGROUPS : CACHE_NGROUPS), n;
 
+    (void) name;
     ++ngr;
-    memset(grp, 0, sizeof(*grp));
-    grp->gr_gid = gid;
-    if (CACHE_GID_BASE <= gid && 0 == (gid - CACHE_GID_BASE) % 2) {
-        grp->gr_mem = cache_members;
-    } else {
-        grp->gr_mem = no_members;
+    if (*ngroups < want) {
+        *ngroups = want;
+        return -1;
     }
-    *result = grp;
-    return 0;
+    groups[0] = base;
+    for (n = 1; n < want; n++) {
+        groups[n] = CACHE_GID_BASE + (gid_t) (2 * (n - 1));
+    }
+    *ngroups = want;
+    return want;
 }
 
 /* a database that fails to answer */
@@ -1706,17 +1714,15 @@ static int fail_pwuid(uid_t uid, struct passwd *pwd, char *buf, size_t len,
     return EIO;
 }
 
-static int fail_grgid(gid_t gid, struct group *grp, char *buf, size_t len,
-                      struct group **result)
+static int fail_grouplist(const char *name, gid_t base, gid_t *groups, int *ngroups)
 {
-    (void) gid;
-    (void) grp;
-    (void) buf;
-    (void) len;
+    (void) name;
+    (void) base;
+    (void) groups;
+    (void) ngroups;
 
     ++ngr;
-    *result = NULL;
-    return EIO;
+    return -1;
 }
 
 static time_t fake_now(void)
@@ -1743,35 +1749,38 @@ static void gid_cache(void)
     pmix_psec_base_gid_ops_t saved = pmix_psec_base_gid_ops;
     pmix_status_t rc;
     bool ok;
+    uid_t u;
     gid_t g;
 
     pmix_psec_base_gid_ops.pwuid = count_pwuid;
-    pmix_psec_base_gid_ops.grgid = count_grgid;
+    pmix_psec_base_gid_ops.grouplist = count_grouplist;
     pmix_psec_base_gid_ops.now = fake_now;
     pmix_psec_base_gid_cache_flush();
 
-    /* a group the user holds by membership: one lookup of each database,
-     * then the cache answers */
+    /* a group the user is listed in: one lookup of each database, then
+     * the cache answers */
     npw = ngr = 0;
     ok = ask(CACHE_UID, CACHE_GID_BASE, 5, true);
     report("gid cache: a held group is looked up once for repeated calls",
            ok && 1 == npw && 1 == ngr);
 
-    /* a group the user does not hold is cached too */
+    /* any other gid for the same uid - held or not - is answered from
+     * the same lookup: a peer claiming a new gid each time costs nothing
+     * more */
     npw = ngr = 0;
     ok = ask(CACHE_UID, CACHE_GID_BASE + 1, 5, false);
-    report("gid cache: a group not held is looked up once for repeated calls",
-           ok && 1 == npw && 1 == ngr);
-
-    /* the primary group needs only the passwd entry, and is cached */
-    npw = ngr = 0;
-    ok = ask(CACHE_UID, CACHE_PRIMARY, 5, true);
-    report("gid cache: the primary group is looked up once for repeated calls",
-           ok && 1 == npw && 0 == ngr);
+    for (g = 0; g < 2 * CACHE_NGROUPS + 50; g++) {
+        ok = ask(CACHE_UID, CACHE_GID_BASE + g, 1, 0 == g % 2 && g < 2 * CACHE_NGROUPS) &&
+             ok;
+    }
+    ok = ask(CACHE_UID, CACHE_PRIMARY, 2, true) && ok;
+    report("gid cache: every other gid claimed for a cached uid is answered without a lookup",
+           ok && 0 == npw && 0 == ngr);
 
     /* a uid with no passwd entry holds nothing, and that is cached */
     npw = ngr = 0;
-    ok = ask(CACHE_NOUSER, CACHE_GID_BASE, 5, false);
+    ok = ask(CACHE_NOUSER, CACHE_GID_BASE, 3, false);
+    ok = ask(CACHE_NOUSER, CACHE_PRIMARY, 2, false) && ok;
     report("gid cache: a uid with no passwd entry is looked up once for repeated calls",
            ok && 1 == npw && 0 == ngr);
 
@@ -1780,62 +1789,63 @@ static void gid_cache(void)
     ok = ask((uid_t) 0, CACHE_GID_BASE + 1, 3, true);
     report("gid cache: root needs no lookup", ok && 0 == npw && 0 == ngr);
 
-    /* another pair - another gid for the same uid, or the same gid for
-     * another uid - is a lookup of its own */
+    /* another uid is a lookup of its own */
     npw = ngr = 0;
-    ok = ask(CACHE_UID, CACHE_GID_BASE + 2, 1, true);
-    report("gid cache: another gid for the same uid is looked up",
-           ok && 1 == npw && 1 == ngr);
+    ok = ask(CACHE_UID + 1, CACHE_GID_BASE + 2, 2, true);
+    report("gid cache: another uid is looked up", ok && 1 == npw && 1 == ngr);
+
+    /* a list larger than the first buffer is read whole */
+    pmix_psec_base_gid_cache_flush();
+    big_list = true;
     npw = ngr = 0;
-    ok = ask(CACHE_NOUSER, CACHE_PRIMARY, 1, false);
-    report("gid cache: the same gid for another uid is looked up",
-           ok && 1 == npw && 0 == ngr);
+    ok = ask(CACHE_UID, CACHE_GID_BASE + 2 * (CACHE_BIGGROUPS - 1), 2, true);
+    ok = ask(CACHE_UID, CACHE_GID_BASE + 2 * CACHE_BIGGROUPS, 1, false) && ok;
+    report("gid cache: a group list larger than the first buffer is read whole",
+           ok && 1 == npw && 1 < ngr);
+    big_list = false;
 
     /* an answer lasts PMIX_PSEC_BASE_GID_CACHE_TTL seconds from when it
      * was looked up */
     pmix_psec_base_gid_cache_flush();
     npw = ngr = 0;
     ok = ask(CACHE_UID, CACHE_GID_BASE, 1, true);
-    ok = ask(CACHE_UID, CACHE_GID_BASE + 1, 1, false) && ok;
     fake_time += PMIX_PSEC_BASE_GID_CACHE_TTL - 1;
     ok = ask(CACHE_UID, CACHE_GID_BASE, 3, true) && ok;
     ok = ask(CACHE_UID, CACHE_GID_BASE + 1, 3, false) && ok;
-    report("gid cache: answers are kept until the TTL is up",
-           ok && 2 == npw && 2 == ngr);
+    report("gid cache: answers are kept until the TTL is up", ok && 1 == npw && 1 == ngr);
     fake_time += 1;
     npw = ngr = 0;
-    ok = ask(CACHE_UID, CACHE_GID_BASE, 3, true);
-    ok = ask(CACHE_UID, CACHE_GID_BASE + 1, 3, false) && ok;
-    report("gid cache: held and not-held answers are looked up again once the TTL is up",
-           ok && 2 == npw && 2 == ngr);
+    ok = ask(CACHE_UID, CACHE_GID_BASE + 1, 3, false);
+    ok = ask(CACHE_UID, CACHE_GID_BASE, 3, true) && ok;
+    report("gid cache: a uid is looked up again once the TTL is up",
+           ok && 1 == npw && 1 == ngr);
 
-    /* fill the cache, use the first pair again, and add one more: the
-     * least recently used pair - the second - is the one dropped */
+    /* fill the cache, use the first uid again, and add one more: the
+     * least recently used uid - the second - is the one dropped */
     pmix_psec_base_gid_cache_flush();
     npw = ngr = 0;
     ok = true;
-    for (g = 0; g < PMIX_PSEC_BASE_GID_CACHE_SIZE; g++) {
-        ok = ask(CACHE_UID, CACHE_GID_BASE + g, 1, 0 == g % 2) && ok;
+    for (u = 0; u < PMIX_PSEC_BASE_GID_CACHE_SIZE; u++) {
+        ok = ask(CACHE_UID + u, CACHE_GID_BASE, 1, true) && ok;
     }
-    report("gid cache: filling it looks up every pair once",
+    report("gid cache: filling it looks up every uid once",
            ok && PMIX_PSEC_BASE_GID_CACHE_SIZE == npw && PMIX_PSEC_BASE_GID_CACHE_SIZE == ngr);
     npw = ngr = 0;
-    ok = ask(CACHE_UID, CACHE_GID_BASE, 1, true);
-    report("gid cache: a pair in the full cache is answered without a lookup",
+    ok = ask(CACHE_UID, CACHE_GID_BASE + 1, 1, false);
+    report("gid cache: a uid in the full cache is answered without a lookup",
            ok && 0 == npw && 0 == ngr);
-    ok = ask(CACHE_UID, CACHE_GID_BASE + PMIX_PSEC_BASE_GID_CACHE_SIZE, 1, true);
-    report("gid cache: a pair beyond a full cache is looked up",
+    ok = ask(CACHE_UID + PMIX_PSEC_BASE_GID_CACHE_SIZE, CACHE_GID_BASE, 1, true);
+    report("gid cache: a uid beyond a full cache is looked up",
            ok && 1 == npw && 1 == ngr);
     npw = ngr = 0;
     ok = ask(CACHE_UID, CACHE_GID_BASE, 1, true);
-    for (g = 2; g <= PMIX_PSEC_BASE_GID_CACHE_SIZE; g++) {
-        ok = ask(CACHE_UID, CACHE_GID_BASE + g, 1, 0 == g % 2) && ok;
+    for (u = 2; u <= PMIX_PSEC_BASE_GID_CACHE_SIZE; u++) {
+        ok = ask(CACHE_UID + u, CACHE_GID_BASE, 1, true) && ok;
     }
-    report("gid cache: every pair but the least recently used is still cached",
+    report("gid cache: every uid but the least recently used is still cached",
            ok && 0 == npw && 0 == ngr);
-    ok = ask(CACHE_UID, CACHE_GID_BASE + 1, 1, false);
-    report("gid cache: the least recently used pair was dropped",
-           ok && 1 == npw && 1 == ngr);
+    ok = ask(CACHE_UID + 1, CACHE_GID_BASE, 1, true);
+    report("gid cache: the least recently used uid was dropped", ok && 1 == npw && 1 == ngr);
 
     /* a lookup that fails is answered "not held" and not kept: the next
      * call looks up again */
@@ -1845,14 +1855,16 @@ static void gid_cache(void)
     ok = ask(CACHE_UID, CACHE_GID_BASE, 3, false);
     report("gid cache: a passwd lookup that fails is not kept", ok && 3 == npw && 0 == ngr);
     pmix_psec_base_gid_ops.pwuid = count_pwuid;
-    pmix_psec_base_gid_ops.grgid = fail_grgid;
+    pmix_psec_base_gid_ops.grouplist = fail_grouplist;
     npw = ngr = 0;
     ok = ask(CACHE_UID, CACHE_GID_BASE, 3, false);
-    report("gid cache: a group lookup that fails is not kept", ok && 3 == npw && 3 == ngr);
-    pmix_psec_base_gid_ops.grgid = count_grgid;
+    ok = ask(CACHE_UID, CACHE_PRIMARY, 2, true) && ok;
+    report("gid cache: a group list that cannot be read is not kept, and the primary group "
+           "is still held", ok && 5 == npw && 5 < ngr);
+    pmix_psec_base_gid_ops.grouplist = count_grouplist;
     npw = ngr = 0;
     ok = ask(CACHE_UID, CACHE_GID_BASE, 2, true);
-    report("gid cache: ...and the pair is answered once the database does",
+    report("gid cache: ...and the uid is answered once the database does",
            ok && 1 == npw && 1 == ngr);
 
     /* closing the framework empties the cache */
