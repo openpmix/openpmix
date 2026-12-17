@@ -392,6 +392,7 @@ test/unit/ptl_send_timeout
 test/unit/ptl_nosigpipe
 test/unit/ptl_transport
 test/unit/ptl_server_uid
+test/unit/ptl_sched_id
 test/unit/ptl_remote
 test/unit/ptl_check_server
 test/unit/ptl_unnamed

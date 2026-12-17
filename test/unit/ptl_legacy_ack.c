@@ -22,7 +22,10 @@
  * process - this test again, exec'd - to send the message on a raw socket
  * and hand back the status word it is answered with. The client case
  * covers pmix_ptl_base_connection_handler's parse; the tool case covers
- * process_tool_request's, which carried the same strict check.
+ * process_tool_request's, which carried the same strict check. A
+ * scheduler of v4.2 or later given no name sends PMIX_SCHEDULER_WITH_ID
+ * with an empty one; it is taken as a scheduler that needs a name, named
+ * by the host, and - since it reads none back - sent none.
  *
  * The connecting process is a process of its own, exec'd with the
  * environment PMIx_server_setup_fork prepared, because that is what a
@@ -106,6 +109,15 @@ static void report(const char *name, int passed, const char *detail)
 /* this test, as exec'd to be the connecting process */
 static const char *self;
 
+/* the connecting process sends the connect-ack of a scheduler of an
+ * earlier release given no name - PMIX_SCHEDULER_WITH_ID, with an empty
+ * one - in place of a tool's */
+static bool as_sched = false;
+
+/* what the connecting process reports when the server sent it a name
+ * after the status: a scheduler of an earlier release reads none */
+#define ANSWER_SENT_NAME (INT32_MIN + 1)
+
 /* what the host was told of the connection - written on the server's
  * progress thread before it answers, read once the answer is in */
 static volatile pid_t host_pid = 0;
@@ -181,10 +193,14 @@ typedef struct {
      * while its first connection waits to be looked for, and that second
      * connection is refused PMIX_ERR_OUT_OF_RESOURCE */
     bool crowded;
+    /* with `tool`: the connect-ack is a nameless scheduler's (as_sched) */
+    bool sched;
 } legacy_case_t;
 
 /* Build the connect-ack a v4.1 simple client or self-started tool sends,
- * with no info blob - and the trailing pad byte. */
+ * with no info blob - and the trailing pad byte. With as_sched, a
+ * scheduler's of an earlier release given no name: its uid and gid, then
+ * an empty namespace and an invalid rank */
 static char *build_legacy_ack(bool tool, const char *bfrops, const pmix_byte_object_t *cred,
                               size_t *sz)
 {
@@ -196,7 +212,11 @@ static char *build_legacy_ack(bool tool, const char *bfrops, const pmix_byte_obj
 
     PMIX_LOAD_PROCID(&proc, LEGACY_NSPACE, 0);
     payload = strlen(LEGACY_PSEC) + 1 + sizeof(uint32_t) + cred->size + 1;
-    if (tool) {
+    if (tool && as_sched) {
+        flag = PMIX_SCHEDULER_WITH_ID;
+        PMIX_LOAD_PROCID(&proc, NULL, PMIX_RANK_INVALID);
+        payload += 2 * sizeof(uint32_t) + strlen(proc.nspace) + 1 + sizeof(uint32_t);
+    } else if (tool) {
         flag = PMIX_TOOL_NEEDS_ID;
         payload += 2 * sizeof(uint32_t);
     } else {
@@ -224,6 +244,9 @@ static char *build_legacy_ack(bool tool, const char *bfrops, const pmix_byte_obj
     if (tool) {
         PMIX_PTL_PUT_U32(getuid());
         PMIX_PTL_PUT_U32(getgid());
+        if (as_sched) {
+            PMIX_PTL_PUT_PROCID(proc);
+        }
     } else {
         PMIX_PTL_PUT_PROCID(proc);
     }
@@ -287,6 +310,21 @@ static int legacy_answer(int fd, int sd)
     /* the first thing back is the status, in network order */
     if (sizeof(reply) == read(sd, &reply, sizeof(reply))) {
         answer = (int32_t) ntohl(reply);
+    }
+    if (as_sched && PMIX_SUCCESS == answer) {
+        char ns[PMIX_MAX_NSLEN + 1];
+        size_t got = 0;
+        ssize_t r;
+
+        /* next is the server's own namespace - not the name the host gave
+         * us, which we would not read */
+        while (got < sizeof(ns) && 0 < (r = read(sd, ns + got, sizeof(ns) - got))) {
+            got += (size_t) r;
+        }
+        ns[PMIX_MAX_NSLEN] = '\0';
+        if (sizeof(ns) == got && 0 == strcmp(ns, "legacy.tool")) {
+            answer = ANSWER_SENT_NAME;
+        }
     }
     if (sizeof(answer) != write(fd, &answer, sizeof(answer))) {
         return CHILD_SETUP;
@@ -375,7 +413,7 @@ static int legacy_child(const legacy_case_t *lc)
     pmix_nspace_t ns;
     char *p, **env = NULL, portstr[16], fdstr[16], gostr[16];
     char *args[] = {(char *) self, "--legacy-client", fdstr, portstr,
-                    lc->tool ? "1" : "0", (char *) lc->bfrops,
+                    lc->tool ? (lc->sched ? "2" : "1") : "0", (char *) lc->bfrops,
                     lc->reconnect ? "3" : (lc->crowded ? "0" : "1"), gostr, NULL};
     int32_t answer;
     int pfd[2], gfd[2], status;
@@ -558,6 +596,11 @@ static int legacy_child(const legacy_case_t *lc)
         fprintf(stderr, "closed without a status\n");
         return CHILD_FAIL;
     }
+    if (ANSWER_SENT_NAME == answer) {
+        fprintf(stderr, "the server sent the scheduler the host's name, which it does not "
+                        "read\n");
+        return CHILD_FAIL;
+    }
     if (lc->expect != (pmix_status_t) answer) {
         fprintf(stderr, "answered %s, expected %s\n", PMIx_Error_string((pmix_status_t) answer),
                 PMIx_Error_string(lc->expect));
@@ -691,37 +734,40 @@ static bool scratch_start(void)
 int main(int argc, char **argv)
 {
     static const legacy_case_t padded_client = {false, TOKEN_RIGHT, LEGACY_BFROPS, PMIX_SUCCESS,
-                                                false, false, false, false, false};
+                                                false, false, false, false, false, false};
     static const legacy_case_t bound_client = {false, TOKEN_RIGHT, LEGACY_BFROPS, PMIX_SUCCESS,
-                                               true, false, false, false, false};
+                                               true, false, false, false, false, false};
     static const legacy_case_t padded_tool = {true, TOKEN_NONE, LEGACY_BFROPS, PMIX_SUCCESS,
-                                              false, false, false, false, false};
+                                              false, false, false, false, false, false};
     static const legacy_case_t no_token = {false, TOKEN_NONE, LEGACY_BFROPS,
                                            PMIX_ERR_INVALID_CRED, false, false, false, false,
-                                           false};
+                                           false, false};
     static const legacy_case_t other_token = {false, TOKEN_OTHER_RANK, LEGACY_BFROPS,
                                               PMIX_ERR_INVALID_CRED, false, false, false, false,
-                                           false};
+                                           false, false};
     static const legacy_case_t client_v70 = {false, TOKEN_RIGHT, "v70", PMIX_ERR_NOT_SUPPORTED,
-                                             false, false, false, false, false};
+                                             false, false, false, false, false, false};
     static const legacy_case_t tool_v70 = {true, TOKEN_NONE, "v70", PMIX_ERR_NOT_SUPPORTED,
-                                           false, false, false, false, false};
+                                           false, false, false, false, false, false};
     static const legacy_case_t denied_tool = {true, TOKEN_NONE, LEGACY_BFROPS, PMIX_SUCCESS,
-                                              false, true, false, false, false};
+                                              false, true, false, false, false, false};
     static const legacy_case_t denied_client = {false, TOKEN_RIGHT, LEGACY_BFROPS,
                                                 PMIX_ERR_INVALID_CRED, false, true, false, false,
-                                                false};
+                                                false, false};
     static const legacy_case_t restarted_client = {false, TOKEN_RIGHT, LEGACY_BFROPS,
                                                    PMIX_SUCCESS, false, false, true, false,
-                                                   false};
+                                                   false, false};
     static const legacy_case_t crowded_client = {false, TOKEN_RIGHT, LEGACY_BFROPS,
                                                  PMIX_SUCCESS, false, false, false, false,
-                                                 true};
+                                                 true, false};
     static const legacy_case_t limited_client = {false, TOKEN_RIGHT, LEGACY_BFROPS,
                                                  PMIX_ERR_INVALID_CRED, false, false, false,
-                                                 true, false};
+                                                 true, false, false};
+    static const legacy_case_t nameless_sched = {true, TOKEN_NONE, LEGACY_BFROPS, PMIX_SUCCESS,
+                                                 false, false, false, false, false, true};
 
     if (8 == argc && 0 == strcmp(argv[1], "--legacy-client")) {
+        as_sched = (2 == atoi(argv[4]));
         return legacy_client(atoi(argv[2]), atoi(argv[3]), 0 != atoi(argv[4]), argv[5],
                              atoi(argv[6]), atoi(argv[7]));
     }
@@ -751,6 +797,9 @@ int main(int argc, char **argv)
              "...and the server logs no error for it", &padded_client);
     run_case("a v4.1 tool's padded connect-ack connects, and the host is given its pid",
              "...and the server logs no error for it", &padded_tool);
+    run_case("a scheduler of an earlier release given no name connects, named by the host, "
+             "and is sent no name",
+             "...and the server logs no error for it", &nameless_sched);
 
     fprintf(stdout, "\n=== identifying a client of an earlier release ===\n\n");
     run_case("a client started without its rank's token is refused", NULL, &no_token);

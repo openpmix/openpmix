@@ -208,8 +208,10 @@ connection established: exactly one ``PMIX_USERID`` and one ``PMIX_GRPID``,
 and ``PMIX_REQUESTOR_PID`` where the kernel reports a pid. Any
 ``PMIX_REQUESTOR_PID``, ``PMIX_REQUESTED_GRPID``, ``PMIX_ORIGIN_*`` or
 ``PMIX_REQUESTOR`` the tool put in its own info is removed before the
-up-call. There is no process argument: a tool that asked
-for an identity of its own is named by ``PMIX_NSPACE`` and ``PMIX_RANK``.
+up-call. There is no process argument: a tool that brought
+an identity of its own is named by ``PMIX_NSPACE`` and ``PMIX_RANK`` - with
+the rank the server gave it, if it named a namespace and no valid rank - and
+a tool the host is to name carries neither.
 
 ``fence_nb``, ``connect``, ``disconnect`` and ``group`` are made for all of
 their participants rather than for one requester, so they carry no
@@ -906,10 +908,23 @@ replaced by the values the server established for the connection, as for
 ``PMIX_REQUESTOR_PID`` is the same kernel pid, present only where the kernel
 reports one; any ``PMIX_REQUESTOR_PID``, ``PMIX_REQUESTED_GRPID``,
 ``PMIX_ORIGIN_*`` or ``PMIX_REQUESTOR`` the tool sent is removed (see *The
-requester's identity* above). The rest
+requester's identity* above). The tool's role is the server's too:
+``PMIX_LAUNCHER`` for a launcher and ``PMIX_SERVER_SCHEDULER`` for a scheduler,
+true, once, from the kind of connection the tool made, and neither for a plain
+tool; any copy the tool put in its own info is dropped, so the host and the
+library always agree on the role. The rest
 is passed on as the tool sent it: ``PMIX_REALUID`` and ``PMIX_REALGID``, which the
-tool's PMIx library obtains from the operating system, its command line, and the
-roles it asked for.
+tool's PMIx library obtains from the operating system, its command line, and
+``PMIX_SERVER_SYS_CONTROLLER``.
+
+A tool that names a namespace and no valid rank (``PMIX_RANK_WILDCARD``,
+``PMIX_RANK_UNDEF`` or ``PMIX_RANK_INVALID``) keeps the namespace and is given
+the lowest rank of it that no process has by the library, before this up-call:
+``PMIX_NSPACE`` and ``PMIX_RANK`` carry both. The host does not choose the rank,
+and a name it returns through the callback is not used. A tool of this release
+is told the rank; one of an earlier release is not, and knows itself by the
+rank it sent. A namespace the host registered is refused with
+``PMIX_ERR_EXISTS`` without the host being asked.
 
 The host is asked about one tool of a name at a time, so it never decides on two
 tools for one name at once; a tool that cannot be accepted once another has

@@ -123,11 +123,15 @@ process, and ``PMIX_TIMEOUT``. Check:
 
 * that this user may use the scheduler at all;
 * that what the runtime asks to be is something that user may be. The
-  roles a tool declares at connection (``PMIX_LAUNCHER``, for instance)
-  are its own claim.
+  role a tool connects in (``PMIX_LAUNCHER``, for instance) is its own
+  claim. The server tells you that role from the way the tool connected,
+  and drops any copy the tool put in its own info, so what you are told
+  is the role the server records for it.
 
 Answer once, within the timeout. A runtime may arrive with no namespace:
-assign one, and keep the names you assign unique. See
+assign one, and keep the names you assign unique. One that arrives with a
+namespace and a rank the server gave it - it named the namespace and no
+valid rank - keeps them: the name you return is not used. See
 :doc:`/hosts/connections`.
 
 **Handle** ``PMIX_ERR_LOST_CONNECTION``. It is raised for a runtime

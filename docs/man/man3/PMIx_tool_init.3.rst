@@ -154,6 +154,18 @@ Tool identity attributes
   a namespace is sent the same. A tool whose library does not have it is
   refused with ``PMIX_ERR_NOT_SUPPORTED``.
 * ``PMIX_TOOL_RANK`` (uint32_t) |mdash| rank of this tool within its namespace.
+  A rank that is not valid - ``PMIX_RANK_WILDCARD``, ``PMIX_RANK_UNDEF`` or
+  ``PMIX_RANK_INVALID`` - asks the server for one: the tool keeps the
+  namespace given with ``PMIX_TOOL_NSPACE``, and the server gives it the
+  lowest rank of that namespace that no process has (rank 0 in a namespace
+  that is new). The returned ``proc`` holds that rank. The host is told the
+  namespace and rank, and does not choose them. A namespace that is a job of
+  the host's is refused with ``PMIX_ERR_EXISTS``. A server of a release before
+  this one gives no rank: a tool or launcher given ``PMIX_RANK_INVALID``
+  connects to one as a tool that needs an identity, and is given a namespace
+  of its own by the host, as it was before; one given another rank that is not
+  valid sends it as it is. A tool that does not connect keeps the rank it was
+  given.
 * ``PMIX_LAUNCHER`` (bool) |mdash| the tool is a launcher; causes the
   server-side infrastructure to be initialized, including a listener. Which
   rendezvous files it writes, and whether it accepts the tools that read them,

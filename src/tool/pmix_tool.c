@@ -2124,6 +2124,17 @@ static void attach_complete(pmix_status_t status, struct pmix_peer_t *pr,
     cb->status = status;
 
     if (PMIX_SUCCESS == cb->status) {
+        /* A tool that had a namespace and no valid rank was given a rank
+         * in it by this server, as it connected: the rank is ours from now
+         * on, wherever our name is kept */
+        if (NULL != pmix_globals.mypeer->info &&
+            pmix_globals.mypeer->info->pname.rank != pmix_globals.myid.rank) {
+            pmix_globals.mypeer->info->pname.rank = pmix_globals.myid.rank;
+            if (NULL != pmix_globals.myidval.data.proc) {
+                pmix_globals.myidval.data.proc->rank = pmix_globals.myid.rank;
+            }
+            pmix_globals.myrankval.data.rank = pmix_globals.myid.rank;
+        }
         /* return the name */
         cb->pname.nspace = strdup(peer->info->pname.nspace);
         cb->pname.rank = peer->info->pname.rank;

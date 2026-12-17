@@ -383,6 +383,9 @@ typedef struct {
     bool need_id;
     /* the host names the tool, but the tool reads no name back */
     bool id_unsent;
+    /* the tool named a namespace and no valid rank: the server gives it a
+     * rank in that namespace when it is its turn to be asked about */
+    bool rank_to_assign;
     bool nspace_created;
     bool rinfo_created;
     pmix_rnd_flag_t flag;
