@@ -1393,6 +1393,21 @@ pmix_ptl_judgement_t pmix_ptl_base_judge_server(const char *uidmap, const char *
     return ok ? PMIX_PTL_SERVER_OK : PMIX_PTL_SERVER_WRONG_USER;
 }
 
+pmix_ptl_judgement_t pmix_ptl_base_judge_required(pmix_ptl_judgement_t verdict, uid_t kuid,
+                                                  uid_t ruid)
+{
+    switch (verdict) {
+    case PMIX_PTL_SERVER_OK:
+        /* the kernel named it, and it must be the uid the caller named */
+        return (kuid == ruid) ? PMIX_PTL_SERVER_OK : PMIX_PTL_SERVER_WRONG_USER;
+    case PMIX_PTL_SERVER_OK_VOUCHED:
+        /* what vouches for its address says nothing of its uid */
+        return PMIX_PTL_SERVER_UNNAMED;
+    default:
+        return verdict;
+    }
+}
+
 /* How check_peer waits for a TCP connection the kernel's table does not
  * list yet - one the server has yet to accept: CHECK_WAIT asks again,
  * sleeping between, for as long as the connect's deadline runs -
@@ -1488,20 +1503,22 @@ typedef struct {
 } rndz_claim_t;
 
 static pmix_status_t check_peer(pmix_peer_t *peer, bool given, uid_t uid, gid_t gid,
-                                bool vouched, const rndz_claim_t *claim, check_wait_t wait);
+                                bool vouched, bool required, uid_t ruid,
+                                const rndz_claim_t *claim, check_wait_t wait);
 
 pmix_status_t pmix_ptl_base_check_server(pmix_peer_t *peer, bool given, uid_t uid, gid_t gid,
-                                         bool vouched)
+                                         bool vouched, bool required, uid_t ruid)
 {
     rndz_claim_t claim = {.owner_given = pmix_ptl_base.rndz_owner_given,
                           .owner = pmix_ptl_base.rndz_owner,
                           .pid = pmix_ptl_base.rndz_pid};
 
-    return check_peer(peer, given, uid, gid, vouched, &claim, CHECK_WAIT);
+    return check_peer(peer, given, uid, gid, vouched, required, ruid, &claim, CHECK_WAIT);
 }
 
 static pmix_status_t check_peer(pmix_peer_t *peer, bool given, uid_t uid, gid_t gid,
-                                bool vouched, const rndz_claim_t *claim, check_wait_t wait)
+                                bool vouched, bool required, uid_t ruid,
+                                const rndz_claim_t *claim, check_wait_t wait)
 {
     uid_t kuid = 0;
     gid_t kgid = 0;
@@ -1581,6 +1598,9 @@ static pmix_status_t check_peer(pmix_peer_t *peer, bool given, uid_t uid, gid_t 
 
     verdict = pmix_ptl_base_judge_server("/proc/self/uid_map", "/proc/self/gid_map", answered,
                                          kuid, !tcp, kgid, given, uid, gid, vouched);
+    if (required) {
+        verdict = pmix_ptl_base_judge_required(verdict, kuid, ruid);
+    }
     switch (verdict) {
     case PMIX_PTL_SERVER_OK:
         /* A server found through its file is the file's: the kernel must
@@ -1607,7 +1627,11 @@ static pmix_status_t check_peer(pmix_peer_t *peer, bool given, uid_t uid, gid_t 
                             "address came from a source that vouches for it - connecting");
         return PMIX_SUCCESS;
     case PMIX_PTL_SERVER_UNNAMED:
-        if (!answered) {
+        if (required) {
+            /* nothing the caller could name would make its uid known */
+            pmix_show_help("help-ptl-base.txt", "server-uid-unnamed", true,
+                           pmix_globals.hostname, (unsigned long) ruid);
+        } else if (!answered) {
             if (0 == sa.ss_family) {
                 (void) getpeername(peer->sd, (struct sockaddr *) &sa, &salen);
             }
@@ -1622,7 +1646,10 @@ static pmix_status_t check_peer(pmix_peer_t *peer, bool given, uid_t uid, gid_t 
     default:
         break;
     }
-    if (given) {
+    if (required && kuid != ruid) {
+        snprintf(want, sizeof(want), "uid %lu, as PMIX_SERVER_UID requires",
+                 (unsigned long) ruid);
+    } else if (given) {
         if (tcp) {
             snprintf(want, sizeof(want), "uid %lu, as the server that started this process said",
                      (unsigned long) uid);
@@ -2183,7 +2210,8 @@ connected:
     rc = pmix_ptl_base_check_server(peer, pmix_ptl_base.server_expect_given,
                                     pmix_ptl_base.server_expect_uid,
                                     pmix_ptl_base.server_expect_gid,
-                                    pmix_ptl_base.server_release_vouched);
+                                    pmix_ptl_base.server_release_vouched,
+                                    pmix_ptl_base.server_uid_given, pmix_ptl_base.server_uid);
     if (PMIX_SUCCESS != rc) {
         CLOSE_THE_SOCKET(peer->sd);
         return rc;
@@ -2359,6 +2387,8 @@ typedef struct {
     rndz_claim_t claim;           // who the file it was found by says runs it
     uid_t expect_uid;
     gid_t expect_gid;
+    bool uid_required;            // the uid the caller requires of it (PMIX_SERVER_UID)
+    uid_t required_uid;
     int sd;
     int connect_tries;
     pmix_cnct_state_t state;
@@ -2397,6 +2427,8 @@ static void cnopcon(pmix_ptl_connect_op_t *p)
     memset(&p->claim, 0, sizeof(p->claim));
     p->expect_uid = (uid_t) -1;
     p->expect_gid = (gid_t) -1;
+    p->uid_required = false;
+    p->required_uid = (uid_t) -1;
     p->sd = -1;
     p->connect_tries = 0;
     p->state = PMIX_CNCT_CONNECTING;
@@ -2630,7 +2662,7 @@ static void cnct_check(int sd, short args, void *cbdata)
     op->ev_active = false;
     mode = (op->timer_active || CHECK_TRIES > op->check_tries) ? CHECK_ONCE : CHECK_LAST;
     rc = check_peer(op->peer, op->expect_given, op->expect_uid, op->expect_gid, op->vouched,
-                    &op->claim, mode);
+                    op->uid_required, op->required_uid, &op->claim, mode);
     if (PMIX_ERR_NOT_FOUND == rc && CHECK_ONCE == mode && peer_closed(op->sd)) {
         /* it will not be listed now - and there is nobody to talk to */
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
@@ -2959,6 +2991,8 @@ pmix_status_t pmix_ptl_base_start_connection(pmix_peer_t *peer, char *nspace,
     op->claim.pid = pmix_ptl_base.rndz_pid;
     op->expect_uid = pmix_ptl_base.server_expect_uid;
     op->expect_gid = pmix_ptl_base.server_expect_gid;
+    op->uid_required = pmix_ptl_base.server_uid_given;
+    op->required_uid = pmix_ptl_base.server_uid;
     rc = pmix_ptl_base_uri_to_addr(suri, &op->addr, &op->addrlen, &op->transport);
     if (PMIX_SUCCESS == rc) {
         rc = pmix_ptl_base_server_on_host(&op->addr, op->transport);

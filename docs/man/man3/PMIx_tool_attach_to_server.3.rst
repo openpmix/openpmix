@@ -104,6 +104,17 @@ Target server attributes
   system-level PMIx server first, and then fall back to a server identified by
   another attribute.
 * ``PMIX_SERVER_URI`` (char\*) |mdash| connect to the server at the given URI.
+* ``PMIX_SERVER_UID`` (uint32_t) |mdash| the effective uid the server must run
+  as. The tool connects only to a server the kernel reports running as that
+  uid, and fails with ``PMIX_ERR_INVALID_CRED`` otherwise |mdash| including
+  when the server is root, and when the kernel cannot say who runs the
+  server, whatever its address came from. It narrows the servers the tool
+  would otherwise connect to; it never widens them. It describes only the
+  server being connected to: it never sets or describes the tool's own uid,
+  nor that of a server the tool hosts itself (``PMIX_LAUNCHER``,
+  ``PMIX_SERVER_SCHEDULER``). Without it, the tool takes a server running as
+  its own user, as root, or as a user ``ptl_base_server_access`` names. A
+  value that is not a uint32 is ``PMIX_ERR_BAD_PARAM``.
 * ``PMIX_SERVER_NSPACE`` (char\*) |mdash| connect to the server of the given
   namespace.
 * ``PMIX_SERVER_PIDINFO`` (pid_t) |mdash| connect to the server embedded in the
@@ -140,6 +151,9 @@ negative value corresponding to a PMIx error constant is returned, including:
 * ``PMIX_ERR_BAD_PARAM`` |mdash| the ``info`` array was ``NULL`` or ``ninfo`` was
   zero, so no target server was specified.
 * ``PMIX_ERR_UNREACH`` |mdash| the specified server could not be reached.
+* ``PMIX_ERR_INVALID_CRED`` |mdash| the server reached is not one the tool may
+  talk to: it runs as a user other than the one expected
+  (``PMIX_SERVER_UID``, for one), or the kernel cannot say who runs it.
 
 Other negative values indicate an appropriate error condition. PMIx error
 constants are defined in ``pmix_common.h``.

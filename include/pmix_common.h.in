@@ -267,6 +267,14 @@ typedef uint32_t pmix_rank_t;
                                                                     //        system-level server) continue to include an attempt to connect
                                                                     //        to any local server that accepted the connection request.
 #define PMIX_SERVER_URI                     "pmix.srvr.uri"         // (char*) URI of server to be contacted
+#define PMIX_SERVER_UID                     "pmix.srvr.uid"         // (uint32_t) effective user id the server a tool connects to must
+                                                                    //        run as, as the kernel reports it for the connection. Given to
+                                                                    //        PMIx_tool_init or PMIx_tool_attach_to_server, it narrows the
+                                                                    //        servers the tool will connect to - never widens them: a server
+                                                                    //        of any other uid, or one whose uid the kernel cannot report,
+                                                                    //        is refused, whatever its address came from. It names only the
+                                                                    //        server connected to - never the tool's own uid, nor that of a
+                                                                    //        server the tool hosts
 #define PMIX_MYSERVER_URI                   "pmix.mysrvr.uri"       // (char*) URI of this proc's listener socket
 #define PMIX_SERVER_HOSTNAME                "pmix.srvr.host"        // (char*) node where target server is located
 #define PMIX_CONNECT_MAX_RETRIES            "pmix.tool.mretries"    // (uint32_t) maximum number of times to try to connect to server
