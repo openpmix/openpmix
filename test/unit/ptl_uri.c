@@ -439,6 +439,93 @@ static void check_earlier(const char *name, uint8_t pmaj, uint8_t pmin, uint8_t 
     report(name, expected == answer, expected ? "said not earlier" : "said earlier");
 }
 
+/* A PMIX_SERVER_LOCAL_URI value: the URI, the server's uid and gid, and
+ * - where the server has one - the user namespace it is in */
+static void test_parse_local_uri(void)
+{
+    const char *base = "srv.0;usock:///tmp/pmix-1/pmix-local";
+    const char *bad[] = {":1", ":1.", ":.2", ":x.2", ":1.x", ":1.2.3", ":1.2x", ":-1.2", "x",
+                         ":1.2x:3", NULL};
+    char value[256], *uri = NULL;
+    uid_t uid;
+    gid_t gid;
+    bool ns = true;
+    uint64_t dev = 0, ino = 0;
+    pmix_status_t rc;
+    int n;
+
+    snprintf(value, sizeof(value), "%s;42:43", base);
+    rc = pmix_ptl_base_parse_local_uri(value, &uri, &uid, &gid, &ns, &dev, &ino);
+    report("parse_local_uri: a value naming no user namespace is taken",
+           PMIX_SUCCESS == rc && NULL != uri && 0 == strcmp(uri, base) && 42 == uid &&
+               43 == gid && !ns,
+           PMIx_Error_string(rc));
+    free(uri);
+    uri = NULL;
+    snprintf(value, sizeof(value), "%s;42:43:4026531837.18446744073709551615", base);
+    rc = pmix_ptl_base_parse_local_uri(value, &uri, &uid, &gid, &ns, &dev, &ino);
+    report("parse_local_uri: a value naming the server's user namespace is taken",
+           PMIX_SUCCESS == rc && NULL != uri && 0 == strcmp(uri, base) && 42 == uid &&
+               43 == gid && ns && 4026531837ULL == dev && UINT64_MAX == ino,
+           PMIx_Error_string(rc));
+    free(uri);
+    uri = NULL;
+    /* A later release may add fields after another ':' - after an empty
+     * user-namespace field where it has none - and a reader of this one
+     * takes the value, reading what it knows */
+    {
+        static const struct {
+            const char *tail;
+            bool ns;
+        } later[] = {{":4026531837.5:more", true}, {":4026531837.5:", true},
+                     {"::more:fields", false}, {":", false}, {"::", false}};
+
+        for (n = 0; n < (int) (sizeof(later) / sizeof(later[0])); n++) {
+            snprintf(value, sizeof(value), "%s;42:43%s", base, later[n].tail);
+            ns = !later[n].ns;
+            rc = pmix_ptl_base_parse_local_uri(value, &uri, &uid, &gid, &ns, &dev, &ino);
+            if (PMIX_SUCCESS != rc || NULL == uri || 0 != strcmp(uri, base) || 42 != uid ||
+                43 != gid || later[n].ns != ns || (ns && (4026531837ULL != dev || 5 != ino))) {
+                report("parse_local_uri: the fields a later release adds are passed over", 0,
+                       value);
+                free(uri);
+                return;
+            }
+            free(uri);
+            uri = NULL;
+        }
+        report("parse_local_uri: the fields a later release adds are passed over", 1, NULL);
+    }
+    for (n = 0; NULL != bad[n]; n++) {
+        snprintf(value, sizeof(value), "%s;42:43%s", base, bad[n]);
+        rc = pmix_ptl_base_parse_local_uri(value, &uri, &uid, &gid, &ns, &dev, &ino);
+        if (PMIX_ERR_BAD_PARAM != rc) {
+            report("parse_local_uri: a malformed user namespace is refused", 0, value);
+            free(uri);
+            return;
+        }
+    }
+    report("parse_local_uri: a malformed user namespace is refused", 1, NULL);
+    snprintf(value, sizeof(value), "%s;42:43:1.99999999999999999999999", base);
+    rc = pmix_ptl_base_parse_local_uri(value, &uri, &uid, &gid, &ns, &dev, &ino);
+    report("parse_local_uri: a user namespace past 64 bits is refused",
+           PMIX_ERR_BAD_PARAM == rc, PMIx_Error_string(rc));
+    {
+        const char *badid[] = {"-1:43", "+42:43", " 42:43", "-4294967295:43", ":43", NULL};
+
+        for (n = 0; NULL != badid[n]; n++) {
+            snprintf(value, sizeof(value), "%s;%s", base, badid[n]);
+            rc = pmix_ptl_base_parse_local_uri(value, &uri, &uid, &gid, &ns, &dev, &ino);
+            if (PMIX_ERR_BAD_PARAM != rc) {
+                report("parse_local_uri: a uid that is not digits alone is refused", 0, value);
+                free(uri);
+                return;
+            }
+        }
+        report("parse_local_uri: a uid that is not digits alone is refused", 1, NULL);
+    }
+}
+
 static void test_peer_is_earlier(void)
 {
     /* This is what gates every backward-compatibility branch in the
@@ -505,6 +592,7 @@ int main(int argc, char **argv)
 #endif
     test_parse_version();
     test_peer_is_earlier();
+    test_parse_local_uri();
 
     fprintf(stdout, "\n%d passed, %d failed\n", npass, nfail);
 

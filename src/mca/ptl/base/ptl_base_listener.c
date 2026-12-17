@@ -59,6 +59,7 @@
 #include "src/util/pmix_argv.h"
 #include "src/util/pmix_basename.h"
 #include "src/util/pmix_error.h"
+#include "src/util/pmix_getid.h"
 #include "src/util/pmix_fd.h"
 #include "src/util/pmix_idname.h"
 #include "src/util/pmix_net.h"
@@ -1267,9 +1268,20 @@ char *pmix_ptl_base_local_uri_value(void)
     if (NULL == pmix_ptl_base.local_listener.uri) {
         return NULL;
     }
-    if (0 > pmix_asprintf(&value, "%s;%lu:%lu", pmix_ptl_base.local_listener.uri,
-                          (unsigned long) pmix_ptl_base.local_uid,
-                          (unsigned long) pmix_ptl_base.local_gid)) {
+    if (pmix_ptl_base.local_userns_known) {
+        /* and the user namespace those ids are numbered in, so that a
+         * process we start can tell whether the kernel numbers them for
+         * it as it does for us */
+        if (0 > pmix_asprintf(&value, "%s;%lu:%lu:%llu.%llu", pmix_ptl_base.local_listener.uri,
+                              (unsigned long) pmix_ptl_base.local_uid,
+                              (unsigned long) pmix_ptl_base.local_gid,
+                              (unsigned long long) pmix_ptl_base.local_userns_dev,
+                              (unsigned long long) pmix_ptl_base.local_userns_ino)) {
+            return NULL;
+        }
+    } else if (0 > pmix_asprintf(&value, "%s;%lu:%lu", pmix_ptl_base.local_listener.uri,
+                                 (unsigned long) pmix_ptl_base.local_uid,
+                                 (unsigned long) pmix_ptl_base.local_gid)) {
         return NULL;
     }
     return value;
@@ -1743,6 +1755,8 @@ pmix_status_t pmix_ptl_base_setup_listener(pmix_info_t info[], size_t ninfo)
     }
     pmix_ptl_base.local_uid = geteuid();
     pmix_ptl_base.local_gid = getegid();
+    pmix_ptl_base.local_userns_known = pmix_util_userns_id(&pmix_ptl_base.local_userns_dev,
+                                                           &pmix_ptl_base.local_userns_ino);
 
     /* Where we are, as we report it. PMIX_MYSERVER_URI is the URI a
      * process of this release connects to - the local socket's - and is

@@ -190,18 +190,19 @@ ignored. The client's identity is the one the credential establishes.
 When a tool connects over TCP, for which the kernel reports no gid -
 unless it is the server's own user claiming the server's own gid - the
 server checks whether the tool's user belongs to the gid it claims in the
-system's user and group database (``getpwuid_r`` and ``getgrgid_r``);
+system's user and group database (``getpwuid_r`` and ``getgrouplist``);
 root belongs to every group without a lookup. A tool on the local socket
 is never checked this way: its gid is decided from its process's groups,
 as above. The check runs on
 the server's progress thread, before the host is asked about the tool,
 and waits for the database to answer - which, for a directory service,
-may mean a network round trip. Each answer, whether the user belongs to
-the group or not, is kept for 60 seconds for that (uid, gid) pair, for
-up to 256 pairs; when all 256 are in use, the least recently used is
-dropped. A lookup that fails, rather than answering, is not kept.
-Repeated connections for one pair therefore consult the database at
-most once a minute.
+may mean a network round trip. The answer is every group the database
+lists the user in, and it is kept for 60 seconds for that uid, for up to
+256 uids; when all 256 are in use, the least recently used is dropped. A
+claim of any gid for a uid that is kept is answered from it. A lookup
+that fails, rather than answering, is not kept. Repeated connections of
+one user therefore consult the database at most once a minute, whatever
+gids they claim.
 
 A connection that fails any of these checks is sent a status saying
 why, and closed. The host is not told about it.
@@ -368,6 +369,14 @@ The ``psec`` framework does the authentication. Two components exist:
      - Built only when configured ``--with-munge``. Preferred over
        ``native`` when present, and skipped at run time if the MUNGE
        daemon does not respond.
+
+``munge`` decodes a credential on the server's progress thread, with a
+synchronous call to the MUNGE daemon: while the daemon is slow to answer,
+the server handles nothing else - no other connection, and no request
+from a connected client. A credential a process of this release makes
+for the local socket is restricted to the server's uid, which the kernel
+names to it there (MUNGE's uid restriction). Over TCP - clients and tools
+of releases before v7.0 - the credential carries no such restriction.
 
 A server loads every component that is available and permitted, and
 uses for each peer the one that peer names. A server with no usable

@@ -248,6 +248,14 @@ server's ids back to the ones the server named; for that, the server's
 user and group must be mapped into the container's namespace, as they are
 when the container runs as the user who started the job.
 
+The container's namespace must be one level below the server's: its
+parent must be the namespace the server runs in. A client maps ids back
+through its own ``/proc/self/uid_map`` and ``gid_map`` only, which go up
+one level, and nothing lets it look further. A client in a namespace
+nested inside another below the server's - rootless Podman with
+``--userns=keep-id``, which puts the container's namespace inside
+Podman's own - is refused its server, and fails its initialization.
+
 
 Limits
 ------

@@ -831,7 +831,9 @@ bool pmix_ptl_base_named_file_vouches(const char *filename, const struct stat *s
         ok = false;
     } else {
         ok = ((pmix_ptl_base.server_expect_given &&
-               pmix_ptl_base.server_expect_uid == st->st_uid) ||
+               pmix_ptl_base_expected_id(uidmap, (uint32_t) st->st_uid,
+                                         (uint32_t) pmix_ptl_base.server_expect_uid,
+                                         pmix_ptl_base.server_expect_userns)) ||
               geteuid() == st->st_uid ||
               (0 == st->st_uid && pmix_ptl_base_root_requested()));
         for (n = 0; !ok && n < pmix_ptl_base.naccess_uids; n++) {
@@ -1265,16 +1267,27 @@ bool pmix_ptl_base_addr_on_host(const struct sockaddr_storage *addr)
 }
 
 pmix_status_t pmix_ptl_base_parse_local_uri(const char *value, char **uri, uid_t *uid,
-                                            gid_t *gid)
+                                            gid_t *gid, bool *ns_given, uint64_t *ns_dev,
+                                            uint64_t *ns_ino)
 {
     const char *id;
     char *end;
     unsigned long u, g;
+    unsigned long long d = 0, i = 0;
+    bool ns = false;
     size_t n;
 
-    /* "<nspace>.<rank>;<address>;<uid>:<gid>" - the identity is after the
-     * last ';', which no address of ours holds */
+    /* "<nspace>.<rank>;<address>;<uid>:<gid>[:[<dev>.<ino>][:...]]" - the
+     * identity is after the last ';', which no address of ours holds, and
+     * the user namespace it is numbered in after it, where the server has
+     * one: a field that may be empty. Whatever follows another ':' is for
+     * a later release, and is not read: a reader of this release must
+     * take the value a later server writes */
     if (NULL == value || NULL == (id = strrchr(value, ';')) || id == value) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    /* each number is digits only: strtoul takes a sign and spaces too */
+    if (!isdigit((unsigned char) id[1])) {
         return PMIX_ERR_BAD_PARAM;
     }
     errno = 0;
@@ -1284,8 +1297,30 @@ pmix_status_t pmix_ptl_base_parse_local_uri(const char *value, char **uri, uid_t
     }
     id = end + 1;
     g = strtoul(id, &end, 10);
-    if (0 != errno || '\0' != *end || (unsigned long) (uid_t) u != u ||
-        (unsigned long) (gid_t) g != g) {
+    if (0 != errno || (unsigned long) (uid_t) u != u || (unsigned long) (gid_t) g != g) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    if (':' == *end && ':' != end[1] && '\0' != end[1]) {
+        id = end + 1;
+        if (!isdigit((unsigned char) *id)) {
+            return PMIX_ERR_BAD_PARAM;
+        }
+        d = strtoull(id, &end, 10);
+        if (0 != errno || '.' != *end || !isdigit((unsigned char) end[1])) {
+            return PMIX_ERR_BAD_PARAM;
+        }
+        id = end + 1;
+        i = strtoull(id, &end, 10);
+        if (0 != errno) {
+            return PMIX_ERR_BAD_PARAM;
+        }
+        ns = true;
+    } else if (':' == *end) {
+        /* an empty user-namespace field */
+        ++end;
+    }
+    /* the end, or the fields of a later release */
+    if ('\0' != *end && ':' != *end) {
         return PMIX_ERR_BAD_PARAM;
     }
     n = (size_t) (strrchr(value, ';') - value);
@@ -1297,6 +1332,9 @@ pmix_status_t pmix_ptl_base_parse_local_uri(const char *value, char **uri, uid_t
     (*uri)[n] = '\0';
     *uid = (uid_t) u;
     *gid = (gid_t) g;
+    *ns_given = ns;
+    *ns_dev = (uint64_t) d;
+    *ns_ino = (uint64_t) i;
     return PMIX_SUCCESS;
 }
 
@@ -1305,13 +1343,15 @@ pmix_status_t pmix_ptl_base_use_local_env(const char *server, char **uri)
     const char *value, *a, *b;
     uid_t uid;
     gid_t gid;
+    bool ns_given;
+    uint64_t ns_dev, ns_ino, dev, ino;
     pmix_status_t rc;
 
     value = pmix_idenv_get(PMIX_PTL_LOCAL_URI_ENV);
     if (NULL == value) {
         return PMIX_ERR_NOT_FOUND;
     }
-    rc = pmix_ptl_base_parse_local_uri(value, uri, &uid, &gid);
+    rc = pmix_ptl_base_parse_local_uri(value, uri, &uid, &gid, &ns_given, &ns_dev, &ns_ino);
     if (PMIX_SUCCESS != rc) {
         if (PMIX_ERR_BAD_PARAM == rc) {
             pmix_show_help("help-ptl-base.txt", "local-uri-bad", true, PMIX_PTL_LOCAL_URI_ENV,
@@ -1337,7 +1377,28 @@ pmix_status_t pmix_ptl_base_use_local_env(const char *server, char **uri)
     pmix_ptl_base.server_expect_given = true;
     pmix_ptl_base.server_expect_uid = uid;
     pmix_ptl_base.server_expect_gid = gid;
+    /* Whether its ids are numbered as the kernel numbers them for us: the
+     * server said which user namespace it is in, and we look at ours -
+     * nobody else's - once, here */
+    pmix_ptl_base.server_expect_userns = PMIX_PTL_USERNS_UNSTATED;
+    if (ns_given && pmix_util_userns_id(&dev, &ino)) {
+        pmix_ptl_base.server_expect_userns = (dev == ns_dev && ino == ns_ino)
+                                                 ? PMIX_PTL_USERNS_SAME
+                                                 : PMIX_PTL_USERNS_OTHER;
+    }
     return PMIX_SUCCESS;
+}
+
+bool pmix_ptl_base_expected_id(const char *mapfile, uint32_t kid, uint32_t want,
+                               pmix_ptl_userns_t userns)
+{
+    uint32_t parent;
+
+    if (PMIX_PTL_USERNS_SAME == userns ||
+        (PMIX_PTL_USERNS_UNSTATED == userns && pmix_util_id_map_is_identity(mapfile))) {
+        return kid == want;
+    }
+    return PMIX_SUCCESS == pmix_util_id_to_parent(mapfile, kid, &parent) && parent == want;
 }
 
 /* Whether `id` is the overflow id of a user namespace that does not map
@@ -1351,9 +1412,9 @@ static bool overflow_unnamed(const char *mapfile, uint32_t id, uint32_t overflow
 pmix_ptl_judgement_t pmix_ptl_base_judge_server(const char *uidmap, const char *gidmap,
                                                 bool answered, uid_t kuid, bool havegid,
                                                 gid_t kgid, bool given, uid_t uid, gid_t gid,
-                                                bool vouched, bool root_ok)
+                                                pmix_ptl_userns_t userns, bool vouched,
+                                                bool root_ok)
 {
-    uint32_t puid, pgid;
     size_t n;
     bool ok;
 
@@ -1371,17 +1432,13 @@ pmix_ptl_judgement_t pmix_ptl_base_judge_server(const char *uidmap, const char *
     }
     if (given) {
         /* the server that started us said who it is - in its own user
-         * namespace, which is the parent of ours if we run in one: the
-         * kernel reports the server's ids translated into ours */
-        ok = (kuid == uid && (!havegid || kgid == gid));
-        if (!ok) {
-            ok = (PMIX_SUCCESS == pmix_util_id_to_parent(uidmap, (uint32_t) kuid, &puid) &&
-                  puid == (uint32_t) uid);
-            if (ok && havegid) {
-                ok = (PMIX_SUCCESS == pmix_util_id_to_parent(gidmap, (uint32_t) kgid, &pgid) &&
-                      pgid == (uint32_t) gid);
-            }
-        }
+         * namespace. Where that is not ours it is our parent, and the
+         * kernel reports the server's ids translated into ours: only the
+         * ids translated back are its. A number compared as it is would
+         * match a process of ours that happens to have it */
+        ok = pmix_ptl_base_expected_id(uidmap, (uint32_t) kuid, (uint32_t) uid, userns) &&
+             (!havegid ||
+              pmix_ptl_base_expected_id(gidmap, (uint32_t) kgid, (uint32_t) gid, userns));
         return ok ? PMIX_PTL_SERVER_OK : PMIX_PTL_SERVER_WRONG_USER;
     }
     /* a server running as root only where the caller said to - else
@@ -1511,8 +1568,8 @@ typedef struct {
 } rndz_claim_t;
 
 static pmix_status_t check_peer(pmix_peer_t *peer, bool given, uid_t uid, gid_t gid,
-                                bool vouched, bool required, uid_t ruid,
-                                const rndz_claim_t *claim, check_wait_t wait);
+                                pmix_ptl_userns_t userns, bool vouched, bool required,
+                                uid_t ruid, const rndz_claim_t *claim, check_wait_t wait);
 
 pmix_status_t pmix_ptl_base_check_server(pmix_peer_t *peer, bool given, uid_t uid, gid_t gid,
                                          bool vouched, bool required, uid_t ruid)
@@ -1521,12 +1578,13 @@ pmix_status_t pmix_ptl_base_check_server(pmix_peer_t *peer, bool given, uid_t ui
                           .owner = pmix_ptl_base.rndz_owner,
                           .pid = pmix_ptl_base.rndz_pid};
 
-    return check_peer(peer, given, uid, gid, vouched, required, ruid, &claim, CHECK_WAIT);
+    return check_peer(peer, given, uid, gid, pmix_ptl_base.server_expect_userns, vouched,
+                      required, ruid, &claim, CHECK_WAIT);
 }
 
 static pmix_status_t check_peer(pmix_peer_t *peer, bool given, uid_t uid, gid_t gid,
-                                bool vouched, bool required, uid_t ruid,
-                                const rndz_claim_t *claim, check_wait_t wait)
+                                pmix_ptl_userns_t userns, bool vouched, bool required,
+                                uid_t ruid, const rndz_claim_t *claim, check_wait_t wait)
 {
     uid_t kuid = 0;
     gid_t kgid = 0;
@@ -1583,11 +1641,14 @@ static pmix_status_t check_peer(pmix_peer_t *peer, bool given, uid_t uid, gid_t 
             if (PMIX_ERR_NOT_FOUND == rc && CHECK_WAIT == wait) {
                 struct timeval deadline;
 
+                /* the connect's PMIX_TIMEOUT, else the handshake wait -
+                 * whichever pmix_ptl_base_connect_wait() names - and with
+                 * neither, no deadline */
                 if (0 < pmix_ptl_base_connect_wait()) {
                     deadline_in(pmix_ptl_base_connect_wait(), &deadline);
                 }
                 rc = wait_listed(peer->sd, &kuid,
-                                 (0 < pmix_ptl_base.handshake_wait_time) ? &deadline : NULL);
+                                 (0 < pmix_ptl_base_connect_wait()) ? &deadline : NULL);
             }
             if (PMIX_ERR_NOMEM == rc || PMIX_ERR_UNREACH == rc) {
                 return rc;
@@ -1608,7 +1669,8 @@ static pmix_status_t check_peer(pmix_peer_t *peer, bool given, uid_t uid, gid_t 
     }
 
     verdict = pmix_ptl_base_judge_server("/proc/self/uid_map", "/proc/self/gid_map", answered,
-                                         kuid, !tcp, kgid, given, uid, gid, vouched, root_ok);
+                                         kuid, !tcp, kgid, given, uid, gid, userns, vouched,
+                                         root_ok);
     if (required) {
         verdict = pmix_ptl_base_judge_required(verdict, kuid, ruid);
     }
@@ -2400,6 +2462,7 @@ typedef struct {
     gid_t expect_gid;
     bool uid_required;            // the uid the caller requires of it (PMIX_SERVER_UID)
     uid_t required_uid;
+    pmix_ptl_userns_t expect_userns; // the user namespace it said it is in
     int sd;
     int connect_tries;
     pmix_cnct_state_t state;
@@ -2436,6 +2499,7 @@ static void cnopcon(pmix_ptl_connect_op_t *p)
     p->expect_given = false;
     p->vouched = false;
     memset(&p->claim, 0, sizeof(p->claim));
+    p->expect_userns = PMIX_PTL_USERNS_UNSTATED;
     p->expect_uid = (uid_t) -1;
     p->expect_gid = (gid_t) -1;
     p->uid_required = false;
@@ -2672,8 +2736,9 @@ static void cnct_check(int sd, short args, void *cbdata)
     PMIX_ACQUIRE_OBJECT(op);
     op->ev_active = false;
     mode = (op->timer_active || CHECK_TRIES > op->check_tries) ? CHECK_ONCE : CHECK_LAST;
-    rc = check_peer(op->peer, op->expect_given, op->expect_uid, op->expect_gid, op->vouched,
-                    op->uid_required, op->required_uid, &op->claim, mode);
+    rc = check_peer(op->peer, op->expect_given, op->expect_uid, op->expect_gid,
+                    op->expect_userns, op->vouched, op->uid_required, op->required_uid,
+                    &op->claim, mode);
     if (PMIX_ERR_NOT_FOUND == rc && CHECK_ONCE == mode && peer_closed(op->sd)) {
         /* it will not be listed now - and there is nobody to talk to */
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
@@ -3004,6 +3069,7 @@ pmix_status_t pmix_ptl_base_start_connection(pmix_peer_t *peer, char *nspace,
     op->expect_gid = pmix_ptl_base.server_expect_gid;
     op->uid_required = pmix_ptl_base.server_uid_given;
     op->required_uid = pmix_ptl_base.server_uid;
+    op->expect_userns = pmix_ptl_base.server_expect_userns;
     rc = pmix_ptl_base_uri_to_addr(suri, &op->addr, &op->addrlen, &op->transport);
     if (PMIX_SUCCESS == rc) {
         rc = pmix_ptl_base_server_on_host(&op->addr, op->transport);
@@ -3759,8 +3825,6 @@ static void check_server(char *filename, pmix_list_t *servers)
 {
     FILE *fp;
     char *srvr, *p, *p2;
-    struct timeval tv;
-    int retries;
     pmix_info_t *sdata;
     size_t ndata, n;
     pmix_infolist_t *iptr, *ians;
@@ -3789,24 +3853,12 @@ static void check_server(char *filename, pmix_list_t *servers)
     if (NULL == fp) {
         return;
     }
-    /* get the URI - might seem crazy, but there is actually
-     * a race condition here where the server may have created
-     * the file but not yet finished writing into it. So give
-     * us a chance to get the required info */
-    for (retries = 0; retries < 3; retries++) {
-        srvr = pmix_ptl_base_getline(fp, &budget);
-        if (NULL != srvr) {
-            break;
-        }
-        fclose(fp);
-        tv.tv_sec = 0;
-        tv.tv_usec = 10000; // use 0.01 sec as default
-        retry_wait(&tv);
-        fp = open_conn_file(filename, true);
-        if (NULL == fp) {
-            return;
-        }
-    }
+    /* Read once. A server still writing its file is not waited for: this
+     * runs on the progress thread, and in a directory anyone can write to
+     * any number of empty "pmix.*" files may sit, each of which a wait
+     * would cost every client of this process. A server that is starting
+     * is found by the next query */
+    srvr = pmix_ptl_base_getline(fp, &budget);
     /* an empty or malformed "pmix.*" file is to be expected in a
      * directory anyone can write to - not an error worth reporting */
     if (NULL == srvr) {
