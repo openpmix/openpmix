@@ -53,7 +53,12 @@ OUTPUT PARAMETERS
 * ``myproc``: Pointer to a :ref:`pmix_proc_t(5) <man5-pmix_proc_t>` structure in
   which the tool's own namespace and rank are returned. PMIx does not currently
   support on-the-fly changes to the tool's identifier, so this is filled with the
-  tool's existing identity; ``NULL`` may be passed if it is not required.
+  tool's existing identity - except that a tool with a namespace and no valid
+  rank (one initialized with ``PMIX_TOOL_DO_NOT_CONNECT`` and given
+  ``PMIX_RANK_WILDCARD`` as ``PMIX_TOOL_RANK``, say) is given a rank in that
+  namespace by the server it attaches to, and from then on has that rank (see
+  ``PMIX_TOOL_RANK`` in :ref:`PMIx_tool_init(3) <man3-PMIx_tool_init>`).
+  ``NULL`` may be passed if it is not required.
 * ``server``: Pointer to a :ref:`pmix_proc_t(5) <man5-pmix_proc_t>` structure in
   which the identifier of the server that was attached is returned. ``NULL`` may
   be passed if the server's identity is not required.

@@ -43,7 +43,10 @@ BEGIN_C_DECLS
  *  8 => launcher that was started by a PMIx server - identifier specified by server
  *  9 => singleton client - treated like a tool that has an identifier
  * ------------------------------------------
- * 10 => scheduler
+ * 10 => scheduler that sends an identifier - an earlier release sends an
+ *       empty one when it was given none
+ * 11 => self-started scheduler that needs an identifier. Only a peer of
+ *       v7.0 or later sends it, and only on the local socket
  */
 typedef uint8_t pmix_rnd_flag_t;
 #define PMIX_SIMPLE_CLIENT      0
@@ -56,7 +59,8 @@ typedef uint8_t pmix_rnd_flag_t;
 #define PMIX_LAUNCHER_GIVEN_ID  7
 #define PMIX_LAUNCHER_CLIENT    8
 #define PMIX_SINGLETON_CLIENT   9
-#define PMIX_SCHEDULER_WITH_ID 10
+#define PMIX_SCHEDULER_WITH_ID  10
+#define PMIX_SCHEDULER_NEEDS_ID 11
 
 /* The local socket's handshake. The client sends an offer: its
  * version, its type, its identifier where the type has one, and the

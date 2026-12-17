@@ -1972,6 +1972,47 @@ pmix_status_t pmix_ptl_base_parse_server_access(const char *spec)
     return rc;
 }
 
+/* A server of an earlier release, which only the connect-ack reaches,
+ * knows no PMIX_SCHEDULER_NEEDS_ID: a scheduler with no identifier sends
+ * it what those releases send, an empty one. Nor does it give a rank to a
+ * tool or launcher that names a namespace with PMIX_RANK_INVALID: such a
+ * one asks it for an identity instead, as it did before servers gave a
+ * rank, and takes the one it is given */
+static pmix_rnd_flag_t legacy_flag(pmix_rnd_flag_t flag, size_t *sz)
+{
+    if (PMIX_SCHEDULER_NEEDS_ID == flag) {
+        *sz += strlen(pmix_globals.myid.nspace) + 1 + sizeof(uint32_t);
+        return PMIX_SCHEDULER_WITH_ID;
+    }
+    if ((PMIX_TOOL_GIVEN_ID == flag || PMIX_LAUNCHER_GIVEN_ID == flag) &&
+        PMIX_RANK_INVALID == pmix_globals.myid.rank) {
+        *sz -= strlen(pmix_globals.myid.nspace) + 1 + sizeof(uint32_t);
+        return (PMIX_TOOL_GIVEN_ID == flag) ? PMIX_TOOL_NEEDS_ID : PMIX_LAUNCHER_NEEDS_ID;
+    }
+    return flag;
+}
+
+static bool local_transport(pmix_peer_t *peer);
+
+/* Whether the server sends this tool a rank of its namespace: it named
+ * one with no valid rank, to a server of this release - which only the
+ * local socket reaches */
+static bool rank_given_back(pmix_peer_t *peer)
+{
+    switch (peer->proc_type.flag) {
+    case PMIX_TOOL_GIVEN_ID:
+    case PMIX_LAUNCHER_GIVEN_ID:
+    case PMIX_SCHEDULER_WITH_ID:
+    case PMIX_TOOL_CLIENT:
+    case PMIX_LAUNCHER_CLIENT:
+        break;
+    default:
+        return false;
+    }
+    return '\0' != pmix_globals.myid.nspace[0] && !PMIX_RANK_IS_VALID(pmix_globals.myid.rank) &&
+           local_transport(peer);
+}
+
 static pmix_status_t send_connect_ack(pmix_peer_t *peer, pmix_info_t iptr[], size_t niptr)
 {
     char *msg;
@@ -1982,7 +2023,7 @@ static pmix_status_t send_connect_ack(pmix_peer_t *peer, pmix_info_t iptr[], siz
                         "pmix:ptl SEND CONNECT ACK");
 
     /* set our ID flag and compute the required handshake size */
-    peer->proc_type.flag = pmix_ptl_base_set_flag(&sdsize);
+    peer->proc_type.flag = legacy_flag(pmix_ptl_base_set_flag(&sdsize), &sdsize);
 
     /* construct the contact message */
     rc = construct_message(peer, &msg, &sdsize, iptr, niptr);
@@ -2887,6 +2928,7 @@ static void cnct_check(int sd, short args, void *cbdata)
         rc = build_offer(op->peer, &op->msg, &sdsize);
         op->state = PMIX_CNCT_OFFERING;
     } else {
+        op->peer->proc_type.flag = legacy_flag(op->peer->proc_type.flag, &sdsize);
         rc = construct_message(op->peer, &op->msg, &sdsize, op->iptr, op->niptr);
         op->state = PMIX_CNCT_SENDING;
     }
@@ -3046,8 +3088,12 @@ static pmix_status_t cnct_field(pmix_ptl_connect_op_t *op)
             return cnct_expect(op, PMIX_CNCT_PINDEX, sizeof(uint32_t));
         }
         if (PMIX_TOOL_NEEDS_ID == op->peer->proc_type.flag ||
-            PMIX_LAUNCHER_NEEDS_ID == op->peer->proc_type.flag) {
+            PMIX_LAUNCHER_NEEDS_ID == op->peer->proc_type.flag ||
+            PMIX_SCHEDULER_NEEDS_ID == op->peer->proc_type.flag) {
             return cnct_expect(op, PMIX_CNCT_MY_NSPACE, PMIX_MAX_NSLEN + 1);
+        }
+        if (rank_given_back(op->peer)) {
+            return cnct_expect(op, PMIX_CNCT_MY_RANK, sizeof(uint32_t));
         }
         return cnct_expect(op, PMIX_CNCT_SRV_NSPACE, PMIX_MAX_NSLEN + 1);
 
@@ -3263,9 +3309,10 @@ pmix_rnd_flag_t pmix_ptl_base_set_flag(size_t *sz)
         } else {
             /* add space for our uid/gid for ACL purposes */
             sdsize += 2 * sizeof(uint32_t);
-            /* if they gave us an identifier, we need to pass it */
-            if (0 < strlen(pmix_globals.myid.nspace)
-                && PMIX_RANK_INVALID != pmix_globals.myid.rank) {
+            /* if they gave us an identifier, we need to pass it - a
+             * namespace with no valid rank too: the server gives us a
+             * rank in it */
+            if (0 < strlen(pmix_globals.myid.nspace)) {
                 flag = PMIX_LAUNCHER_GIVEN_ID;
                 sdsize += strlen(pmix_globals.myid.nspace) + 1 + sizeof(uint32_t);
             } else {
@@ -3276,8 +3323,15 @@ pmix_rnd_flag_t pmix_ptl_base_set_flag(size_t *sz)
     } else if (PMIX_PEER_IS_SCHEDULER(pmix_globals.mypeer)) {
         /* add space for our uid/gid for ACL purposes */
         sdsize += 2 * sizeof(uint32_t);
-        flag = PMIX_SCHEDULER_WITH_ID;
-        sdsize += strlen(pmix_globals.myid.nspace) + 1 + sizeof(uint32_t);
+        /* a scheduler starts itself: one given no identifier asks for
+         * one, as a tool does. One given a namespace and no valid rank is
+         * given a rank in it */
+        if (0 < strlen(pmix_globals.myid.nspace)) {
+            flag = PMIX_SCHEDULER_WITH_ID;
+            sdsize += strlen(pmix_globals.myid.nspace) + 1 + sizeof(uint32_t);
+        } else {
+            flag = PMIX_SCHEDULER_NEEDS_ID;
+        }
 
     } else if (PMIX_PEER_IS_CLIENT(pmix_globals.mypeer)
                && !PMIX_PEER_IS_TOOL(pmix_globals.mypeer)) {
@@ -3302,9 +3356,10 @@ pmix_rnd_flag_t pmix_ptl_base_set_flag(size_t *sz)
             flag = PMIX_TOOL_CLIENT;
             /* add space for our identifier */
             sdsize += strlen(pmix_globals.myid.nspace) + 1 + sizeof(uint32_t);
-        } else if (0 < strlen(pmix_globals.myid.nspace)
-                   && PMIX_RANK_INVALID != pmix_globals.myid.rank) {
-            /* we were given an identifier by the caller, pass it */
+        } else if (0 < strlen(pmix_globals.myid.nspace)) {
+            /* we were given an identifier by the caller, pass it - a
+             * namespace with no valid rank too: the server gives us a
+             * rank in it */
             sdsize += strlen(pmix_globals.myid.nspace) + 1 + sizeof(uint32_t);
             flag = PMIX_TOOL_GIVEN_ID;
         } else {
@@ -3448,6 +3503,7 @@ static pmix_status_t build_offer(pmix_peer_t *peer, char **msgout, size_t *sz)
     switch (peer->proc_type.flag) {
     case PMIX_TOOL_NEEDS_ID:
     case PMIX_LAUNCHER_NEEDS_ID:
+    case PMIX_SCHEDULER_NEEDS_ID:
         named = false;
         break;
     case PMIX_SIMPLE_CLIENT:
@@ -3893,8 +3949,12 @@ pmix_status_t pmix_ptl_base_tool_handshake(pmix_peer_t *peer, pmix_status_t rp)
 
     /* if we need an identifier, it comes next */
     if (PMIX_TOOL_NEEDS_ID == peer->proc_type.flag ||
-        PMIX_LAUNCHER_NEEDS_ID == peer->proc_type.flag) {
+        PMIX_LAUNCHER_NEEDS_ID == peer->proc_type.flag ||
+        PMIX_SCHEDULER_NEEDS_ID == peer->proc_type.flag) {
         PMIX_PTL_RECV_NSPACE(peer->sd, pmix_globals.myid.nspace);
+        PMIX_PTL_RECV_U32(peer->sd, pmix_globals.myid.rank);
+    } else if (rank_given_back(peer)) {
+        /* we named a namespace and no valid rank: this is our rank in it */
         PMIX_PTL_RECV_U32(peer->sd, pmix_globals.myid.rank);
     }
 
