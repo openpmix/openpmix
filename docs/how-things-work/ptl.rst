@@ -545,7 +545,11 @@ On the local socket the kernel names the server too, and a client or
 tool checks it before it sends anything that matters:
 
 * a process the server started was told, in ``PMIX_SERVER_LOCAL_URI``,
-  the uid and gid the server runs as. The kernel's must match both;
+  the uid and gid the server runs as, and the user namespace it runs in.
+  The kernel's must match both - as they are when the namespace is the
+  process's own, and once mapped back to the parent namespace when it is
+  not. A value that names no namespace is matched as it is only where the
+  map maps every id to itself;
 * any other process accepts a server running as its own user, as root,
   or as a user or group ``ptl_base_server_access`` names.
 

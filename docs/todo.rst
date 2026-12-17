@@ -69,9 +69,9 @@ launch; the TSD finalize ordering; ``gds/shmem3`` on macOS; the
 client-side tombstone generation; and three ``src/hwloc`` findings.
 Each is listed in full under `Coverage gaps`_.
 
-**Connections with earlier releases — 2.**  Found in the review of
+**Connections with earlier releases — 1.**  Found in the review of
 connection behavior that preceded the removal of tools on other hosts.
-Each is listed in full under `Connections with earlier releases`_.
+It is listed in full under `Connections with earlier releases`_.
 
 **Review coverage — 3 directories unread**, plus ``src/common`` and four
 lower-priority directories whose code has moved since their review.

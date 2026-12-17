@@ -444,16 +444,13 @@ bool pmix_ptl_base_system_owner_ok(const pmix_connection_t *cn)
 
 bool pmix_ptl_base_search_owner_ok(const pmix_connection_t *cn)
 {
-    uint32_t parent;
-
     if (!cn->owner_known) {
         return true;
     }
     if (pmix_ptl_base.server_expect_given) {
-        return cn->owner == pmix_ptl_base.server_expect_uid ||
-               (PMIX_SUCCESS == pmix_util_id_to_parent("/proc/self/uid_map", (uint32_t) cn->owner,
-                                                       &parent) &&
-                parent == (uint32_t) pmix_ptl_base.server_expect_uid);
+        return pmix_ptl_base_expected_id("/proc/self/uid_map", (uint32_t) cn->owner,
+                                         (uint32_t) pmix_ptl_base.server_expect_uid,
+                                         pmix_ptl_base.server_expect_userns);
     }
     /* root's only where the connect asked for a server running as root */
     if (owner_taken(cn->owner, pmix_ptl_base_root_requested())) {

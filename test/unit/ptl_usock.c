@@ -28,6 +28,7 @@
 #include "src/include/pmix_globals.h"
 #include "src/mca/ptl/base/base.h"
 #include "src/mca/ptl/usock/ptl_usock.h"
+#include "src/util/pmix_getid.h"
 
 #include <errno.h>
 #include <grp.h>
@@ -353,10 +354,24 @@ static int advertise_child(void)
     if (PMIX_SUCCESS != PMIx_server_setup_fork(&proc, &env)) {
         return CHILD_FAIL;
     }
-    if (0 > asprintf(&want, "%s=%s;%lu:%lu", PMIX_PTL_LOCAL_URI_ENV,
-                     pmix_ptl_base.local_listener.uri, (unsigned long) geteuid(),
-                     (unsigned long) getegid())) {
-        return CHILD_FAIL;
+    /* and, where there is one, the user namespace those ids are in */
+    {
+        uint64_t dev, ino;
+        int rc;
+
+        if (pmix_util_userns_id(&dev, &ino)) {
+            rc = asprintf(&want, "%s=%s;%lu:%lu:%llu.%llu", PMIX_PTL_LOCAL_URI_ENV,
+                          pmix_ptl_base.local_listener.uri, (unsigned long) geteuid(),
+                          (unsigned long) getegid(), (unsigned long long) dev,
+                          (unsigned long long) ino);
+        } else {
+            rc = asprintf(&want, "%s=%s;%lu:%lu", PMIX_PTL_LOCAL_URI_ENV,
+                          pmix_ptl_base.local_listener.uri, (unsigned long) geteuid(),
+                          (unsigned long) getegid());
+        }
+        if (0 > rc) {
+            return CHILD_FAIL;
+        }
     }
     for (n = 0; NULL != env && NULL != env[n]; n++) {
         if (0 == strcmp(env[n], want)) {

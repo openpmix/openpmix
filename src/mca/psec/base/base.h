@@ -125,11 +125,15 @@ PMIX_EXPORT bool pmix_psec_base_check_directives(const char *name,
  * a peer's group has not been vouched for some other way. A uid with no
  * passwd entry holds no group.
  *
- * Each answer, held or not, is cached for PMIX_PSEC_BASE_GID_CACHE_TTL
- * seconds by the monotonic clock, for up to PMIX_PSEC_BASE_GID_CACHE_SIZE
- * (uid, gid) pairs; when the cache is full the least recently used pair
- * is dropped. A call that reached no answer because a buffer could not
- * be allocated is not cached. The cache is not locked: its one caller,
+ * What a uid holds is looked up once - its passwd entry, and every group
+ * the group database lists it in (getgrouplist) - and kept for
+ * PMIX_PSEC_BASE_GID_CACHE_TTL seconds by the monotonic clock, for up to
+ * PMIX_PSEC_BASE_GID_CACHE_SIZE uids; when the cache is full the least
+ * recently used uid is dropped. A claim of any gid for a uid in the cache
+ * is answered without a lookup, so a peer naming another group each time
+ * costs one lookup per uid, not one per claim. A call that reached no
+ * answer - a lookup failed, or a buffer could not be allocated - is not
+ * cached. The cache is not locked: its one caller,
  * native's validate_cred, reaches it only from the connection handler,
  * which runs on the progress thread. Call it from there.
  */
@@ -137,18 +141,20 @@ PMIX_EXPORT bool pmix_psec_base_gid_held(uid_t uid, gid_t gid);
 
 #define PMIX_PSEC_BASE_GID_CACHE_SIZE 256
 #define PMIX_PSEC_BASE_GID_CACHE_TTL  60
+/* the most groups read for one uid: Linux's NGROUPS_MAX */
+#define PMIX_PSEC_BASE_MAX_GROUPS 65536
 
 /* Empty the cache. The framework's close calls it */
 PMIX_EXPORT void pmix_psec_base_gid_cache_flush(void);
 
 /* The lookups and the clock pmix_psec_base_gid_held() uses: the system's
- * getpwuid_r and getgrgid_r, and the monotonic clock in seconds. The unit
- * tests replace them to count lookups and to advance time */
+ * getpwuid_r and getgrouplist (over gid_t on every platform), and the
+ * monotonic clock in seconds. The unit tests replace them to count
+ * lookups and to advance time */
 struct passwd;
-struct group;
 typedef struct {
     int (*pwuid)(uid_t uid, struct passwd *pwd, char *buf, size_t len, struct passwd **result);
-    int (*grgid)(gid_t gid, struct group *grp, char *buf, size_t len, struct group **result);
+    int (*grouplist)(const char *name, gid_t base, gid_t *groups, int *ngroups);
     time_t (*now)(void);
 } pmix_psec_base_gid_ops_t;
 PMIX_EXPORT extern pmix_psec_base_gid_ops_t pmix_psec_base_gid_ops;

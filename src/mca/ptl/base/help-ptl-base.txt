@@ -61,7 +61,9 @@ said where it listens could not be read:
 
   %s=%s
 
-It should hold "<namespace>.<rank>;<address>;<uid>:<gid>".
+It should hold "<namespace>.<rank>;<address>;<uid>:<gid>", and on
+Linux ":<dev>.<ino>" after it. Fields a later release adds after another
+":" are passed over.
 #
 [server-unidentified]
 This process could not learn, from the kernel, which user runs the PMIx

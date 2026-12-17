@@ -1037,7 +1037,15 @@ server path; a client has its own, simpler one (`ptl_base_client.c`).
 **A process of this release on its server's host uses the local socket.**
 - A client, or a tool its server started, finds `PMIX_SERVER_LOCAL_URI`
   in its environment (`pmix_ptl_base_use_local_env`): the server's local
-  URI, then `;<uid>:<gid>`. It connects there instead of to the
+  URI, then `;<uid>:<gid>`, then - where the server has one - `:<dev>.<ino>`
+  naming its user namespace (`pmix_util_userns_id`, read once at
+  `setup_listener`). The client reads its own once, in `use_local_env`,
+  and records `server_expect_userns`: same, other, or unstated - it never
+  reads the server's `/proc`. A 7.0 rc client refuses the third field;
+  `pmix_ptl_base_parse_local_uri` passes over anything after a further
+  `:` (and takes an empty namespace field), so a later release can add
+  fields without this one refusing them. It
+  connects there instead of to the
   `PMIX_SERVER_URIxx` address - which `pmix_ptl_base_set_peer` still
   reads, for the server's wire format. `setup_fork` sets those to the TCP
   URI only when the server takes legacy clients, and to the local socket's
@@ -1106,8 +1114,20 @@ server path; a client has its own, simpler one (`ptl_base_client.c`).
     no answer) or `server-unmapped` (an id from outside). A client (not a
     tool or singleton) is always vouched: its server is the one named for
     it.
-  - **Usable:** the expected identity, if given - an exact uid and gid
-    match, or the ids `pmix_util_id_to_parent` translates the kernel's to;
+  - **Usable:** the expected identity, if given, compared by
+    `pmix_ptl_base_expected_id()`: in the server's own user namespace
+    (`PMIX_PTL_USERNS_SAME`) the numbers as they are, in another only the
+    ids `pmix_util_id_to_parent` translates the kernel's to, and with no
+    word on it the numbers as they are only under the identity map. Both
+    compares used to be tried, so a process of a child namespace whose
+    number equalled the server's parent-namespace id passed. The map is
+    one level, and a process cannot learn its namespace's parent
+    (`NS_GET_PARENT` on its own is refused), so a client nested two or
+    more namespaces below its server - rootless Podman with keep-id - is
+    refused: decided 2026-12-17, as not a case met in practice. The two
+    file-owner checks against the same identity
+    (`pmix_ptl_base_named_file_vouches`, `pmix_ptl_base_search_owner_ok`)
+    use the same function;
     otherwise our own uid, or one `ptl_base_server_access` allows
     (`users=a:b,groups=c:d`, resolved at open by
     `pmix_ptl_base_parse_server_access`; a bad value fails open). TCP gives
@@ -1149,8 +1169,9 @@ server path; a client has its own, simpler one (`ptl_base_client.c`).
     for the event-driven one ends in `PMIX_ERR_TIMEOUT`, as any silent
     server does. A server that closes its end meanwhile
     (`peer_closed()`) is `PMIX_ERR_UNREACH` at once. The blocking connect
-    sleeps between asks (`CHECK_WAIT`, `wait_listed()`, its deadline
-    `handshake_wait_time` from the first ask; `ptl_check_server.c`, with
+    sleeps between asks (`CHECK_WAIT`, `wait_listed()`, its deadline the
+    connect's `PMIX_TIMEOUT`, else `handshake_wait_time`, from the first
+    ask - `pmix_ptl_base_connect_wait()`; `ptl_check_server.c`, with
     `pmix_util_getid_test_unlisted`). The event-driven one (`cnct_check()`)
     must not hold the progress thread: it asks once (`CHECK_ONCE`) and
     asks again from a timer while the connect's own deadline runs
@@ -1996,11 +2017,13 @@ Two regimes, described in the framework doc. What matters *here*:
 - **The file-wait loops pause through `retry_wait()`, and nothing else.**
   `pmix_ptl_base_parse_uri_file` pauses between looks at a connection
   file — once while it does not exist yet, and again while it exists but
-  is still being written; `check_server` only for the second. A file a
-  directory walk has just listed is never waited for as "not there yet":
-  it is gone, not late, and `query_servers` runs on the progress thread,
-  so `ptl_base_max_retries` × `connection_wait_time` of waiting per
-  vanished file would stall everything. The pause is normally an
+  is still being written. A file a directory walk has just listed is
+  never waited for at all: `check_server` (`query_servers`, on the
+  progress thread) reads it once, and an empty one is not a server. It
+  used to retry an empty file three times, 10 ms apart, so every empty
+  `pmix.*` file anyone left in the system tmpdir cost the progress
+  thread 30 ms per query; a server still writing its file is found by
+  the next query instead. The pause is normally an
   evtimer on `pmix_globals.evbase` with the caller parked on a lock the
   timer releases. That cannot work on the progress thread: the timer
   fires only when that thread gets back to its loop, and it is the one
@@ -2016,7 +2039,7 @@ Two regimes, described in the framework doc. What matters *here*:
 
 | Test | Covers |
 |------|--------|
-| `test/unit/ptl_uri.c` | URI/version parsing and version comparison, including every malformed input; a version component past 254, 255 itself, and one that is not a number are refused, and `PMIX_SET_PEER_VERSION` reads them as no release |
+| `test/unit/ptl_uri.c` | URI/version parsing and version comparison, including every malformed input; a version component past 254, 255 itself, and one that is not a number are refused, and `PMIX_SET_PEER_VERSION` reads them as no release; a `PMIX_SERVER_LOCAL_URI` value with and without the server's user namespace, and a malformed one refused |
 | `test/unit/ptl_handshake.c` | the `PUT_*`/`GET_*` pair as a round trip, plus truncated-field rejection |
 | `test/unit/ptl_frame.c` | a released message frees its payload, an oversized `max_msg_size` means no limit of its own, the message limit follows `bfrops_base_max_unpack_size`, port-list fallback, and role flags reset across an init/finalize cycle |
 | `test/unit/ptl_sendrecv.c` | lost-connection completion per peer, a split header, a sendrecv to a closed peer or to a tool itself, a message too large to frame, writes split by the cap, a message allocated as it arrives rather than from its header, and `flush_sends` past `FD_SETSIZE` |
@@ -2026,7 +2049,7 @@ Two regimes, described in the framework doc. What matters *here*:
 | `test/unit/ptl_listener.c` | accept out of descriptors pauses the listener and it accepts again; finalize while paused; the retry policy for each kind of accept error; mistyped, out-of-range and empty directives; a directive-named report file is removed; the report file has no group or other write bit |
 | `test/unit/rndz_dirs.c` | (among its cases) a `pmix-user` directory others can write: the tool files go in `$XDG_RUNTIME_DIR/pmix` and a tool finds the server there, and an `XDG_RUNTIME_DIR` others can write is not used; as root, a singleton passes over a system file at the system tmpdir owned by a user it does not take and reaches the server whose file is in root's `pmix-user` directory |
 | `test/unit/rndz_stale.c` | reclaiming (or refusing to reclaim) a rendezvous file, including one whose pid does not fit a `pid_t` |
-| `test/unit/ptl_search.c` | `test_search_owner`: two running servers' files of our own are `too-many-conns`, and with one another user's it is passed over and ours taken; both tmpdir walks survive a FIFO, symlink loops and unreadable contact files, and still find the valid one; `test_vouched`: a named file vouches for its server whatever release it names and whether or not its lock is held; not group-writable, nor at a fixed name nobody named; as root, not another known user's, and yes for an owner from outside the user namespace (a fake map); `test_named_file`: a FIFO or a symbolic link given as a named file is refused at once, the file itself read; `test_cloexec`: a contact file, `pmix_fd_fopen_cloexec` (read and append) and `pmix_os_dirpath_open_file` give descriptors an exec'd child does not have |
+| `test/unit/ptl_search.c` | `test_search_owner`: two running servers' files of our own are `too-many-conns`, and with one another user's it is passed over and ours taken; both tmpdir walks survive a FIFO, symlink loops and unreadable contact files, and still find the valid one, the query passing fifty empty contact files without waiting; `test_vouched`: a named file vouches for its server whatever release it names and whether or not its lock is held; not group-writable, nor at a fixed name nobody named; as root, not another known user's, and yes for an owner from outside the user namespace (a fake map); `test_named_file`: a FIFO or a symbolic link given as a named file is refused at once, the file itself read; `test_cloexec`: a contact file, `pmix_fd_fopen_cloexec` (read and append) and `pmix_os_dirpath_open_file` give descriptors an exec'd child does not have |
 | `test/unit/ptl_accept.c` | (among its cases) a rank's token bound to the first client pid on the local socket: that pid connects again, a client in a forked child is refused before the host is asked (after a lost connection or a finalize), and preparing, re-registering, or deregistering and preparing the rank again lets another pid connect; a tool on the rank is taken from the bound pid once the rank has no live connection and gets `PMIX_ERR_EXISTS` from another pid, gets `PMIX_ERR_EXISTS` while a client of it is live, and binds nothing, so a client in another pid connecting after it binds the token; connections still sending their connect-ack hold no more than `ptl_base_max_pending_bytes` between them, the oldest are dropped with `PMIX_ERR_OUT_OF_RESOURCE` to make room for a newer one's step, one that outgrows the limit alone is dropped itself, the total returns to zero, and a client still connects; a uid other than the server's and root's has a quarter of the waiting-tool cap, root and the server's uid fill it, and the host's `PMIX_USERID` waits beyond the share; three foreign uids at their shares fill three quarters of it, a fourth is refused, and the server's uid still gets in; without `PMIX_SERVER_ALLOW_FOREIGN_TOOLS` a tool of the host's `PMIX_USERID`, or root's, is put to the host and one of another uid refused; `next_tool` passes over a queue of tools of one name once per run; a client naming an unregistered namespace or rank is answered `PMIX_ERR_INVALID_CRED`; a connect-ack naming 263.0.0, 6.1.256 or 255.255.255 is `PMIX_ERR_BAD_PARAM`; a client of an earlier release over TCP is taken with its rank's token in its process's environment (the test reads its own, `pmix_util_proc_getenv_test_current`) and refused with none there, with the token under another server's name, or with another token; the host is given the pid of the process holding the connection; tools of other uids over TCP are faked with `pmix_util_getid_test_owner`; a 7.0 client and a tool on its rank are taken from the bound pid even when the process looks as if it took the pid later (`pmix_util_proc_start_test_shift`): their binding is the pid alone; a rankless tool whose process the server may not look for (`pmix_util_getpid_test_denied`) is taken and the host given no pid, not the one its info sent; with the search held two seconds (`pmix_ptl_base_legacy_search_test_delay`) a 7.0 client on the local socket is accepted within one and the legacy tool after; a named legacy tool refused once looked for makes way for one of its name queued behind it, which is taken; a server finalized with three searches queued finishes only the one under way (under two seconds, not three), tells all three peers `PMIX_ERR_UNREACH`, never asks the host and has no search thread after; a tool whose handshake wait is over before its search begins is refused `PMIX_ERR_TIMEOUT`, and one that closes its connection first is never put to the host; with `ptl_base_legacy_search_max_fds` 1 a legacy client is refused `PMIX_ERR_INVALID_CRED`; a server taking no legacy clients has no search thread |
 | `test/unit/ptl_stalled_peer.c` | with no timeout, a server keeps servicing requests past an idle, one-byte or partial connection; a connect-ack in pieces is waited for and parsed, an oversized one refused on its header; finalize closes the unfinished ones; the timeout drops them; at the pending-connection cap the oldest is dropped, and the default cap follows the descriptor limit |
 | `test/unit/ptl_nosigpipe.c` | a blocking send and a vector write to a peer that has reset return an error, with `SIGPIPE` at its default action |
@@ -2043,7 +2066,7 @@ Two regimes, described in the framework doc. What matters *here*:
 | `test/unit/ptl_remote.c` | which peer addresses are this host's; a server at an address not this host's is not dialled (`pmix_ptl_base_server_on_host`, `PMIX_ERR_UNREACH`, saying why) and one on loopback is; `PMIX_SERVER_REMOTE_CONNECTIONS` true fails the init, false does not; directives leaving no loopback interface fail the init rather than take a public one |
 | `test/unit/ptl_unnamed.c` | end to end with no TCP table on either side (`pmix_util_getid_test_no_tcp_table`): a real server with legacy clients, which refuses a tool of this release over TCP (`PMIX_ERR_LOCAL_URI_REQUIRED`), real tools by `PMIx_tool_init` and by an event-driven attach - a bare TCP URI passed directly taken; a named file taken whatever release it names, with or without its lock held or a lock line; a group-writable file refused, and a symbolic link to the file not read (`PMIX_ERR_UNREACH`, not a regular file); an off-host address `PMIX_ERR_UNREACH`, saying it is not this host's |
 | `test/unit/tool_attach_nb.c` | (among its cases) an attach does not dial the URI an earlier attach was given |
-| `test/unit/ptl_check_server.c` | while the table does not list the connection (`pmix_util_getid_test_unlisted`) the check asks again until `handshake_wait_time` runs out and then refuses the server (`PMIX_ERR_INVALID_CRED`), a server listed after 1.5 s is taken, one that closes meanwhile is `PMIX_ERR_UNREACH`, and with no wait it is refused soon; a server of our own is ours the moment we are connected (the `NOT_FOUND` retry, with the listener accepting from a thread of its own, as a server does: Linux lists a connection not yet accepted with inode 0, which is not found yet), one whose end has closed is refused soon; with no table (`pmix_util_getid_test_no_tcp_table`) a server nothing vouches for is refused and one its file vouches for is taken; `test_judge`: `pmix_ptl_base_judge_server` with fake map files - mapped and unmapped uid and gid, identity given and not, vouched and not; the overflow ids, where a subordinate-id map gives them an entry, match no identity - by number or mapped - and are taken only vouched, while with the identity map they are ids like any other; `pmix_ptl_base_judge_required` keeps a taken server only of the uid required, refuses one taken only vouched as unnamed, and lets a refusal stand; with a socket, a server of the uid required is taken and of another refused, and with no table a vouched server is refused once a uid is required; a server the kernel names as root is refused unless `root_ok`, taken with it, and never in place of an identity given; `test_root_request`: `pmix_ptl_base_root_requested` only for a required uid of 0; a file of root's passed over, by a system server's lookup and by a search alike, unless uid 0 is required, and one of our own user's taken by the lookup; root's `pmix-user` directory - and, for a system server, `/run/pmix` - looked in only then |
+| `test/unit/ptl_check_server.c` | while the table does not list the connection (`pmix_util_getid_test_unlisted`) the check asks again until `handshake_wait_time` runs out and then refuses the server (`PMIX_ERR_INVALID_CRED`), a server listed after 1.5 s is taken, one that closes meanwhile is `PMIX_ERR_UNREACH`, and with no wait it is refused soon, unless the connect has a `PMIX_TIMEOUT`, which is then its deadline; a server of our own is ours the moment we are connected (the `NOT_FOUND` retry, with the listener accepting from a thread of its own, as a server does: Linux lists a connection not yet accepted with inode 0, which is not found yet), one whose end has closed is refused soon; with no table (`pmix_util_getid_test_no_tcp_table`) a server nothing vouches for is refused and one its file vouches for is taken; `test_judge`: `pmix_ptl_base_judge_server` with fake map files - mapped and unmapped uid and gid, identity given and not, vouched and not; an identity given by a server in our user namespace matches only as the numbers are, by one in another only as the maps translate them (a process of ours with the server's numbers is refused), and with no word on it only under the identity map; the overflow ids, where a subordinate-id map gives them an entry, match no identity - by number or mapped - and are taken only vouched, while with the identity map they are ids like any other; `pmix_ptl_base_judge_required` keeps a taken server only of the uid required, refuses one taken only vouched as unnamed, and lets a refusal stand; with a socket, a server of the uid required is taken and of another refused, and with no table a vouched server is refused once a uid is required; a server the kernel names as root is refused unless `root_ok`, taken with it, and never in place of an identity given; `test_root_request`: `pmix_ptl_base_root_requested` only for a required uid of 0; a file of root's passed over, by a system server's lookup and by a search alike, unless uid 0 is required, and one of our own user's taken by the lookup; root's `pmix-user` directory - and, for a system server, `/run/pmix` - looked in only then |
 | `test/unit/ptl_userns_peer.c` | (Linux, as root) a server in a user namespace mapping only its own user and group refuses a peer outside it - root, or its own user with an unmapped group - on the local socket, and over TCP one whose owner the kernel reports as the overflow uid; a server running as the overflow id, which its namespace maps, takes a peer of that user both ways |
 | `test/unit/ptl_local_connect.c` | (among its cases) a tool given a FIFO by `file:<path>` or `PMIX_TOOL_ATTACHMENT_FILE`, or a symbolic link to the report file, fails init at once, and the report file named either way connects; a launcher whose rendezvous file name has a FIFO at it finishes init promptly; every connect-ack buffer a client releases is zero (`pmix_ptl_base_wiped_hook`) |
 | `test/unit/tool_cycle.c`, `client_cycle.c` | repeated connect/finalize cycles through this code |
