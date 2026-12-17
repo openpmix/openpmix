@@ -295,6 +295,10 @@ static const char *const counted_keys[NCOUNTED] = {
 /* whether the host was given a connection token */
 static bool host_token = false;
 static char host_nspace[PMIX_MAX_NSLEN + 1];
+/* the rank the host was last given, and how many copies of each role */
+static pmix_rank_t host_rank = PMIX_RANK_UNDEF;
+static int host_nlauncher = 0;
+static int host_nscheduler = 0;
 
 static void record_info(pmix_info_t info[], size_t ninfo)
 {
@@ -303,7 +307,19 @@ static void record_info(pmix_info_t info[], size_t ninfo)
 
     memset(host_nkeys, 0, sizeof(host_nkeys));
     host_nspace[0] = '\0';
+    host_rank = PMIX_RANK_UNDEF;
+    host_nlauncher = 0;
+    host_nscheduler = 0;
     for (n = 0; n < ninfo; n++) {
+        if (PMIx_Check_key(info[n].key, PMIX_RANK) && PMIX_PROC_RANK == info[n].value.type) {
+            host_rank = info[n].value.data.rank;
+        } else if (PMIx_Check_key(info[n].key, PMIX_LAUNCHER) &&
+                   PMIX_INFO_TRUE(&info[n])) {
+            ++host_nlauncher;
+        } else if (PMIx_Check_key(info[n].key, PMIX_SERVER_SCHEDULER) &&
+                   PMIX_INFO_TRUE(&info[n])) {
+            ++host_nscheduler;
+        }
         for (k = 0; k < NCOUNTED; k++) {
             if (PMIx_Check_key(info[n].key, counted_keys[k])) {
                 ++host_nkeys[k];
@@ -572,6 +588,50 @@ static bool build_blob_pid(pmix_byte_object_t *out, pid_t pid)
 static bool build_blob(pmix_byte_object_t *out)
 {
     return build_blob_pid(out, AC_PID);
+}
+
+/* an info blob claiming both roles, twice each - PMIX_SERVER_SCHEDULER
+ * and PMIX_LAUNCHER, as a tool's caller may pass them to
+ * PMIx_tool_attach_to_server - or none, in the wire format we use */
+static bool build_blob_roles(pmix_byte_object_t *out, bool roles)
+{
+    pmix_bfrops_module_t *mod;
+    pmix_buffer_t buf;
+    pmix_info_t info[5];
+    pid_t pid = AC_PID;
+    size_t n = roles ? 5 : 1, k;
+    pmix_status_t rc;
+
+    mod = pmix_bfrops_base_assign_module(eff_bfrops());
+    if (NULL == mod) {
+        return false;
+    }
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    buf.type = PMIX_BFROP_BUFFER_NON_DESC;
+    PMIX_INFO_LOAD(&info[0], PMIX_PROC_PID, &pid, PMIX_PID);
+    if (roles) {
+        PMIX_INFO_LOAD(&info[1], PMIX_SERVER_SCHEDULER, NULL, PMIX_BOOL);
+        PMIX_INFO_LOAD(&info[2], PMIX_LAUNCHER, NULL, PMIX_BOOL);
+        PMIX_INFO_LOAD(&info[3], PMIX_SERVER_SCHEDULER, NULL, PMIX_BOOL);
+        PMIX_INFO_LOAD(&info[4], PMIX_LAUNCHER, NULL, PMIX_BOOL);
+    }
+    k = n;
+    rc = mod->pack(&buf, &n, 1, PMIX_SIZE);
+    if (PMIX_SUCCESS == rc) {
+        rc = mod->pack(&buf, info, (int32_t) k, PMIX_INFO);
+    }
+    for (n = 0; n < k; n++) {
+        PMIX_INFO_DESTRUCT(&info[n]);
+    }
+    if (PMIX_SUCCESS != rc) {
+        PMIX_DESTRUCT(&buf);
+        return false;
+    }
+    out->size = buf.bytes_used;
+    out->bytes = (char *) malloc(out->size);
+    memcpy(out->bytes, buf.base_ptr, out->size);
+    PMIX_DESTRUCT(&buf);
+    return true;
 }
 
 /* an info blob holding a connection token, in the wire format we use */
@@ -3040,6 +3100,142 @@ static int run_nameless_v50(void)
 static int run_nameless_launcher(void)
 {
     return case_nameless_tool(2);
+}
+
+/* A tool that names a namespace and no valid rank keeps the namespace, and
+ * the server gives it the lowest rank there no process has. One of this
+ * release reads that rank back after its first status; one of an earlier
+ * release reads the replies it always did. A namespace that is the host's
+ * is refused, before the host is asked. `how`:
+ *   0 - two tools of this release, the second while the first is
+ *       connected: ranks 0 and 1, read back and given to the host;
+ *   1 - a tool of this release naming the host's job is refused;
+ *   2 - a tool of an earlier release is given rank 0, and reads no rank;
+ *   3 - a tool-client of an earlier release, its namespace not the
+ *       host's, is taken as a tool that named itself, at rank 0;
+ *   4 - a tool-client of an earlier release naming the host's job is
+ *       refused */
+static int case_named_no_rank(int how)
+{
+    static const pmix_rank_t ranks[2] = {PMIX_RANK_WILDCARD, PMIX_RANK_UNDEF};
+    const char *ns = (1 == how || 4 == how) ? AC_NSPACE : AC_TOOLNS;
+    uint8_t flag = (3 <= how) ? PMIX_TOOL_CLIENT : PMIX_TOOL_GIVEN_ID;
+    pmix_rank_t rank = (3 <= how) ? PMIX_RANK_INVALID : PMIX_RANK_WILDCARD;
+    uint32_t given;
+    char *msg;
+    size_t sz;
+    int sd[2] = {-1, -1}, n, ntools = (0 == how) ? 2 : 1;
+    pmix_status_t reply;
+
+    ack_local = (2 > how);
+    if (PMIX_SUCCESS != start_server(&mymodule, true, getuid())) {
+        return CHILD_SETUP;
+    }
+    for (n = 0; n < ntools; n++) {
+        if (0 == how) {
+            rank = ranks[n];
+        }
+        msg = build_ack(flag, ns, rank, "native", NULL, false, &sz);
+        reply = send_ack(msg, sz, &sd[n]);
+        free(msg);
+        if (1 == how || 4 == how) {
+            if (0 != ntool_connected) {
+                fprintf(stdout, "    the host was asked about the tool\n");
+                return CHILD_FAIL;
+            }
+            return expect_status("a tool naming the host's job and no valid rank", reply,
+                                 PMIX_ERR_EXISTS);
+        }
+        if (PMIX_SUCCESS == reply && ack_local) {
+            reply = read_u32(sd[n], &given) ? PMIX_SUCCESS : PMIX_ERR_UNREACH;
+            if (PMIX_SUCCESS == reply && (uint32_t) n != given) {
+                fprintf(stdout, "    tool %d read rank %u\n", n, given);
+                return CHILD_FAIL;
+            }
+        }
+        if (PMIX_SUCCESS == reply) {
+            reply = tool_replies(sd[n]);
+        }
+        if (PMIX_SUCCESS != reply || n + 1 != ntool_connected ||
+            0 != strcmp(host_nspace, ns) || (pmix_rank_t) n != host_rank) {
+            fprintf(stdout, "    tool %d read %s; the host was asked %d times, given %s:%u\n", n,
+                    PMIx_Error_string(reply), ntool_connected, host_nspace, host_rank);
+            return CHILD_FAIL;
+        }
+    }
+    return CHILD_PASS;
+}
+static int run_named_no_rank_local(void)
+{
+    return case_named_no_rank(0);
+}
+static int run_named_no_rank_host_job(void)
+{
+    return case_named_no_rank(1);
+}
+static int run_named_no_rank_earlier(void)
+{
+    return case_named_no_rank(2);
+}
+static int run_named_no_rank_tool_client(void)
+{
+    return case_named_no_rank(3);
+}
+static int run_named_no_rank_tool_client_job(void)
+{
+    return case_named_no_rank(4);
+}
+
+/* The host is told a tool's role by the server alone, from the tool's
+ * connect flag - PMIX_LAUNCHER and PMIX_SERVER_SCHEDULER, once each - and
+ * never by any copy the tool put in its own info. `how`:
+ *   0 - a scheduler whose info names no role: the host is told it is one;
+ *   1 - a plain tool whose info names both roles: the host is told neither;
+ *   2 - a launcher whose info names both: the host is told it is a
+ *       launcher, and not a scheduler */
+static int case_role_keys(int how)
+{
+    static const uint8_t flags[3] = {PMIX_SCHEDULER_WITH_ID, PMIX_TOOL_GIVEN_ID,
+                                     PMIX_LAUNCHER_GIVEN_ID};
+    pmix_byte_object_t blob;
+    char *msg;
+    size_t sz;
+    int sd = -1;
+    int want_launcher = (2 == how) ? 1 : 0, want_scheduler = (0 == how) ? 1 : 0;
+    pmix_status_t reply;
+
+    ack_local = true;
+    if (PMIX_SUCCESS != start_server(&mymodule, true, getuid()) ||
+        !build_blob_roles(&blob, 0 != how)) {
+        return CHILD_SETUP;
+    }
+    msg = build_ack(flags[how], AC_TOOLNS, 0, "native", &blob, false, &sz);
+    reply = send_ack(msg, sz, &sd);
+    free(msg);
+    free(blob.bytes);
+    if (PMIX_SUCCESS == reply) {
+        reply = tool_replies(sd);
+    }
+    if (PMIX_SUCCESS != reply || 1 != ntool_connected || want_launcher != host_nlauncher ||
+        want_scheduler != host_nscheduler) {
+        fprintf(stdout, "    the tool read %s; the host was given %d PMIX_LAUNCHER and %d "
+                "PMIX_SERVER_SCHEDULER\n",
+                PMIx_Error_string(reply), host_nlauncher, host_nscheduler);
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+static int run_role_scheduler(void)
+{
+    return case_role_keys(0);
+}
+static int run_role_tool(void)
+{
+    return case_role_keys(1);
+}
+static int run_role_launcher(void)
+{
+    return case_role_keys(2);
 }
 
 /* A rank its host prepared a process for with PMIx_server_setup_fork has
@@ -6850,6 +7046,24 @@ int main(int argc, char **argv)
     run_case("a server taking no legacy clients refuses a v5.0 tool", run_legacy_refused_tool);
     run_case("a nameless v5.0 launcher on a client's rank is named by the host",
              run_nameless_launcher);
+    run_case("tools of this release naming a namespace and no valid rank keep it, and read "
+             "back ranks 0 and 1",
+             run_named_no_rank_local);
+    run_case("...and one naming the host's job is refused before the host is asked",
+             run_named_no_rank_host_job);
+    run_case("a tool of an earlier release naming a namespace and no valid rank is given "
+             "rank 0, and reads no rank",
+             run_named_no_rank_earlier);
+    run_case("a tool-client of an earlier release with no valid rank is taken as a tool that "
+             "named itself",
+             run_named_no_rank_tool_client);
+    run_case("...and one naming the host's job is refused before the host is asked",
+             run_named_no_rank_tool_client_job);
+    run_case("the host is told a scheduler is one, from its connect flag alone",
+             run_role_scheduler);
+    run_case("the host is told no role a plain tool's own info claims", run_role_tool);
+    run_case("the host is told a launcher is one, and not the scheduler its info claims",
+             run_role_launcher);
     run_case("a tool on a client's rank that finalizes leaves the rank to the next",
              case_tool_client_retired);
     run_case("a client connecting from its rank's pid is refused", run_same_pid_client);

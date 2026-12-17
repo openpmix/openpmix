@@ -1219,33 +1219,68 @@ static pmix_status_t read_connect_ack(pmix_pending_connection_t *pnd)
 
 static pmix_status_t check_named(pmix_pending_connection_t *pnd)
 {
+    bool tool;
+
+    if (PMIX_SIMPLE_CLIENT == pnd->flag || pnd->need_id || PMIX_LEGACY_TOOL == pnd->flag ||
+        PMIX_LEGACY_LAUNCHER == pnd->flag ||
+        ('\0' != pnd->proc.nspace[0] && PMIX_RANK_IS_VALID(pnd->proc.rank))) {
+        return PMIX_SUCCESS;
+    }
+    tool = (PMIX_TOOL_CLIENT == pnd->flag || PMIX_LAUNCHER_CLIENT == pnd->flag ||
+            PMIX_TOOL_GIVEN_ID == pnd->flag || PMIX_LAUNCHER_GIVEN_ID == pnd->flag ||
+            PMIX_SCHEDULER_WITH_ID == pnd->flag);
+
     /* A process that names itself must name a process: a namespace, and a
-     * rank. An empty namespace would match every namespace wherever names
-     * are compared. A tool of an earlier release with its server's
-     * address in its environment but no namespace and rank says it is on
-     * a client's rank, and sends no name: it is given one by the host, as
-     * a tool that needs one is - but it reads none back, so none is sent,
-     * and it knows itself by no name. A tool of this release with no
-     * namespace and rank asks for an identity instead */
-    if (PMIX_SIMPLE_CLIENT != pnd->flag && !pnd->need_id && PMIX_LEGACY_TOOL != pnd->flag &&
-        PMIX_LEGACY_LAUNCHER != pnd->flag &&
-        ('\0' == pnd->proc.nspace[0] || !PMIX_RANK_IS_VALID(pnd->proc.rank))) {
-        if (PMIX_TOOL_CLIENT == pnd->flag || PMIX_LAUNCHER_CLIENT == pnd->flag) {
-            pnd->flag = (PMIX_TOOL_CLIENT == pnd->flag) ? PMIX_TOOL_NEEDS_ID
-                                                        : PMIX_LAUNCHER_NEEDS_ID;
-            pnd->need_id = true;
-            pnd->id_unsent = true;
-            PMIX_LOAD_PROCID(&pnd->proc, NULL, PMIX_RANK_UNDEF);
-        } else {
-            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                                "ptl:base:connection_handler: connect-ack names no process "
-                                "(\"%s\":%u)",
-                                pnd->proc.nspace, pnd->proc.rank);
-            return PMIX_ERR_BAD_PARAM;
+     * valid rank. An empty namespace would match every namespace wherever
+     * names are compared.
+     *
+     * A tool, launcher or scheduler that names a namespace and no valid
+     * rank keeps the namespace, and is given a rank in it when its turn
+     * comes (assign_rank) - unless the namespace is another's, when it is
+     * refused. One of this release reads the rank back; one of an earlier
+     * release cannot, and knows itself by the rank it sent. A tool-client
+     * with no valid rank is not one of the ranks its host registered, so
+     * it is taken as a tool that named itself */
+    if (tool && '\0' != pnd->proc.nspace[0]) {
+        if (PMIX_TOOL_CLIENT == pnd->flag) {
+            pnd->flag = PMIX_TOOL_GIVEN_ID;
+        } else if (PMIX_LAUNCHER_CLIENT == pnd->flag) {
+            pnd->flag = PMIX_LAUNCHER_GIVEN_ID;
         }
+        pnd->rank_to_assign = true;
+        pnd->proc.rank = PMIX_RANK_INVALID;
+        return PMIX_SUCCESS;
     }
 
-    return PMIX_SUCCESS;
+    /* An earlier release sends an empty name where it should have asked
+     * for an identity: a tool or launcher with its server's address in its
+     * environment but no namespace and rank says it is on a client's rank,
+     * and a scheduler given no namespace and rank says it brings one. It is
+     * given an identity by the host, as a tool that asks for one is - but
+     * it reads none back, so none is sent, and it knows itself by no name.
+     * A tool or scheduler of this release with no namespace and rank asks
+     * for an identity instead */
+    if ('\0' == pnd->proc.nspace[0] &&
+        (PMIX_TOOL_CLIENT == pnd->flag || PMIX_LAUNCHER_CLIENT == pnd->flag ||
+         PMIX_SCHEDULER_WITH_ID == pnd->flag)) {
+        if (PMIX_TOOL_CLIENT == pnd->flag) {
+            pnd->flag = PMIX_TOOL_NEEDS_ID;
+        } else if (PMIX_LAUNCHER_CLIENT == pnd->flag) {
+            pnd->flag = PMIX_LAUNCHER_NEEDS_ID;
+        } else {
+            pnd->flag = PMIX_SCHEDULER_NEEDS_ID;
+        }
+        pnd->need_id = true;
+        pnd->id_unsent = true;
+        PMIX_LOAD_PROCID(&pnd->proc, NULL, PMIX_RANK_UNDEF);
+        return PMIX_SUCCESS;
+    }
+
+    pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                        "ptl:base:connection_handler: connect-ack names no process "
+                        "(\"%s\":%u)",
+                        pnd->proc.nspace, pnd->proc.rank);
+    return PMIX_ERR_BAD_PARAM;
 }
 
 /* A local-socket peer's type, from the flag it sent: false for a flag no
@@ -1278,6 +1313,11 @@ static bool offer_type(pmix_pending_connection_t *pnd, bool *named)
         return true;
     case PMIX_SCHEDULER_WITH_ID:
         PMIX_SET_PROC_TYPE(&pnd->proc_type, PMIX_PROC_SCHEDULER);
+        return true;
+    case PMIX_SCHEDULER_NEEDS_ID:
+        PMIX_SET_PROC_TYPE(&pnd->proc_type, PMIX_PROC_SCHEDULER);
+        pnd->need_id = true;
+        *named = false;
         return true;
     default:
         return false;
@@ -2712,7 +2752,15 @@ static pmix_status_t place_tool(pmix_pending_connection_t *pnd)
          * for it - and then it takes the rank registered for it, as that
          * rank's uid and gid. The rank's token, checked once the tool is
          * read, says it is that process. Any other rank of such a
-         * namespace is not a self-started tool's to take */
+         * namespace is not a self-started tool's to take - nor is one the
+         * server would give a tool that named no valid rank */
+        if (pnd->rank_to_assign) {
+            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                "refusing tool %s with no valid rank - the namespace is "
+                                "not a self-started tool's",
+                                pnd->proc.nspace);
+            return PMIX_ERR_EXISTS;
+        }
         info = find_rank(nptr, pnd->proc.rank);
         if (NULL == info || !info->host_registered) {
             pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
@@ -2776,7 +2824,8 @@ static bool server_sets(const char *key)
     return PMIx_Check_key(key, PMIX_USERID) || PMIx_Check_key(key, PMIX_GRPID) ||
            PMIx_Check_key(key, PMIX_CRED_TYPE) || PMIx_Check_key(key, PMIX_VERSION_INFO) ||
            PMIx_Check_key(key, PMIX_NSPACE) || PMIx_Check_key(key, PMIX_RANK) ||
-           PMIx_Check_key(key, PMIX_TIMEOUT);
+           PMIx_Check_key(key, PMIX_TIMEOUT) || PMIx_Check_key(key, PMIX_LAUNCHER) ||
+           PMIx_Check_key(key, PMIX_SERVER_SCHEDULER);
 }
 
 /* The keys that say who is asking, or for whom - PMIX_REQUESTOR_PID,
@@ -3019,27 +3068,57 @@ static void tool_decided(pmix_pending_connection_t *pnd)
  * is not connected, which must not name a tool accepted since. A tool
  * that needs an identity has no name yet, and nothing is ahead of it: the
  * host keeps the names it gives unique */
-static bool name_busy(pmix_pending_connection_t *pnd)
+static bool name_held(const char *nspace, pmix_rank_t rank)
 {
     pmix_pending_connection_t *ahead;
     const pmix_proc_t *held;
 
-    if (host_names_tool(pnd)) {
-        return false;
-    }
     PMIX_LIST_FOREACH (ahead, &pmix_ptl_base.tool_asking, pmix_pending_connection_t) {
-        if (!host_names_tool(ahead) && ahead->proc.rank == pnd->proc.rank &&
-            PMIx_Check_nspace(ahead->proc.nspace, pnd->proc.nspace)) {
+        if (!host_names_tool(ahead) && ahead->proc.rank == rank &&
+            PMIx_Check_nspace(ahead->proc.nspace, nspace)) {
             return true;
         }
     }
     PMIX_LIST_FOREACH (ahead, &pmix_ptl_base.tool_late, pmix_pending_connection_t) {
         held = tool_name(ahead);
-        if (held->rank == pnd->proc.rank && PMIx_Check_nspace(held->nspace, pnd->proc.nspace)) {
+        if (held->rank == rank && PMIx_Check_nspace(held->nspace, nspace)) {
             return true;
         }
     }
     return false;
+}
+
+static bool name_busy(pmix_pending_connection_t *pnd)
+{
+    if (host_names_tool(pnd)) {
+        return false;
+    }
+    return name_held(pnd->proc.nspace, pnd->proc.rank);
+}
+
+/* A tool that named a namespace and no valid rank is given the lowest
+ * rank of it that no process has - none listed in the namespace, and
+ * none held by a tool ahead - so that nothing is ahead of it by name.
+ * Whether it may join the namespace at all is place_tool's to say */
+static void assign_rank(pmix_pending_connection_t *pnd)
+{
+    pmix_namespace_t *nptr;
+    pmix_rank_t rank;
+
+    if (!pnd->rank_to_assign || PMIX_RANK_IS_VALID(pnd->proc.rank)) {
+        return;
+    }
+    nptr = find_nspace(pnd->proc.nspace);
+    for (rank = 0; PMIX_RANK_IS_VALID(rank); rank++) {
+        if ((NULL == nptr || NULL == find_rank(nptr, rank)) &&
+            !name_held(pnd->proc.nspace, rank)) {
+            break;
+        }
+    }
+    pnd->proc.rank = rank;
+    pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                        "ptl:base: a tool named namespace %s and no valid rank - giving it "
+                        "rank %u", pnd->proc.nspace, rank);
 }
 
 static void next_tool_cb(int sd, short args, void *cbdata)
@@ -3084,6 +3163,7 @@ static void next_tool(void)
             pnd = pnext;
             continue;
         }
+        assign_rank(pnd);
         if (name_busy(pnd)) {
             /* it waits on, behind the tool of its name */
             pnd = pnext;
@@ -3357,6 +3437,15 @@ static void tool_identified(pmix_pending_connection_t *pnd, void *ilist, pmix_st
     /* the security module that settled them */
     PMIx_Info_list_add_unique(ilist, PMIX_CRED_TYPE, ((pmix_psec_module_t *) pnd->psecmod)->name,
                               PMIX_STRING, true);
+    /* the role the server took from the tool's connect flag - the only
+     * one the host is given: any the tool put in its own info was dropped
+     * as it was read, so the host and the server agree on it */
+    if (PMIX_PROC_IS_LAUNCHER(&pnd->proc_type)) {
+        PMIx_Info_list_add_unique(ilist, PMIX_LAUNCHER, NULL, PMIX_BOOL, true);
+    }
+    if (PMIX_PROC_IS_SCHEDULER(&pnd->proc_type)) {
+        PMIx_Info_list_add_unique(ilist, PMIX_SERVER_SCHEDULER, NULL, PMIX_BOOL, true);
+    }
     /* if we have it, pass along their ID */
     if (!host_names_tool(pnd)) {
         PMIx_Info_list_add_unique(ilist, PMIX_NSPACE, pnd->proc.nspace, PMIX_STRING, true);
@@ -3624,6 +3713,15 @@ static void tool_answered(int sd, short args, void *cbdata)
              (u32 = htonl((uint32_t) id.rank),
               PMIX_SUCCESS != pmix_ptl_base_send_blocking(pnd->sd, (char *) &u32,
                                                           sizeof(uint32_t))))) {
+            release_not_connected(pnd, &id);
+            return;
+        }
+    }
+    /* A tool of this release that named no valid rank reads the one it was
+     * given. One of an earlier release reads none */
+    if (pnd->rank_to_assign && PMIX_PTL_LOCAL_MAJOR <= pnd->proc_type.major) {
+        u32 = htonl((uint32_t) id.rank);
+        if (PMIX_SUCCESS != pmix_ptl_base_send_blocking(pnd->sd, (char *) &u32, sizeof(uint32_t))) {
             release_not_connected(pnd, &id);
             return;
         }

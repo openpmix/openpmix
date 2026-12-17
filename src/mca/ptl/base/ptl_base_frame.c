@@ -1078,6 +1078,7 @@ static void pccon(pmix_pending_connection_t *p)
     memset(&p->addr, 0, sizeof(p->addr));
     p->need_id = false;
     p->id_unsent = false;
+    p->rank_to_assign = false;
     p->nspace_created = false;
     p->rinfo_created = false;
     PMIX_LOAD_PROCID(&p->proc, NULL, PMIX_RANK_UNDEF);

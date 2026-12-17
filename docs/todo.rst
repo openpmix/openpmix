@@ -69,34 +69,9 @@ launch; the TSD finalize ordering; ``gds/shmem3`` on macOS; the
 client-side tombstone generation; and three ``src/hwloc`` findings.
 Each is listed in full under `Coverage gaps`_.
 
-**Connections with earlier releases — 1.**  Found in the review of
-connection behavior that preceded the removal of tools on other hosts.
-It is listed in full under `Connections with earlier releases`_.
-
 **Review coverage — 3 directories unread**, plus ``src/common`` and four
 lower-priority directories whose code has moved since their review.
 Nothing outside ``src/`` has been reviewed at all.
-
-Connections with earlier releases
----------------------------------
-
-Found in a review of how servers, clients and tools of different releases
-connect (2026-10-24), and checked against the tree on 2026-10-25.  Every
-entry is a behavior a site running a mix of releases can meet.  Each says
-what happens, when, and what would close it.
-
-.. _todo-conn-empty-nspace:
-
-A v5.0 scheduler with an empty namespace is untested
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-*Coverage gap.*  A tool that connects with an empty namespace is refused
-("names no process", ``src/mca/ptl/base/ptl_base_connection_hdlr.c``).
-Read from the v5.0 source, a v5.0 scheduler may connect that way.  No test
-connects one, so whether it is refused is unconfirmed.
-
-To close: add a case to the cross-version tests with a v5.0 scheduler
-connecting to a server of this release.
 
 Open decisions
 --------------

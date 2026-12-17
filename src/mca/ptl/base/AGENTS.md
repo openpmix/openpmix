@@ -594,7 +594,13 @@ process*):
    (`PMIX_REQUESTOR_PID`, `PMIX_REQUESTED_GRPID`, `PMIX_ORIGIN_*`) and
    `PMIX_REQUESTOR` - and `ask_about_tool` adds `PMIX_USERID`,
    `PMIX_GRPID` and, where the kernel reports a pid, `PMIX_REQUESTOR_PID`
-   beside `PMIX_PROC_PID`. The `PMIX_PROC_PID` a tool sends never goes
+   beside `PMIX_PROC_PID`. The role keys are `server_sets` keys too:
+   `tool_identified` adds `PMIX_LAUNCHER` / `PMIX_SERVER_SCHEDULER`
+   (true, once) from `pnd->proc_type`, which the connect flag set, so the
+   host is never told a role the server does not record - a plain tool's
+   `PMIx_tool_attach_to_server` info may carry `PMIX_SERVER_SCHEDULER`
+   for a server it hosts. `PMIX_SERVER_SYS_CONTROLLER` has no flag and
+   passes through. The `PMIX_PROC_PID` a tool sends never goes
    on: over TCP it is only where `pmix_util_getpid_tcp()` looks first, and
    a tool whose process is not found (the `legacy_identity()`
    no-permission case) is given to the host with no pid. `pmix_server_add_requester_id` is not used on
@@ -609,7 +615,10 @@ process*):
    order, every queued tool for which `name_busy` is false - no tool of
    its name on `pmix_ptl_base.tool_asking` (the tools the host is
    deciding on) or on `tool_late`; a tool that needs an identity is
-   never busy - dropping one whose socket has closed
+   never busy, and one with `rank_to_assign` is given its rank by
+   `assign_rank` just before the check - the lowest rank with no entry in
+   the namespace that `name_held` says no tool ahead holds, so it is never
+   busy either - dropping one whose socket has closed
    (`pmix_ptl_base_sd_closed`). It passes over the queue once, going on
    from the tool after each one it asks about, and starts again from the
    head only if asking took another tool off the queue: every removal
@@ -706,10 +715,29 @@ process*):
    changes an identity the caller already has, so the event-driven
    connect has no such step. The client bit is set in `do_connect` only
    for a tool that has a name: one with the server's address but no
-   `PMIX_NAMESPACE`/`PMIX_RANK` asks for an identity. The server refuses
-   a connect-ack that names itself with an empty namespace or an invalid
-   rank (`PMIX_ERR_BAD_PARAM`) - an empty namespace is a wildcard to
-   `PMIx_Check_nspace`. `ask_about_tool` checks the rank before the
+   `PMIX_NAMESPACE`/`PMIX_RANK` asks for an identity. A scheduler with no
+   name asks for one too (`PMIX_SCHEDULER_NEEDS_ID`, the local socket
+   only: `legacy_flag` sends a server of an earlier release the empty
+   `PMIX_SCHEDULER_WITH_ID` those releases send). `check_named` takes an
+   empty name under `PMIX_TOOL_CLIENT`, `PMIX_LAUNCHER_CLIENT` or
+   `PMIX_SCHEDULER_WITH_ID` - what earlier releases send - as a request
+   for an identity that is not read back (`id_unsent`). A tool, launcher
+   or scheduler naming a namespace and an invalid rank keeps the
+   namespace and gets `rank_to_assign` (a `*_CLIENT` flag becomes
+   `*_GIVEN_ID`: an invalid rank is not a registered one); `place_tool`
+   refuses it `PMIX_ERR_EXISTS` in a namespace that is not
+   `self_started`, and `tool_answered` sends the rank after the first
+   status to a peer of `PMIX_PTL_LOCAL_MAJOR` or later only. On the tool's
+   side `pmix_ptl_base_set_flag` sends a namespace with any rank,
+   `rank_given_back` (local transport only) says the rank comes back -
+   read in `pmix_ptl_base_tool_handshake` and in `cnct_field` alike, or
+   the two paths disagree on the reply - and `legacy_flag` turns
+   `PMIX_RANK_INVALID` back into `*_NEEDS_ID` for a server of an earlier
+   release, which gives no rank. `attach_complete` copies a rank given at
+   attach into `mypeer->info`, `myidval` and `myrankval`. Any other
+   connect-ack that names itself with an empty namespace, or a client
+   with an invalid rank, is refused (`PMIX_ERR_BAD_PARAM`) - an empty
+   namespace is a wildcard to `PMIx_Check_nspace`. `ask_about_tool` checks the rank before the
    wire format, so a tool on a client's rank is told the rank is taken.
 5. **Accept.** Only now does anything shared change: the tombstone is
    reclaimed, the peer takes its clients-array slot and its namespace
@@ -2064,7 +2092,7 @@ Two regimes, described in the framework doc. What matters *here*:
 | `test/unit/ptl_frame.c` | a released message frees its payload, an oversized `max_msg_size` means no limit of its own, the message limit follows `bfrops_base_max_unpack_size`, port-list fallback, and role flags reset across an init/finalize cycle |
 | `test/unit/ptl_sendrecv.c` | lost-connection completion per peer, a split header, a sendrecv to a closed peer or to a tool itself, a message too large to frame, writes split by the cap, a message allocated as it arrives rather than from its header, and `flush_sends` past `FD_SETSIZE` |
 | `test/unit/ptl_fds.c` | descriptors that travel with a message: they arrive with it, in order, also with no payload and across more than one `sendmsg`'s worth (300); one the callback takes stays open and every other is closed, the sender's and the receiver's; one sent by reference arrives after its holder lets go of it, and fifty queued to a peer that is not reading hold no descriptors of their own; on Linux, more than the open-file limit sent to a slow reader all arrive, with no lost connection; from a peer that is not the process's server they are not delivered, and on Linux a record lock the receiver holds on the file survives (a descriptor taken in and closed would drop it) |
-| `test/unit/ptl_legacy_ack.c` | a v4.1-shaped connect-ack, pad byte and all, sent by a separate process with its rank's token in its environment, connects as a client and as a tool, and the host is given that process's pid (and, for the client, its release); with no token in its environment, or another rank's, it is refused `PMIX_ERR_INVALID_CRED`; declaring 4.1 and naming `v70` is refused `PMIX_ERR_NOT_SUPPORTED`, client and tool; a second process started with the token the first was accepted with is refused `PMIX_ERR_INVALID_CRED`, the token being bound to the first's pid; the first process connects again, but is refused `PMIX_ERR_INVALID_CRED` while it looks as if it took its pid later (`pmix_util_proc_start_test_shift`); with `pmix_util_getpid_test_denied` (the server may not look at the owner's processes) a tool naming no rank is taken and the host given no pid, and a client is refused; with `ptl_base_legacy_search_max_fds` 1 a client is refused and the server's message names the parameter; with `ptl_base_max_pending_connections` 1 a client connecting while another waits to be looked for is refused `PMIX_ERR_OUT_OF_RESOURCE`, the one waiting is taken, and one connecting after it has gone is taken |
+| `test/unit/ptl_legacy_ack.c` | a v4.1-shaped connect-ack, pad byte and all, sent by a separate process with its rank's token in its environment, connects as a client and as a tool, and the host is given that process's pid (and, for the client, its release); with no token in its environment, or another rank's, it is refused `PMIX_ERR_INVALID_CRED`; declaring 4.1 and naming `v70` is refused `PMIX_ERR_NOT_SUPPORTED`, client and tool; a second process started with the token the first was accepted with is refused `PMIX_ERR_INVALID_CRED`, the token being bound to the first's pid; the first process connects again, but is refused `PMIX_ERR_INVALID_CRED` while it looks as if it took its pid later (`pmix_util_proc_start_test_shift`); with `pmix_util_getpid_test_denied` (the server may not look at the owner's processes) a tool naming no rank is taken and the host given no pid, and a client is refused; with `ptl_base_legacy_search_max_fds` 1 a client is refused and the server's message names the parameter; with `ptl_base_max_pending_connections` 1 a client connecting while another waits to be looked for is refused `PMIX_ERR_OUT_OF_RESOURCE`, the one waiting is taken, and one connecting after it has gone is taken; a scheduler of an earlier release given no name (`PMIX_SCHEDULER_WITH_ID`, empty) is named by the host and sent no name |
 | `test/unit/ptl_loopback.c` | a server's request to itself reaches its switchyard and is answered once; a loopback reply nobody waits for is not read as a command |
 | `test/unit/ptl_listener.c` | accept out of descriptors pauses the listener and it accepts again; finalize while paused; the retry policy for each kind of accept error; mistyped, out-of-range and empty directives; a directive-named report file is removed; the report file has no group or other write bit |
 | `test/unit/rndz_dirs.c` | (among its cases) a `pmix-user` directory others can write: the tool files go in `$XDG_RUNTIME_DIR/pmix` and a tool finds the server there, and an `XDG_RUNTIME_DIR` others can write is not used; as root, a singleton passes over a system file at the system tmpdir owned by a user it does not take and reaches the server whose file is in root's `pmix-user` directory |
@@ -2078,6 +2106,7 @@ Two regimes, described in the framework doc. What matters *here*:
 | `test/unit/ptl_send_timeout.c` | `pmix_ptl_base_send_blocking` ends a blocking socket's send at its timeout and still completes a late-read one with none; a tool connecting to a server that answers its offer and then stops reading fails its init with `PMIX_ERR_TIMEOUT` |
 | `test/unit/tool_nspace.c` | a real tool connection leaves exactly one namespace object, and the peer resolves through the one on the list |
 | `test/unit/ptl_server_uid.c` | `PMIX_SERVER_UID`, against a real server, by `PMIx_tool_init` and by `PMIx_tool_attach_to_server`: our own uid is connected to, any other refused with `PMIX_ERR_INVALID_CRED`, and a value that is not a uint32 refused with `PMIX_ERR_BAD_PARAM` |
+| `test/unit/ptl_sched_id.c` | against a real server, a scheduler given no name asks for one and is known by the host's; one given a name keeps it |
 | `test/unit/ptl_transport.c` | the listener, the server's peer for a tool, and the tool's peer for its server - by a blocking connect and by an event-driven attach - each record the transport that carries them |
 | `test/unit/ptl_legacy.c` | by default a server has no TCP listener and reports its local socket in the rendezvous file and `PMIX_SERVER_URIxx`; legacy clients on (the attribute, `ptl_base_legacy_clients` or `ptl_base_legacy_peers`) make the TCP listener and report it, with the local socket beside it; `ptl_base_legacy_servers` alone does not; the attribute overrides the parameters, true as well as false; asking by `ptl_base_legacy_clients` in a build without legacy clients fails the init, while the attribute and `ptl_base_legacy_peers` there start a server with no TCP listener; a tool given `ptl_base_legacy_servers` fails its init in a build without legacy servers and initializes in one with them, and one given `ptl_base_legacy_peers` initializes in either |
 | `test/unit/ptl_tcp_server.c` | over TCP a tool checks a server on its host by the kernel's TCP table: a server on loopback the table does not show (Linux `TCP_DEFER_ACCEPT`) is refused before anything is sent; as root, a server of another user is refused before anything is sent, and one `ptl_base_server_access` names gets past it; a server of the tool's own user is taken |

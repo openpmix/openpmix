@@ -117,6 +117,18 @@ Names, ranks, and namespaces
 * **A tool that names itself** (``PMIX_TOOL_NSPACE``) is refused with
   ``PMIX_ERR_EXISTS`` if the host registers a job of that name while
   deciding on the tool.
+* **A tool given a namespace and no valid rank** (``PMIX_TOOL_RANK`` of
+  ``PMIX_RANK_WILDCARD``, ``PMIX_RANK_UNDEF`` or ``PMIX_RANK_INVALID``)
+  keeps the namespace, and the server gives it a rank in it - rank 0 in
+  a namespace that is new - which ``PMIx_tool_init`` returns. Before
+  v7, ``PMIX_RANK_INVALID`` dropped the namespace and the host named the
+  tool, and the other values were taken as the tool's rank. A tool of an
+  earlier release connecting to a v7 server is given a rank too, but is
+  not told it: it knows itself by the rank it sent, while the server and
+  the host know it by the one the server gave.
+* **The host is told a tool's role by the server**, from the way the
+  tool connected: ``PMIX_LAUNCHER`` and ``PMIX_SERVER_SCHEDULER`` in a
+  tool's own info no longer reach the host.
 * **A tool a client starts after the client initialized** does not
   inherit the client's identity: the identity variables leave the
   client's environment when it initializes.
