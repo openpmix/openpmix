@@ -1071,7 +1071,8 @@ server path; a client has its own, simpler one (`ptl_base_client.c`).
   (`tool_attach_nb`).
 - **The server is checked before anything is sent.** Once the socket is
   connected - `make_connection` and `cnct_connected` alike -
-  `pmix_ptl_base_check_server(peer, given, uid, gid, vouched)` asks the
+  `pmix_ptl_base_check_server(peer, given, uid, gid, vouched, required,
+  ruid)` asks the
   transport what the kernel says of the far end, and
   `pmix_ptl_base_judge_server()` decides - a function of the answer and
   the map files alone, so `ptl_check_server.c` tests it with fake maps:
@@ -1101,6 +1102,18 @@ server path; a client has its own, simpler one (`ptl_base_client.c`).
     (`users=a:b,groups=c:d`, resolved at open by
     `pmix_ptl_base_parse_server_access`; a bad value fails open). TCP gives
     no gid, so only the uid is checked there (`server-identity-tcp`).
+  - **A uid the caller requires** (`PMIX_SERVER_UID`, `required`/`ruid`)
+    is applied on top, by `pmix_ptl_base_judge_required()`: it narrows,
+    never widens. A server taken stands only when the kernel named it
+    `ruid` (else `WRONG_USER`, `server-identity`, its "want" naming
+    `PMIX_SERVER_UID`); one taken only because its source vouched becomes
+    `UNNAMED` (`server-uid-unnamed` - naming its file would not help,
+    so the vouching help is not shown); a refusal stands. Root and
+    `ptl_base_server_access` are not taken in its place. It is
+    `pmix_ptl_base.server_uid_given`/`server_uid`, parsed in `do_connect`
+    (validated as a uint32 by `pmix_ptl_base_check_connect_directives`),
+    copied into the event-driven op (`uid_required`/`required_uid`), and
+    reset by every connect like `server_expect_*`.
   - Before any of that, over TCP: a far end `getpeername` cannot give -
     the server has closed the connection - is `PMIX_ERR_UNREACH`, with no
     help text; one at an address `local_addr()` does not call this
@@ -1997,6 +2010,7 @@ Two regimes, described in the framework doc. What matters *here*:
 | `test/unit/ptl_recv_timeout.c` | `pmix_ptl_base_recv_blocking` ends a blocking socket's receive at its timeout, and still waits out `EAGAIN` on a non-blocking one |
 | `test/unit/ptl_send_timeout.c` | `pmix_ptl_base_send_blocking` ends a blocking socket's send at its timeout and still completes a late-read one with none; a tool connecting to a server that answers its offer and then stops reading fails its init with `PMIX_ERR_TIMEOUT` |
 | `test/unit/tool_nspace.c` | a real tool connection leaves exactly one namespace object, and the peer resolves through the one on the list |
+| `test/unit/ptl_server_uid.c` | `PMIX_SERVER_UID`, against a real server, by `PMIx_tool_init` and by `PMIx_tool_attach_to_server`: our own uid is connected to, any other refused with `PMIX_ERR_INVALID_CRED`, and a value that is not a uint32 refused with `PMIX_ERR_BAD_PARAM` |
 | `test/unit/ptl_transport.c` | the listener, the server's peer for a tool, and the tool's peer for its server - by a blocking connect and by an event-driven attach - each record the transport that carries them |
 | `test/unit/ptl_legacy.c` | by default a server has no TCP listener and reports its local socket in the rendezvous file and `PMIX_SERVER_URIxx`; legacy clients on (the attribute, `ptl_base_legacy_clients` or `ptl_base_legacy_peers`) make the TCP listener and report it, with the local socket beside it; `ptl_base_legacy_servers` alone does not; the attribute overrides the parameters, true as well as false; asking by `ptl_base_legacy_clients` in a build without legacy clients fails the init, while the attribute and `ptl_base_legacy_peers` there start a server with no TCP listener; a tool given `ptl_base_legacy_servers` fails its init in a build without legacy servers and initializes in one with them, and one given `ptl_base_legacy_peers` initializes in either |
 | `test/unit/ptl_tcp_server.c` | over TCP a tool checks a server on its host by the kernel's TCP table: a server on loopback the table does not show (Linux `TCP_DEFER_ACCEPT`) is refused before anything is sent; as root, a server of another user is refused before anything is sent, and one `ptl_base_server_access` names gets past it; a server of the tool's own user is taken |
@@ -2005,7 +2019,7 @@ Two regimes, described in the framework doc. What matters *here*:
 | `test/unit/ptl_remote.c` | which peer addresses are this host's; a server at an address not this host's is not dialled (`pmix_ptl_base_server_on_host`, `PMIX_ERR_UNREACH`, saying why) and one on loopback is; `PMIX_SERVER_REMOTE_CONNECTIONS` true fails the init, false does not; directives leaving no loopback interface fail the init rather than take a public one |
 | `test/unit/ptl_unnamed.c` | end to end with no TCP table on either side (`pmix_util_getid_test_no_tcp_table`): a real server with legacy clients, which refuses a tool of this release over TCP (`PMIX_ERR_LOCAL_URI_REQUIRED`), real tools by `PMIx_tool_init` and by an event-driven attach - a bare TCP URI passed directly taken; a named file taken whatever release it names, with or without its lock held or a lock line; a group-writable file refused, and a symbolic link to the file not read (`PMIX_ERR_UNREACH`, not a regular file); an off-host address `PMIX_ERR_UNREACH`, saying it is not this host's |
 | `test/unit/tool_attach_nb.c` | (among its cases) an attach does not dial the URI an earlier attach was given |
-| `test/unit/ptl_check_server.c` | while the table does not list the connection (`pmix_util_getid_test_unlisted`) the check asks again until `handshake_wait_time` runs out and then refuses the server (`PMIX_ERR_INVALID_CRED`), a server listed after 1.5 s is taken, one that closes meanwhile is `PMIX_ERR_UNREACH`, and with no wait it is refused soon; a server of our own is ours the moment we are connected (the `NOT_FOUND` retry, with the listener accepting from a thread of its own, as a server does: Linux lists a connection not yet accepted with inode 0, which is not found yet), one whose end has closed is refused soon; with no table (`pmix_util_getid_test_no_tcp_table`) a server nothing vouches for is refused and one its file vouches for is taken; `test_judge`: `pmix_ptl_base_judge_server` with fake map files - mapped and unmapped uid and gid, identity given and not, vouched and not; the overflow ids, where a subordinate-id map gives them an entry, match no identity - by number or mapped - and are taken only vouched, while with the identity map they are ids like any other |
+| `test/unit/ptl_check_server.c` | while the table does not list the connection (`pmix_util_getid_test_unlisted`) the check asks again until `handshake_wait_time` runs out and then refuses the server (`PMIX_ERR_INVALID_CRED`), a server listed after 1.5 s is taken, one that closes meanwhile is `PMIX_ERR_UNREACH`, and with no wait it is refused soon; a server of our own is ours the moment we are connected (the `NOT_FOUND` retry, with the listener accepting from a thread of its own, as a server does: Linux lists a connection not yet accepted with inode 0, which is not found yet), one whose end has closed is refused soon; with no table (`pmix_util_getid_test_no_tcp_table`) a server nothing vouches for is refused and one its file vouches for is taken; `test_judge`: `pmix_ptl_base_judge_server` with fake map files - mapped and unmapped uid and gid, identity given and not, vouched and not; the overflow ids, where a subordinate-id map gives them an entry, match no identity - by number or mapped - and are taken only vouched, while with the identity map they are ids like any other; `pmix_ptl_base_judge_required` keeps a taken server only of the uid required, refuses one taken only vouched as unnamed, and lets a refusal stand; with a socket, a server of the uid required is taken and of another refused, and with no table a vouched server is refused once a uid is required |
 | `test/unit/ptl_userns_peer.c` | (Linux, as root) a server in a user namespace mapping only its own user and group refuses a peer outside it - root, or its own user with an unmapped group - on the local socket, and over TCP one whose owner the kernel reports as the overflow uid; a server running as the overflow id, which its namespace maps, takes a peer of that user both ways |
 | `test/unit/ptl_local_connect.c` | (among its cases) a tool given a FIFO by `file:<path>` or `PMIX_TOOL_ATTACHMENT_FILE`, or a symbolic link to the report file, fails init at once, and the report file named either way connects; a launcher whose rendezvous file name has a FIFO at it finishes init promptly; every connect-ack buffer a client releases is zero (`pmix_ptl_base_wiped_hook`) |
 | `test/unit/tool_cycle.c`, `client_cycle.c` | repeated connect/finalize cycles through this code |
