@@ -581,7 +581,8 @@ static void remove_rndz_file(char **filename, bool *created, int *dirfd)
             /* and the lock file, if it is the one we hold, before we let
              * go of the lock */
             if (0 <= pmix_ptl_base.rndz_lockfd[slot]) {
-                lname = pmix_ptl_base_lock_name(base, pmix_ptl_base.rndz_lockdir[slot]);
+                lname = pmix_ptl_base_lock_path(base, pmix_ptl_base.rndz_lockdir[slot],
+                                                pmix_ptl_base.rndz_lockalt[slot]);
                 if (NULL != lname && 0 == fstat(pmix_ptl_base.rndz_lockfd[slot], &ours) &&
                     0 == fstatat(*dirfd, lname, &there, AT_SYMLINK_NOFOLLOW) &&
                     ours.st_dev == there.st_dev && ours.st_ino == there.st_ino) {
@@ -592,6 +593,8 @@ static void remove_rndz_file(char **filename, bool *created, int *dirfd)
             }
             free(pmix_ptl_base.rndz_lockname[slot]);
             pmix_ptl_base.rndz_lockname[slot] = NULL;
+            free(pmix_ptl_base.rndz_lockalt[slot]);
+            pmix_ptl_base.rndz_lockalt[slot] = NULL;
         }
         free(lname);
     }
@@ -738,6 +741,8 @@ static pmix_status_t pmix_ptl_close(void)
         free(pmix_ptl_base.rndz_lockname[pmix_ptl_base.nrndz_lockfd]);
         pmix_ptl_base.rndz_lockname[pmix_ptl_base.nrndz_lockfd] = NULL;
         pmix_ptl_base.rndz_lockdir[pmix_ptl_base.nrndz_lockfd] = false;
+        free(pmix_ptl_base.rndz_lockalt[pmix_ptl_base.nrndz_lockfd]);
+        pmix_ptl_base.rndz_lockalt[pmix_ptl_base.nrndz_lockfd] = NULL;
     }
     if (NULL != pmix_ptl_base.uri) {
         free(pmix_ptl_base.uri);

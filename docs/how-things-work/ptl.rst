@@ -212,6 +212,12 @@ socket - the first two steps below are the ``tcp`` transport's, in
    matches; the kernel lets go of the lock however the server exits.
    ``lock:flock-dir`` says the same of ``.lock/<name>``, in the file's
    directory - the form of the rendezvous tree's files, above.
+   ``lock:flock-at:<lock>`` says it of ``<lock>``, beside the file: a
+   server that finds at ``.<name>.lock`` a file it may not use -
+   another user's, a link, one others can open, as anyone can leave in a
+   tmpdir others share - locks a file of a name of its own,
+   ``.<name>.lock.`` and 16 random hex digits, and says so once
+   (``rndz-lock-elsewhere``). A reader takes only a name of that form.
    Readers find every tagged line by its tag; older readers stop before
    them. A server that takes no legacy clients has no TCP listener, so its
    first line is already the local socket's URI: it writes no
@@ -519,7 +525,11 @@ most specific to least:
   says: it is never reclaimed nor taken as in use, and the server writes
   no file at that name, says why (``rndz-file-foreign``) and runs on.
   Otherwise it judges a file at the name by its PID, as
-  before. At finalize it removes each of its files only while it is still
+  before. Holding the lock the file names shows that file's server is
+  gone; holding another - its own of a name of its own, or the usual one
+  where the file names one of its own - shows nothing, and the file's
+  own lock is looked at. A stale file whose lock had a name of its own
+  is removed with that lock file, which no other server would take. At finalize it removes each of its files only while it is still
   the file it wrote, and its lock file only while it is the one it
   holds.
 

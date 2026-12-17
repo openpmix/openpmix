@@ -541,12 +541,15 @@ static void connection_event_handler(int incoming_sd, short flags, void *cbdata)
  *
  * Returns a string describing the live owner of the given file, or
  * NULL if the file has no live owner (i.e., it is stale and can be
- * reclaimed). The caller must free any returned string.
+ * reclaimed). The caller must free any returned string. `held` is the
+ * lock line's value for the lock we hold at this name (NULL for none),
+ * and *stale_alt, when the file is stale and its lock had a name of its
+ * own, that name - to go with the file (caller frees).
  */
 /* in use, though there was no memory to say by whom */
 static char inuse_unknown[] = "a running process";
 
-static char *rndz_file_owner(int dirfd, const char *name, bool held)
+static char *rndz_file_owner(int dirfd, const char *name, const char *held, char **stale_alt)
 {
     FILE *fp;
     struct stat buf;
@@ -612,12 +615,27 @@ static char *rndz_file_owner(int dirfd, const char *name, bool held)
      * nothing holds. That, and a file without the line, from an earlier
      * release, are judged by the pid as before */
     state = PMIX_PTL_LOCK_UNKNOWN;
+    *stale_alt = NULL;
     if (havepid && NULL != lock) {
-        state = held ? PMIX_PTL_LOCK_GONE
-                     : pmix_ptl_base_lock_state(dirfd, name, buf.st_uid, lock);
+        /* Holding the lock the file names shows its writer holds it no
+         * longer. Holding another - ours of a name of its own, or the
+         * usual one where the file names one of its own - shows nothing
+         * of the file's */
+        state = (NULL != held && 0 == strcmp(held, lock))
+                    ? PMIX_PTL_LOCK_GONE
+                    : pmix_ptl_base_lock_state(dirfd, name, buf.st_uid, lock);
+        if (PMIX_PTL_LOCK_GONE == state &&
+            0 == strncmp(lock, PMIX_PTL_LOCK_FLOCK_AT, strlen(PMIX_PTL_LOCK_FLOCK_AT))) {
+            /* checked by lock_state: one beside the file, its own */
+            *stale_alt = strdup(lock + strlen(PMIX_PTL_LOCK_FLOCK_AT));
+        }
     }
     free(lock);
     fclose(fp);
+    if (PMIX_PTL_LOCK_GONE != state) {
+        free(*stale_alt);
+        *stale_alt = NULL;
+    }
     if (PMIX_PTL_LOCK_HELD == state) {
         if (0 > pmix_asprintf(&owner, "pid %lu, which holds the lock beside the file",
                               (unsigned long) pid)) {
@@ -645,7 +663,7 @@ typedef struct {
     const char *role;
     const char *filename;
     int dirfd;
-    bool held;      // we hold the lock beside the name
+    const char *held; // the lock line's value for the lock we hold, if any
     bool reported;
     bool foreign;   // the file at the name is another user's
 } rndz_reclaim_t;
@@ -659,7 +677,7 @@ static bool rndz_reclaim(const char *name, void *cbdata)
 {
     rndz_reclaim_t *ctx = (rndz_reclaim_t *) cbdata;
     struct stat st;
-    char *owner;
+    char *owner, *alt = NULL, *lname;
 
     /* A file of another user's - root's too, unless we are root - is not
      * ours to judge, whatever its pid or lock says: it is never reclaimed,
@@ -673,8 +691,9 @@ static bool rndz_reclaim(const char *name, void *cbdata)
         return false;
     }
 
-    owner = rndz_file_owner(ctx->dirfd, name, ctx->held);
+    owner = rndz_file_owner(ctx->dirfd, name, ctx->held, &alt);
     if (NULL != owner) {
+        free(alt);
         pmix_show_help("help-ptl-base.txt", "rndz-file-in-use", true,
                        ctx->role, ctx->filename, owner);
         if (owner != inuse_unknown) {
@@ -689,7 +708,18 @@ static bool rndz_reclaim(const char *name, void *cbdata)
         pmix_show_help("help-ptl-base.txt", "rndz-file-stale", true,
                        ctx->role, ctx->filename, strerror(errno));
         ctx->reported = true;
+        free(alt);
         return false;
+    }
+    if (NULL != alt) {
+        /* the lock of a name of its own that a server gone left beside
+         * the file: no other server takes that name, so nothing else
+         * would remove it */
+        if (NULL != (lname = pmix_ptl_base_lock_path(name, false, alt))) {
+            (void) unlinkat(ctx->dirfd, lname, 0);
+            free(lname);
+        }
+        free(alt);
     }
     return true;
 }
@@ -915,19 +945,20 @@ static void hold_report_file(const struct stat *wrote)
 }
 
 /* Let go of the lock beside a rendezvous file we did not write after all,
- * and remove it */
-static void release_lock(int dirfd, const char *base, int lockfd, bool in_dir)
+ * and remove it - and the name of its own it may have had (`*alt`, freed) */
+static void release_lock(int dirfd, const char *base, int lockfd, bool in_dir, char **alt)
 {
     char *lname;
 
-    if (0 > lockfd) {
-        return;
+    if (0 <= lockfd) {
+        if (NULL != (lname = pmix_ptl_base_lock_path(base, in_dir, *alt))) {
+            (void) unlinkat(dirfd, lname, 0);
+            free(lname);
+        }
+        close(lockfd);
     }
-    if (NULL != (lname = pmix_ptl_base_lock_name(base, in_dir))) {
-        (void) unlinkat(dirfd, lname, 0);
-        free(lname);
-    }
-    close(lockfd);
+    free(*alt);
+    *alt = NULL;
 }
 
 /* Write a rendezvous file at filename. `given_dirfd`, when not -1, is a
@@ -947,9 +978,12 @@ static pmix_status_t write_rndz_file(char *filename, char *uri, const char *role
     time_t mytime;
     bool locked;
     int rc, lockfd = -1;
+    char *lockalt = NULL;
+    char lockval[sizeof(PMIX_PTL_LOCK_FLOCK_AT) + PMIX_PATH_MAX];
+    static bool alt_reported = false;
     size_t n;
     rndz_reclaim_t reclaim = {.role = role, .filename = filename, .dirfd = -1,
-                              .held = false, .reported = false, .foreign = false};
+                              .held = NULL, .reported = false, .foreign = false};
     mode_t mode;
     struct stat buf;
 
@@ -1004,7 +1038,14 @@ static pmix_status_t write_rndz_file(char *filename, char *uri, const char *role
      * pid namespace it is in. The kernel lets go of it however we exit */
     lockfd = -1;
     if (PMIX_PTL_NLOCKS > pmix_ptl_base.nrndz_lockfd) {
-        lockfd = pmix_ptl_base_take_lock(dirfd, base, lock_in_dir);
+        lockfd = pmix_ptl_base_take_lock(dirfd, base, lock_in_dir, &lockalt);
+    }
+    if (NULL != lockalt && !alt_reported) {
+        /* the usual name was taken by a file not ours: worth saying,
+         * once - nothing is lost by it */
+        alt_reported = true;
+        pmix_show_help("help-ptl-base.txt", "rndz-lock-elsewhere", true, role, filename,
+                       lockalt);
     }
     if (PMIX_PTL_LOCK_BUSY == lockfd) {
         /* another server of this name runs. A name with our pid in it
@@ -1022,7 +1063,18 @@ static pmix_status_t write_rndz_file(char *filename, char *uri, const char *role
                        "the lock beside the file");
         return PMIX_ERR_SILENT;
     }
-    reclaim.held = (0 <= lockfd);
+    /* what the file will say of the lock we hold */
+    if (0 <= lockfd &&
+        sizeof(lockval) <= (size_t) snprintf(lockval, sizeof(lockval), "%s%s",
+                                             (NULL != lockalt) ? PMIX_PTL_LOCK_FLOCK_AT
+                                             : lock_in_dir     ? PMIX_PTL_LOCK_FLOCK_DIR
+                                                               : PMIX_PTL_LOCK_FLOCK,
+                                             (NULL != lockalt) ? lockalt : "")) {
+        /* no room to name it: go without */
+        release_lock(dirfd, base, lockfd, lock_in_dir, &lockalt);
+        lockfd = -1;
+    }
+    reclaim.held = (0 <= lockfd) ? lockval : NULL;
 
     /* set the file mode */
     mode = S_IRUSR | S_IWUSR ;
@@ -1034,7 +1086,7 @@ static pmix_status_t write_rndz_file(char *filename, char *uri, const char *role
     fd = pmix_os_dirpath_create_file_at(dirfd, base, O_RDWR, mode, rndz_reclaim, &reclaim);
     if (0 > fd) {
         *file_created = false;
-        release_lock(dirfd, base, lockfd, lock_in_dir);
+        release_lock(dirfd, base, lockfd, lock_in_dir, &lockalt);
         close(dirfd);
         if (reclaim.foreign) {
             /* reported - and not ours to stop over */
@@ -1080,15 +1132,14 @@ static pmix_status_t write_rndz_file(char *filename, char *uri, const char *role
                           (NULL == local) ? "" : "\n",
                           (NULL == compat) ? "" : compat,
                           locked ? PMIX_PTL_LOCK_TAG : "",
-                          !locked ? "" : (lock_in_dir ? PMIX_PTL_LOCK_FLOCK_DIR
-                                                      : PMIX_PTL_LOCK_FLOCK),
+                          locked ? lockval : "",
                           locked ? "\n" : "")) {
         free(compat);
         /* nothing has been written, so do not leave an empty file behind
          * for a peer to read as a server that died partway thru */
         close(fd);
         unlinkat(dirfd, base, 0);
-        release_lock(dirfd, base, lockfd, lock_in_dir);
+        release_lock(dirfd, base, lockfd, lock_in_dir, &lockalt);
         close(dirfd);
         *file_created = false;
         return PMIX_ERR_NOMEM;
@@ -1104,7 +1155,7 @@ static pmix_status_t write_rndz_file(char *filename, char *uri, const char *role
         pmix_free(tmp);
         close(fd);
         unlinkat(dirfd, base, 0);
-        release_lock(dirfd, base, lockfd, lock_in_dir);
+        release_lock(dirfd, base, lockfd, lock_in_dir, &lockalt);
         close(dirfd);
         return PMIX_ERR_FILE_WRITE_FAILURE;
     }
@@ -1117,12 +1168,13 @@ static pmix_status_t write_rndz_file(char *filename, char *uri, const char *role
         pmix_ptl_base.rndz_dev[n] = buf.st_dev;
         pmix_ptl_base.rndz_ino[n] = buf.st_ino;
         pmix_ptl_base.rndz_lockdir[n] = lock_in_dir;
+        pmix_ptl_base.rndz_lockalt[n] = lockalt;
         pmix_ptl_base.rndz_lockfd[n] = lockfd;
         ++pmix_ptl_base.nrndz_lockfd;
     } else {
         /* with no name to remove it by at finalize, let go of it now:
          * the file is then judged by its pid */
-        release_lock(dirfd, base, lockfd, lock_in_dir);
+        release_lock(dirfd, base, lockfd, lock_in_dir, &lockalt);
     }
     close(fd);
     if (0 <= *dirfd_out) {

@@ -68,6 +68,7 @@
 #include "src/util/pmix_os_path.h"
 #include "src/util/pmix_if.h"
 #include "src/util/pmix_printf.h"
+#include "src/util/pmix_random_bytes.h"
 #include "src/util/pmix_show_help.h"
 #include "src/util/pmix_string_copy.h"
 #include "src/util/pmix_strnlen.h"
@@ -459,17 +460,58 @@ char *pmix_ptl_base_lock_name(const char *name, bool in_dir)
 #    define PTL_O_CLOEXEC 0
 #endif
 
-int pmix_ptl_base_take_lock(int dirfd, const char *name, bool in_dir)
+char *pmix_ptl_base_lock_path(const char *name, bool in_dir, const char *alt)
+{
+    const char *base;
+    char *lname = NULL;
+
+    if (NULL == alt) {
+        return pmix_ptl_base_lock_name(name, in_dir);
+    }
+    base = strrchr(name, PMIX_PATH_SEP[0]);
+    base = (NULL == base) ? name : base + 1;
+    if (0 > pmix_asprintf(&lname, "%.*s%s", (int) (base - name), name, alt)) {
+        return NULL;
+    }
+    return lname;
+}
+
+bool pmix_ptl_base_lock_alt_ok(const char *name, const char *alt)
+{
+    const char *base, *p;
+    size_t blen, slen = strlen(PMIX_PTL_LOCK_SUFFIX), n;
+
+    base = strrchr(name, PMIX_PATH_SEP[0]);
+    base = (NULL == base) ? name : base + 1;
+    blen = strlen(base);
+    if (NULL == alt || '.' != alt[0] || 0 != strncmp(alt + 1, base, blen) ||
+        0 != strncmp(alt + 1 + blen, PMIX_PTL_LOCK_SUFFIX, slen) || '.' != alt[1 + blen + slen]) {
+        return false;
+    }
+    p = alt + 1 + blen + slen + 1;
+    for (n = 0; n < PMIX_PTL_LOCK_ALT_HEX; n++) {
+        if (!isxdigit((unsigned char) p[n]) || isupper((unsigned char) p[n])) {
+            return false;
+        }
+    }
+    return '\0' == p[n];
+}
+
+/* What lock_at answers besides a descriptor, PMIX_PTL_LOCK_BUSY and -1:
+ * the file at the name is not one we may use, or (making a name of our
+ * own) a file is already there */
+#define PTL_LOCK_NOT_OURS -3
+#define PTL_LOCK_EXISTS   -4
+
+/* Open, check and lock the lock file `lname` in dirfd - made if it is not
+ * there, or with `fresh` only made, and PTL_LOCK_EXISTS if there is one */
+static int lock_at(int dirfd, const char *lname, bool fresh)
 {
     struct stat st, now;
     struct timespec wait = {0, 10000000};
-    char *lname;
     int fd, rc, tries, busy = 0;
     bool created;
 
-    if (NULL == (lname = pmix_ptl_base_lock_name(name, in_dir))) {
-        return -1;
-    }
     for (tries = 0; tries < 2; tries++) {
         /* knowing whether we made it, so as not to leave one behind that
          * we could not lock */
@@ -478,11 +520,19 @@ int pmix_ptl_base_take_lock(int dirfd, const char *name, bool in_dir)
                     O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | PTL_O_CLOEXEC,
                     S_IRUSR | S_IWUSR);
         if (0 > fd && EEXIST == errno) {
+            if (fresh) {
+                return PTL_LOCK_EXISTS;
+            }
             created = false;
             fd = openat(dirfd, lname, O_RDWR | O_NOFOLLOW | O_NONBLOCK | PTL_O_CLOEXEC);
             if (0 > fd && ENOENT == errno) {
                 /* gone between the two: make it after all */
                 continue;
+            }
+            if (0 > fd) {
+                /* something there we cannot open as a lock of ours: a
+                 * link, a directory, another user's file */
+                return PTL_LOCK_NOT_OURS;
             }
         }
         if (0 > fd) {
@@ -493,8 +543,7 @@ int pmix_ptl_base_take_lock(int dirfd, const char *name, bool in_dir)
         if (0 != fstat(fd, &st) || !S_ISREG(st.st_mode) || geteuid() != st.st_uid ||
             1 != st.st_nlink || 0 != (st.st_mode & (S_IRWXG | S_IRWXO))) {
             close(fd);
-            fd = -1;
-            break;
+            return created ? -1 : PTL_LOCK_NOT_OURS;
         }
         /* and held by no other server - a reader asking whether one runs
          * holds it for a moment, and is waited out */
@@ -520,20 +569,78 @@ int pmix_ptl_base_take_lock(int dirfd, const char *name, bool in_dir)
                 (void) unlinkat(dirfd, lname, 0);
             }
             close(fd);
-            fd = busy ? PMIX_PTL_LOCK_BUSY : -1;
-            break;
+            return busy ? PMIX_PTL_LOCK_BUSY : -1;
         }
         /* and still the file at the name: a server finalizing removes
          * its own, and a lock on a file no longer there says nothing to
          * anyone - take the one now there */
         if (0 == fstatat(dirfd, lname, &now, AT_SYMLINK_NOFOLLOW) && now.st_dev == st.st_dev &&
             now.st_ino == st.st_ino) {
-            break;
+            return fd;
         }
         close(fd);
         fd = -1;
+        if (fresh) {
+            /* someone removed the one we just made: not ours to retake */
+            break;
+        }
     }
+    return -1;
+}
+
+int pmix_ptl_base_take_lock(int dirfd, const char *name, bool in_dir, char **alt)
+{
+    unsigned char rnd[PMIX_PTL_LOCK_ALT_HEX / 2];
+    char hex[PMIX_PTL_LOCK_ALT_HEX + 1], *lname, *mine = NULL;
+    const char *base;
+    int fd, tries;
+    size_t n;
+
+    *alt = NULL;
+    if (NULL == (lname = pmix_ptl_base_lock_name(name, in_dir))) {
+        return -1;
+    }
+    fd = lock_at(dirfd, lname, false);
     free(lname);
+    if (PTL_LOCK_NOT_OURS != fd) {
+        return fd;
+    }
+    if (in_dir) {
+        /* the lock directory is our own, checked as it was made */
+        return -1;
+    }
+    /* In a directory others share - a system tmpdir the host named -
+     * anyone may leave a file at the lock's name. A server whose lock is
+     * there is in use for as long as the file is, and none can take the
+     * name after it: so a name only we choose, which the rendezvous file
+     * gives its readers */
+    base = strrchr(name, PMIX_PATH_SEP[0]);
+    base = (NULL == base) ? name : base + 1;
+    for (tries = 0; tries < 8; tries++) {
+        if (PMIX_SUCCESS != pmix_util_random_bytes(rnd, sizeof(rnd))) {
+            return -1;
+        }
+        for (n = 0; n < sizeof(rnd); n++) {
+            snprintf(hex + 2 * n, 3, "%02x", (unsigned) rnd[n]);
+        }
+        free(mine);
+        mine = NULL;
+        if (0 > pmix_asprintf(&mine, ".%s%s.%s", base, PMIX_PTL_LOCK_SUFFIX, hex) ||
+            NULL == (lname = pmix_ptl_base_lock_path(name, false, mine))) {
+            free(mine);
+            return -1;
+        }
+        fd = lock_at(dirfd, lname, true);
+        free(lname);
+        if (PTL_LOCK_EXISTS != fd) {
+            break;
+        }
+    }
+    if (0 > fd) {
+        free(mine);
+        return -1;
+    }
+    *alt = mine;
     return fd;
 }
 
@@ -585,14 +692,27 @@ pmix_ptl_lock_state_t pmix_ptl_base_lock_state(int dirfd, const char *name, uid_
 {
     pmix_ptl_lock_state_t state = PMIX_PTL_LOCK_UNKNOWN;
     struct stat lst, fst, ours;
+    const char *alt = NULL;
     char *lname;
     size_t n;
     int fd;
 
-    if (NULL == lock ||
-        (0 != strcmp(lock, PMIX_PTL_LOCK_FLOCK) && 0 != strcmp(lock, PMIX_PTL_LOCK_FLOCK_DIR)) ||
-        NULL == (lname = pmix_ptl_base_lock_name(name, 0 == strcmp(lock,
-                                                                    PMIX_PTL_LOCK_FLOCK_DIR)))) {
+    if (NULL == lock) {
+        return PMIX_PTL_LOCK_UNKNOWN;
+    }
+    if (0 == strncmp(lock, PMIX_PTL_LOCK_FLOCK_AT, strlen(PMIX_PTL_LOCK_FLOCK_AT))) {
+        /* a lock of a name of its own: only one take_lock could have
+         * chosen for this file, beside it */
+        alt = lock + strlen(PMIX_PTL_LOCK_FLOCK_AT);
+        if (!pmix_ptl_base_lock_alt_ok(name, alt)) {
+            return PMIX_PTL_LOCK_UNKNOWN;
+        }
+    } else if (0 != strcmp(lock, PMIX_PTL_LOCK_FLOCK) &&
+               0 != strcmp(lock, PMIX_PTL_LOCK_FLOCK_DIR)) {
+        return PMIX_PTL_LOCK_UNKNOWN;
+    }
+    lname = pmix_ptl_base_lock_path(name, 0 == strcmp(lock, PMIX_PTL_LOCK_FLOCK_DIR), alt);
+    if (NULL == lname) {
         return PMIX_PTL_LOCK_UNKNOWN;
     }
     /* the server's own: one name, that only its owner can open - no
