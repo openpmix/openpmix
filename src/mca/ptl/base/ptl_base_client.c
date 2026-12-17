@@ -488,6 +488,7 @@ error:
     }
     /* an identity we were told to expect was for this connect alone */
     pmix_ptl_base.server_expect_given = false;
+    pmix_ptl_base.server_uid_given = false;
     pmix_ptl_base.server_release_vouched = false;
     pmix_ptl_base.rndz_owner_given = false;
     free(localuri);

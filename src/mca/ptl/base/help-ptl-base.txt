@@ -112,6 +112,14 @@ or the server's rendezvous file named by the caller ("file:<path>" or
 PMIX_TOOL_ATTACHMENT_FILE). A server found by searching for its file
 never qualifies. Name the server's file, or pass its URI.
 #
+[server-uid-unnamed]
+This process on %s will not connect to the PMIx server it reached: it
+was told (PMIX_SERVER_UID) to connect only to a server running as
+
+  uid %lu
+
+and the kernel cannot say which user runs this one.
+#
 [server-identity]
 The PMIx server this process connected to on host %s is not one it may
 talk to: the kernel reports it runs as

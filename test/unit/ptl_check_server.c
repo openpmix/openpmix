@@ -136,7 +136,7 @@ static int connect_now(const struct sockaddr_in *addr)
     return sd;
 }
 
-static pmix_status_t check_sd_vouched(int sd, bool vouched)
+static pmix_status_t check_sd_as(int sd, bool vouched, bool required, uid_t ruid)
 {
     pmix_peer_t *peer;
     pmix_status_t rc;
@@ -144,9 +144,14 @@ static pmix_status_t check_sd_vouched(int sd, bool vouched)
     peer = PMIX_NEW(pmix_peer_t);
     peer->sd = sd; /* closed when the peer is released */
     peer->transport = NULL;
-    rc = pmix_ptl_base_check_server(peer, false, 0, 0, vouched);
+    rc = pmix_ptl_base_check_server(peer, false, 0, 0, vouched, required, ruid);
     PMIX_RELEASE(peer);
     return rc;
+}
+
+static pmix_status_t check_sd_vouched(int sd, bool vouched)
+{
+    return check_sd_as(sd, vouched, false, 0);
 }
 
 static pmix_status_t check_sd(int sd)
@@ -174,6 +179,16 @@ static void test_no_table(const struct sockaddr_in *addr, int ls)
     rc = (0 > sd) ? PMIX_ERROR : check_sd_vouched(sd, true);
     report("no table: a server its file vouches for is taken", PMIX_SUCCESS == rc,
            PMIx_Error_string(rc));
+    if (0 <= as) {
+        close(as);
+    }
+    /* ...but not where the caller named the uid it must run as: that
+     * cannot be checked, whatever vouches for the address */
+    sd = connect_now(addr);
+    as = accept(ls, NULL, NULL);
+    rc = (0 > sd) ? PMIX_ERROR : check_sd_as(sd, true, true, geteuid());
+    report("no table: a vouched server is refused where PMIX_SERVER_UID is given",
+           PMIX_ERR_INVALID_CRED == rc, PMIx_Error_string(rc));
     if (0 <= as) {
         close(as);
     }
@@ -405,6 +420,25 @@ static void test_judge(void)
     report("judge: with the identity map, those numbers are ids like any other",
            PMIX_PTL_SERVER_OK == j, "not taken");
 
+    /* PMIX_SERVER_UID on top of the judgement: it narrows, never widens */
+    report("required: a server taken stands when it is the uid required",
+           PMIX_PTL_SERVER_OK == pmix_ptl_base_judge_required(PMIX_PTL_SERVER_OK, me, me),
+           "refused");
+    report("required: ...and is refused when it is another, root included",
+           PMIX_PTL_SERVER_WRONG_USER == pmix_ptl_base_judge_required(PMIX_PTL_SERVER_OK, 0,
+                                                                      me + 1),
+           "taken");
+    report("required: a server taken because its source vouches is refused as unnamed",
+           PMIX_PTL_SERVER_UNNAMED == pmix_ptl_base_judge_required(PMIX_PTL_SERVER_OK_VOUCHED,
+                                                                   me, me),
+           "taken");
+    report("required: a refusal stands, even of the uid required",
+           PMIX_PTL_SERVER_WRONG_USER == pmix_ptl_base_judge_required(PMIX_PTL_SERVER_WRONG_USER,
+                                                                      4242, 4242) &&
+           PMIX_PTL_SERVER_UNNAMED == pmix_ptl_base_judge_required(PMIX_PTL_SERVER_UNNAMED,
+                                                                   4242, 4242),
+           "taken");
+
     /* what a server makes of a peer the kernel reports as the overflow id:
      * from outside only where the map has no line for that id */
     if (ovu != (uint32_t) me) {
@@ -496,6 +530,26 @@ int main(void)
              NCONNECTS, broken);
     report("a server of our own is ours the moment we are connected", 0 == refused && 0 == broken,
            detail);
+
+    /* PMIX_SERVER_UID: a server of our own uid is taken when that is the
+     * uid required, and refused when another is - even one we would take
+     * without it, as root's would be */
+    sd = connect_now(&addr);
+    as = accept(ls, NULL, NULL);
+    rc = (0 > sd) ? PMIX_ERROR : check_sd_as(sd, false, true, geteuid());
+    report("required: a server of the uid PMIX_SERVER_UID names is taken", PMIX_SUCCESS == rc,
+           PMIx_Error_string(rc));
+    if (0 <= as) {
+        close(as);
+    }
+    sd = connect_now(&addr);
+    as = accept(ls, NULL, NULL);
+    rc = (0 > sd) ? PMIX_ERROR : check_sd_as(sd, true, true, geteuid() + 1);
+    report("required: a server of any other uid is refused, vouched or not",
+           PMIX_ERR_INVALID_CRED == rc, PMIx_Error_string(rc));
+    if (0 <= as) {
+        close(as);
+    }
 
     /* the server closes its end: ours is still connected, the server's is
      * no longer an established connection - and the close is there to be

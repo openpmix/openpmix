@@ -961,7 +961,8 @@ pmix_status_t pmix_ptl_base_check_connect_directives(const pmix_info_t info[], s
                 return PMIX_ERR_BAD_PARAM;
             }
 
-        } else if (PMIX_CHECK_KEY(&info[n], PMIX_SESSION_RNDZ_ID)) {
+        } else if (PMIX_CHECK_KEY(&info[n], PMIX_SESSION_RNDZ_ID) ||
+                   PMIX_CHECK_KEY(&info[n], PMIX_SERVER_UID)) {
             if (PMIX_SUCCESS != PMIx_Value_get_number(&info[n].value, &sessid, PMIX_UINT32)) {
                 PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
                 return PMIX_ERR_BAD_PARAM;
@@ -1069,7 +1070,7 @@ static pmix_status_t do_connect(struct pmix_peer_t *pr,
     int rc;
     size_t n, m;
     pid_t pid = 0;
-    uint32_t sessid = 0;
+    uint32_t sessid = 0, u32 = 0;
     bool sessid_given = false;
     pmix_list_t ilist;
     pmix_info_caddy_t *kv;
@@ -1103,6 +1104,7 @@ static pmix_status_t do_connect(struct pmix_peer_t *pr,
     pmix_ptl_base.source_uri = NULL;
     pmix_ptl_base.rndz_owner_given = false;
     pmix_ptl_base.rndz_pid = 0;
+    pmix_ptl_base.server_uid_given = false;
 
     /* check any provided directives
      * to see where they want us to connect to */
@@ -1192,6 +1194,16 @@ static pmix_status_t do_connect(struct pmix_peer_t *pr,
                     goto badinput;
                 }
                 sessid_given = true;
+
+            } else if (PMIX_CHECK_KEY(&info[n], PMIX_SERVER_UID)) {
+                /* the uid the server must run as - checked against what
+                 * the kernel reports once connected */
+                rc = PMIx_Value_get_number(&info[n].value, &u32, PMIX_UINT32);
+                if (PMIX_SUCCESS != rc) {
+                    goto badinput;
+                }
+                pmix_ptl_base.server_uid_given = true;
+                pmix_ptl_base.server_uid = (uid_t) u32;
 
             } else if (PMIX_CHECK_KEY(&info[n], PMIX_SERVER_NSPACE)) {
                 // if this is my nspace, then ignore it
@@ -1669,6 +1681,7 @@ cleanup:
     pmix_ptl_base.server_release_vouched = false;
     pmix_ptl_base.rndz_owner_given = false;
     pmix_ptl_base.rndz_pid = 0;
+    pmix_ptl_base.server_uid_given = false;
     *suriout = suri;
     if (NULL != nspace) {
         free(nspace);
