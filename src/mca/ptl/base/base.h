@@ -130,6 +130,12 @@ struct pmix_ptl_base_t {
     bool server_expect_given;
     uid_t server_expect_uid;
     gid_t server_expect_gid;
+    /* The uid the caller requires the server to run as (PMIX_SERVER_UID),
+     * as the kernel reports it, on top of the rule above - it narrows, and
+     * a server the kernel cannot name is then refused. For one connect -
+     * see pmix_ptl_base_judge_required */
+    bool server_uid_given;
+    uid_t server_uid;
     /* whether the server may be connected to where the kernel cannot name
      * its user - its address came from a source that vouches for it: the
      * environment it started us with, a URI passed directly, or a file the
@@ -382,7 +388,8 @@ PMIX_EXPORT pmix_status_t pmix_ptl_base_use_local_env(const char *server, char *
  * reported, and PMIX_ERR_INVALID_CRED returned. A client's server always
  * is: it is the one named for it */
 PMIX_EXPORT pmix_status_t pmix_ptl_base_check_server(pmix_peer_t *peer, bool given, uid_t uid,
-                                                     gid_t gid, bool vouched);
+                                                     gid_t gid, bool vouched, bool required,
+                                                     uid_t ruid);
 
 /* What pmix_ptl_base_judge_server makes of a server */
 typedef enum {
@@ -410,6 +417,13 @@ PMIX_EXPORT pmix_ptl_judgement_t pmix_ptl_base_judge_server(const char *uidmap,
                                                             uid_t kuid, bool havegid, gid_t kgid,
                                                             bool given, uid_t uid, gid_t gid,
                                                             bool vouched);
+
+/* What a judgement becomes when the caller requires the server to run as
+ * `ruid` (PMIX_SERVER_UID): one taken stands only if the kernel named the
+ * server `kuid` == `ruid`, and one taken because its source vouched for it
+ * is refused as unnamed - its uid cannot be checked. A refusal stands */
+PMIX_EXPORT pmix_ptl_judgement_t pmix_ptl_base_judge_required(pmix_ptl_judgement_t verdict,
+                                                              uid_t kuid, uid_t ruid);
 
 /* Whether a server's file at `filename`, opened as `st` describes, can be
  * trusted as a file: it is the file at the name - not a link to one, nor

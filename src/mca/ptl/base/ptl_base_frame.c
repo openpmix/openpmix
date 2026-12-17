@@ -803,6 +803,7 @@ static void free_server_access(void)
     pmix_ptl_base.access_gids = NULL;
     pmix_ptl_base.naccess_gids = 0;
     pmix_ptl_base.server_expect_given = false;
+    pmix_ptl_base.server_uid_given = false;
     pmix_ptl_base.server_release_vouched = false;
 }
 

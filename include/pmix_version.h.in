@@ -360,6 +360,12 @@
  * server, instead of failing to start on a name the other holds */
 #define PMIX_CAP_RNDZ_DEFER 62
 
+/* PMIX_SERVER_UID: a tool given it by PMIx_tool_init or
+ * PMIx_tool_attach_to_server connects only to a server the kernel reports
+ * running as that uid. A library without this flag ignores the attribute,
+ * and connects to any server it would otherwise take */
+#define PMIX_CAP_SERVER_UID 63
+
 /* Defined when PMIx was configured with --enable-legacy-clients (or
  * --enable-legacy-peers): a server can take clients and tools of
  * releases before v7.0, which it then does only when

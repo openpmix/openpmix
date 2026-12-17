@@ -529,6 +529,16 @@ sends its request:
 A server that fails the check is not talked to. The process reports the
 uid and gid it found and what it expected.
 
+**A tool that names the server's user** - ``PMIX_SERVER_UID``, given to
+``PMIx_tool_init`` or ``PMIx_tool_attach_to_server`` - narrows the rule
+above to that one uid: the kernel's uid must equal it, on the local
+socket and over TCP alike. Neither root nor a user
+``ptl_base_server_access`` names is taken in its place, and a server the
+kernel cannot name is refused whatever its address came from (help topic
+``server-uid-unnamed``): a source that vouches for the address says
+nothing of the server's user. Either refusal is
+``PMIX_ERR_INVALID_CRED``. The attribute applies to that one connect.
+
 Over TCP, the kernel names the owner of the server's end of the
 connection when the server is on the same host, from its table of TCP
 connections - a user, but no group. On macOS, whose table shows a
