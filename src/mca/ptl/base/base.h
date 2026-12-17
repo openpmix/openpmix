@@ -321,6 +321,11 @@ struct pmix_ptl_base_t {
      * uid other than the server's and root's, keyed by uid - see
      * tool_settled */
     pmix_hash_table_t tool_uids;
+    /* of the tools waiting on the host, those of a uid other than the
+     * server's, root's and the host's PMIX_USERID: together they may hold
+     * no more than the cap less the quarter kept for those three - see
+     * tool_settled */
+    size_t foreign_tools;
     /* the queue entries next_tool has looked at, for a test to read */
     size_t tool_queue_visits;
     /* the most any one writev may carry - see send_msg. Not a tuning
@@ -659,8 +664,14 @@ PMIX_EXPORT size_t pmix_ptl_base_waiting_tools(void);
 /* ... of them, those of this uid - kept only for uids other than the
  * server's and root's, so 0 for those */
 PMIX_EXPORT size_t pmix_ptl_base_waiting_tools_of(uid_t uid);
-/* Count pnd among its uid's waiting tools as it joins tool_queue, and stop
- * counting it once it is on neither list. Each is done at most once */
+/* Whether uid is on the host's side: root, the server's own, or the
+ * PMIX_USERID the host gave PMIx_server_init. Tools of other uids are
+ * foreign */
+PMIX_EXPORT bool pmix_ptl_base_host_side_uid(uid_t uid);
+/* Count pnd among its uid's waiting tools as it joins tool_queue - and
+ * among pmix_ptl_base.foreign_tools when its uid is not on the host's
+ * side - and stop counting it once it is on neither list. Each is done at
+ * most once */
 PMIX_EXPORT void pmix_ptl_base_count_tool(pmix_pending_connection_t *pnd);
 PMIX_EXPORT void pmix_ptl_base_uncount_tool(pmix_pending_connection_t *pnd);
 /* Give proc a token: make one, keep it, and put it in *env - or, for a

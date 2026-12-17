@@ -327,14 +327,20 @@ connection arrives:
    waiting, a further tool is refused with ``PMIX_ERR_OUT_OF_RESOURCE``.
    A user other than the server's, root and the host's ``PMIX_USERID``
    may have at most a quarter of that number waiting (at least one); a
-   further tool of that user is refused the same way. Clients of earlier
+   further tool of that user is refused the same way. All such users
+   together may have at most three quarters of it waiting, so that the
+   last quarter is left for the server's user, root and that
+   ``PMIX_USERID``; a further tool of another user is then refused the
+   same way. Clients of earlier
    releases waiting for the search for their process have a limit of
    their own, the same number: once that many wait, a further one is
    refused the same way.
 #. Allocate a connection's request buffer as its bytes arrive: 4 KB at
    first, doubling up to the length the request names. If the buffers of
    all pending connections would then pass ``ptl_base_max_pending_bytes``
-   (default 16 MiB, 0 for no limit), close that connection.
+   (default 16 MiB, 0 for no limit), close the oldest pending connections
+   until they would not. Close the connection itself only if its buffer
+   alone would pass the limit.
 
 If ``accept`` itself fails, the handler retries per-connection errors
 at once. When the process is out of descriptors or memory, it pauses

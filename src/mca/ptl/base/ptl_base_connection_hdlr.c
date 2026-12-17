@@ -1065,16 +1065,46 @@ static pmix_status_t read_available(int sd, char *buf, size_t size, size_t *recv
  * as large as the header says the payload is if that is smaller */
 #define PMIX_PTL_ACK_FIRST_ALLOC 4096
 
+/* Whether `more` bytes can be added to pmix_ptl_base.pending_bytes within
+ * ptl_base_max_pending_bytes */
+static bool payload_fits(size_t more)
+{
+    return 0 == pmix_ptl_base.max_pending_bytes ||
+           (pmix_ptl_base.pending_bytes <= pmix_ptl_base.max_pending_bytes &&
+            more <= pmix_ptl_base.max_pending_bytes - pmix_ptl_base.pending_bytes);
+}
+
+/* The oldest pending connection other than `pnd` that holds payload
+ * bytes, or NULL. The list is in order of arrival, but for a local-socket
+ * peer whose offer has been answered, which arrives again as it builds its
+ * credential - the order the pending-connection cap drops in */
+static pmix_pending_connection_t *oldest_holding(pmix_pending_connection_t *pnd)
+{
+    pmix_pending_connection_t *p;
+
+    PMIX_LIST_FOREACH (p, &pmix_ptl_base.pending_connections, pmix_pending_connection_t) {
+        if (p != pnd && 0 < p->msg_size) {
+            return p;
+        }
+    }
+    return NULL;
+}
+
 /* Make the payload buffer the next size up: the first allocation, or
  * double the last, but no more than the header says the payload is.
- * Each byte added is counted in pmix_ptl_base.pending_bytes, and a buffer
- * that would take that past ptl_base_max_pending_bytes is not grown:
- * PMIX_ERR_OUT_OF_RESOURCE. The new buffer is zeroed beyond what it
+ * Each byte added is counted in pmix_ptl_base.pending_bytes, which
+ * ptl_base_max_pending_bytes bounds. When the step does not fit, the
+ * oldest pending connections holding payload are dropped until it does,
+ * as the pending-connection cap drops the oldest: refusing the one that
+ * asked would let whoever fills the budget keep everyone out. Only a
+ * buffer that could not fit with every other connection gone is not
+ * grown: PMIX_ERR_OUT_OF_RESOURCE. The new buffer is zeroed beyond what it
  * copies, one byte longer than its size, so the string fields parsed out
  * of it are always terminated - and the old one is wiped before it is
  * freed, as every copy of a connect-ack is */
 static pmix_status_t grow_payload(pmix_pending_connection_t *pnd)
 {
+    pmix_pending_connection_t *old;
     size_t want, more;
     char *msg;
 
@@ -1090,16 +1120,29 @@ static pmix_status_t grow_payload(pmix_pending_connection_t *pnd)
         return PMIX_SUCCESS;
     }
     more = want - pnd->msg_size;
-    if (0 < pmix_ptl_base.max_pending_bytes &&
-        (pmix_ptl_base.max_pending_bytes < pmix_ptl_base.pending_bytes ||
-         pmix_ptl_base.max_pending_bytes - pmix_ptl_base.pending_bytes < more)) {
+    if (0 < pmix_ptl_base.max_pending_bytes && pmix_ptl_base.max_pending_bytes < want) {
+        /* more than the whole budget, whoever else holds what */
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base:connection_handler: the connect-ack on socket %d needs "
+                            "%" PRIsize_t " bytes, more than the %" PRIsize_t " allowed - "
+                            "dropping it",
+                            pnd->sd, want, pmix_ptl_base.max_pending_bytes);
+        return PMIX_ERR_OUT_OF_RESOURCE;
+    }
+    while (!payload_fits(more) && NULL != (old = oldest_holding(pnd))) {
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                             "ptl:base:connection_handler: connections still sending their "
-                            "connect-ack hold %" PRIsize_t " bytes of it - dropping the one on "
-                            "socket %d, which needs %" PRIsize_t " more of the %" PRIsize_t
-                            " allowed",
+                            "connect-ack hold %" PRIsize_t " bytes of it, and the one on "
+                            "socket %d needs %" PRIsize_t " more of the %" PRIsize_t
+                            " allowed - dropping the oldest, on socket %d",
                             pmix_ptl_base.pending_bytes, pnd->sd, more,
-                            pmix_ptl_base.max_pending_bytes);
+                            pmix_ptl_base.max_pending_bytes, old->sd);
+        pmix_ptl_base_drop_pending_connection(old, PMIX_ERR_OUT_OF_RESOURCE);
+    }
+    if (!payload_fits(more)) {
+        /* every buffer is counted as it grows and given back by its
+         * connection, so with nobody else holding any this cannot happen */
+        PMIX_ERROR_LOG(PMIX_ERROR);
         return PMIX_ERR_OUT_OF_RESOURCE;
     }
     msg = (char *) pmix_calloc(want + 1, sizeof(char));
@@ -2819,22 +2862,30 @@ static pmix_status_t read_tool_info(pmix_pending_connection_t *pnd, void *ilist)
     return PMIX_SUCCESS;
 }
 
-/* Whether a tool's uid is the server's own, root's, or that of the user
- * the host named to PMIx_server_init (PMIX_USERID) */
-static bool host_side_uid(uid_t uid)
-{
-    return 0 == uid || pmix_globals.uid == uid ||
-           (pmix_ptl_base.host_uid_given && uid == pmix_ptl_base.host_uid);
-}
-
-/* The most tools of a uid other than those host_side_uid names that may
- * wait on the host at once: a quarter of the cap on all waiting tools,
- * rounded down, but at least one. Only meaningful with a cap */
+/* The most tools of a uid not on the host's side
+ * (pmix_ptl_base_host_side_uid) that may wait on the host at once: a
+ * quarter of the cap on all waiting tools, rounded down, but at least
+ * one. Only meaningful with a cap */
 static size_t tool_share(void)
 {
     size_t share = (size_t) pmix_ptl_base.pending_cap / 4;
 
     return (0 == share) ? 1 : share;
+}
+
+/* The most tools of all such uids together: the cap less a quarter of
+ * it, rounded down, kept for the host's side - at least one kept once
+ * the cap is two or more, so that a host-side tool always has room. Only
+ * meaningful with a cap */
+static size_t foreign_tool_cap(void)
+{
+    size_t cap = (size_t) pmix_ptl_base.pending_cap;
+    size_t kept = cap / 4;
+
+    if (0 == kept && 1 < cap) {
+        kept = 1;
+    }
+    return cap - kept;
 }
 
 /* Every removal from tool_queue is counted, so next_tool can tell whether
@@ -2872,7 +2923,7 @@ static void tool_settled(pmix_pending_connection_t *pnd, pmix_status_t status)
     /* a tool of another user is refused unless allowed. Not another
      * user's: one of the server's own uid, root's, or that of the user
      * the host named to PMIx_server_init */
-    if (!pmix_ptl_base.allow_foreign_tools && !host_side_uid(pnd->uid)) {
+    if (!pmix_ptl_base.allow_foreign_tools && !pmix_ptl_base_host_side_uid(pnd->uid)) {
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                             "refusing a tool of uid %lu - this server does not accept "
                             "tools of other users",
@@ -2896,12 +2947,25 @@ static void tool_settled(pmix_pending_connection_t *pnd, pmix_status_t status)
     /* A uid other than the server's, root's and the host's PMIX_USERID may
      * have at most a quarter of that cap waiting (at least one): a tool of
      * a uid at its share is refused as one beyond the cap is */
-    if (0 < pmix_ptl_base.pending_cap && !host_side_uid(pnd->uid) &&
+    if (0 < pmix_ptl_base.pending_cap && !pmix_ptl_base_host_side_uid(pnd->uid) &&
         tool_share() <= pmix_ptl_base_waiting_tools_of(pnd->uid)) {
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                             "refusing a tool of uid %lu - %lu tools of that uid are waiting "
                             "on the host",
                             (unsigned long) pnd->uid, (unsigned long) tool_share());
+        refuse(pnd, PMIX_ERR_OUT_OF_RESOURCE);
+        return;
+    }
+    /* and such uids together may have no more than three quarters of the
+     * cap waiting: the rest is kept for the host's side, so that tools of
+     * other users cannot between them keep out those of the users the
+     * host runs as */
+    if (0 < pmix_ptl_base.pending_cap && !pmix_ptl_base_host_side_uid(pnd->uid) &&
+        foreign_tool_cap() <= pmix_ptl_base.foreign_tools) {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "refusing a tool of uid %lu - %lu tools of users other than the "
+                            "host's are waiting on the host",
+                            (unsigned long) pnd->uid, (unsigned long) foreign_tool_cap());
         refuse(pnd, PMIX_ERR_OUT_OF_RESOURCE);
         return;
     }

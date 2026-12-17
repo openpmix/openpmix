@@ -337,7 +337,7 @@ New and changed parameters
        v7 waiting to be looked for. 0 means an eighth of the
        file-descriptor limit; -1 no limit. A user other than the
        server's, root's, and the host's own may have at most a quarter
-       of the waiting tools.
+       of the waiting tools, and all such users together three quarters.
    * - ``ptl_base_max_pending_bytes``
      - 16 MiB
      - Total buffer allocated to connection requests still arriving.
