@@ -832,7 +832,8 @@ bool pmix_ptl_base_named_file_vouches(const char *filename, const struct stat *s
     } else {
         ok = ((pmix_ptl_base.server_expect_given &&
                pmix_ptl_base.server_expect_uid == st->st_uid) ||
-              geteuid() == st->st_uid || 0 == st->st_uid);
+              geteuid() == st->st_uid ||
+              (0 == st->st_uid && pmix_ptl_base_root_requested()));
         for (n = 0; !ok && n < pmix_ptl_base.naccess_uids; n++) {
             ok = (pmix_ptl_base.access_uids[n] == st->st_uid);
         }
@@ -1350,7 +1351,7 @@ static bool overflow_unnamed(const char *mapfile, uint32_t id, uint32_t overflow
 pmix_ptl_judgement_t pmix_ptl_base_judge_server(const char *uidmap, const char *gidmap,
                                                 bool answered, uid_t kuid, bool havegid,
                                                 gid_t kgid, bool given, uid_t uid, gid_t gid,
-                                                bool vouched)
+                                                bool vouched, bool root_ok)
 {
     uint32_t puid, pgid;
     size_t n;
@@ -1383,7 +1384,9 @@ pmix_ptl_judgement_t pmix_ptl_base_judge_server(const char *uidmap, const char *
         }
         return ok ? PMIX_PTL_SERVER_OK : PMIX_PTL_SERVER_WRONG_USER;
     }
-    ok = (kuid == geteuid() || 0 == kuid);
+    /* a server running as root only where the caller said to - else
+     * one of our own user's, or one ptl_base_server_access names */
+    ok = (kuid == geteuid() || (root_ok && 0 == kuid));
     for (n = 0; !ok && n < pmix_ptl_base.naccess_uids; n++) {
         ok = (kuid == pmix_ptl_base.access_uids[n]);
     }
@@ -1391,6 +1394,11 @@ pmix_ptl_judgement_t pmix_ptl_base_judge_server(const char *uidmap, const char *
         ok = (kgid == pmix_ptl_base.access_gids[n]);
     }
     return ok ? PMIX_PTL_SERVER_OK : PMIX_PTL_SERVER_WRONG_USER;
+}
+
+bool pmix_ptl_base_root_requested(void)
+{
+    return pmix_ptl_base.server_uid_given && 0 == pmix_ptl_base.server_uid;
 }
 
 pmix_ptl_judgement_t pmix_ptl_base_judge_required(pmix_ptl_judgement_t verdict, uid_t kuid,
@@ -1529,6 +1537,9 @@ static pmix_status_t check_peer(pmix_peer_t *peer, bool given, uid_t uid, gid_t 
     pmix_socklen_t salen = sizeof(sa);
     pmix_status_t rc;
     pmix_ptl_judgement_t verdict;
+    /* a server running as root is taken only where the caller said to:
+     * by requiring uid 0. Asking for a system server is not enough */
+    bool root_ok = (required && 0 == ruid);
 
     /* a client's server is the one named for it - by the environment it
      * was started with, or by its caller */
@@ -1597,7 +1608,7 @@ static pmix_status_t check_peer(pmix_peer_t *peer, bool given, uid_t uid, gid_t 
     }
 
     verdict = pmix_ptl_base_judge_server("/proc/self/uid_map", "/proc/self/gid_map", answered,
-                                         kuid, !tcp, kgid, given, uid, gid, vouched);
+                                         kuid, !tcp, kgid, given, uid, gid, vouched, root_ok);
     if (required) {
         verdict = pmix_ptl_base_judge_required(verdict, kuid, ruid);
     }
@@ -1658,11 +1669,11 @@ static pmix_status_t check_peer(pmix_peer_t *peer, bool given, uid_t uid, gid_t 
                      "process said", (unsigned long) uid, (unsigned long) gid);
         }
     } else if (tcp) {
-        snprintf(want, sizeof(want), "this process's own user, root, or a user "
-                 "pmix_ptl_base_server_access names");
+        snprintf(want, sizeof(want), "this process's own user, %sor a user "
+                 "pmix_ptl_base_server_access names", root_ok ? "root, " : "");
     } else {
-        snprintf(want, sizeof(want), "this process's own user, root, or one "
-                 "pmix_ptl_base_server_access allows");
+        snprintf(want, sizeof(want), "this process's own user, %sor one "
+                 "pmix_ptl_base_server_access allows", root_ok ? "root, " : "");
     }
     if (tcp) {
         pmix_show_help("help-ptl-base.txt", "server-identity-tcp", true,

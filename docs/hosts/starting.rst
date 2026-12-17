@@ -53,7 +53,10 @@ the final decision on each one, in ``tool_connected2`` (see
 Either one alone admits nobody new.
 
 **Tools of other users must also trust the server.** A tool talks only
-to a server running as its own user or as root. A server running as a
+to a server running as its own user - and to one running as root only
+when told to: by ``PMIX_SERVER_UID`` naming uid 0, or by a
+``ptl_base_server_access`` that names root. Asking for a system server
+is not enough. A server running as a
 service account is reached only by tools whose
 ``ptl_base_server_access`` names that account, which is a setting in
 the users' parameter files, not the host's.
