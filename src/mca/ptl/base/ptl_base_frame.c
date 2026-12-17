@@ -158,6 +158,7 @@ pmix_ptl_base_t pmix_ptl_base = {
     .pending_cap = 0,
     .max_pending_bytes = PMIX_PTL_MAX_PENDING_BYTES,
     .pending_bytes = 0,
+    .foreign_tools = 0,
     .tool_queue_visits = 0,
     .max_write = INT_MAX
 };
@@ -421,8 +422,10 @@ static int pmix_ptl_register(pmix_mca_base_register_flag_t flags)
                                       "limit, the oldest request still arriving is dropped to "
                                       "make room for a new one, and at the others a further "
                                       "tool or client is refused - as is a tool of a uid other "
-                                      "than the server's and root's that has a quarter of the "
-                                      "tools' limit waiting (0 = an eighth of the descriptor limit the "
+                                      "than the server's, root's and the host's that has a "
+                                      "quarter of the tools' limit waiting, or when such uids "
+                                      "together have three quarters of it waiting "
+                                      "(0 = an eighth of the descriptor limit the "
                                       "server starts with, for each; -1 = no limit)",
                                       PMIX_MCA_BASE_VAR_TYPE_INT,
                                       &pmix_ptl_base.max_pending_connections);
@@ -431,8 +434,10 @@ static int pmix_ptl_register(pmix_mca_base_register_flag_t flags)
                                       "Most bytes a server allocates, between them, for the "
                                       "connection requests still arriving. A request's buffer "
                                       "starts at 4 KB and doubles as its bytes arrive, up to "
-                                      "the length the request names; a request whose buffer "
-                                      "cannot grow without passing this limit is dropped "
+                                      "the length the request names; when a buffer cannot grow "
+                                      "without passing this limit, the oldest requests still "
+                                      "arriving are dropped to make room, and a request that "
+                                      "could not fit within the limit alone is dropped itself "
                                       "(0 = no limit)",
                                       PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
                                       &pmix_ptl_base.max_pending_bytes);
@@ -645,6 +650,7 @@ static pmix_status_t pmix_ptl_close(void)
     /* stop_listening released every connection still sending its
      * connect-ack, and with it every payload buffer counted here */
     pmix_ptl_base.pending_bytes = 0;
+    pmix_ptl_base.foreign_tools = 0;
     pmix_ptl_base.tool_queue_visits = 0;
 
     if (NULL != pmix_client_globals.myserver) {
@@ -676,6 +682,7 @@ static pmix_status_t pmix_ptl_close(void)
                         &pmix_ptl_base.tool_asking))) {
         pnd->asking = false;
         pnd->uid_counted = false;
+        pnd->foreign_counted = false;
     }
     PMIX_DESTRUCT(&pmix_ptl_base.tool_asking);
     PMIX_DESTRUCT(&pmix_ptl_base.tool_uids);
@@ -1105,6 +1112,7 @@ static void pccon(pmix_pending_connection_t *p)
     p->late_listed = false;
     p->asking = false;
     p->uid_counted = false;
+    p->foreign_counted = false;
     p->token = NULL;
     p->token_checked = false;
     pmix_ptl_base_monotime(&p->waiting);
