@@ -155,10 +155,36 @@ order:
    cleanup of a segment only the *server* ever creates, so it made that
    cleanup unreachable — see item 9.) The file is opened with
    `O_NONBLOCK | O_NOFOLLOW` and adopted only if `fstat` says it is a
-   regular file, owned by our euid or by root, at least `_SIZE` bytes
-   long; otherwise the client goes on to discover its own topology, as it
+   regular file, owned by our euid or by root, with no group or other
+   write bit, with exactly one link, and at least `_SIZE` bytes long;
+   otherwise the client goes on to discover its own topology, as it
    does when the open fails. `test/unit/hwloc_adopt.c` has a real client
-   meet a FIFO, a symlink and a short file at the name.
+   meet a FIFO, a symlink and a short file at the name, and a real
+   segment that is adopted with its owner's bits only and passed over
+   when group- or world-writable or reached through a second link (those
+   cases need `/proc/self/maps` to find a hole, so they run on Linux and
+   skip on macOS).
+
+   **The adopter trusts the segment completely.**
+   `hwloc_shmem_topology_adopt()` checks the header and the ABI version
+   and then follows every pointer stored in the mapping as it finds them,
+   for as long as the topology is in use. So it is safe only while nobody
+   less privileged than the adopter can write the file. That is what the
+   owner, write-bit and link checks enforce on the reading side; on the
+   writing side the server creates the file `0600`, exclusively, and
+   *unmaps it once written* (inside `hwloc_shmem_topology_write()`), so
+   the server itself never reads the segment back. Keep both halves.
+
+   **Keep the segment `0600`; do not make it world-readable.** That
+   means a client of a server running as another user (root) cannot open
+   it and falls back to the XML, and that is deliberate.
+   `hwloc__topology_dup()` copies writer-side pointers into the segment
+   verbatim: the `binding_hooks` function pointers (the writer's libhwloc
+   code addresses), `topology->tma` (a stack address in
+   `hwloc_shmem_topology_write()`), and each object's `userdata` plus the
+   `userdata_*_cb` callbacks (the host's heap and code addresses, when it
+   hands us a topology it has decorated - PRRTE does). A readable
+   segment publishes the writer's address-space layout to every reader.
 3. **XML string** — `PMIX_HWLOC_XML_V2`, then `PMIX_HWLOC_XML_V1`
    (`hwloc_topology_set_xmlbuffer` + load). The v1 fallback exists to
    talk to peers built against hwloc 1.x.

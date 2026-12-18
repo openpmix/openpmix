@@ -419,12 +419,24 @@ static pmix_status_t setup_topology(pmix_info_t *info, size_t ninfo)
         goto tryself;
     }
     free(file);
-    /* adopt only a regular file that belongs to us or to root, and that
-     * holds at least the region we are told to map */
+    /* adopt only a regular file that belongs to us or to root, that
+     * nobody but its owner can write, that has no name other than the one
+     * we were given, and that holds at least the region we are told to
+     * map.
+     *
+     * hwloc checks the segment's header and ABI version and then follows
+     * every pointer stored in it as it finds them, for as long as the
+     * topology is in use. That is correct only while the file can be
+     * changed by nobody less privileged than its owner: a group or other
+     * write bit lets someone else rewrite it, and a second link means it
+     * was not the fresh file the server creates (0600, created exclusively)
+     * but one somebody linked in at that name. */
     {
         struct stat sbuf;
         if (0 != fstat(fd, &sbuf) || !S_ISREG(sbuf.st_mode) ||
             (sbuf.st_uid != geteuid() && 0 != sbuf.st_uid) ||
+            0 != (sbuf.st_mode & (S_IWGRP | S_IWOTH)) ||
+            1 != sbuf.st_nlink ||
             0 > sbuf.st_size || (uint64_t) sbuf.st_size < (uint64_t) size) {
             pmix_output_verbose(2, pmix_hwloc_output,
                                 "%s:%s shmem file not adoptable", __FILE__, __func__);
