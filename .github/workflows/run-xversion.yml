@@ -20,6 +20,10 @@ jobs:
       # Releases without that option ignore both.
       PMIX_MCA_ptl_base_legacy_peers: 1
     strategy:
+      # Each version's result stands alone: one that fails - a change that
+      # an unreleased branch cannot read yet, say - must not cancel the
+      # others, or a run says nothing about the releases that matter
+      fail-fast: false
       matrix:
         # Each of these is tested in both directions: its client against
         # the PR's server, and the PR's client against its server.
