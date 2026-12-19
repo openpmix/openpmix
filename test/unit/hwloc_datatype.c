@@ -27,6 +27,7 @@
 #include "include/pmix_server.h"
 #include "src/include/pmix_globals.h"
 #include "src/util/pmix_printf.h"
+#include "src/hwloc/pmix_hwloc.h"
 
 #include <hwloc.h>
 
@@ -1391,6 +1392,120 @@ static void test_cpuset_value_compare(void)
     PMIX_CPUSET_DESTRUCT(&cpuset);
 }
 
+/* Two arrays of cpusets, or of topologies, that differ must not compare
+ * equal: the array arms of the compare must read both arrays. */
+static void test_hwloc_array_compare(pmix_topology_t *topo)
+{
+    pmix_data_array_t *d1, *d2;
+    pmix_value_t v1, v2;
+    pmix_value_cmp_t cmp;
+    pmix_cpuset_t *cs;
+    pmix_topology_t *tp;
+
+    d1 = PMIx_Data_array_create(1, PMIX_PROC_CPUSET);
+    d2 = PMIx_Data_array_create(1, PMIX_PROC_CPUSET);
+    cs = (pmix_cpuset_t *) d1->array;
+    PMIx_Parse_cpuset_string("hwloc:0-3", &cs[0]);
+    cs = (pmix_cpuset_t *) d2->array;
+    PMIx_Parse_cpuset_string("hwloc:4-7", &cs[0]);
+    PMIX_VALUE_CONSTRUCT(&v1);
+    PMIX_VALUE_CONSTRUCT(&v2);
+    v1.type = PMIX_DATA_ARRAY;
+    v1.data.darray = d1;
+    v2.type = PMIX_DATA_ARRAY;
+    v2.data.darray = d2;
+    cmp = PMIx_Value_compare(&v1, &v2);
+    report("arrays of different cpusets do not compare equal", PMIX_EQUAL != cmp);
+    PMIX_VALUE_DESTRUCT(&v1);
+    PMIX_VALUE_DESTRUCT(&v2);
+
+    /* a topology against the empty one */
+    d1 = PMIx_Data_array_create(1, PMIX_TOPO);
+    d2 = PMIx_Data_array_create(1, PMIX_TOPO);
+    tp = (pmix_topology_t *) d1->array;
+    if (PMIX_SUCCESS != pmix_hwloc_copy_topology(&tp[0], topo)) {
+        report("arrays of different topologies (setup)", 0);
+        PMIx_Data_array_free(d1);
+        PMIx_Data_array_free(d2);
+        return;
+    }
+    tp = (pmix_topology_t *) d2->array;
+    tp[0].source = strdup("hwloc");
+    PMIX_VALUE_CONSTRUCT(&v1);
+    PMIX_VALUE_CONSTRUCT(&v2);
+    v1.type = PMIX_DATA_ARRAY;
+    v1.data.darray = d1;
+    v2.type = PMIX_DATA_ARRAY;
+    v2.data.darray = d2;
+    cmp = PMIx_Value_compare(&v1, &v2);
+    report("arrays of different topologies do not compare equal", PMIX_EQUAL != cmp);
+    PMIX_VALUE_DESTRUCT(&v1);
+    PMIX_VALUE_DESTRUCT(&v2);
+}
+
+/* Only the "hwloc" prefix of a source has to match. PMIx_Load_topology
+ * names hwloc's version in its source ("hwloc:2.12.2"), and every copy
+ * says just "hwloc", so a strict compare counted a topology and its own
+ * copy as different objects. */
+static void test_source_prefix_compare(pmix_topology_t *topo)
+{
+    pmix_topology_t *copy = NULL;
+    pmix_cpuset_t a, b;
+    pmix_value_t v1, v2;
+    pmix_value_cmp_t cmp;
+    pmix_status_t rc;
+
+    rc = PMIx_Data_copy((void **) &copy, topo, PMIX_TOPO);
+    if (PMIX_SUCCESS != rc || NULL == copy) {
+        report("a topology equals its copy (setup)", 0);
+        return;
+    }
+    if (0 == strcmp(topo->source, copy->source)) {
+        fprintf(stdout, "    the loaded topology and its copy share a source (\"%s\")\n",
+                topo->source);
+    }
+    PMIX_VALUE_CONSTRUCT(&v1);
+    PMIX_VALUE_CONSTRUCT(&v2);
+    v1.type = PMIX_TOPO;
+    v1.data.topo = topo;
+    v2.type = PMIX_TOPO;
+    v2.data.topo = copy;
+    cmp = PMIx_Value_compare(&v1, &v2);
+    if (PMIX_EQUAL != cmp) {
+        fprintf(stdout, "    \"%s\" vs \"%s\": %d\n", topo->source, copy->source, (int) cmp);
+    }
+    report("a loaded topology compares equal to its copy", PMIX_EQUAL == cmp);
+    PMIx_Topology_free(copy, 1);
+
+    PMIX_CPUSET_CONSTRUCT(&a);
+    PMIX_CPUSET_CONSTRUCT(&b);
+    if (PMIX_SUCCESS != PMIx_Parse_cpuset_string("hwloc:0-3", &a) ||
+        PMIX_SUCCESS != PMIx_Parse_cpuset_string("hwloc:0-3", &b)) {
+        report("cpuset source prefix compare (setup)", 0);
+        PMIX_CPUSET_DESTRUCT(&a);
+        PMIX_CPUSET_DESTRUCT(&b);
+        return;
+    }
+    free(a.source);
+    a.source = strdup("hwloc:2.12.2");
+    v1.type = PMIX_PROC_CPUSET;
+    v1.data.cpuset = &a;
+    v2.type = PMIX_PROC_CPUSET;
+    v2.data.cpuset = &b;
+    cmp = PMIx_Value_compare(&v1, &v2);
+    report("cpusets whose sources differ after \"hwloc\" compare equal", PMIX_EQUAL == cmp);
+
+    free(a.source);
+    a.source = strdup("other");
+    cmp = PMIx_Value_compare(&v1, &v2);
+    report("a cpuset from another source is not comparable",
+           PMIX_VALUE_INCOMPATIBLE_OBJECTS == cmp);
+    /* not hwloc's, so the destruct would leave both behind */
+    hwloc_bitmap_free((hwloc_bitmap_t) a.bitmap);
+    free(a.source);
+    PMIX_CPUSET_DESTRUCT(&b);
+}
+
 int main(int argc, char **argv)
 {
     pmix_status_t rc;
@@ -1430,6 +1545,8 @@ int main(int argc, char **argv)
     test_compute_distances_range();
     test_compute_distances_from_device();
     test_topology_print_wide();
+    test_hwloc_array_compare(&topo);
+    test_source_prefix_compare(&topo);
 
     /* the machine's own topology */
     run_topology_suite(&topo, "local", 1);
