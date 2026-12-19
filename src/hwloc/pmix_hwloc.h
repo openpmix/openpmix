@@ -27,6 +27,7 @@
 #include "src/include/pmix_config.h"
 
 #include <hwloc.h>
+#include <string.h>
 
 #include "pmix_common.h"
 
@@ -407,15 +408,24 @@ PMIX_EXPORT void pmix_hwloc_release_topology(pmix_topology_t *ptr, size_t sz);
  *             export - or NULL for an empty topology
  *
  * These are the forms pack sends, and the copy into an allocator accepts
- * what pack accepts: a NULL source is taken as hwloc's. A copy without an
+ * what pack accepts. A copy without an
  * allocator (tma == NULL) of a flat source rebuilds a live hwloc object as
  * unpack does - the same type, source "hwloc", and the topology loaded
  * with unpack's flags and filter - so a reader gets what it got when it
- * fetched the value from its server. The flat source does not begin with
- * "hwloc", so every routine that requires a live object (pack, print,
- * compare, size) refuses a flat one rather than reading a string as an
- * hwloc object. Only a copy into an allocator ever produces one. */
+ * fetched the value from its server. Every routine that requires a live
+ * object (pack, print, compare, size, release, and the hwloc queries)
+ * refuses a flat one rather than reading a string as an hwloc object.
+ * Only a copy into an allocator ever produces one. */
 #define PMIX_HWLOC_FLAT_SOURCE "pmix.flat"
+
+/* Does a cpuset or topology hold a live hwloc object? Every one does
+ * except the flat form above: hwloc is the only implementation there is,
+ * so the source a caller wrote - NULL, "hwloc:2.12.2", or anything else -
+ * is read as hwloc's, and is left as the caller wrote it. */
+static inline bool pmix_hwloc_source_ok(const char *source)
+{
+    return (NULL == source || 0 != strcmp(source, PMIX_HWLOC_FLAT_SOURCE));
+}
 
 typedef struct {
     /* the length of xml, its terminating NUL included */

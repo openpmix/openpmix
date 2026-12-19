@@ -3682,8 +3682,6 @@ pmix_status_t pmix_bfrops_base_tma_value_xfer(pmix_value_t *p,
                                               const pmix_value_t *src,
                                               pmix_tma_t *tma)
 {
-    pmix_status_t rc;
-
     /* copy the right field */
     p->type = src->type;
     /* A source tagged with a pointer-backed type and carrying no object
@@ -3863,31 +3861,17 @@ pmix_status_t pmix_bfrops_base_tma_value_xfer(pmix_value_t *p,
         memcpy(&p->data.channel, &src->data.channel, sizeof(pmix_iof_channel_t));
         break;
     case PMIX_TOPO:
-        rc = pmix_bfrops_base_tma_copy_topology(&p->data.topo, src->data.topo, PMIX_TOPO, tma);
-        if (NULL != tma) {
-            /* never the pointer: it would lead out of the allocator's
-             * memory */
-            return rc;
-        }
-        if (PMIX_ERR_INIT == rc || PMIX_ERR_NOT_SUPPORTED == rc) {
-            /* we are being asked to do this before init, so
-             * just copy the pointer across */
-            p->data.topo = src->data.topo;
-        }
-        break;
+        /* the copy writes this only when it succeeds, and a destination
+         * that was never initialized must not be left pointing anywhere */
+        p->data.topo = NULL;
+        /* never the caller's own struct: each value releases what it holds */
+        return pmix_bfrops_base_tma_copy_topology(&p->data.topo, src->data.topo, PMIX_TOPO, tma);
     case PMIX_PROC_CPUSET:
-        rc = pmix_bfrops_base_tma_copy_cpuset(&p->data.cpuset, src->data.cpuset, PMIX_PROC_CPUSET, tma);
-        if (NULL != tma) {
-            /* never the pointer: it would lead out of the allocator's
-             * memory */
-            return rc;
-        }
-        if (PMIX_ERR_INIT == rc || PMIX_ERR_NOT_SUPPORTED == rc) {
-            /* we are being asked to do this before init, so
-             * just copy the pointer across */
-            p->data.cpuset = src->data.cpuset;
-        }
-        break;
+        /* the copy writes this only when it succeeds, and a destination
+         * that was never initialized must not be left pointing anywhere */
+        p->data.cpuset = NULL;
+        /* never the caller's own struct: each value releases what it holds */
+        return pmix_bfrops_base_tma_copy_cpuset(&p->data.cpuset, src->data.cpuset, PMIX_PROC_CPUSET, tma);
     case PMIX_LOCTYPE:
         memcpy(&p->data.locality, &src->data.locality, sizeof(pmix_locality_t));
         break;

@@ -1053,6 +1053,11 @@ pmix_status_t pmix_bfrops_base_unpack_info(pmix_pointer_array_t *regtypes, pmix_
         if (PMIX_SUCCESS != ret) {
             return ret;
         }
+        /* PMIX_INFO_PERSISTENT says the value belongs to someone else and
+         * must not be released. The value unpacked below is allocated
+         * here and belongs to whoever owns this info, so it is not
+         * persistent - whatever the sender's copy was. */
+        ptr[i].flags &= ~PMIX_INFO_PERSISTENT;
         /* unpack value - since the value structure is statically-defined
          * instead of a pointer in this struct, we directly unpack it to
          * avoid the malloc */

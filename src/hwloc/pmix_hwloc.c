@@ -840,43 +840,28 @@ pmix_status_t pmix_hwloc_load_topology(pmix_topology_t *topo)
     if (NULL == topo) {
         return PMIX_ERR_BAD_PARAM;
     }
+    /* the one source that is not hwloc's is the library's own flat form,
+     * which would label the topology handed back as XML */
+    if (!pmix_hwloc_source_ok(topo->source)) {
+        return PMIX_ERR_BAD_PARAM;
+    }
     source_given = (NULL != topo->source);
 
     pmix_output_verbose(2, pmix_hwloc_output, "%s:%s", __FILE__, __func__);
 
-    /* see if they stipulated the type of topology they want */
-    if (NULL != topo->source) {
-        if (0 != strncasecmp(topo->source, "hwloc", strlen("hwloc"))) {
-            /* they want somebody else */
-            pmix_output_verbose(2, pmix_hwloc_output,
-                                "%s:%s no match - wanted %s", __FILE__, __func__, topo->source);
-            return PMIX_ERR_TAKE_NEXT_OPTION;
-        }
-        /* if we already have a suitable version, just return it */
-        if (NULL != pmix_globals.topology.topology) {
-            if (0
-                == strncasecmp(pmix_globals.topology.source, topo->source, strlen(topo->source))) {
-                pmix_output_verbose(2, pmix_hwloc_output,
-                                    "%s:%s matched sources", __FILE__, __func__);
-                topo->topology = pmix_globals.topology.topology;
-                return PMIX_SUCCESS;
-            }
-            /* nope - not a suitable version */
-            pmix_output_verbose(2, pmix_hwloc_output,
-                                "%s:%s present but not suitable", __FILE__, __func__);
-            return PMIX_ERR_TAKE_NEXT_OPTION;
-        }
-    } else {
-        /* they didn't stipulate a source, so if we already have something, just return it */
-        if (NULL != pmix_globals.topology.topology) {
-            pmix_output_verbose(2, pmix_hwloc_output,
-                                "%s:%s no source stipulated - returning current version", __FILE__,
-                                __func__);
+    /* A source the caller names is a request for hwloc's topology - there
+     * is no other - and the version it may carry ("hwloc:2.12.2") is not
+     * one this library could serve otherwise, so it is not compared. If we
+     * already have the topology, that is the answer. */
+    if (NULL != pmix_globals.topology.topology) {
+        pmix_output_verbose(2, pmix_hwloc_output,
+                            "%s:%s returning current version", __FILE__, __func__);
+        if (!source_given) {
             /* read-only static source - caller must not free it */
             topo->source = (char *) pmix_hwloc_load_source;
-            topo->topology = pmix_globals.topology.topology;
-            return PMIX_SUCCESS;
         }
+        topo->topology = pmix_globals.topology.topology;
+        return PMIX_SUCCESS;
     }
 
     /* see if we have it in storage */
@@ -935,19 +920,23 @@ pmix_status_t pmix_hwloc_generate_cpuset_string(const pmix_cpuset_t *cpuset,
 {
     char *tmp;
 
-    /* we are being asked to serialize this cpuset, so it must tell us
-     * who produced its bitmap - an unlabeled bitmap is not something we
-     * can claim. A NULL source is only legal on an input cpuset we are
-     * being asked to fill in. */
-    if (NULL == cpuset || NULL == cpuset->bitmap || NULL == cpuset->source) {
+    if (NULL == cpuset) {
         *cpuset_string = NULL;
         return PMIX_ERR_BAD_PARAM;
     }
 
-    /* if we aren't the source, then nothing we can do */
-    if (0 != strncasecmp(cpuset->source, "hwloc", 5)) {
+    /* whatever the source says, the bitmap is hwloc's - unless it is the
+     * flat form, which is a string */
+    if (!pmix_hwloc_source_ok(cpuset->source)) {
         *cpuset_string = NULL;
         return PMIX_ERR_TAKE_NEXT_OPTION;
+    }
+
+    /* a process that is not bound has no set to render - as
+     * generate_locality_string answers for one */
+    if (NULL == cpuset->bitmap) {
+        *cpuset_string = NULL;
+        return PMIX_SUCCESS;
     }
 
     /* the return is the character count, with -1 signalling error - see the
@@ -957,7 +946,12 @@ pmix_status_t pmix_hwloc_generate_cpuset_string(const pmix_cpuset_t *cpuset,
         *cpuset_string = NULL;
         return PMIX_ERROR;
     }
-    pmix_asprintf(cpuset_string, "hwloc:%s", tmp);
+    if (0 > pmix_asprintf(cpuset_string, "hwloc:%s", tmp)) {
+        /* never a NULL string with success: that says "not bound" */
+        free(tmp);
+        *cpuset_string = NULL;
+        return PMIX_ERR_NOMEM;
+    }
     free(tmp);
 
     return PMIX_SUCCESS;
@@ -1003,6 +997,8 @@ bool pmix_hwloc_cpulist_ok(const char *list)
 pmix_status_t pmix_hwloc_parse_cpuset_string(const char *cpuset_string, pmix_cpuset_t *cpuset)
 {
     const char *src;
+    bool set_source = false;
+    pmix_status_t rc;
     int hrc;
 
     /* both of these come straight from the caller of the public
@@ -1011,39 +1007,57 @@ pmix_status_t pmix_hwloc_parse_cpuset_string(const char *cpuset_string, pmix_cpu
     if (NULL == cpuset_string || NULL == cpuset) {
         return PMIX_ERR_BAD_PARAM;
     }
+    /* the one source that is not hwloc's is the library's own flat form,
+     * which would label the bitmap built here as a string */
+    if (!pmix_hwloc_source_ok(cpuset->source)) {
+        return PMIX_ERR_BAD_PARAM;
+    }
 
-    /* the string is formatted as "<source>:<bitmap>" - find the delimiter */
-    src = strchr(cpuset_string, ':');
+    /* The string is formatted as "<source>:<bitmap>". Whatever the source
+     * says, the bitmap is hwloc's - there is no other - and the source may
+     * carry a version ("hwloc:2.12.2:0-3"). A list never holds a colon, so
+     * it is what follows the last one. */
+    src = strrchr(cpuset_string, ':');
     if (NULL == src) {
         /* bad string */
         return PMIX_ERR_BAD_PARAM;
-    }
-    /* if we aren't the source, then pass. Compare the prefix in place - we
-     * must NOT modify the caller's const string (doing so crashes on a
-     * read-only string literal), so we do not temporarily NUL-terminate it.
-     * strncasecmp stops at 5 chars, which is exactly the length of "hwloc". */
-    if (0 != strncasecmp(cpuset_string, "hwloc", 5)) {
-        return PMIX_ERR_TAKE_NEXT_OPTION;
     }
     ++src;  /* advance past the ':' delimiter */
     if (!pmix_hwloc_cpulist_ok(src)) {
         return PMIX_ERR_BAD_PARAM;
     }
 
-    cpuset->source = strdup("hwloc");
+    /* a source the caller set is theirs, and stays as it is */
+    if (NULL == cpuset->source) {
+        cpuset->source = strdup("hwloc");
+        if (NULL == cpuset->source) {
+            return PMIX_ERR_NOMEM;
+        }
+        set_source = true;
+    }
+    /* leave nothing half-built behind: a caller that gets an error back
+     * has no reason to destruct the cpuset, so anything we allocated here
+     * would simply leak */
     cpuset->bitmap = hwloc_bitmap_alloc();
+    if (NULL == cpuset->bitmap) {
+        rc = PMIX_ERR_NOMEM;
+        goto unwind;
+    }
     hrc = hwloc_bitmap_list_sscanf(cpuset->bitmap, src);
     if (0 != hrc) {
-        /* leave nothing half-built behind: a caller that gets an error back
-         * has no reason to destruct the cpuset, so anything we allocated here
-         * would simply leak */
         hwloc_bitmap_free(cpuset->bitmap);
         cpuset->bitmap = NULL;
-        free(cpuset->source);
-        cpuset->source = NULL;
-        return PMIX_ERR_BAD_PARAM;
+        rc = PMIX_ERR_BAD_PARAM;
+        goto unwind;
     }
     return PMIX_SUCCESS;
+
+unwind:
+    if (set_source) {
+        free(cpuset->source);
+        cpuset->source = NULL;
+    }
+    return rc;
 }
 
 pmix_status_t pmix_hwloc_generate_locality_string(const pmix_cpuset_t *cpuset, char **loc)
@@ -1053,15 +1067,14 @@ pmix_status_t pmix_hwloc_generate_locality_string(const pmix_cpuset_t *cpuset, c
     hwloc_cpuset_t result;
     hwloc_obj_type_t type;
 
-    /* we are being asked to interpret this cpuset, so it must tell us
-     * who produced its bitmap - see the note in generate_cpuset_string */
-    if (NULL == cpuset || NULL == cpuset->source) {
+    if (NULL == cpuset) {
         *loc = NULL;
         return PMIX_ERR_BAD_PARAM;
     }
 
-    /* if we aren't the source, then pass */
-    if (0 != strncasecmp(cpuset->source, "hwloc", 5)) {
+    /* whatever the source says, the bitmap is hwloc's - unless it is the
+     * flat form, which is a string */
+    if (!pmix_hwloc_source_ok(cpuset->source)) {
         *loc = NULL;
         return PMIX_ERR_TAKE_NEXT_OPTION;
     }
@@ -1367,7 +1380,7 @@ pmix_status_t pmix_hwloc_get_cpuset(pmix_cpuset_t *cpuset, pmix_bind_envelope_t 
     if (NULL == cpuset) {
         return PMIX_ERR_BAD_PARAM;
     }
-    if (NULL != cpuset->source && 0 != strncasecmp(cpuset->source, "hwloc", 5)) {
+    if (!pmix_hwloc_source_ok(cpuset->source)) {
         return PMIX_ERR_TAKE_NEXT_OPTION;
     }
 
@@ -1767,11 +1780,7 @@ pmix_status_t pmix_hwloc_compute_distances(pmix_topology_t *topo, pmix_cpuset_t 
         return PMIX_ERR_BAD_PARAM;
     }
 
-    if (NULL == topo->source) {
-        return PMIX_ERR_BAD_PARAM;
-    }
-
-    if (0 != strncasecmp(topo->source, "hwloc", 5)) {
+    if (!pmix_hwloc_source_ok(topo->source)) {
         return PMIX_ERR_TAKE_NEXT_OPTION;
     }
 
@@ -1848,11 +1857,11 @@ pmix_status_t pmix_hwloc_compute_distances(pmix_topology_t *topo, pmix_cpuset_t 
      * to vet.  Measured from a device, it plays no part - which is what
      * lets a caller with no binding at all ask the question. */
     if (NULL == origin) {
-        if (NULL == cpuset || NULL == cpuset->source || NULL == cpuset->bitmap) {
+        if (NULL == cpuset || NULL == cpuset->bitmap) {
             rc = PMIX_ERR_BAD_PARAM;
             goto cleanup;
         }
-        if (0 != strncasecmp(cpuset->source, "hwloc", 5)) {
+        if (!pmix_hwloc_source_ok(cpuset->source)) {
             rc = PMIX_ERR_TAKE_NEXT_OPTION;
             goto cleanup;
         }
@@ -3327,7 +3336,7 @@ static pmix_status_t check_vendor(pmix_topology_t *topo,
     if (NULL == topo || NULL == topo->topology) {
         return PMIX_ERR_BAD_PARAM;
     }
-    if (NULL == topo->source || 0 != strncasecmp(topo->source, "hwloc", 5)) {
+    if (!pmix_hwloc_source_ok(topo->source)) {
         return PMIX_ERR_TAKE_NEXT_OPTION;
     }
 

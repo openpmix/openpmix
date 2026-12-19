@@ -24,14 +24,16 @@
  * It also covers two specific wire behaviours that a per-type sweep does
  * not reach: an array whose element type is PMIX_UNDEF (the "no array
  * here" marker, which pack and unpack must spell identically or the rest
- * of the message is misread), and PMIX_DATA_BUFFER, whose unpacked form
- * must be readable and not merely present.
+ * of the message is misread), PMIX_DATA_BUFFER, whose unpacked form
+ * must be readable and not merely present, and an info flagged
+ * PMIX_INFO_PERSISTENT, whose unpacked value belongs to the receiver.
  */
 
 #include "src/include/pmix_config.h"
 #include "include/pmix.h"
 #include "include/pmix_server.h"
 #include "src/include/pmix_globals.h"
+#include "src/hwloc/pmix_hwloc.h"
 #include "src/mca/bfrops/base/base.h"
 
 #include <stdio.h>
@@ -236,13 +238,9 @@ static void test_copy_every_type(void)
         pmix_data_array_t *da;
         pmix_status_t rc;
 
-        /* an empty hwloc object is not a valid one, so copying an
-         * unpopulated cpuset or topology legitimately declines - the
-         * point of covering them here is that it declines rather than
-         * corrupting the heap on the way out */
-        if (PMIX_PROC_CPUSET == all_types[i] || PMIX_TOPO == all_types[i]) {
-            continue;
-        }
+        /* an unpopulated cpuset or topology names no source, which makes
+         * it hwloc's: an unbound cpuset and an empty topology, both of
+         * which copy */
         da = PMIx_Data_array_create(NELEMENTS, all_types[i]);
         if (NULL == da) {
             continue;
@@ -288,8 +286,6 @@ static pmix_data_type_t no_scalar_form[] = {
      * type, so the union has no member for it. A query value is
      * packable, but only as the payload of a query request */
     PMIX_COMMAND, PMIX_QUERY,
-    /* an empty hwloc object is not a valid one; see test_copy_every_type */
-    PMIX_PROC_CPUSET, PMIX_TOPO,
     /* a scalar data array is test_copy_every_type's subject */
     PMIX_DATA_ARRAY,
     /* a pointer is handed over, not copied */
@@ -517,13 +513,14 @@ static void test_regattr_type_survives_pack(void)
     report("a registered attribute's type survives pack and unpack", ok);
 }
 
-/* An empty hwloc cpuset cannot be copied - the interesting part is that
- * declining leaves the heap intact rather than releasing the element
- * block twice. */
+/* A cpuset in the library's flat form whose list does not parse cannot
+ * be copied - the interesting part is that declining leaves the heap
+ * intact rather than releasing the element block twice. */
 static void test_uncopyable_cpuset_array_declines_cleanly(void)
 {
     pmix_value_t src, dst;
     pmix_data_array_t *da;
+    pmix_cpuset_t *cs;
     pmix_status_t rc;
     int ok;
 
@@ -532,6 +529,9 @@ static void test_uncopyable_cpuset_array_declines_cleanly(void)
         report("an uncopyable cpuset array declines without a double free", 0);
         return;
     }
+    cs = (pmix_cpuset_t *) da->array;
+    cs[NELEMENTS - 1].source = strdup(PMIX_HWLOC_FLAT_SOURCE);
+    cs[NELEMENTS - 1].bitmap = strdup("not a list");
     memset(&src, 0, sizeof(src));
     memset(&dst, 0, sizeof(dst));
     src.type = PMIX_DATA_ARRAY;
@@ -543,6 +543,11 @@ static void test_uncopyable_cpuset_array_declines_cleanly(void)
     /* if the block had been released twice the process would be gone by
      * now; make sure the source is still intact and still freeable */
     ok = ok && (NULL != da->array) && (NELEMENTS == da->size);
+    /* the flat form is the allocator's to release, so the free leaves it */
+    free(cs[NELEMENTS - 1].source);
+    free(cs[NELEMENTS - 1].bitmap);
+    cs[NELEMENTS - 1].source = NULL;
+    cs[NELEMENTS - 1].bitmap = NULL;
     PMIx_Data_array_free(da);
 
     report("an uncopyable cpuset array declines without a double free", ok);
@@ -863,6 +868,52 @@ static void test_data_buffer_roundtrip_is_readable(void)
     report("an unpacked data buffer can be read from", ok);
 }
 
+/* PMIX_INFO_PERSISTENT says an info's value belongs to someone else, so
+ * a destruct leaves it alone. The flag travels with the info, but the
+ * value an unpack produces is allocated by the unpack: the receiver owns
+ * it, and an info that kept the sender's flag would never free it. The
+ * unpacked info must therefore come back without that one flag, and
+ * with every other flag it was sent with. */
+static void test_unpacked_info_is_not_persistent(void)
+{
+    pmix_data_buffer_t buf;
+    pmix_info_t sent, got;
+    pmix_status_t rc;
+    int32_t cnt;
+    int ok = 1;
+
+    PMIX_INFO_LOAD(&sent, "test.key", "value", PMIX_STRING);
+    PMIx_Info_required(&sent);
+    PMIx_Info_persistent(&sent);
+
+    PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+    rc = PMIx_Data_pack(NULL, &buf, &sent, 1, PMIX_INFO);
+    ok = ok && (PMIX_SUCCESS == rc);
+
+    PMIX_INFO_CONSTRUCT(&got);
+    cnt = 1;
+    rc = PMIx_Data_unpack(NULL, &buf, &got, &cnt, PMIX_INFO);
+    ok = ok && (PMIX_SUCCESS == rc);
+    if (ok && PMIx_Info_is_persistent(&got)) {
+        fprintf(stdout, "    the unpacked info kept PMIX_INFO_PERSISTENT\n");
+        ok = 0;
+    }
+    if (ok && !PMIx_Info_is_required(&got)) {
+        fprintf(stdout, "    the unpacked info lost PMIX_INFO_REQD\n");
+        ok = 0;
+    }
+    ok = ok && (PMIX_STRING == got.value.type) && (NULL != got.value.data.string)
+         && (0 == strcmp(got.value.data.string, "value"));
+
+    PMIX_INFO_DESTRUCT(&got);
+    PMIX_DATA_BUFFER_DESTRUCT(&buf);
+    /* the sender's copy is flagged persistent, so its destruct would leave
+     * the string behind */
+    free(sent.value.data.string);
+
+    report("an unpacked info owns its value", ok);
+}
+
 /* ------------------------------------------------------------------ */
 /* a kval array with unfilled elements must pack rather than crash      */
 /* ------------------------------------------------------------------ */
@@ -1106,6 +1157,7 @@ int main(int argc, char **argv)
     test_null_darray_value_keeps_the_stream_in_step();
     test_untyped_descriptor_per_release();
     test_data_buffer_roundtrip_is_readable();
+    test_unpacked_info_is_not_persistent();
     test_kval_array_with_empty_elements();
     test_populated_array_contents_survive();
     test_scalar_xfer_every_type();

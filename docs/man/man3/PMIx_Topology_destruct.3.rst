@@ -36,11 +36,11 @@ DESCRIPTION
 -----------
 
 Release the internal payload held within a :ref:`pmix_topology_t
-<man5-pmix_topology_t>` structure. When the structure describes an ``hwloc``
-topology (its ``source`` string begins with ``"hwloc"``), the function destroys
-the embedded ``hwloc`` topology object, frees the ``source`` string, and sets
-both pointers to ``NULL``. Structures with any other ``source`` (or none) are
-left untouched, since their ``topology`` payload is not owned by the library.
+<man5-pmix_topology_t>` structure. The ``topology`` is an ``hwloc`` topology
+whatever its ``source`` says (see :ref:`pmix_topology_t(5)
+<man5-pmix_topology_t>`): the function destroys the embedded ``hwloc``
+topology object, frees the ``source`` string, and sets both pointers to
+``NULL``.
 
 A structure filled in by :ref:`PMIx_Load_topology(3) <man3-PMIx_Load_topology>`
 refers to the library's own topology rather than a copy. Destructing it,

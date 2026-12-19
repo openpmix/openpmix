@@ -1097,33 +1097,36 @@ PMIX_EXPORT pmix_status_t PMIx_Compute_distances_nb(pmix_topology_t *topo,
                                                     pmix_device_dist_cbfunc_t cbfunc,
                                                     void *cbdata);
 
-/* Load the local hwardware topology description
+/* Load the local hardware topology description
  *
  * topo - pointer to a pmix_topology_t object. This object
- *        must be initialized! If the a particular "source"
- *        for the topology is required (e.g., "hwloc"), then
- *        the "source" field of the object must be set to
- *        that value
+ *        must be initialized! A "source" the caller sets is
+ *        a request for hwloc's topology whatever it says, and
+ *        any version it carries is not compared; it is left as
+ *        the caller set it. With no source set, the library
+ *        fills in a read-only one naming hwloc's version
  *
  * Return values include:
  * PMIX_SUCCESS - indicates return of a valid value
- * PMIX_ERR_NOT_FOUND - provided source is not available
- * PMIX_ERR_NOT_SUPPORTED - current implementation does not support this option
+ * PMIX_ERR_BAD_PARAM - topo is NULL
+ * PMIX_ERR_NOT_SUPPORTED - the topology could not be discovered
  */
 PMIX_EXPORT pmix_status_t PMIx_Load_topology(pmix_topology_t *topo);
 
 /* Get the PU binding bitmap from its string representation
  *
  * cpuset_string - string representation of the binding bitmap
- *                 (as returned by PMIx_Get using the PMIX_CPUSET key)
+ *                 (as returned by PMIx_Get using the PMIX_CPUSET key):
+ *                 a source prefix, a colon and the list of PUs. The
+ *                 list is read as hwloc's whatever the prefix says
  *
  * cpuset - pointer to a pmix_cpuset_t object where the result
- *          is to be stored
+ *          is to be stored. A source already set in it is kept
  *
  * Return values include:
  * PMIX_SUCCESS - indicates return of a valid value
- * PMIX_ERR_NOT_FOUND - provided source is not available
- * PMIX_ERR_NOT_SUPPORTED - current implementation does not support this option
+ * PMIX_ERR_BAD_PARAM - the string is malformed
+ * PMIX_ERR_NOMEM - out of memory
  */
 PMIX_EXPORT pmix_status_t PMIx_Parse_cpuset_string(const char *cpuset_string,
 	                                               pmix_cpuset_t *cpuset);
