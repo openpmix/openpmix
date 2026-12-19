@@ -647,26 +647,28 @@ How Data Is Written
 What a segment may hold
 ^^^^^^^^^^^^^^^^^^^^^^^
 
-A segment can hold only a value whose whole payload is copied into it.
-Three types keep their payload in the writer's own heap, with only a
-pointer in the value: ``PMIX_PROC_CPUSET``, ``PMIX_TOPO`` and
-``PMIX_DATA_BUFFER``. Copied into a segment, a reader receives a pointer
-into memory it cannot see, and dereferencing it crashes the reader.
+A segment holds every value type. A reader follows the pointers in a
+stored value at the address the server wrote them, so everything a stored
+value reaches is copied into the segment through the segment's
+allocator, at every depth of every container: arrays of values, info,
+key-values, apps, pdata, queries and arrays of arrays.
 
-So ``segment_can_hold()`` refuses those types, including when one is
-nested inside a ``PMIX_INFO`` or ``PMIX_VALUE`` array, and the writer
-leaves such a value out of the segment. This applies to every kind of
-segment: job, session, modex and local. A value left out stays in the
-server's ``gds/hash`` store, and a reader that misses it in the segment
-asks the server, which answers it as before.
+Three types cannot be copied with that allocator as they are:
 
-A ``NULL``-key get ("everything this process posted") cannot be answered
-by a segment that is missing some of that process's values. So a writer
-that leaves anything out marks the segment ``incomplete``, and a
-``NULL``-key get that would read an incomplete segment goes to the server
-instead. The mark is per segment rather than per rank: these types are
-rare in posted data, and a miss costs one round trip, never a wrong
-answer.
+* ``PMIX_PROC_CPUSET`` and ``PMIX_TOPO`` hold hwloc objects, which hwloc
+  allocates itself. In a segment they are stored *flat*: a cpuset as its
+  list-format string (``0-3,8``), a topology as its XML export, with the
+  source ``PMIX_HWLOC_FLAT_SOURCE``. A reader's copy out of the segment
+  rebuilds the hwloc object in its own memory, so ``PMIx_Get`` returns
+  the type that was put. A topology is rebuilt, from its XML, on every
+  read.
+* ``PMIX_DATA_BUFFER`` is copied byte for byte into the segment, and
+  copied out by a routine that only reads it, since a reader maps the
+  segment read-only.
+
+A flat cpuset or topology exists only inside a segment. Routines that
+need a live hwloc object (pack, print, compare) refuse one rather than
+read the string as an object.
 
 Job and session data
 ^^^^^^^^^^^^^^^^^^^^

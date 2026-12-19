@@ -4490,6 +4490,39 @@ static bool sc_read(pmix_rank_t rank, const char *key, pmix_scope_t scope, uint3
     return found;
 }
 
+/* Is a rank's data buffer "key" read at "scope", holding "want"? */
+static bool sc_reads_dbuf(pmix_rank_t rank, const char *key, pmix_scope_t scope,
+                          const char *want, size_t len)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_kval_t *kv;
+    pmix_data_buffer_t *db;
+    pmix_status_t rc;
+    bool ok = false;
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, OCNS, rank);
+    cb.proc = &proc;
+    cb.key = (char *) key;
+    cb.scope = scope;
+    cb.copy = true;
+    rc = pmix_gds_base_fetch_committed(NULL, &cb);
+    if (PMIX_SUCCESS == rc && 1 == pmix_list_get_size(&cb.kvs)) {
+        kv = (pmix_kval_t *) pmix_list_get_first(&cb.kvs);
+        if (NULL != kv->value && PMIX_DATA_BUFFER == kv->value->type &&
+            NULL != (db = kv->value->data.dbuf) && NULL != db->unpack_ptr &&
+            (size_t) (db->pack_ptr - db->unpack_ptr) == len &&
+            0 == memcmp(db->unpack_ptr, want, len)) {
+            ok = true;
+        }
+    }
+    cb.key = NULL;
+    cb.proc = NULL;
+    PMIX_DESTRUCT(&cb);
+    return ok;
+}
+
 /* Is "key" read at "scope" with value "want"? want 0: not read at all. */
 static bool sc_is(pmix_rank_t rank, const char *key, pmix_scope_t scope, uint32_t want)
 {
@@ -4619,8 +4652,8 @@ static bool sc_matrix(void)
 /* Once a fence publishes what a server's own clients committed at
  * PMIX_LOCAL and PMIX_GLOBAL, the local chain holds the only copy:
  *
- *   - our own store no longer holds it, but keeps what the rank put at
- *     PMIX_REMOTE and what a segment cannot hold;
+ *   - our own store no longer holds it - a data buffer included - but
+ *     keeps what the rank put at PMIX_REMOTE;
  *   - the server's reads - pmix_gds_base_fetch_committed() - find each
  *     value at the scopes it was put for, and only those;
  *   - a direct modex answers with the PMIX_GLOBAL value, and says a
@@ -4726,7 +4759,7 @@ static void test_shmem3_one_copy(void)
         rc = lscope_change(peer, OCNS, 1, PMIX_GLOBAL, key, (uint32_t) (10 * n));
     }
     if (PMIX_SUCCESS == rc) {
-        /* a value no segment can hold */
+        /* a data buffer, once kept out of the segments */
         pmix_proc_t proc;
         pmix_kval_t *kv;
         pmix_data_buffer_t *db = PMIx_Data_buffer_create();
@@ -4757,7 +4790,9 @@ static void test_shmem3_one_copy(void)
     report("onecopy: ...nor a published PMIX_GLOBAL one",
            !sc_hash_holds(1, "oc.g", PMIX_GLOBAL));
     report("onecopy: ...but keeps the PMIX_REMOTE one", sc_hash_holds(1, "oc.r", PMIX_REMOTE));
-    report("onecopy: ...and one a segment cannot hold", sc_hash_holds(1, "oc.buf", PMIX_LOCAL));
+    report("onecopy: ...nor a published data buffer", !sc_hash_holds(1, "oc.buf", PMIX_LOCAL));
+    report("onecopy: a server read at PMIX_LOCAL finds the data buffer in the chain",
+           sc_reads_dbuf(1, "oc.buf", PMIX_LOCAL, "bytes", 6));
 
     report("onecopy: a server read at PMIX_LOCAL finds the PMIX_LOCAL value",
            sc_is(1, "oc.l", PMIX_LOCAL, 1));

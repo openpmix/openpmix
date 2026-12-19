@@ -1421,46 +1421,14 @@ pmix_gds_shmem3_local_holds(
     return found;
 }
 
-/* Did the server leave a value out of any segment this job's reads
- * consult? Then a request for "everything" cannot be answered here -
- * see pmix_gds_shmem3_segment_can_hold(). */
+/* Does this client's modex chain hold less than the whole history? Then
+ * a request for "everything" cannot be answered here - see
+ * client_modex_give_up(). */
 static bool
 job_incomplete(
     pmix_gds_shmem3_job_t *job
 ) {
-    pmix_gds_shmem3_seg_t *seg;
-
-    if (atomic_load_explicit(&job->modex_incomplete, memory_order_acquire)) {
-        return true;
-    }
-    for (seg = pmix_gds_shmem3_chain_head(&job->job_chain); NULL != seg; seg = seg->prior) {
-        if (NULL != seg->smdata &&
-            ((pmix_gds_shmem3_shared_job_data_t *) seg->smdata)->incomplete) {
-            return true;
-        }
-    }
-    for (seg = pmix_gds_shmem3_chain_head(&job->modex_chain); NULL != seg; seg = seg->prior) {
-        if (NULL != seg->smdata &&
-            ((pmix_gds_shmem3_shared_modex_data_t *) seg->smdata)->incomplete) {
-            return true;
-        }
-    }
-    for (seg = pmix_gds_shmem3_chain_head(&job->local_chain); NULL != seg; seg = seg->prior) {
-        if (NULL != seg->smdata &&
-            ((pmix_gds_shmem3_shared_modex_data_t *) seg->smdata)->incomplete) {
-            return true;
-        }
-    }
-    if (NULL != job->session) {
-        for (seg = pmix_gds_shmem3_chain_head(&job->session->segments); NULL != seg;
-             seg = seg->prior) {
-            if (NULL != seg->smdata &&
-                ((pmix_gds_shmem3_shared_session_data_t *) seg->smdata)->incomplete) {
-                return true;
-            }
-        }
-    }
-    return false;
+    return atomic_load_explicit(&job->modex_incomplete, memory_order_acquire);
 }
 
 /* ------------------------------------------------------------------
@@ -1959,14 +1927,13 @@ shmem3_fetch_from_job(
         }
     }
 
-    /* A request for "everything" from data the server left a value out
-     * of cannot be answered here - see pmix_gds_shmem3_segment_can_hold().
-     * The server has all of it. Both this and the tombstone test below
+    /* A request for "everything" from a modex chain that lost part of
+     * its history cannot be answered here - see job_incomplete(). The
+     * server has all of it. Both this and the tombstone test below
      * decline on a client only: the server reads its segments to merge
      * them UNDER its own store (_satisfy_request in pmix_server_get.c),
-     * which holds every value left out of a segment and is current, so
-     * declining there left its answer with the host's data and nothing
-     * the process posted. */
+     * which is current, so declining there left its answer with the
+     * host's data and nothing the process posted. */
     const bool server = PMIX_PEER_IS_SERVER(pmix_globals.mypeer);
 
     if (NULL == key && !server && job_incomplete(job)) {

@@ -4733,7 +4733,6 @@ modex_replay_chain(
         segs[--i] = seg;
     }
     for (i = 0; i < n; i++) {
-        const pmix_gds_shmem3_shared_modex_data_t *const sm = segs[i]->smdata;
         rc = pmix_gds_shmem3_modex_replay(job, segs[i], job->smmodex->hashtab,
                                           job->smmodex->keyindex);
         if (PMIX_UNLIKELY(modex_build_exhausted(job))) {
@@ -4743,11 +4742,6 @@ modex_replay_chain(
         if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
             break;
-        }
-        /* what one of them left out, this one leaves out too - the
-         * values were kept in our own datastore, not here */
-        if (NULL != sm && sm->incomplete) {
-            job->smmodex->incomplete = true;
         }
     }
     free(segs);
@@ -5047,25 +5041,6 @@ server_store_modex_cb(pmix_proc_t *proc,
                 PMIX_ERROR_LOG(drc);
             }
             pmix_server_notify_deleted(&dproc, PMIX_DEL_REMOTE, kv.key, NULL);
-        }
-        if (pmix_gds_shmem3_hold_back(kv.value)) {
-            /* Its payload lives outside the value, so it cannot be
-             * shared (pmix_gds_shmem3_segment_can_hold). The segment is
-             * the only copy of a modex this server holds, so keep this
-             * one in our own datastore, where a client that misses it in
-             * the segment is answered from. */
-            pmix_proc_t hproc;
-            pmix_status_t hrc;
-
-            PMIX_LOAD_PROCID(&hproc, proc->nspace,
-                             (PMIX_RANK_UNDEF == rank) ? 0 : rank);
-            PMIX_GDS_STORE_KV(hrc, pmix_globals.mypeer, &hproc, PMIX_REMOTE, &kv);
-            if (PMIX_SUCCESS != hrc) {
-                PMIX_ERROR_LOG(hrc);
-            }
-            job->smmodex->incomplete = true;
-            PMIX_DESTRUCT(&kv);
-            continue;
         }
         if (PMIX_CHECK_KEY(&kv, PMIX_QUALIFIED_VALUE)) {
             rc = pmix_gds_shmem3_store_qualified(
@@ -5717,12 +5692,6 @@ local_write(
                 (0 == t) ? job->smlocal->hashtab : job->smlocal->globaltab;
 
             PMIX_LIST_FOREACH (kv, src, pmix_kval_t) {
-                if (pmix_gds_shmem3_hold_back(kv->value)) {
-                    /* stays in our own store, which answers for it - see
-                     * pmix_gds_shmem3_segment_can_hold() */
-                    job->smlocal->incomplete = true;
-                    continue;
-                }
                 if (PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE)) {
                     rc = pmix_gds_shmem3_store_qualified(ht, lrk->rank, kv->value,
                                                          job->smlocal->keyindex);
@@ -5746,8 +5715,7 @@ local_write(
 /* The generation just published holds these values, so it holds the
  * only copy anyone needs: take them out of our own store, which reads
  * them from the chain from now on (pmix_gds_base_fetch_committed()). A
- * value the segment could not hold stayed out of it, so it stays here.
- * A value that cannot be dropped is merely held twice. */
+ * value that cannot be dropped is merely held twice. */
 static void
 local_drop_published(
     pmix_gds_shmem3_job_t *job,
@@ -5762,9 +5730,6 @@ local_drop_published(
         PMIX_LOAD_PROCID(&proc, job->nspace_id, lrk->rank);
         for (size_t t = 0; t < 2; t++) {
             PMIX_LIST_FOREACH (kv, (0 == t) ? &lrk->kvs : &lrk->gkvs, pmix_kval_t) {
-                if (!pmix_gds_shmem3_segment_can_hold(kv->value)) {
-                    continue;
-                }
                 PMIX_GDS_DROP_PUBLISHED(rc, &proc, (0 == t) ? PMIX_LOCAL : PMIX_GLOBAL, kv);
                 if (PMIX_SUCCESS != rc) {
                     PMIX_GDS_SHMEM3_VOUT("%s: %s key=%s stays in our store too: %s",
@@ -6076,10 +6041,22 @@ session_changed_entries(
             continue;
         }
         pmix_kval_t *const cur = session_current_value(sesh, info[n].key);
-        if (NULL != cur &&
-            PMIX_EQUAL == PMIx_Value_compare(cur->value,
-                                             (pmix_value_t *) &info[n].value)) {
-            continue;
+        if (NULL != cur && NULL != cur->value) {
+            /* Compare a copy, not the segment's own value: a cpuset or
+             * topology is stored flat there, and only a copy out of the
+             * segment is the live object the host handed us. */
+            pmix_value_t held;
+            bool same = false;
+
+            PMIx_Value_construct(&held);
+            if (PMIX_SUCCESS == PMIx_Value_xfer(&held, cur->value)) {
+                same = (PMIX_EQUAL ==
+                        PMIx_Value_compare(&held, (pmix_value_t *) &info[n].value));
+            }
+            PMIx_Value_destruct(&held);
+            if (same) {
+                continue;
+            }
         }
         /* Shallow: the caller owns these, and the segment build copies
          * whatever it stores into shared memory. */
@@ -6152,6 +6129,25 @@ publish_session_update(
                         + nsub * (sizeof(pmix_kval_t) + sizeof(pmix_value_t)
                                   + PMIX_MAX_KEYLEN + 1);
         }
+    }
+    /* Every term above is a per-entry constant, so it holds only while the
+     * values are small. Measure what they carry, as server_add_job_data()
+     * does: a value - a topology's XML, a data buffer - can be far larger
+     * than its entry, and a session segment that runs out of room is not
+     * rebuilt. The store copies each value into the segment once. */
+    {
+        pmix_buffer_t sizer;
+        PMIX_CONSTRUCT(&sizer, pmix_buffer_t);
+        for (size_t n = 0; n < ninfo; n++) {
+            PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &sizer, &info[n], 1, PMIX_INFO);
+            if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+                PMIX_ERROR_LOG(rc);
+                PMIX_DESTRUCT(&sizer);
+                goto out;
+            }
+        }
+        seg_size += 2 * sizer.bytes_used;
+        PMIX_DESTRUCT(&sizer);
     }
     seg_size *= 4;   // the same empirical fluff the other estimates carry
     seg_size *= pmix_gds_shmem3_segment_size_multiplier;
@@ -6848,12 +6844,6 @@ server_add_job_data(
 
     pmix_tma_t *const tma = &job->smdata->tma;
     for (size_t n = 0; n < nchanged; n++) {
-        if (pmix_gds_shmem3_hold_back(&changed[n].value)) {
-            /* stays in the server's own datastore, which has it - see
-             * pmix_gds_shmem3_segment_can_hold() */
-            job->smdata->incomplete = true;
-            continue;
-        }
         pmix_kval_t *kv = PMIX_NEW(pmix_kval_t, tma);
         if (PMIX_UNLIKELY(NULL == kv)) {
             free(changed);
