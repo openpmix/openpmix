@@ -37,19 +37,23 @@ value handed back by the library is always ``None`` (see
 DESCRIPTION
 -----------
 
-The `pmix_topology_t` structure contains a case-insensitive string identifying
-the source of the topology and a pointer to the corresponding
+The `pmix_topology_t` structure contains a string identifying the source of
+the topology and a pointer to the corresponding
 implementation-specific topology description for a given node.
 
 The ``source`` field is a string naming the implementation that generated the
-topology description (e.g., ``"hwloc"``). The comparison of this field is
-case-insensitive, and any two sources beginning with ``"hwloc"`` are the same
-source: the one :ref:`PMIx_Load_topology(3) <man3-PMIx_Load_topology>` reports
-names hwloc's version (``"hwloc:2.12.2"``), and a copy says just ``"hwloc"``.
+topology description (e.g., ``"hwloc"``); the one :ref:`PMIx_Load_topology(3)
+<man3-PMIx_Load_topology>` reports names hwloc's version (``"hwloc:2.12.2"``).
+hwloc is the only implementation, so every operation on a `pmix_topology_t`
+reads its topology as hwloc's whatever ``source`` says - ``NULL`` or anything
+else. No operation rewrites a caller's ``source`` to say so, and releasing the
+topology frees a ``source`` the caller set. A copy names ``"hwloc"``. A
+``source`` set on the structure handed to :ref:`PMIx_Load_topology(3)
+<man3-PMIx_Load_topology>` is likewise a request for hwloc's topology,
+whatever it says.
 
 The ``topology`` field is an opaque pointer to the implementation-specific
-topology object (e.g., an ``hwloc_topology_t``). Its interpretation depends on
-the value of ``source``.
+topology object: an ``hwloc_topology_t``.
 
 The ``PMIX_TOPOLOGY_STATIC_INIT`` macro is provided to statically initialize a
 `pmix_topology_t` structure.

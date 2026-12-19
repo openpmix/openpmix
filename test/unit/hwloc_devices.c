@@ -1007,15 +1007,27 @@ static void test_vendor_check(const char *dir)
      * hardware, since "absent" is a claim about the node. */
     snprintf(path, sizeof(path), "%s/nvml-4gpu.xml", dir);
     if (0 == load_topo_file(path, &topo)) {
+        /* whatever a topology names as its source, it is hwloc's */
         free(topo.source);
         topo.source = strdup("not-hwloc");
         rc = pmix_hwloc_check_vendor_baseclass(&topo, 0x10de, 0x03);
-        ok(PMIX_ERR_TAKE_NEXT_OPTION == rc,
-           "vendor check: a topology PMIx did not get from hwloc cannot answer");
+        ok(PMIX_SUCCESS == rc,
+           "vendor check: a topology naming another source is hwloc's");
         free_topo(&topo);
     } else {
         fprintf(stderr, "FAIL: could not load %s\n", path);
         ++failures;
+    }
+    {
+        /* except the library's flat form, which holds XML, not a topology;
+         * the check never reaches the pointer */
+        pmix_topology_t flat;
+
+        flat.source = (char *) PMIX_HWLOC_FLAT_SOURCE;
+        flat.topology = (void *) "<topology/>";
+        rc = pmix_hwloc_check_vendor_baseclass(&flat, 0x10de, 0x03);
+        ok(PMIX_ERR_TAKE_NEXT_OPTION == rc,
+           "vendor check: the flat form cannot answer");
     }
     rc = pmix_hwloc_check_vendor_baseclass(NULL, 0x10de, 0x03);
     ok(PMIX_ERR_BAD_PARAM == rc, "vendor check: no topology at all is a bad param");

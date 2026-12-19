@@ -38,9 +38,8 @@ INPUT PARAMETERS
 
 * ``cpuset_string``: NULL-terminated PMIx string representation of a
   cpuset, as produced by :ref:`PMIx_server_generate_cpuset_string(3)
-  <man3-PMIx_server_generate_cpuset_string>`. The string must begin with
-  a colon-delimited ``source`` prefix (e.g., ``"hwloc:0-3"``) identifying
-  the subsystem able to decode the remainder.
+  <man3-PMIx_server_generate_cpuset_string>`: a ``source`` prefix, a colon,
+  and the list of PUs (e.g., ``"hwloc:0-3"``).
 
 
 OUTPUT PARAMETERS
@@ -48,11 +47,12 @@ OUTPUT PARAMETERS
 
 * ``cpuset``: Pointer to caller-provided storage for a
   :ref:`pmix_cpuset_t(5) <man5-pmix_cpuset_t>` structure. On success, the
-  ``source`` and ``bitmap`` fields are populated with a decoded copy of
-  the bitmap. The caller must provide the storage for the structure
-  itself; the library allocates the internal ``source`` string and
-  ``bitmap`` object, which the caller is responsible for releasing (for
-  example, via ``PMIx_Cpuset_destruct``).
+  ``bitmap`` field is populated with the decoded bitmap, and the
+  ``source`` field is set to ``"hwloc"`` if it was ``NULL``. The caller
+  must provide the storage for the structure itself; the library
+  allocates the ``bitmap`` object and any ``source`` string it sets,
+  which the caller is responsible for releasing (for example, via
+  ``PMIx_Cpuset_destruct``).
 
 
 DESCRIPTION
@@ -61,10 +61,11 @@ DESCRIPTION
 Provide a function by which the host environment can convert a PMIx
 string representation of a cpuset into the corresponding cpuset bitmap.
 This is the reciprocal of :ref:`PMIx_server_generate_cpuset_string(3)
-<man3-PMIx_server_generate_cpuset_string>`: the ``source`` prefix embedded
-in the string is used to route the request to the subsystem (e.g.,
-``hwloc``) that can decode it, and the decoded bitmap is returned in the
-caller-supplied structure.
+<man3-PMIx_server_generate_cpuset_string>`. hwloc is the only
+implementation of a cpuset, so the list is read as hwloc's whatever the
+prefix says, and the decoded bitmap is returned in the caller-supplied
+structure. A ``source`` the caller set in it before the call is kept as it
+is.
 
 The operation is performed synchronously in the caller's thread; it does
 not thread-shift into the PMIx progress engine and does not invoke a
@@ -83,12 +84,10 @@ Returns one of the following:
   in ``cpuset``.
 * ``PMIX_ERR_INIT`` |mdash| the PMIx server library has not been
   initialized.
-* ``PMIX_ERR_BAD_PARAM`` |mdash| the string was malformed |mdash| for
-  example, it lacked a colon-delimited ``source`` prefix or the encoded
-  bitmap could not be decoded.
-* another non-success PMIx error constant |mdash| no configured provider
-  recognized the ``source`` prefix of the supplied string, so no cpuset
-  could be generated.
+* ``PMIX_ERR_BAD_PARAM`` |mdash| ``cpuset`` was ``NULL``, or the string was
+  malformed |mdash| for example, it lacked a colon-delimited ``source``
+  prefix or the list could not be decoded.
+* ``PMIX_ERR_NOMEM`` |mdash| the bitmap could not be allocated.
 
 PMIx error constants are defined in ``pmix_common.h``.
 

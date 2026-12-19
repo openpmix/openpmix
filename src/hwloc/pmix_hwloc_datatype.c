@@ -43,7 +43,7 @@ pmix_status_t pmix_hwloc_pack_cpuset(pmix_buffer_t *buf, pmix_cpuset_t *src,
         return rc;
     }
 
-    if (NULL != src->source && 0 != strncasecmp(src->source, "hwloc", 5)) {
+    if (!pmix_hwloc_source_ok(src->source)) {
         return PMIX_ERR_NOT_SUPPORTED;
     }
     if (NULL == src->bitmap) {
@@ -173,7 +173,7 @@ pmix_status_t pmix_hwloc_tma_copy_cpuset(pmix_cpuset_t *dest, const pmix_cpuset_
     if (NULL != tma) {
         /* flatten what pack would send: a NULL source is hwloc's, and a
          * NULL bitmap is a process that is not bound */
-        if (NULL != src->source && 0 != strncasecmp(src->source, "hwloc", 5)) {
+        if (!pmix_hwloc_source_ok(src->source)) {
             return PMIX_ERR_NOT_SUPPORTED;
         }
         dest->source = pmix_tma_strdup(tma, PMIX_HWLOC_FLAT_SOURCE);
@@ -200,12 +200,13 @@ pmix_status_t pmix_hwloc_tma_copy_cpuset(pmix_cpuset_t *dest, const pmix_cpuset_
         return PMIX_SUCCESS;
     }
 
-    if (NULL == src->source ||
-        0 != strncasecmp(src->source, "hwloc", 5)) {
+    if (!pmix_hwloc_source_ok(src->source)) {
         return PMIX_ERR_NOT_SUPPORTED;
     }
     if (NULL == src->bitmap) {
-        return PMIX_ERR_BAD_PARAM;
+        /* not bound: the same cpuset unpack_cpuset produces */
+        dest->source = strdup("hwloc");
+        return (NULL == dest->source) ? PMIX_ERR_NOMEM : PMIX_SUCCESS;
     }
 
     /* copy the src bitmap */
@@ -252,7 +253,7 @@ char *pmix_hwloc_print_cpuset(pmix_cpuset_t *src)
     if (NULL == src) {
         return NULL;
     }
-    if (NULL == src->source || 0 != strncasecmp(src->source, "hwloc", 5)) {
+    if (!pmix_hwloc_source_ok(src->source)) {
         return NULL;
     }
     if (NULL == src->bitmap) {
@@ -270,8 +271,7 @@ char *pmix_hwloc_print_cpuset(pmix_cpuset_t *src)
 
 void pmix_hwloc_destruct_cpuset(pmix_cpuset_t *src)
 {
-    if (NULL == src || NULL == src->source ||
-        0 != strncasecmp(src->source, "hwloc", 5)) {
+    if (NULL == src || !pmix_hwloc_source_ok(src->source)) {
         return;
     }
 
@@ -332,7 +332,7 @@ pmix_status_t pmix_hwloc_get_cpuset_size(pmix_cpuset_t *ptr, size_t *sz)
         return PMIX_ERR_BAD_PARAM;
     }
     /* only report a size for a cpuset we own */
-    if (NULL != ptr->source && 0 != strncasecmp(ptr->source, "hwloc", 5)) {
+    if (!pmix_hwloc_source_ok(ptr->source)) {
         return PMIX_ERR_NOT_SUPPORTED;
     }
     if (NULL == ptr->bitmap) {
@@ -367,7 +367,7 @@ pmix_status_t pmix_hwloc_pack_topology(pmix_buffer_t *buf, pmix_topology_t *src,
         return rc;
     }
 
-    if (NULL != src->source && 0 != strncasecmp(src->source, "hwloc", 5)) {
+    if (!pmix_hwloc_source_ok(src->source)) {
         return PMIX_ERR_NOT_SUPPORTED;
     }
 
@@ -560,7 +560,7 @@ pmix_status_t pmix_hwloc_tma_copy_topology(pmix_topology_t *dest,
 
     if (NULL != tma) {
         /* flatten what pack would send: a NULL source is hwloc's */
-        if (NULL != src->source && 0 != strncasecmp(src->source, "hwloc", 5)) {
+        if (!pmix_hwloc_source_ok(src->source)) {
             return PMIX_ERR_NOT_SUPPORTED;
         }
         dest->source = pmix_tma_strdup(tma, PMIX_HWLOC_FLAT_SOURCE);
@@ -590,7 +590,7 @@ pmix_status_t pmix_hwloc_tma_copy_topology(pmix_topology_t *dest,
         dest->topology = flat;
         return PMIX_SUCCESS;
     }
-    if (NULL == src->source || 0 != strncasecmp(src->source, "hwloc", 5)) {
+    if (!pmix_hwloc_source_ok(src->source)) {
         return PMIX_ERR_NOT_SUPPORTED;
     }
     /* An empty topology object is a legal value, not a broken one: it is how
@@ -700,8 +700,7 @@ char *pmix_hwloc_print_topology(pmix_topology_t *src)
     hwloc_obj_t obj;
     char *tmp = NULL;
 
-    if (NULL == src || NULL == src->source
-        || 0 != strncasecmp(src->source, "hwloc", 5)) {
+    if (NULL == src || !pmix_hwloc_source_ok(src->source)) {
         return NULL;
     }
     /* the same empty-topology value copy_topology accepts above; there is
@@ -720,8 +719,7 @@ char *pmix_hwloc_print_topology(pmix_topology_t *src)
 
 void pmix_hwloc_destruct_topology(pmix_topology_t *src)
 {
-    if (NULL == src || NULL == src->source ||
-        0 != strncasecmp(src->source, "hwloc", 5)) {
+    if (NULL == src || !pmix_hwloc_source_ok(src->source)) {
         return;
     }
 
@@ -806,7 +804,7 @@ pmix_status_t pmix_hwloc_get_topology_size(pmix_topology_t *ptr, size_t *sz)
         return PMIX_ERR_BAD_PARAM;
     }
     /* only report a size for a topology we own */
-    if (NULL != ptr->source && 0 != strncasecmp(ptr->source, "hwloc", 5)) {
+    if (!pmix_hwloc_source_ok(ptr->source)) {
         return PMIX_ERR_NOT_SUPPORTED;
     }
 

@@ -38,8 +38,8 @@ INPUT PARAMETERS
 
 * ``cpuset``: Pointer to a :ref:`pmix_cpuset_t(5) <man5-pmix_cpuset_t>`
   structure containing the bitmap of assigned processing units (PUs). The
-  ``source`` field identifies the subsystem (e.g., ``"hwloc"``) that
-  produced the bitmap.
+  bitmap is read as hwloc's whatever the ``source`` field says (see
+  :ref:`pmix_cpuset_t(5) <man5-pmix_cpuset_t>`).
 
 
 OUTPUT PARAMETERS
@@ -65,11 +65,9 @@ returned locality included in the job-level information (via the
 clients can use these strings as input to determine the relative locality
 of their local peers via the ``PMIx_Get_relative_locality`` API.
 
-The returned string is prefixed by the ``source`` field of the provided
-``cpuset`` followed by a colon; the remainder of the string represents the
-corresponding locality (the set of topology levels |mdash| package, NUMA
-domain, cache levels, core, PU |mdash| the process shares) as expressed by
-the underlying implementation.
+The returned string represents the locality (the set of topology levels
+|mdash| package, NUMA domain, cache levels, core, PU |mdash| the process
+shares) as expressed by the underlying implementation.
 
 The operation is performed synchronously in the caller's thread; it does
 not thread-shift into the PMIx progress engine and does not invoke a
@@ -85,9 +83,8 @@ Returns one of the following:
   in ``locality`` (which may be ``NULL`` when the process is unbound).
 * ``PMIX_ERR_INIT`` |mdash| the PMIx server library has not been
   initialized.
-* another non-success PMIx error constant |mdash| no configured provider
-  recognized the ``source`` of the supplied cpuset, so no locality string
-  could be generated.
+* another non-success PMIx error constant |mdash| the locality could not be
+  determined, so no locality string was generated.
 
 PMIx error constants are defined in ``pmix_common.h``.
 

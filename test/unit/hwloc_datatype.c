@@ -500,14 +500,58 @@ static void test_cpuset_parse_bad_input(void)
     ok = (PMIX_SUCCESS != rc);
     report("parse_cpuset_string rejects a string with no delimiter", ok);
 
-    /* another provider's string is "not mine", which is not an error */
-    PMIX_CPUSET_CONSTRUCT(&cpuset);
-    rc = PMIx_Parse_cpuset_string("someoneelse:0-3", &cpuset);
-    ok = (PMIX_ERR_TAKE_NEXT_OPTION == rc);
-    if (!ok) {
-        fprintf(stdout, "    foreign source gave rc=%s\n", PMIx_Error_string(rc));
+    /* whatever the prefix says, the list is hwloc's - and the prefix may
+     * carry hwloc's version */
+    {
+        /* a version number past the largest processor index: hwloc would
+         * read any smaller one in the list, and its own list reader
+         * happens to step over "2.12.2:" */
+        const char *strs[] = {"someoneelse:5", "hwloc:9999999.0:5", "HWLOC:5"};
+        hwloc_bitmap_t want = hwloc_bitmap_alloc();
+
+        hwloc_bitmap_set(want, 5);
+        for (size_t k = 0; k < sizeof(strs) / sizeof(strs[0]); k++) {
+            PMIX_CPUSET_CONSTRUCT(&cpuset);
+            rc = PMIx_Parse_cpuset_string(strs[k], &cpuset);
+            ok = (PMIX_SUCCESS == rc && NULL != cpuset.bitmap && NULL != cpuset.source &&
+                  0 == strcmp("hwloc", cpuset.source) &&
+                  hwloc_bitmap_isequal(want, (hwloc_bitmap_t) cpuset.bitmap));
+            if (!ok) {
+                fprintf(stdout, "    \"%s\" gave rc=%s\n", strs[k], PMIx_Error_string(rc));
+            }
+            report("parse_cpuset_string reads any prefix as hwloc's", ok);
+            PMIX_CPUSET_DESTRUCT(&cpuset);
+        }
+        hwloc_bitmap_free(want);
     }
-    report("parse_cpuset_string passes on a foreign provider's string", ok);
+
+    /* a source the caller set is theirs: kept, not replaced (it leaked) */
+    PMIX_CPUSET_CONSTRUCT(&cpuset);
+    {
+        char *mine = strdup("mine");
+
+        cpuset.source = mine;
+        rc = PMIx_Parse_cpuset_string("hwloc:1", &cpuset);
+        ok = (PMIX_SUCCESS == rc && mine == cpuset.source && NULL != cpuset.bitmap);
+        report("parse_cpuset_string keeps a source the caller set", ok);
+        PMIX_CPUSET_DESTRUCT(&cpuset);
+
+        /* and a failed parse leaves it with the caller */
+        PMIX_CPUSET_CONSTRUCT(&cpuset);
+        mine = strdup("mine");
+        cpuset.source = mine;
+        rc = PMIx_Parse_cpuset_string("hwloc:not-a-bitmap", &cpuset);
+        ok = (PMIX_SUCCESS != rc && mine == cpuset.source && NULL == cpuset.bitmap);
+        report("a failed parse leaves a source the caller set alone", ok);
+        free(mine);
+    }
+
+    /* except the library's flat form, which would call the bitmap a string */
+    PMIX_CPUSET_CONSTRUCT(&cpuset);
+    cpuset.source = (char *) PMIX_HWLOC_FLAT_SOURCE;
+    rc = PMIx_Parse_cpuset_string("hwloc:1", &cpuset);
+    ok = (PMIX_ERR_BAD_PARAM == rc && NULL == cpuset.bitmap);
+    report("parse_cpuset_string refuses a cpuset labeled with the flat form", ok);
 
     /* a well-formed prefix with an unparseable payload must leave nothing
      * half-built behind - the caller has no reason to destruct after an
@@ -703,32 +747,54 @@ static void test_compute_distances_bad_params(void)
         return;
     }
 
-    /* a cpuset that names no provider cannot be interpreted */
-    free(cpuset.source);
-    cpuset.source = NULL;
-    rc = PMIx_Compute_distances(&topo, &cpuset, NULL, 0, &dist, &ndist);
-    ok = (PMIX_SUCCESS != rc);
-    if (!ok) {
-        fprintf(stdout, "    sourceless cpuset accepted: rc=%s\n", PMIx_Error_string(rc));
-    }
-    report("compute_distances rejects a cpuset with no source", ok);
+    /* Whatever a cpuset or topology names as its source, it is hwloc's:
+     * one that names none, or names something else, is measured exactly as
+     * one that says "hwloc" - and is left naming what it named */
+    {
+        pmix_status_t rref;
+        size_t nref;
 
-    /* a topology belonging to some other provider is not ours to measure */
-    cpuset.source = strdup("hwloc");
-    free(topo.source);
-    topo.source = strdup("someoneelse");
-    dist = NULL;
-    ndist = 0;
-    rc = PMIx_Compute_distances(&topo, &cpuset, NULL, 0, &dist, &ndist);
-    ok = (PMIX_SUCCESS != rc);
-    if (!ok) {
-        fprintf(stdout, "    foreign topology accepted: rc=%s\n", PMIx_Error_string(rc));
-    }
-    report("compute_distances passes on a foreign topology", ok);
+        rref = PMIx_Compute_distances(&topo, &cpuset, NULL, 0, &dist, &ndist);
+        nref = ndist;
+        if (NULL != dist) {
+            PMIX_DEVICE_DIST_FREE(dist, ndist);
+        }
+        report("compute_distances measures the fixture (reference)",
+               PMIX_SUCCESS == rref && 0 < nref);
 
-    /* restore a source we recognize so the destructor reclaims the topology */
-    free(topo.source);
-    topo.source = strdup("hwloc");
+        free(cpuset.source);
+        cpuset.source = NULL;
+        dist = NULL;
+        ndist = 0;
+        rc = PMIx_Compute_distances(&topo, &cpuset, NULL, 0, &dist, &ndist);
+        ok = (rref == rc && nref == ndist && NULL == cpuset.source);
+        if (!ok) {
+            fprintf(stdout, "    sourceless cpuset: rc=%s n=%d, with a source rc=%s n=%d\n",
+                    PMIx_Error_string(rc), (int) ndist, PMIx_Error_string(rref), (int) nref);
+        }
+        report("compute_distances measures a cpuset with no source as hwloc's", ok);
+        if (NULL != dist) {
+            PMIX_DEVICE_DIST_FREE(dist, ndist);
+        }
+
+        cpuset.source = strdup("hwloc");
+        free(topo.source);
+        topo.source = strdup("someoneelse");
+        dist = NULL;
+        ndist = 0;
+        rc = PMIx_Compute_distances(&topo, &cpuset, NULL, 0, &dist, &ndist);
+        ok = (rref == rc && nref == ndist && 0 == strcmp("someoneelse", topo.source));
+        if (!ok) {
+            fprintf(stdout, "    other-source topology: rc=%s n=%d, with hwloc rc=%s n=%d\n",
+                    PMIx_Error_string(rc), (int) ndist, PMIx_Error_string(rref), (int) nref);
+        }
+        report("compute_distances measures a topology naming another source as hwloc's", ok);
+        if (NULL != dist) {
+            PMIX_DEVICE_DIST_FREE(dist, ndist);
+        }
+        free(topo.source);
+        topo.source = strdup("hwloc");
+    }
 
     /* A structure that names us but carries no topology. The outer pointer
      * was screened and the inner one was not, so this went straight to
@@ -1117,47 +1183,87 @@ step2:
 /* ------------------------------------------------------------------ */
 
 /* A cpuset carries a "source" naming the provider that produced its
- * bitmap. A NULL source is legal on an input cpuset the caller wants
- * filled in, but not on one we are asked to serialize or interpret:
- * both generators used to read it with strncasecmp before checking it,
- * so a host handing over a bitmap it had built itself - or simply a
- * zeroed struct - crashed the library. They must report an error. */
+ * bitmap, and hwloc is the only provider there is: whatever the source
+ * says - nothing at all, or another name - the generators read the
+ * bitmap as hwloc's, give what they give for "hwloc", and leave the
+ * caller's source alone. Both once read a NULL source with strncasecmp
+ * and crashed. The one thing they must not read as a bitmap is the
+ * library's flat form, whose "bitmap" is a string. */
 static void test_cpuset_string_bad_source(void)
 {
     pmix_cpuset_t cpuset;
-    pmix_status_t rc;
-    char *str;
+    pmix_status_t rc, rloc;
+    char *str, *refstr = NULL, *refloc = NULL;
+    const char *names[] = {NULL, "someoneelse"};
     int ok;
 
-    /* a bitmap with no source at all */
+    /* what "hwloc" gives */
     PMIX_CPUSET_CONSTRUCT(&cpuset);
-    if (PMIX_SUCCESS != PMIx_Parse_cpuset_string("hwloc:0-3", &cpuset)) {
-        report("cpuset generators reject a NULL source (setup)", 0);
+    if (PMIX_SUCCESS != PMIx_Parse_cpuset_string("hwloc:0-3", &cpuset) ||
+        PMIX_SUCCESS != PMIx_server_generate_cpuset_string(&cpuset, &refstr)) {
+        report("cpuset generators read any source as hwloc's (setup)", 0);
+        PMIX_CPUSET_DESTRUCT(&cpuset);
         return;
     }
-    free(cpuset.source);
-    cpuset.source = NULL;
+    rloc = PMIx_server_generate_locality_string(&cpuset, &refloc);
+    report("generate_locality_string answers for \"hwloc\" (reference)",
+           PMIX_SUCCESS == rloc && NULL != refloc);
 
+    for (size_t k = 0; k < 2; k++) {
+        free(cpuset.source);
+        cpuset.source = (NULL == names[k]) ? NULL : strdup(names[k]);
+
+        str = (char *) 0x1;
+        rc = PMIx_server_generate_cpuset_string(&cpuset, &str);
+        ok = (PMIX_SUCCESS == rc && NULL != str && 0 == strcmp(refstr, str));
+        if (!ok) {
+            fprintf(stdout, "    generate_cpuset_string(%s): rc=%s\n",
+                    (NULL == names[k]) ? "NULL" : names[k], PMIx_Error_string(rc));
+        }
+        report((0 == k) ? "generate_cpuset_string reads a NULL source as hwloc's"
+                        : "generate_cpuset_string reads another source as hwloc's", ok);
+        if (PMIX_SUCCESS == rc) {
+            free(str);
+        }
+
+        str = (char *) 0x1;
+        rc = PMIx_server_generate_locality_string(&cpuset, &str);
+        ok = (rloc == rc &&
+              ((NULL == refloc && NULL == str) ||
+               (NULL != refloc && NULL != str && 0 == strcmp(refloc, str))));
+        if (!ok) {
+            fprintf(stdout, "    generate_locality_string(%s): rc=%s, hwloc gave %s\n",
+                    (NULL == names[k]) ? "NULL" : names[k], PMIx_Error_string(rc),
+                    PMIx_Error_string(rloc));
+        }
+        report((0 == k) ? "generate_locality_string reads a NULL source as hwloc's"
+                        : "generate_locality_string reads another source as hwloc's", ok);
+        if (PMIX_SUCCESS == rc && (char *) 0x1 != str) {
+            free(str);
+        }
+        ok = (NULL == names[k]) ? (NULL == cpuset.source)
+                                : (NULL != cpuset.source && 0 == strcmp(names[k], cpuset.source));
+        report((0 == k) ? "the generators leave a NULL source NULL"
+                        : "the generators leave another source as it was", ok);
+    }
+    free(refstr);
+    free(refloc);
+    PMIX_CPUSET_DESTRUCT(&cpuset);
+
+    /* a process that is not bound: no set to render, and no error */
+    PMIX_CPUSET_CONSTRUCT(&cpuset);
+    cpuset.source = strdup("hwloc");
     str = (char *) 0x1;
     rc = PMIx_server_generate_cpuset_string(&cpuset, &str);
-    ok = (PMIX_SUCCESS != rc && NULL == str);
+    ok = (PMIX_SUCCESS == rc && NULL == str);
     if (!ok) {
-        fprintf(stdout, "    generate_cpuset_string(NULL source): rc=%s str=%p\n",
-                PMIx_Error_string(rc), (void *) str);
+        fprintf(stdout, "    unbound cpuset: rc=%s\n", PMIx_Error_string(rc));
     }
-    report("generate_cpuset_string rejects a NULL source", ok);
-
+    report("generate_cpuset_string answers an unbound cpuset with no string", ok);
     str = (char *) 0x1;
     rc = PMIx_server_generate_locality_string(&cpuset, &str);
-    ok = (PMIX_SUCCESS != rc && NULL == str);
-    if (!ok) {
-        fprintf(stdout, "    generate_locality_string(NULL source): rc=%s str=%p\n",
-                PMIx_Error_string(rc), (void *) str);
-    }
-    report("generate_locality_string rejects a NULL source", ok);
-
-    /* restore a source so the destructor reclaims the bitmap */
-    cpuset.source = strdup("hwloc");
+    report("generate_locality_string answers an unbound cpuset with no string",
+           PMIX_SUCCESS == rc && NULL == str);
     PMIX_CPUSET_DESTRUCT(&cpuset);
 
     /* a NULL cpuset pointer */
@@ -1171,29 +1277,22 @@ static void test_cpuset_string_bad_source(void)
     ok = (PMIX_SUCCESS != rc && NULL == str);
     report("generate_locality_string rejects a NULL cpuset", ok);
 
-    /* a source naming some other provider - not an error, but the
-     * output pointer must still not be left holding garbage */
-    PMIX_CPUSET_CONSTRUCT(&cpuset);
-    if (PMIX_SUCCESS != PMIx_Parse_cpuset_string("hwloc:0-3", &cpuset)) {
-        report("cpuset generators handle a foreign source (setup)", 0);
-        return;
+    /* the flat form: its bitmap is a list string, not an hwloc bitmap */
+    {
+        pmix_cpuset_t flat;
+
+        flat.source = (char *) PMIX_HWLOC_FLAT_SOURCE;
+        flat.bitmap = (void *) "0-3";
+        str = (char *) 0x1;
+        rc = PMIx_server_generate_cpuset_string(&flat, &str);
+        ok = (PMIX_SUCCESS != rc && NULL == str);
+        report("generate_cpuset_string does not read the flat form as a bitmap", ok);
+
+        str = (char *) 0x1;
+        rc = PMIx_server_generate_locality_string(&flat, &str);
+        ok = (PMIX_SUCCESS != rc && NULL == str);
+        report("generate_locality_string does not read the flat form as a bitmap", ok);
     }
-    free(cpuset.source);
-    cpuset.source = strdup("someoneelse");
-
-    str = (char *) 0x1;
-    rc = PMIx_server_generate_cpuset_string(&cpuset, &str);
-    ok = (PMIX_SUCCESS != rc && NULL == str);
-    report("generate_cpuset_string passes on a foreign source", ok);
-
-    str = (char *) 0x1;
-    rc = PMIx_server_generate_locality_string(&cpuset, &str);
-    ok = (PMIX_SUCCESS != rc && NULL == str);
-    report("generate_locality_string passes on a foreign source", ok);
-
-    /* the destructor only reclaims what it recognizes as its own */
-    hwloc_bitmap_free((hwloc_bitmap_t) cpuset.bitmap);
-    free(cpuset.source);
 }
 
 /* The producer/consumer pair, driven end to end with no literals in the
@@ -1498,12 +1597,258 @@ static void test_source_prefix_compare(pmix_topology_t *topo)
     free(a.source);
     a.source = strdup("other");
     cmp = PMIx_Value_compare(&v1, &v2);
-    report("a cpuset from another source is not comparable",
-           PMIX_VALUE_INCOMPATIBLE_OBJECTS == cmp);
-    /* not hwloc's, so the destruct would leave both behind */
-    hwloc_bitmap_free((hwloc_bitmap_t) a.bitmap);
-    free(a.source);
+    report("a cpuset naming another source is hwloc's, and compares equal",
+           PMIX_EQUAL == cmp);
+    PMIX_CPUSET_DESTRUCT(&a);
     PMIX_CPUSET_DESTRUCT(&b);
+}
+
+/* An unbound process has a cpuset with no bitmap. Pack and unpack carry
+ * one, and so must the heap copy: PMIx_Data_copy used to refuse it, and
+ * PMIx_Value_xfer then reported success with the destination never
+ * written. Two unbound cpusets are the same cpuset, and neither equals a
+ * bound one. */
+static void test_unbound_cpuset(void)
+{
+    pmix_cpuset_t unbound, other, bound;
+    pmix_cpuset_t *copy = NULL;
+    pmix_value_t v1, v2;
+    pmix_value_cmp_t cmp;
+    pmix_status_t rc;
+    int ok;
+
+    PMIX_CPUSET_CONSTRUCT(&unbound);
+    unbound.source = strdup("hwloc");
+    PMIX_CPUSET_CONSTRUCT(&other);
+    other.source = strdup("hwloc");
+    PMIX_CPUSET_CONSTRUCT(&bound);
+    if (PMIX_SUCCESS != PMIx_Parse_cpuset_string("hwloc:0-3", &bound)) {
+        report("unbound cpuset (setup)", 0);
+        goto out;
+    }
+
+    rc = PMIx_Data_copy((void **) &copy, &unbound, PMIX_PROC_CPUSET);
+    ok = (PMIX_SUCCESS == rc && NULL != copy && NULL != copy->source &&
+          0 == strcmp(copy->source, "hwloc") && NULL == copy->bitmap);
+    if (!ok) {
+        fprintf(stdout, "    PMIx_Data_copy: %s\n", PMIx_Error_string(rc));
+    }
+    report("PMIx_Data_copy copies an unbound cpuset", ok);
+    if (NULL != copy) {
+        PMIx_Cpuset_free(copy, 1);
+    }
+
+    PMIX_VALUE_CONSTRUCT(&v1);
+    PMIX_VALUE_CONSTRUCT(&v2);
+    v1.type = PMIX_PROC_CPUSET;
+    v1.data.cpuset = &unbound;
+    rc = PMIx_Value_xfer(&v2, &v1);
+    ok = (PMIX_SUCCESS == rc && PMIX_PROC_CPUSET == v2.type && NULL != v2.data.cpuset &&
+          NULL != v2.data.cpuset->source && NULL == v2.data.cpuset->bitmap);
+    if (!ok) {
+        fprintf(stdout, "    PMIx_Value_xfer: %s\n", PMIx_Error_string(rc));
+    }
+    report("PMIx_Value_xfer copies an unbound cpuset", ok);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_VALUE_DESTRUCT(&v2);
+    }
+
+    v2.type = PMIX_PROC_CPUSET;
+    v2.data.cpuset = &other;
+    cmp = PMIx_Value_compare(&v1, &v2);
+    report("two unbound cpusets compare equal", PMIX_EQUAL == cmp);
+    v2.data.cpuset = &bound;
+    cmp = PMIx_Value_compare(&v1, &v2);
+    report("an unbound cpuset does not equal a bound one", PMIX_EQUAL != cmp);
+
+out:
+    PMIX_CPUSET_DESTRUCT(&unbound);
+    PMIX_CPUSET_DESTRUCT(&other);
+    PMIX_CPUSET_DESTRUCT(&bound);
+}
+
+/* A cpuset or topology that names no source is hwloc's. The heap copy
+ * used to refuse one, and PMIx_Value_xfer then handed back the caller's
+ * own object as the copy - so the two values freed one struct between
+ * them. Both copies must now be real ones, labeled hwloc's, and such a
+ * cpuset compares equal to the same set with a source. */
+static void test_unsourced(pmix_topology_t *topo)
+{
+    pmix_cpuset_t cs, named, *ccopy = NULL;
+    pmix_topology_t bare, *tcopy = NULL;
+    pmix_value_t v1, v2;
+    pmix_status_t rc;
+    int ok;
+
+    PMIX_CPUSET_CONSTRUCT(&cs);
+    PMIX_CPUSET_CONSTRUCT(&named);
+    if (PMIX_SUCCESS != PMIx_Parse_cpuset_string("hwloc:0-3", &cs) ||
+        PMIX_SUCCESS != PMIx_Parse_cpuset_string("hwloc:0-3", &named)) {
+        report("a cpuset with no source (setup)", 0);
+        goto out;
+    }
+    free(cs.source);
+    cs.source = NULL;
+
+    rc = PMIx_Data_copy((void **) &ccopy, &cs, PMIX_PROC_CPUSET);
+    ok = (PMIX_SUCCESS == rc && NULL != ccopy && NULL != ccopy->source &&
+          0 == strcmp("hwloc", ccopy->source) && NULL != ccopy->bitmap &&
+          ccopy->bitmap != cs.bitmap &&
+          hwloc_bitmap_isequal((hwloc_bitmap_t) cs.bitmap, (hwloc_bitmap_t) ccopy->bitmap));
+    report("PMIx_Data_copy copies a cpuset with no source", ok);
+    if (NULL != ccopy) {
+        PMIx_Cpuset_free(ccopy, 1);
+    }
+
+    PMIX_VALUE_CONSTRUCT(&v1);
+    PMIX_VALUE_CONSTRUCT(&v2);
+    v1.type = PMIX_PROC_CPUSET;
+    v1.data.cpuset = &cs;
+    rc = PMIx_Value_xfer(&v2, &v1);
+    ok = (PMIX_SUCCESS == rc && NULL != v2.data.cpuset && &cs != v2.data.cpuset &&
+          NULL != v2.data.cpuset->bitmap && cs.bitmap != v2.data.cpuset->bitmap);
+    report("PMIx_Value_xfer copies a cpuset with no source rather than sharing it", ok);
+    if (PMIX_SUCCESS == rc && &cs != v2.data.cpuset) {
+        PMIX_VALUE_DESTRUCT(&v2);
+    }
+
+    v2.type = PMIX_PROC_CPUSET;
+    v2.data.cpuset = &named;
+    report("a cpuset with no source equals the same set from hwloc",
+           PMIX_EQUAL == PMIx_Value_compare(&v1, &v2));
+
+    /* and one that names another source: copied as hwloc's */
+    free(cs.source);
+    cs.source = strdup("other");
+    ccopy = NULL;
+    rc = PMIx_Data_copy((void **) &ccopy, &cs, PMIX_PROC_CPUSET);
+    ok = (PMIX_SUCCESS == rc && NULL != ccopy && NULL != ccopy->source &&
+          0 == strcmp("hwloc", ccopy->source) && NULL != ccopy->bitmap &&
+          ccopy->bitmap != cs.bitmap &&
+          hwloc_bitmap_isequal((hwloc_bitmap_t) cs.bitmap, (hwloc_bitmap_t) ccopy->bitmap) &&
+          0 == strcmp("other", cs.source));
+    report("PMIx_Data_copy copies a cpuset naming another source, and leaves it naming it", ok);
+    if (NULL != ccopy) {
+        PMIx_Cpuset_free(ccopy, 1);
+    }
+    v1.type = PMIX_PROC_CPUSET;
+    v1.data.cpuset = &cs;
+    PMIX_VALUE_CONSTRUCT(&v2);
+    rc = PMIx_Value_xfer(&v2, &v1);
+    ok = (PMIX_SUCCESS == rc && NULL != v2.data.cpuset && &cs != v2.data.cpuset &&
+          cs.bitmap != v2.data.cpuset->bitmap);
+    report("PMIx_Value_xfer copies a cpuset naming another source rather than sharing it", ok);
+    if (PMIX_SUCCESS == rc && &cs != v2.data.cpuset) {
+        PMIX_VALUE_DESTRUCT(&v2);
+    }
+    PMIX_VALUE_CONSTRUCT(&v2);
+    rc = PMIx_Value_load(&v2, &cs, PMIX_PROC_CPUSET);
+    ok = (PMIX_SUCCESS == rc && NULL != v2.data.cpuset && &cs != v2.data.cpuset &&
+          cs.bitmap != v2.data.cpuset->bitmap);
+    report("PMIx_Value_load copies a cpuset naming another source rather than sharing it", ok);
+    if (PMIX_SUCCESS == rc && &cs != v2.data.cpuset) {
+        PMIX_VALUE_DESTRUCT(&v2);
+    }
+
+    /* the same for a topology - this one is the library's, lent */
+    bare.source = NULL;
+    bare.topology = topo->topology;
+    rc = PMIx_Data_copy((void **) &tcopy, &bare, PMIX_TOPO);
+    ok = (PMIX_SUCCESS == rc && NULL != tcopy && NULL != tcopy->source &&
+          0 == strcmp("hwloc", tcopy->source) && NULL != tcopy->topology &&
+          tcopy->topology != bare.topology);
+    report("PMIx_Data_copy copies a topology with no source", ok);
+    if (NULL != tcopy) {
+        PMIx_Topology_free(tcopy, 1);
+    }
+    v1.type = PMIX_TOPO;
+    v1.data.topo = &bare;
+    PMIX_VALUE_CONSTRUCT(&v2);
+    rc = PMIx_Value_xfer(&v2, &v1);
+    ok = (PMIX_SUCCESS == rc && NULL != v2.data.topo && &bare != v2.data.topo &&
+          bare.topology != v2.data.topo->topology);
+    report("PMIx_Value_xfer copies a topology with no source rather than sharing it", ok);
+    if (PMIX_SUCCESS == rc && &bare != v2.data.topo) {
+        PMIX_VALUE_DESTRUCT(&v2);
+    }
+
+    /* and one naming another source */
+    bare.source = (char *) "other";
+    PMIX_VALUE_CONSTRUCT(&v2);
+    rc = PMIx_Value_xfer(&v2, &v1);
+    ok = (PMIX_SUCCESS == rc && NULL != v2.data.topo && &bare != v2.data.topo &&
+          bare.topology != v2.data.topo->topology && NULL != v2.data.topo->source &&
+          0 == strcmp("hwloc", v2.data.topo->source) && 0 == strcmp("other", bare.source));
+    report("PMIx_Value_xfer copies a topology naming another source rather than sharing it", ok);
+    if (PMIX_SUCCESS == rc && &bare != v2.data.topo) {
+        PMIX_VALUE_DESTRUCT(&v2);
+    }
+
+out:
+    PMIX_CPUSET_DESTRUCT(&cs);
+    PMIX_CPUSET_DESTRUCT(&named);
+}
+
+/* PMIx_Value_xfer reports a cpuset copy that fails, as it does for every
+ * other type. A flat cpuset - the form a segment holds - whose list does
+ * not parse cannot be rebuilt; the transfer used to report success and
+ * leave the destination's cpuset unset. */
+static void test_cpuset_xfer_reports_failure(void)
+{
+    pmix_cpuset_t flat;
+    pmix_value_t src, dst;
+    pmix_status_t rc;
+
+    flat.source = (char *) PMIX_HWLOC_FLAT_SOURCE;
+    flat.bitmap = (void *) "not a list";
+    PMIX_VALUE_CONSTRUCT(&src);
+    PMIX_VALUE_CONSTRUCT(&dst);
+    src.type = PMIX_PROC_CPUSET;
+    src.data.cpuset = &flat;
+    rc = PMIx_Value_xfer(&dst, &src);
+    report("PMIx_Value_xfer reports a cpuset it could not copy", PMIX_SUCCESS != rc);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_VALUE_DESTRUCT(&dst);
+    }
+}
+
+/* A source named in the structure handed to PMIx_Load_topology is a
+ * request for hwloc's topology, whatever it says, and its version is not
+ * compared: a caller handing back the very source the call reported
+ * ("hwloc:2.12.2") used to be refused, because the library's own copy
+ * says just "hwloc". The caller's source is left as it was. */
+static void test_load_topology_request(const pmix_topology_t *mine)
+{
+    const char *asks[] = {"hwloc", "hwloc:2.12.2", "HWLOC:0.0", "someoneelse"};
+
+    for (size_t k = 0; k < sizeof(asks) / sizeof(asks[0]); k++) {
+        pmix_topology_t t = PMIX_TOPOLOGY_STATIC_INIT;
+        char *ask = strdup(asks[k]);
+        pmix_status_t rc;
+        int ok;
+
+        t.source = ask;
+        rc = PMIx_Load_topology(&t);
+        ok = (PMIX_SUCCESS == rc && mine->topology == t.topology && ask == t.source &&
+              0 == strcmp(asks[k], t.source));
+        if (!ok) {
+            fprintf(stdout, "    requested \"%s\": rc=%s\n", asks[k], PMIx_Error_string(rc));
+        }
+        report("PMIx_Load_topology serves any requested source", ok);
+        /* the library's topology is lent: this frees only the source */
+        PMIx_Topology_destruct(&t);
+    }
+
+    /* except the library's flat form, which would call the topology XML */
+    {
+        pmix_topology_t t = PMIX_TOPOLOGY_STATIC_INIT;
+        pmix_status_t rc;
+
+        t.source = (char *) PMIX_HWLOC_FLAT_SOURCE;
+        rc = PMIx_Load_topology(&t);
+        report("PMIx_Load_topology refuses a request labeled with the flat form",
+               PMIX_ERR_BAD_PARAM == rc && NULL == t.topology);
+    }
 }
 
 int main(int argc, char **argv)
@@ -1534,6 +1879,7 @@ int main(int argc, char **argv)
     test_cpuset_get_size();
     test_cpuset_get_size_unbound();
     test_cpuset_parse_bad_input();
+    test_load_topology_request(&topo);
     test_cpuset_index_limit();
     test_cpuset_string_bad_source();
     test_relative_locality();
@@ -1547,6 +1893,9 @@ int main(int argc, char **argv)
     test_topology_print_wide();
     test_hwloc_array_compare(&topo);
     test_source_prefix_compare(&topo);
+    test_unbound_cpuset();
+    test_cpuset_xfer_reports_failure();
+    test_unsourced(&topo);
 
     /* the machine's own topology */
     run_topology_suite(&topo, "local", 1);

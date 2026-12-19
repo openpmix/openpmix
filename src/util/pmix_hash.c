@@ -460,6 +460,10 @@ pmix_status_t pmix_hash_store(pmix_hash_table_t *table,
         rc = pmix_bfrops_base_tma_copy_value(&newval, kin->value, PMIX_VALUE, tma);
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
             PMIX_ERROR_LOG(rc);
+            /* a failed copy still hands back the value it started */
+            if (NULL != newval) {
+                pmix_bfrops_base_tma_value_release(&newval, tma);
+            }
             return rc;
         }
         if (NULL != hv->value) {

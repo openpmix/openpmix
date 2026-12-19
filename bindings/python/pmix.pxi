@@ -161,8 +161,9 @@ def pmix_cpuset_from_string(csetstr):
         csetstr = csetstr.decode('ascii')
     if not isinstance(csetstr, str):
         return None
-    # the source is everything ahead of the first ':' delimiter
-    source, sep, ranges = csetstr.partition(':')
+    # the list is everything after the last ':' delimiter - the source
+    # ahead of it may carry hwloc's version ("hwloc:2.12.2:0-3")
+    source, sep, ranges = csetstr.rpartition(':')
     if '' == sep:
         # no delimiter - not a cpuset string
         return None
@@ -232,12 +233,6 @@ cdef int pmix_load_cpuset(pmix_cpuset_t *cpuset, pycpus):
 cdef int pmix_unload_cpuset(const pmix_cpuset_t *cpuset, pycpus:dict):
     cdef char *csetstr = NULL
 
-    # the library's renderer reads the source without checking it, so do
-    # not hand it a cpuset that carries a bitmap but no provider name
-    if NULL == cpuset[0].source:
-        pycpus['source'] = ''
-        pycpus['cpus'] = []
-        return PMIX_SUCCESS
     rc = PMIx_server_generate_cpuset_string(cpuset, &csetstr)
     if PMIX_SUCCESS != rc:
         return rc

@@ -50,9 +50,8 @@ OUTPUT PARAMETERS
 * ``cpuset``: Pointer to a ``pmix_cpuset_t`` object where the bitmap is to be
   stored. On success, the object's ``source`` and ``bitmap`` fields are
   populated; the caller is responsible for releasing the associated storage
-  with ``PMIx_Cpuset_destruct`` when done. If the caller pre-sets the
-  ``source`` field, it must match the underlying binding source (e.g.,
-  ``"hwloc"``).
+  with ``PMIx_Cpuset_destruct`` when done. A ``source`` the caller pre-sets
+  is kept as it is; a ``NULL`` one is set to ``"hwloc"``.
 
 
 DESCRIPTION

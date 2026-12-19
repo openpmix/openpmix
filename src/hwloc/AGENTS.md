@@ -78,32 +78,45 @@ typedef struct { char *source; void *bitmap;   } pmix_cpuset_t;
 typedef struct { char *source; void *topology;  } pmix_topology_t;
 ```
 
-`source` names *which locality provider produced this object*. This layer
-only ever answers for hwloc, so **every entry point begins by checking
-`source`** and returns `PMIX_ERR_TAKE_NEXT_OPTION` when the object is not
-ours:
+`source` names *which locality provider produced this object*. hwloc is
+the only provider there is, so **every cpuset and topology is hwloc's,
+whatever its `source` says** - `NULL`, `"hwloc"`, a versioned
+`"hwloc:2.12.2"`, or another name - and no routine alters the caller's
+`source` to say so. A copy names `"hwloc"`. The one exception is the
+library's own flat form (`PMIX_HWLOC_FLAT_SOURCE`, below), whose payload
+is a string, not an hwloc object. Every datatype routine and every query
+that reads a caller's object asks one question, `pmix_hwloc_source_ok()` in
+`pmix_hwloc.h`, which is false only for the flat form (`get_devices` and
+`levelzero_hierarchy` are only ever handed `pmix_globals.topology`, never
+flat, and do not ask):
 
 ```c
-if (0 != strncasecmp(cpuset->source, "hwloc", 5)) {
-    return PMIX_ERR_TAKE_NEXT_OPTION;
+if (!pmix_hwloc_source_ok(cpuset->source)) {
+    return PMIX_ERR_TAKE_NEXT_OPTION;   /* the flat form: not a bitmap */
 }
 ```
 
-This is the vestige of the multi-component `ploc` design: the caller
-walks providers until one claims the object. Today hwloc is the only
-provider, but the contract remains — **preserve it in any new entry
-point**. Two source spellings appear on the wire and must both be
-matched by the 5-char `strncasecmp(..., "hwloc", 5)` test:
+Use it in any new entry point; never test for `"hwloc"` by hand. The
+`ploc` design this replaced let a caller walk providers until one
+claimed the object, and a copy that refused a source made
+`PMIx_Value_xfer` hand back the caller's own struct, so two values freed
+one. The same goes for a source a caller requests from
+`pmix_hwloc_load_topology` - any request is served, its version not
+compared - and for the prefix of a cpuset string, which
+`pmix_hwloc_parse_cpuset_string` reads past whatever it says (to the last
+colon, since a list holds none). Only `pmix_hwloc_locality_payload` still
+tests a spelling: it strips an optional `"hwloc:"` from a locality string,
+which otherwise has no prefix. The spellings in use:
 
 - `"hwloc"` — bare, used when the version is unknown (XML-adopted,
-  externally-provided, unpacked).
+  externally-provided, unpacked, copied).
 - `"hwloc:<HWLOC_VERSION>"` — versioned, used for self-discovered and
   shmem-adopted topologies (`pmix_asprintf(&source, "hwloc:%s",
   HWLOC_VERSION)`).
 
 `pmix_hwloc_generate_cpuset_string` prepends the `hwloc:` tag to its string
-form (`"hwloc:0-3"`) so `parse_cpuset_string` can re-check provenance from
-the string alone.
+form (`"hwloc:0-3"`), the form `PMIX_CPUSET` carries; an unbound cpuset
+(NULL bitmap) has no string, and the answer is success with NULL.
 
 **Every list string is screened with `pmix_hwloc_cpulist_ok()` before
 `hwloc_bitmap_list_sscanf`.** hwloc sizes the bitmap by the largest index it
@@ -306,12 +319,11 @@ and `PMIX_TOPO` (`pmix_topology_t`); see
   as its list string (NULL when not bound) and a topology as its XML
   export (NULL when empty), from the allocator, under the source
   `PMIX_HWLOC_FLAT_SOURCE` ("pmix.flat") - the forms pack sends, and it
-  accepts what pack accepts, a NULL source included. A copy without an
-  allocator rebuilds a live object from either form;
-  `pmix_hwloc_copy_cpuset` / `_copy_topology` are that copy. The flat
-  source deliberately fails the `"hwloc"` test, so pack, print, compare,
-  size and the plain destructors refuse a flat object instead of reading
-  a string as hwloc's; a flat object is released with
+  accepts what pack accepts. A copy without an allocator rebuilds a live
+  object from either form; `pmix_hwloc_copy_cpuset` / `_copy_topology`
+  are that copy. `pmix_hwloc_source_ok()` is false for the flat source,
+  so pack, print, compare, size, the queries and the plain destructors
+  refuse a flat object instead of reading a string as hwloc's; a flat object is released with
   `pmix_hwloc_tma_destruct_*` and its allocator. **The rebuild is
   unpack's**: both load through `load_imported_xml()`, so a topology read
   from a segment has unpack's flags and I/O filter - no `IS_THISSYSTEM`,
@@ -622,11 +634,10 @@ Two consequences that are load-bearing:
   function, not one: under `FLAT` the card's tiles *are* the root
   devices, so one card is two ordinals, and reporting one of them would
   quietly hand a process half a GPU.
-- **Always check `source` first, and match it with `strncasecmp(...,
-  "hwloc", 5)`.** Returning `PMIX_ERR_TAKE_NEXT_OPTION` (not an error) for
-  a non-hwloc object is the contract. A `NULL` source is legal on *input*
-  cpusets (means "fill me in") but not on objects you are asked to
-  serialize/print.
+- **Check `source` with `pmix_hwloc_source_ok()`, never by spelling.**
+  Every cpuset and topology is hwloc's whatever its `source` says, except
+  the flat form; `PMIX_ERR_TAKE_NEXT_OPTION` is the answer for that one
+  alone. Leave the caller's `source` as it is.
 - **Borrowed vs. owned topology.** If `external_topology` is set, the
   topology belongs to the caller — never `hwloc_topology_destroy` it. The
   self-discovered / XML / shmem-adopted topology is owned by the library

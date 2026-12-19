@@ -39,16 +39,16 @@ INPUT PARAMETERS
 
 * ``cpuset``: Pointer to a :ref:`pmix_cpuset_t(5) <man5-pmix_cpuset_t>`
   structure containing the bitmap of assigned processing units (PUs). The
-  ``source`` field identifies the subsystem (e.g., ``"hwloc"``) that
-  produced the bitmap, and the ``bitmap`` field points to the
-  corresponding implementation-specific object.
+  bitmap is read as hwloc's whatever the ``source`` field says (see
+  :ref:`pmix_cpuset_t(5) <man5-pmix_cpuset_t>`).
 
 
 OUTPUT PARAMETERS
 -----------------
 
 * ``cpuset_string``: Address where a pointer to a freshly allocated,
-  NULL-terminated string representation of the input bitmap is returned.
+  NULL-terminated string representation of the input bitmap is returned,
+  or ``NULL`` when the cpuset has no bitmap (the process is not bound).
   The caller is responsible for releasing the string with ``free()``.
 
 
@@ -64,13 +64,10 @@ returned string included in the job-level information (via the
 use these strings to obtain their PU bindings via the
 ``PMIx_Parse_cpuset_string`` API.
 
-The returned string is prefixed by the ``source`` field of the provided
-``cpuset`` followed by a colon (e.g., ``"hwloc:0-3"``); the remainder of
-the string represents the PUs to which the process is bound as expressed
-by the underlying implementation. This prefix allows the reciprocal
-operation, :ref:`PMIx_server_generate_cpuset(3)
-<man3-PMIx_server_generate_cpuset>`, to route the string back to the
-subsystem that can decode it.
+The returned string is prefixed by ``"hwloc:"`` (e.g., ``"hwloc:0-3"``); the
+remainder of the string represents the PUs to which the process is bound as
+expressed by the underlying implementation. The reciprocal operation is
+:ref:`PMIx_server_generate_cpuset(3) <man3-PMIx_server_generate_cpuset>`.
 
 The operation is performed synchronously in the caller's thread; it does
 not thread-shift into the PMIx progress engine and does not invoke a
@@ -83,14 +80,14 @@ RETURN VALUE
 Returns one of the following:
 
 * ``PMIX_SUCCESS`` |mdash| the string was generated and returned in
-  ``cpuset_string``.
+  ``cpuset_string``, which is ``NULL`` when the cpuset has no ``bitmap``
+  (the process is not bound).
 * ``PMIX_ERR_INIT`` |mdash| the PMIx server library has not been
   initialized.
-* ``PMIX_ERR_BAD_PARAM`` |mdash| ``cpuset`` was ``NULL`` or its ``bitmap``
-  field was ``NULL``. In this case ``cpuset_string`` is set to ``NULL``.
-* another non-success PMIx error constant |mdash| no configured provider
-  recognized the ``source`` of the supplied cpuset, so no string could be
-  generated.
+* ``PMIX_ERR_BAD_PARAM`` |mdash| ``cpuset`` or ``cpuset_string`` was
+  ``NULL``. If only ``cpuset`` was, ``cpuset_string`` is set to ``NULL``.
+* another non-success PMIx error constant |mdash| the bitmap could not be
+  rendered, so no string was generated.
 
 PMIx error constants are defined in ``pmix_common.h``.
 
