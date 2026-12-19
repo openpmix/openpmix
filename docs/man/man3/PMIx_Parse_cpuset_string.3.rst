@@ -37,17 +37,18 @@ INPUT PARAMETERS
 
 * ``cpuset_string``: NULL-terminated string representation of the binding
   bitmap, as returned by :ref:`PMIx_Get(3) <man3-PMIx_Get>` using the
-  ``PMIX_CPUSET`` key. The string is expected to carry a source prefix
-  (e.g., ``"hwloc:"``) followed by the source-specific bitmap encoding.
+  ``PMIX_CPUSET`` key. The string carries a source prefix (e.g.,
+  ``"hwloc:"``), a colon, and the list of PUs (e.g., ``"hwloc:0-3,8"``).
 
 
 OUTPUT PARAMETERS
 -----------------
 
 * ``cpuset``: Pointer to a ``pmix_cpuset_t`` object where the parsed bitmap is
-  to be stored. On success, the object's ``source`` and ``bitmap`` fields are
-  populated; the caller is responsible for releasing the associated storage
-  with ``PMIx_Cpuset_destruct`` when done.
+  to be stored. On success, the object's ``bitmap`` field is populated, and
+  its ``source`` field is set to ``"hwloc"`` if it was ``NULL``; the caller is
+  responsible for releasing the associated storage with
+  ``PMIx_Cpuset_destruct`` when done.
 
 
 DESCRIPTION
@@ -58,10 +59,11 @@ Parse the string representation of the binding bitmap (as returned by
 corresponding PU binding location information in the provided
 ``pmix_cpuset_t`` object.
 
-The library selects the parser that matches the source prefix of
-``cpuset_string``. If the ``source`` field of ``cpuset`` was pre-set by the
-caller and does not match the underlying source that provided the binding
-bitmap, an error is returned.
+hwloc is the only implementation of a cpuset, so the list is read as hwloc's
+whatever the prefix says; the prefix may carry hwloc's version
+(``"hwloc:2.12.2:0-3"``), and the list is what follows the last colon. An
+empty list is an empty set. A ``source`` the caller set in ``cpuset`` before
+the call is kept as it is.
 
 
 RETURN VALUE
@@ -73,8 +75,7 @@ returned, including:
 
 * ``PMIX_ERR_INIT`` |mdash| the PMIx library has not been initialized.
 * ``PMIX_ERR_BAD_PARAM`` |mdash| the string is malformed |mdash| for example,
-  it lacks the ``source:`` delimiter, or the source-specific bitmap encoding
-  could not be parsed.
+  it lacks the ``source:`` delimiter, or the list could not be parsed.
 
 Any other negative value indicates an appropriate error condition. PMIx error
 constants are defined in ``pmix_common.h``.

@@ -823,6 +823,17 @@ same_value_identity(
     return true;
 }
 
+/* Did a segment simply not hold what was asked for? Any other failure -
+ * a value that would not copy out of it - ends a chain walk: the
+ * segments behind this one hold the values it was published to replace,
+ * so walking on would answer with those, and report success. */
+static bool
+segment_missed(
+    pmix_status_t rc
+) {
+    return (PMIX_ERR_NOT_FOUND == rc || PMIX_ERR_DATA_VALUE_NOT_FOUND == rc);
+}
+
 /* Drop entries added at or after "mark" that an earlier entry already
  * supplied. The list is filled newest generation first, so the earlier
  * copy is the current one and the later copy is stale. */
@@ -953,7 +964,7 @@ static pmix_status_t chain_fetch_nodeinfo(
         }
         mark = pmix_list_get_size(kvs);
         r2 = fetch_nodeinfo(peer, key, sd->nodeinfo, qualifiers, nqual, kvs);
-        if (PMIX_ERR_NOMEM == r2) {
+        if (PMIX_SUCCESS != r2 && !segment_missed(r2)) {
             return r2;
         }
         if (PMIX_SUCCESS == r2) {
@@ -987,7 +998,7 @@ static pmix_status_t chain_fetch_appinfo(
         }
         mark = pmix_list_get_size(kvs);
         r2 = fetch_appinfo(peer, key, sd->appinfo, qualifiers, nqual, kvs);
-        if (PMIX_ERR_NOMEM == r2) {
+        if (PMIX_SUCCESS != r2 && !segment_missed(r2)) {
             return r2;
         }
         if (PMIX_SUCCESS == r2) {
@@ -1051,7 +1062,7 @@ static pmix_status_t job_fetch(
         mark = pmix_list_get_size(kvs);
         r2 = pmix_hash_fetch(sd->local_hashtab, rank, key, qualifiers,
                              nqual, kvs, sd->keyindex);
-        if (PMIX_ERR_NOMEM == r2) {
+        if (PMIX_SUCCESS != r2 && !segment_missed(r2)) {
             return r2;
         }
         if (PMIX_SUCCESS != r2) {
@@ -1272,7 +1283,7 @@ modex_fetch(
         mark = pmix_list_get_size(kvs);
         r2 = pmix_hash_fetch(smmodex->hashtab, rank, key, qualifiers,
                              nqual, kvs, smmodex->keyindex);
-        if (PMIX_ERR_NOMEM == r2) {
+        if (PMIX_SUCCESS != r2 && !segment_missed(r2)) {
             return r2;
         }
         if (PMIX_SUCCESS == r2) {
@@ -1347,7 +1358,7 @@ local_fetch_tables(
         if (0 != (tables & LOCAL_TAB_LOCAL) && NULL != sm->hashtab) {
             r2 = pmix_hash_fetch(sm->hashtab, rank, key, qualifiers,
                                  nqual, kvs, sm->keyindex);
-            if (PMIX_ERR_NOMEM == r2) {
+            if (PMIX_SUCCESS != r2 && !segment_missed(r2)) {
                 return r2;
             }
             any = any || (PMIX_SUCCESS == r2);
@@ -1355,7 +1366,7 @@ local_fetch_tables(
         if (0 != (tables & LOCAL_TAB_GLOBAL) && NULL != sm->globaltab) {
             r2 = pmix_hash_fetch(sm->globaltab, rank, key, qualifiers,
                                  nqual, kvs, sm->keyindex);
-            if (PMIX_ERR_NOMEM == r2) {
+            if (PMIX_SUCCESS != r2 && !segment_missed(r2)) {
                 return r2;
             }
             any = any || (PMIX_SUCCESS == r2);
@@ -1861,7 +1872,7 @@ shmem3_fetch_from_job(
             pmix_list_t rkvs;
             PMIX_CONSTRUCT(&rkvs, pmix_list_t);
             rc = job_fetch(job, rank, NULL, NULL, 0, &rkvs);
-            if (PMIX_UNLIKELY(PMIX_ERR_NOMEM == rc)) {
+            if (PMIX_UNLIKELY(PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc)) {
                 PMIX_LIST_DESTRUCT(&rkvs);
                 return rc;
             }
@@ -1886,7 +1897,12 @@ shmem3_fetch_from_job(
             pmix_kval_t *kvi;
             PMIX_LIST_FOREACH(kvi, &rkvs, pmix_kval_t) {
                 PMIX_LOAD_KEY(iptr[i].key, kvi->key);
-                PMIx_Value_xfer(&iptr[i].value, kvi->value);
+                rc = PMIx_Value_xfer(&iptr[i].value, kvi->value);
+                if (PMIX_SUCCESS != rc) {
+                    PMIX_RELEASE(kv);
+                    PMIX_LIST_DESTRUCT(&rkvs);
+                    return rc;
+                }
                 i++;
             }
             // Add to the results.

@@ -57,6 +57,7 @@
 #include "src/mca/gds/base/base.h"
 #include "src/mca/gds/gds.h"
 #include "src/server/pmix_server_ops.h"
+#include "src/util/pmix_output.h"
 
 #include <dirent.h>
 #include <stddef.h>
@@ -2489,6 +2490,171 @@ static pmix_peer_t *mkgdspeer(const char *nspace, pmix_rank_t nprocs,
     p->info->peerid = 0;
     memcpy(&p->proc_type, &pmix_globals.mypeer->proc_type, sizeof(p->proc_type));
     return p;
+}
+
+/* How many times shmem3 said a job update changed nothing, in what the
+ * gds framework wrote to "log" since it was last rewound. */
+#define NOTHING_PUBLISHED "none of them changed - nothing published"
+
+static int count_unchanged(FILE *log)
+{
+    char line[1024];
+    int n = 0;
+
+    fflush(stderr);
+    rewind(log);
+    while (NULL != fgets(line, sizeof(line), log)) {
+        if (NULL != strstr(line, NOTHING_PUBLISHED)) {
+            n++;
+        }
+    }
+    return n;
+}
+
+/* A host restating a job's cpusets and topology unchanged publishes
+ * nothing.
+ *
+ * A segment holds a cpuset or topology in flat form, and the update
+ * compares each restated value with a copy taken back out of it. That
+ * copy says "hwloc" for its source, while the topology a host has from
+ * PMIx_Load_topology says "hwloc:<version>", one a host built may name
+ * no source at all, and an unbound process's cpuset has no bitmap to
+ * print. Each made a restatement count as a change, and a published
+ * segment is never taken back.
+ *
+ * What shmem3 publishes is not visible from here, so this reads its
+ * verbose output: an update that changes nothing says so. */
+static void test_shmem3_restatement(void)
+{
+    pmix_gds_base_module_t *mod;
+    pmix_info_t dir, info[5];
+    pmix_topology_t topo = PMIX_TOPOLOGY_STATIC_INIT;
+    pmix_cpuset_t bound, unbound, unsourced;
+    pmix_nspace_t ns;
+    pmix_status_t rc;
+    pmix_peer_t *peer;
+    pmix_buffer_t *reply;
+    uint32_t nprocs = 1;
+    char *nodemap, *procmap;
+    FILE *log;
+    int errfd, before;  // updates that published nothing, after the first
+
+    fprintf(stdout, "\n-- shmem3 restatement --\n");
+
+    PMIX_INFO_LOAD(&dir, PMIX_GDS_MODULE, "shmem3", PMIX_STRING);
+    mod = pmix_gds_base_assign_module(&dir, 1);
+    PMIX_INFO_DESTRUCT(&dir);
+    if (NULL == mod || 0 != strcmp(mod->name, "shmem3")) {
+        fprintf(stdout, "    SKIP  shmem3 is not available in this build\n");
+        return;
+    }
+    rc = PMIx_Load_topology(&topo);
+    if (PMIX_SUCCESS != rc || NULL == topo.topology) {
+        fprintf(stdout, "    SKIP  no local topology\n");
+        return;
+    }
+
+    /* the values are the caller's, carried by pointer, as a host hands
+     * them over: the topology keeps the source PMIx_Load_topology gave it */
+    PMIX_CPUSET_CONSTRUCT(&bound);
+    PMIx_Parse_cpuset_string("hwloc:0-3", &bound);
+    PMIX_CPUSET_CONSTRUCT(&unbound);
+    unbound.source = strdup("hwloc");
+    /* and one that names no source, which makes it hwloc's */
+    PMIX_CPUSET_CONSTRUCT(&unsourced);
+    PMIx_Parse_cpuset_string("hwloc:1,3", &unsourced);
+    free(unsourced.source);
+    unsourced.source = NULL;
+    for (int n = 0; n < 5; n++) {
+        PMIX_INFO_CONSTRUCT(&info[n]);
+    }
+    PMIX_INFO_LOAD(&info[0], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
+    PMIX_LOAD_KEY(info[1].key, "gds.test.restate.bound");
+    info[1].value.type = PMIX_PROC_CPUSET;
+    info[1].value.data.cpuset = &bound;
+    PMIX_LOAD_KEY(info[2].key, "gds.test.restate.unbound");
+    info[2].value.type = PMIX_PROC_CPUSET;
+    info[2].value.data.cpuset = &unbound;
+    PMIX_LOAD_KEY(info[3].key, PMIX_TOPOLOGY2);
+    info[3].value.type = PMIX_TOPO;
+    info[3].value.data.topo = &topo;
+    PMIX_LOAD_KEY(info[4].key, "gds.test.restate.unsourced");
+    info[4].value.type = PMIX_PROC_CPUSET;
+    info[4].value.data.cpuset = &unsourced;
+
+    nodemap = strdup(pmix_globals.hostname);
+    procmap = strdup("0");
+    {
+        pmix_info_t reg[7];
+
+        memcpy(reg, info, sizeof(info));
+        PMIX_INFO_LOAD(&reg[5], PMIX_NODE_MAP, nodemap, PMIX_STRING);
+        PMIX_INFO_LOAD(&reg[6], PMIX_PROC_MAP, procmap, PMIX_STRING);
+        PMIX_LOAD_NSPACE(ns, "gds-restate");
+        rc = PMIx_server_register_nspace(ns, nprocs, reg, 7, NULL, NULL);
+        PMIX_INFO_DESTRUCT(&reg[5]);
+        PMIX_INFO_DESTRUCT(&reg[6]);
+    }
+    free(nodemap);
+    free(procmap);
+    report("a job carrying cpusets and a topology registers", registered(rc));
+    if (!registered(rc)) {
+        goto out;
+    }
+    peer = mkgdspeer("gds-restate", nprocs, mod);
+    reply = PMIX_NEW(pmix_buffer_t);
+    PMIX_GDS_REGISTER_JOB_INFO(rc, peer, reply);
+    PMIX_RELEASE(reply);
+    report("its job segment builds", PMIX_SUCCESS == rc);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_RELEASE(peer);
+        goto out;
+    }
+
+    /* the framework's output stream is closed at verbosity 0 */
+    log = tmpfile();
+    errfd = (NULL == log) ? -1 : dup(STDERR_FILENO);
+    if (0 > errfd || 0 > dup2(fileno(log), STDERR_FILENO)) {
+        fprintf(stdout, "    SKIP  cannot capture the gds output\n");
+        if (NULL != log) {
+            fclose(log);
+        }
+        PMIX_RELEASE(peer);
+        goto dereg;
+    }
+    pmix_gds_base_framework.framework_output = pmix_output_open(NULL);
+    pmix_output_set_verbosity(pmix_gds_base_framework.framework_output, 2);
+
+    rc = PMIx_server_register_nspace(ns, -1, info, 5, NULL, NULL);
+    before = count_unchanged(log);
+    fseek(log, 0, SEEK_END);
+
+    /* and one that does change something */
+    PMIX_CPUSET_DESTRUCT(&bound);
+    PMIX_CPUSET_CONSTRUCT(&bound);
+    PMIx_Parse_cpuset_string("hwloc:4-7", &bound);
+    PMIx_server_register_nspace(ns, -1, info, 5, NULL, NULL);
+    fseek(log, 0, SEEK_END);
+
+    pmix_output_close(pmix_gds_base_framework.framework_output);
+    pmix_gds_base_framework.framework_output = -1;
+    fflush(stderr);
+    dup2(errfd, STDERR_FILENO);
+    close(errfd);
+
+    report("restating unchanged cpusets - one with no source - and a topology publishes nothing",
+           registered(rc) && 1 == before);
+    report("restating a changed cpuset publishes it", before == count_unchanged(log));
+    fclose(log);
+    PMIX_RELEASE(peer);
+
+dereg:
+    PMIx_server_deregister_nspace(ns, NULL, NULL);
+out:
+    PMIX_CPUSET_DESTRUCT(&bound);
+    PMIX_CPUSET_DESTRUCT(&unbound);
+    PMIX_CPUSET_DESTRUCT(&unsourced);
+    PMIx_Topology_destruct(&topo);
 }
 
 /* Drive the shmem3 module end to end: register a job, have it build its
@@ -5949,6 +6115,7 @@ int main(int argc, char **argv)
     test_one_copy();
     test_realm_classifiers();
     test_shmem3_job_segment();
+    test_shmem3_restatement();
     test_shmem3_job_data_without_segments();
     test_shmem3_reply_refresh_keeps_job_segment();
     test_shmem3_shared_session();

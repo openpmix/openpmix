@@ -393,13 +393,8 @@ pmix_status_t pmix_server_device_dists(pmix_server_caddy_t *cd,
     /* if the cpuset is NULL, see if we know the binding of the requesting process */
     if (NULL == cpuset.bitmap && !fromdev) {
         /* the unpack hands back a "hwloc" source string even when it
-         * carried no bitmap, and pmix_hwloc_parse_cpuset_string below
-         * overwrites that member with a fresh one - so give the first
-         * back now, while we still have the pointer to it */
-        if (NULL != cpuset.source) {
-            free(cpuset.source);
-            cpuset.source = NULL;
-        }
+         * carried no bitmap; pmix_hwloc_parse_cpuset_string below keeps
+         * it, and the cleanup releases it with the bitmap */
         PMIX_CONSTRUCT(&cb, pmix_cb_t);
         /* the cb destructor does not own cb.key, so point it at the
          * string constant rather than a strdup that nothing would free */

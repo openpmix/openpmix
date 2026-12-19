@@ -330,21 +330,17 @@ pmix_status_t pmix_bfrops_base_value_load(pmix_value_t *v,
             break;
         case PMIX_TOPO:
             topo = (pmix_topology_t *) data;
+            /* a copy, never the caller's own struct: the value releases
+             * what it holds */
+            v->data.topo = NULL;
             rc = pmix_bfrops_base_copy_topology(&v->data.topo, topo, PMIX_TOPO);
-            if (PMIX_ERR_INIT == rc || PMIX_ERR_NOT_SUPPORTED == rc) {
-                /* we are not initialized yet, so just copy the pointer */
-                v->data.topo = topo;
-                rc = PMIX_SUCCESS;
-            }
             break;
         case PMIX_PROC_CPUSET:
             cpuset = (pmix_cpuset_t *) data;
+            /* a copy, never the caller's own struct: the value releases
+             * what it holds */
+            v->data.cpuset = NULL;
             rc = pmix_bfrops_base_copy_cpuset(&v->data.cpuset, cpuset, PMIX_PROC_CPUSET);
-            if (PMIX_ERR_INIT == rc || PMIX_ERR_NOT_SUPPORTED == rc) {
-                /* we are not initialized yet, so just copy the pointer */
-                v->data.cpuset = cpuset;
-                rc = PMIX_SUCCESS;
-            }
             break;
         case PMIX_LOCTYPE:
             memcpy(&(v->data.locality), data, sizeof(pmix_locality_t));

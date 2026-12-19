@@ -23,10 +23,6 @@
 #include "src/include/pmix_config.h"
 
 #include <stdio.h>
-#include <string.h>
-#ifdef HAVE_STRINGS_H
-#    include <strings.h>
-#endif
 #ifdef HAVE_UNISTD_H
 #    include <unistd.h>
 #endif
@@ -312,19 +308,10 @@ static pmix_value_cmp_t cmp_topo(pmix_topology_t *t1,
     int ret;
     char *p1, *p2;
 
-    if (NULL == t1->source && NULL == t2->source) {
-        return PMIX_VALUE_COMPARISON_NOT_AVAIL;
-    }
-    if (NULL != t1->source && NULL == t2->source) {
-        return PMIX_VALUE_INCOMPATIBLE_OBJECTS;
-    } else if (NULL == t1->source && NULL != t2->source) {
-        return PMIX_VALUE_INCOMPATIBLE_OBJECTS;
-    }
-    /* both are not NULL. Only the "hwloc" prefix has to match: a
-     * source can carry hwloc's version ("hwloc:2.12.2", as
-     * PMIx_Load_topology reports), and a copy says just "hwloc" */
-    if (0 != strncasecmp(t1->source, "hwloc", 5) ||
-        0 != strncasecmp(t2->source, "hwloc", 5)) {
+    /* whatever their sources say, both are hwloc's - unless one is the
+     * flat form, which is a string - see pmix_hwloc_source_ok() */
+    if (!pmix_hwloc_source_ok(t1->source) ||
+        !pmix_hwloc_source_ok(t2->source)) {
         return PMIX_VALUE_INCOMPATIBLE_OBJECTS;
     }
 
@@ -363,20 +350,20 @@ static pmix_value_cmp_t cmp_cpuset(pmix_cpuset_t *cs1,
     int ret;
     char *p1, *p2;
 
-    if (NULL == cs1->source && NULL == cs2->source) {
-        return PMIX_VALUE_COMPARISON_NOT_AVAIL;
-    }
-    if (NULL != cs1->source && NULL == cs2->source) {
-        return PMIX_VALUE_INCOMPATIBLE_OBJECTS;
-    } else if (NULL == cs1->source && NULL != cs2->source) {
+    /* whatever their sources say, both are hwloc's - unless one is the
+     * flat form, which is a string - see pmix_hwloc_source_ok() */
+    if (!pmix_hwloc_source_ok(cs1->source) ||
+        !pmix_hwloc_source_ok(cs2->source)) {
         return PMIX_VALUE_INCOMPATIBLE_OBJECTS;
     }
-    /* both are not NULL. Only the "hwloc" prefix has to match: a
-     * source can carry hwloc's version ("hwloc:2.12.2", as
-     * PMIx_Load_topology reports), and a copy says just "hwloc" */
-    if (0 != strncasecmp(cs1->source, "hwloc", 5) ||
-        0 != strncasecmp(cs2->source, "hwloc", 5)) {
-        return PMIX_VALUE_INCOMPATIBLE_OBJECTS;
+
+    /* a NULL bitmap is a process that is not bound */
+    if (NULL == cs1->bitmap && NULL == cs2->bitmap) {
+        return PMIX_EQUAL;
+    } else if (NULL != cs1->bitmap && NULL == cs2->bitmap) {
+        return PMIX_VALUE1_GREATER;
+    } else if (NULL == cs1->bitmap && NULL != cs2->bitmap) {
+        return PMIX_VALUE2_GREATER;
     }
 
     /* stringify the cpusets. Pass the pmix_cpuset_t, not its inner hwloc

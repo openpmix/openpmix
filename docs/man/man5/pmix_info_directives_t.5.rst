@@ -68,7 +68,7 @@ denoting a particular characteristic of that structure. Defined values include:
      - This info is a qualifier to the primary value
    * - `PMIX_INFO_PERSISTENT`
      - 0x00000010
-     - The included :ref:`pmix_value_t <man5-pmix_value_t>` must not be free'd
+     - The included :ref:`pmix_value_t <man5-pmix_value_t>` must not be free'd. The flag belongs to the process that set it: an info unpacked from a buffer owns its value, and comes back without this flag.
    * - `PMIX_INFO_DIR_RESERVED`
      - 0xffff0000
      - The top 16-bits are reserved for internal use by implementers - these may be changed inside the PMIx library

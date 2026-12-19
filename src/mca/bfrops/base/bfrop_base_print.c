@@ -1859,7 +1859,12 @@ pmix_status_t pmix_bfrops_base_print_cpuset(char **output, char *prefix, pmix_cp
 
     PMIX_HIDE_UNUSED_PARAMS(type);
 
-    string = pmix_hwloc_print_cpuset(src);
+    /* a process that is not bound is a legal value with nothing for hwloc to render */
+    if (NULL != src && NULL == src->bitmap && pmix_hwloc_source_ok(src->source)) {
+        string = strdup("UNBOUND");
+    } else {
+        string = pmix_hwloc_print_cpuset(src);
+    }
     if (NULL == string) {
         return PMIX_ERR_NOT_SUPPORTED;
     }
@@ -2000,7 +2005,12 @@ pmix_status_t pmix_bfrops_base_print_topology(char **output, char *prefix, pmix_
 
     PMIX_HIDE_UNUSED_PARAMS(type);
 
-    string = pmix_hwloc_print_topology(src);
+    /* "no topology, use yours" is a legal value with nothing for hwloc to render */
+    if (NULL != src && NULL == src->topology && pmix_hwloc_source_ok(src->source)) {
+        string = strdup("EMPTY");
+    } else {
+        string = pmix_hwloc_print_topology(src);
+    }
     if (NULL == string) {
         return PMIX_ERR_NOT_SUPPORTED;
     }

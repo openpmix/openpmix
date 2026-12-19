@@ -641,15 +641,7 @@ static int payload_equal(const pmix_value_t *orig, const pmix_value_t *got)
  * One case: wrap, store, walk, protect, copy out, compare
  * ------------------------------------------------------------------ */
 
-/* Some payloads cannot be wrapped as they are: a heap copy of a cpuset
- * or topology with no source shares the pointer rather than copying it,
- * and one of an unbound cpuset fails. So such a case wraps an ordinary
- * payload and then makes the stored one what it should be, in place, and
- * compares with the payload it stands for. */
-typedef void (*mutate_fn_t)(pmix_value_t *v);
-
-static void run_case_as(const char *pname, const pmix_value_t *payload, container_t c,
-                        mutate_fn_t mutate, const pmix_value_t *expect)
+static void run_case(const char *pname, const pmix_value_t *payload, container_t c)
 {
     char name[256];
     pmix_value_t src, *stored = NULL, out;
@@ -667,24 +659,6 @@ static void run_case_as(const char *pname, const pmix_value_t *payload, containe
         report(name, 0);
         return;
     }
-    if (NULL != mutate) {
-        pmix_value_t *in;
-        if (C_DIRECT == c) {
-            in = (0 == direct_view(&src, &view)) ? &view : NULL;
-        } else {
-            in = (pmix_value_t *) unwrap(c, &src);
-        }
-        if (NULL == in) {
-            report(name, 0);
-            PMIx_Value_destruct(&src);
-            return;
-        }
-        mutate(in);
-    }
-    if (NULL == expect) {
-        expect = payload;
-    }
-
     region_used = 0;
     if (0 != mprotect(region, REGION_SIZE, PROT_READ | PROT_WRITE)) {
         report(name, 0);
@@ -725,7 +699,7 @@ static void run_case_as(const char *pname, const pmix_value_t *payload, containe
     } else {
         got = unwrap(c, &out);
     }
-    report(name, 0 == nstray && 0 == nlive && payload_equal(expect, got));
+    report(name, 0 == nstray && 0 == nlive && payload_equal(payload, got));
 
     PMIx_Value_destruct(&out);
     PMIx_Value_destruct(&src);
@@ -734,30 +708,18 @@ static void run_case_as(const char *pname, const pmix_value_t *payload, containe
 static void run_payload(const char *pname, const pmix_value_t *payload)
 {
     for (int c = 0; c < C_COUNT; c++) {
-        run_case_as(pname, payload, (container_t) c, NULL, NULL);
+        run_case(pname, payload, (container_t) c);
     }
 }
 
-static void run_payload_as(const char *pname, const pmix_value_t *payload,
-                           mutate_fn_t mutate, const pmix_value_t *expect)
-{
-    for (int c = 0; c < C_COUNT; c++) {
-        run_case_as(pname, payload, (container_t) c, mutate, expect);
-    }
-}
-
+/* A cpuset or topology need not name its source: one that does not is
+ * hwloc's. */
 static void drop_source(pmix_value_t *v)
 {
     char **src = (PMIX_PROC_CPUSET == v->type) ? &v->data.cpuset->source
                                                 : &v->data.topo->source;
     free(*src);
     *src = NULL;
-}
-
-static void unbind(pmix_value_t *v)
-{
-    hwloc_bitmap_free(v->data.cpuset->bitmap);
-    v->data.cpuset->bitmap = NULL;
 }
 
 /* ------------------------------------------------------------------
@@ -913,18 +875,23 @@ int main(int argc, char **argv)
     run_payload("infinite cpuset", &v);
     PMIx_Value_destruct(&v);
 
-    {
-        pmix_value_t unbound;
+    payload_unbound_cpuset(&v);
+    run_payload("unbound cpuset", &v);
+    PMIx_Value_destruct(&v);
 
-        payload_unbound_cpuset(&unbound);
-        payload_cpuset(&v, "1,3,5");
-        run_payload_as("unbound cpuset", &v, unbind, &unbound);
-        /* pack takes a NULL source as hwloc's, and so does a copy into a
-         * segment */
-        run_payload_as("cpuset with no source", &v, drop_source, NULL);
-        PMIx_Value_destruct(&v);
-        PMIx_Value_destruct(&unbound);
-    }
+    /* pack takes a NULL source as hwloc's, and so does a copy into a
+     * segment */
+    payload_cpuset(&v, "1,3,5");
+    drop_source(&v);
+    run_payload("cpuset with no source", &v);
+    PMIx_Value_destruct(&v);
+
+    /* and so is one that names another source */
+    payload_cpuset(&v, "2,4");
+    free(v.data.cpuset->source);
+    v.data.cpuset->source = strdup("other");
+    run_payload("cpuset naming another source", &v);
+    PMIx_Value_destruct(&v);
 
     payload_dbuf(&v);
     run_payload("data buffer", &v);
@@ -936,7 +903,8 @@ int main(int argc, char **argv)
 
     /* PMIX_TOPOLOGY_STATIC_INIT: no source and no topology */
     payload_empty_topo(&v);
-    run_payload_as("empty topology with no source", &v, drop_source, NULL);
+    drop_source(&v);
+    run_payload("empty topology with no source", &v);
     PMIx_Value_destruct(&v);
 
     payload_persistent_info(&v);
@@ -966,7 +934,10 @@ int main(int argc, char **argv)
         snprintf(path, sizeof(path), "%s/%s", PMIX_TEST_TOPO_DIR, "intel-4gpu.xml");
         if (0 == payload_topo_file(&v, path)) {
             run_payload("topology with I/O objects", &v);
-            run_payload_as("topology with no source", &v, drop_source, NULL);
+            drop_source(&v);
+            run_payload("topology with no source", &v);
+            v.data.topo->source = strdup("other");
+            run_payload("topology naming another source", &v);
             PMIx_Value_destruct(&v);
         } else {
             fprintf(stdout, "  SKIP: could not load %s\n", path);
