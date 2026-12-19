@@ -292,6 +292,18 @@ component safely rejects a newer type.
 | `bfrop_base_macro_backers.c` | the out-of-line function bodies **backing the public inline PMIx utility macros** — `PMIx_Load_key`, `PMIx_Check_key`, the `PMIx_Argv_*` family, `PMIx_Value_*` / `PMIx_Info_*` construct/xfer/etc. |
 | `bfrop_base_tma.h` | inline "TMA" (custom memory-allocator) variants of the buffer/value helpers; the non-TMA public entry points pass `tma == NULL` to use the default heap |
 
+**A non-NULL `tma` is a gds/shmem3 segment's allocator**, and every
+`tma_` copy and free must pass it all the way down, at every depth and
+for every element type: a reader follows the stored pointers in another
+process, so one call that falls back to the heap (`value_xfer`,
+`PMIx_Data_copy_payload`, the hwloc dups) leaves the reader an address in
+the server. Cpusets and topologies are stored flat through an allocator
+(see `PMIX_HWLOC_FLAT_SOURCE` in `src/hwloc/AGENTS.md`); data buffers go
+through `pmix_bfrops_base_tma_copy_dbuf_payload()`, which also never
+writes its source, since a reader's segment is read-only.
+`test/unit/tma_segment_copy` checks every container against a test
+allocator - add a case there when a type gains pointers.
+
 Note the last two entries: a surprising amount of the **public PMIx C
 API surface** (argv utilities, info-list builders, value construct/load/
 compare, `PMIx_Value_get_number`) is actually implemented here in

@@ -74,7 +74,12 @@
  *    whatever followed it. */
 /* 4: a local generation keeps its PMIX_GLOBAL values in a second table,
  *    globaltab, apart from its PMIX_LOCAL ones. */
-#define PMIX_GDS_SHMEM3_LAYOUT_VERSION 4u
+/* 5: every value type lives in the segment. A cpuset and a topology are
+ *    stored flat (see PMIX_HWLOC_FLAT_SOURCE in src/hwloc/pmix_hwloc.h)
+ *    and a data buffer's bytes are the segment's, so nothing is left out
+ *    and the "incomplete" flag of version 3 is gone. A peer built before
+ *    this would read a flat cpuset's string as an hwloc bitmap. */
+#define PMIX_GDS_SHMEM3_LAYOUT_VERSION 5u
 
 #define PMIX_GDS_SHMEM3_LAYOUT_ID                                            \
     ((uint32_t)(                                                             \
@@ -274,10 +279,6 @@ typedef struct {
     pmix_list_t *sessioninfo;
     /** Node information. */
     pmix_list_t *nodeinfo;
-    /** A value was left out of this segment because its type keeps its
-     *  payload outside the value (see pmix_gds_shmem3_segment_can_hold),
-     *  so a request for "everything" here must go to the server. */
-    bool incomplete;
 } pmix_gds_shmem3_shared_session_data_t;
 
 /* One segment in a chain of them, newest first.
@@ -457,8 +458,6 @@ typedef struct {
      * Clients map the segment read-only, so they must reach this only
      * through pmix_hash_find_key() and friends, which never register. */
     pmix_keyindex_t *keyindex;
-    /** A value was left out of this segment - see the session's. */
-    bool incomplete;
 } pmix_gds_shmem3_shared_job_data_t;
 
 typedef struct {
@@ -501,9 +500,6 @@ typedef struct {
      * Clients map the segment read-only, so they must reach this only
      * through pmix_hash_find_key() and friends, which never register. */
     pmix_keyindex_t *keyindex;
-    /** A value was left out of this segment - see the session's. A
-     *  NULL-key request reaching this segment then declines. */
-    bool incomplete;
 } pmix_gds_shmem3_shared_modex_data_t;
 
 /* A key this job has been told to stop answering for.

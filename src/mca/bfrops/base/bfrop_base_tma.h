@@ -12,7 +12,7 @@
  * Copyright (c) 2015-2020 Intel, Inc.  All rights reserved.
  * Copyright (c) 2019      Mellanox Technologies, Inc.
  *                         All rights reserved.
- * Copyright (c) 2021-2025 Nanook Consulting  All rights reserved.
+ * Copyright (c) 2021-2026 Nanook Consulting  All rights reserved.
  * Copyright (c) 2022      IBM Corporation.  All rights reserved.
  * Copyright (c) 2022-2023 Triad National Security, LLC. All rights reserved.
  * $COPYRIGHT$
@@ -1020,11 +1020,17 @@ pmix_status_t pmix_bfrops_base_tma_info_xfer(pmix_info_t *dest,
     }
     pmix_bfrops_base_tma_load_key(dest->key, src->key, tma);
     dest->flags = src->flags;
-    if (pmix_bfrops_base_tma_info_is_persistent(src, tma)) {
+    if (NULL == tma && pmix_bfrops_base_tma_info_is_persistent(src, tma)) {
         memcpy(&dest->value, &src->value, sizeof(pmix_value_t));
         rc = PMIX_SUCCESS;
     }
     else {
+        /* Through an allocator the copy is always deep: the value it
+         * would share lives outside the allocator's memory. The copy
+         * owns what it holds, so it is not persistent. */
+        if (NULL != tma) {
+            dest->flags &= ~PMIX_INFO_PERSISTENT;
+        }
         rc = pmix_bfrops_base_tma_value_xfer(&dest->value, &src->value, tma);
     }
     return rc;
@@ -1082,9 +1088,9 @@ static inline
 void pmix_bfrops_base_tma_topology_destruct(pmix_topology_t *t,
                                             pmix_tma_t *tma)
 {
-    PMIX_HIDE_UNUSED_PARAMS(tma);
-    // TODO(skg) Add TMA support when necessary.
-    pmix_hwloc_destruct_topology(t);
+    /* through an allocator, a topology is stored flat - see
+     * PMIX_HWLOC_FLAT_SOURCE */
+    pmix_hwloc_tma_destruct_topology(t, tma);
 }
 
 static inline
@@ -1115,8 +1121,9 @@ pmix_status_t pmix_bfrops_base_tma_copy_topology(pmix_topology_t **dest,
     if (PMIX_UNLIKELY(NULL == dst)) {
         return PMIX_ERR_NOMEM;
     }
-    // TODO(skg) Add TMA support when necessary.
-    pmix_status_t rc = pmix_hwloc_copy_topology(dst, src);
+    /* through an allocator this stores the flat form, and a flat source
+     * copied without one is rebuilt - see PMIX_HWLOC_FLAT_SOURCE */
+    pmix_status_t rc = pmix_hwloc_tma_copy_topology(dst, src, tma);
     if (PMIX_SUCCESS == rc) {
         *dest = dst;
     }
@@ -1152,9 +1159,9 @@ static inline
 void pmix_bfrops_base_tma_cpuset_destruct(pmix_cpuset_t *c,
                                           pmix_tma_t *tma)
 {
-    PMIX_HIDE_UNUSED_PARAMS(tma);
-    // TODO(skg) Add TMA support when necessary.
-    pmix_hwloc_destruct_cpuset(c);
+    /* through an allocator, a cpuset is stored flat - see
+     * PMIX_HWLOC_FLAT_SOURCE */
+    pmix_hwloc_tma_destruct_cpuset(c, tma);
 }
 
 static inline
@@ -1198,8 +1205,9 @@ pmix_status_t pmix_bfrops_base_tma_copy_cpuset(pmix_cpuset_t **dest,
     if (PMIX_UNLIKELY(NULL == dst)) {
         return PMIX_ERR_NOMEM;
     }
-    // TODO(skg) Add TMA support when necessary.
-    pmix_status_t rc = pmix_hwloc_copy_cpuset(dst, src);
+    /* through an allocator this stores the flat form, and a flat source
+     * copied without one is rebuilt - see PMIX_HWLOC_FLAT_SOURCE */
+    pmix_status_t rc = pmix_hwloc_tma_copy_cpuset(dst, src, tma);
     if (PMIX_SUCCESS == rc) {
         *dest = dst;
     }
@@ -2247,16 +2255,17 @@ void pmix_bfrops_base_tma_pdata_load(pmix_pdata_t *dest,
 }
 
 static inline
-void pmix_bfrops_base_tma_pdata_xfer(pmix_pdata_t *dest,
-                                     const pmix_pdata_t *src,
-                                     pmix_tma_t *tma)
+pmix_status_t pmix_bfrops_base_tma_pdata_xfer(pmix_pdata_t *dest,
+                                              const pmix_pdata_t *src,
+                                              pmix_tma_t *tma)
 {
-    if (NULL != dest && NULL != src) {
-        memset(dest, 0, sizeof(*dest));
-        pmix_bfrops_base_tma_load_procid(&dest->proc, src->proc.nspace, src->proc.rank, tma);
-        pmix_bfrops_base_tma_load_key(dest->key, src->key, tma);
-        pmix_bfrops_base_tma_value_xfer(&dest->value, &src->value, tma);
+    if (NULL == dest || NULL == src) {
+        return PMIX_ERR_BAD_PARAM;
     }
+    memset(dest, 0, sizeof(*dest));
+    pmix_bfrops_base_tma_load_procid(&dest->proc, src->proc.nspace, src->proc.rank, tma);
+    pmix_bfrops_base_tma_load_key(dest->key, src->key, tma);
+    return pmix_bfrops_base_tma_value_xfer(&dest->value, &src->value, tma);
 }
 
 static inline
@@ -2613,6 +2622,40 @@ void pmix_bfrops_base_tma_data_buffer_release(pmix_data_buffer_t *b,
     }
 }
 
+/* Copy the payload of src - its unread bytes, from unpack_ptr to pack_ptr,
+ * which is what PMIx_Data_copy_payload copies - into the empty dest,
+ * allocating from tma.
+ *
+ * Not PMIx_Data_copy_payload: that one writes its source (it moves the
+ * source's pointers into a pmix_buffer_t and back), and the source may be
+ * in a segment another process wrote and this one maps read-only. It also
+ * allocates from the heap whatever allocator it is handed. A data buffer
+ * carries no buffer type, so its bytes are all there is to copy. */
+static inline
+pmix_status_t pmix_bfrops_base_tma_copy_dbuf_payload(pmix_data_buffer_t *dest,
+                                                     const pmix_data_buffer_t *src,
+                                                     pmix_tma_t *tma)
+{
+    size_t to_copy;
+
+    /* nothing to copy, as PMIx_Data_copy_payload() has it */
+    if (NULL == src || NULL == src->base_ptr || NULL == src->unpack_ptr ||
+        NULL == src->pack_ptr || src->pack_ptr <= src->unpack_ptr) {
+        return PMIX_SUCCESS;
+    }
+    to_copy = (size_t) (src->pack_ptr - src->unpack_ptr);
+    dest->base_ptr = (char *) pmix_tma_malloc(tma, to_copy);
+    if (PMIX_UNLIKELY(NULL == dest->base_ptr)) {
+        return PMIX_ERR_NOMEM;
+    }
+    memcpy(dest->base_ptr, src->unpack_ptr, to_copy);
+    dest->unpack_ptr = dest->base_ptr;
+    dest->pack_ptr = dest->base_ptr + to_copy;
+    dest->bytes_allocated = to_copy;
+    dest->bytes_used = to_copy;
+    return PMIX_SUCCESS;
+}
+
 static inline
 pmix_status_t pmix_bfrops_base_tma_copy_dbuf(pmix_data_buffer_t **dest,
                                              pmix_data_buffer_t *src,
@@ -2625,9 +2668,13 @@ pmix_status_t pmix_bfrops_base_tma_copy_dbuf(pmix_data_buffer_t **dest,
     if (PMIX_UNLIKELY(NULL == p)) {
         return PMIX_ERR_NOMEM;
     }
+    pmix_status_t rc = pmix_bfrops_base_tma_copy_dbuf_payload(p, src, tma);
+    if (PMIX_SUCCESS != rc) {
+        pmix_tma_free(tma, p);
+        return rc;
+    }
     *dest = p;
-    // TODO(skg) Add TMA support when necessary.
-    return PMIx_Data_copy_payload(p, src);
+    return PMIX_SUCCESS;
 }
 
 static inline
@@ -2960,8 +3007,12 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
         pmix_value_t *const pv = (pmix_value_t *)p->array;
         pmix_value_t *const sv = (pmix_value_t *)src->array;
         for (size_t n = 0; n < src->size; n++) {
-            if (PMIX_SUCCESS != (rc = pmix_bfrops_base_value_xfer(&pv[n], &sv[n]))) {
+            /* through tma, like every other element type: each element's
+             * own strings, bytes and nested arrays belong where the
+             * array does */
+            if (PMIX_SUCCESS != (rc = pmix_bfrops_base_tma_value_xfer(&pv[n], &sv[n], tma))) {
                 pmix_bfrops_base_tma_value_free(pv, src->size, tma);
+                p->array = NULL;
                 break;
             }
         }
@@ -3008,17 +3059,23 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
             if (0 < sa[n].ninfo && NULL != sa[n].info) {
                 pa[n].info = pmix_bfrops_base_tma_info_create(sa[n].ninfo, tma);
                 if (PMIX_UNLIKELY(NULL == pa[n].info)) {
-                    pmix_bfrops_base_tma_app_free(pa, p->size, tma);
                     rc = PMIX_ERR_NOMEM;
                     break;
                 }
                 pa[n].ninfo = sa[n].ninfo;
-                for (size_t m = 0; m < pa[n].ninfo; m++) {
-                    pmix_bfrops_base_tma_info_xfer(
+                for (size_t m = 0; m < pa[n].ninfo && PMIX_SUCCESS == rc; m++) {
+                    rc = pmix_bfrops_base_tma_info_xfer(
                         &pa[n].info[m], &sa[n].info[m], tma
                     );
                 }
+                if (PMIX_SUCCESS != rc) {
+                    break;
+                }
             }
+        }
+        if (PMIX_SUCCESS != rc) {
+            pmix_bfrops_base_tma_app_free(pa, p->size, tma);
+            p->array = NULL;
         }
         break;
     }
@@ -3031,7 +3088,12 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
         pmix_info_t *const p1 = (pmix_info_t *)p->array;
         pmix_info_t *const s1 = (pmix_info_t *)src->array;
         for (size_t n = 0; n < src->size; n++) {
-            pmix_bfrops_base_tma_info_xfer(&p1[n], &s1[n], tma);
+            rc = pmix_bfrops_base_tma_info_xfer(&p1[n], &s1[n], tma);
+            if (PMIX_SUCCESS != rc) {
+                pmix_bfrops_base_tma_info_free(p1, src->size, tma);
+                p->array = NULL;
+                break;
+            }
         }
         break;
     }
@@ -3044,7 +3106,12 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
         pmix_pdata_t *const pd = (pmix_pdata_t *)p->array;
         pmix_pdata_t *const sd = (pmix_pdata_t *)src->array;
         for (size_t n = 0; n < src->size; n++) {
-            pmix_bfrops_base_tma_pdata_xfer(&pd[n], &sd[n], tma);
+            rc = pmix_bfrops_base_tma_pdata_xfer(&pd[n], &sd[n], tma);
+            if (PMIX_SUCCESS != rc) {
+                pmix_bfrops_base_tma_pdata_free(pd, src->size, tma);
+                p->array = NULL;
+                break;
+            }
         }
         break;
     }
@@ -3056,9 +3123,21 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
         }
         pmix_buffer_t *const pb = (pmix_buffer_t *)p->array;
         pmix_buffer_t *const sb = (pmix_buffer_t *)src->array;
+        size_t nbuilt = 0;
         for (size_t n = 0; n < src->size; n++) {
             PMIX_CONSTRUCT(&pb[n], pmix_buffer_t, tma);
-            pmix_bfrops_base_tma_copy_payload(&pb[n], &sb[n], tma);
+            nbuilt++;
+            rc = pmix_bfrops_base_tma_copy_payload(&pb[n], &sb[n], tma);
+            if (PMIX_SUCCESS != rc) {
+                break;
+            }
+        }
+        if (PMIX_SUCCESS != rc) {
+            for (size_t n = 0; n < nbuilt; n++) {
+                PMIX_DESTRUCT(&pb[n]);
+            }
+            pmix_tma_free(tma, pb);
+            p->array = NULL;
         }
         break;
     }
@@ -3116,11 +3195,22 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
                 }
                 rc = pmix_bfrops_base_tma_value_xfer(pk[n].value, sk[n].value, tma);
                 if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-                    pmix_bfrops_base_tma_value_free(pk[n].value, 1, tma);
-                    rc = PMIX_ERR_NOMEM;
                     break;
                 }
             }
+        }
+        if (PMIX_SUCCESS != rc) {
+            /* the elements not reached are zeroed */
+            for (size_t n = 0; n < src->size; n++) {
+                if (NULL != pk[n].key) {
+                    pmix_tma_free(tma, pk[n].key);
+                }
+                if (NULL != pk[n].value) {
+                    pmix_bfrops_base_tma_value_free(pk[n].value, 1, tma);
+                }
+            }
+            pmix_tma_free(tma, pk);
+            p->array = NULL;
         }
         break;
     }
@@ -3247,17 +3337,24 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
                     rc = PMIX_ERR_NOMEM;
                     break;
                 }
-                for (size_t m = 0; m < sq[n].nqual; m++) {
-                    pmix_bfrops_base_tma_info_xfer(
+                pq[n].nqual = sq[n].nqual;
+                for (size_t m = 0; m < sq[n].nqual && PMIX_SUCCESS == rc; m++) {
+                    rc = pmix_bfrops_base_tma_info_xfer(
                         &pq[n].qualifiers[m], &sq[n].qualifiers[m], tma
                     );
                 }
-                pq[n].nqual = sq[n].nqual;
+                if (PMIX_SUCCESS != rc) {
+                    break;
+                }
             }
             else {
                 pq[n].qualifiers = NULL;
                 pq[n].nqual = 0;
             }
+        }
+        if (PMIX_SUCCESS != rc) {
+            pmix_bfrops_base_tma_query_free(pq, src->size, tma);
+            p->array = NULL;
         }
         break;
     }
@@ -3330,8 +3427,7 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
         pmix_cpuset_t *const pcpuset = (pmix_cpuset_t *)p->array;
         pmix_cpuset_t *const scpuset = (pmix_cpuset_t *)src->array;
         for (size_t n = 0; n < src->size; n++) {
-            // TODO(skg) Add TMA support when necessary.
-            rc = pmix_hwloc_copy_cpuset(&pcpuset[n], &scpuset[n]);
+            rc = pmix_hwloc_tma_copy_cpuset(&pcpuset[n], &scpuset[n], tma);
             if (PMIX_SUCCESS != rc) {
                 /* release the elements *and* the block exactly once, and
                  * through the allocator that produced it. The previous
@@ -3534,14 +3630,18 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
         pmix_data_buffer_t *const pdb = (pmix_data_buffer_t *)p->array;
         pmix_data_buffer_t *const sdb = (pmix_data_buffer_t *)src->array;
         for (size_t n = 0; n < src->size; n++) {
-            /* PMIx_Data_copy_payload, not the internal
-             * pmix_bfrops_base_tma_copy_payload: the two buffer types are
-             * NOT layout-compatible. pmix_buffer_t leads with a
-             * pmix_object_t and a type field that pmix_data_buffer_t does
-             * not have, so casting one to the other reads every field
-             * from the wrong offset. */
-            rc = PMIx_Data_copy_payload(&pdb[n], &sdb[n]);
+            /* the data-buffer copy, not pmix_bfrops_base_tma_copy_payload:
+             * the two buffer types are NOT layout-compatible.
+             * pmix_buffer_t leads with a pmix_object_t and a type field
+             * that pmix_data_buffer_t does not have, so casting one to
+             * the other reads every field from the wrong offset. */
+            rc = pmix_bfrops_base_tma_copy_dbuf_payload(&pdb[n], &sdb[n], tma);
             if (PMIX_SUCCESS != rc) {
+                for (size_t m = 0; m < n; m++) {
+                    pmix_bfrops_base_tma_data_buffer_destruct(&pdb[m], tma);
+                }
+                pmix_tma_free(tma, pdb);
+                p->array = NULL;
                 break;
             }
         }
@@ -3556,8 +3656,7 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
         pmix_topology_t *const ptp = (pmix_topology_t *)p->array;
         pmix_topology_t *const stp = (pmix_topology_t *)src->array;
         for (size_t n = 0; n < src->size; n++) {
-            // TODO(skg) Add TMA support when necessary.
-            rc = pmix_hwloc_copy_topology(&ptp[n], &stp[n]);
+            rc = pmix_hwloc_tma_copy_topology(&ptp[n], &stp[n], tma);
             if (PMIX_SUCCESS != rc) {
                 pmix_bfrops_base_tma_topology_free(ptp, src->size, tma);
                 p->array = NULL;
@@ -3765,6 +3864,11 @@ pmix_status_t pmix_bfrops_base_tma_value_xfer(pmix_value_t *p,
         break;
     case PMIX_TOPO:
         rc = pmix_bfrops_base_tma_copy_topology(&p->data.topo, src->data.topo, PMIX_TOPO, tma);
+        if (NULL != tma) {
+            /* never the pointer: it would lead out of the allocator's
+             * memory */
+            return rc;
+        }
         if (PMIX_ERR_INIT == rc || PMIX_ERR_NOT_SUPPORTED == rc) {
             /* we are being asked to do this before init, so
              * just copy the pointer across */
@@ -3773,6 +3877,11 @@ pmix_status_t pmix_bfrops_base_tma_value_xfer(pmix_value_t *p,
         break;
     case PMIX_PROC_CPUSET:
         rc = pmix_bfrops_base_tma_copy_cpuset(&p->data.cpuset, src->data.cpuset, PMIX_PROC_CPUSET, tma);
+        if (NULL != tma) {
+            /* never the pointer: it would lead out of the allocator's
+             * memory */
+            return rc;
+        }
         if (PMIX_ERR_INIT == rc || PMIX_ERR_NOT_SUPPORTED == rc) {
             /* we are being asked to do this before init, so
              * just copy the pointer across */
@@ -3920,12 +4029,10 @@ void pmix_bfrops_base_tma_data_array_destruct(pmix_data_array_t *d,
             pmix_bfrops_base_tma_regattr_free(d->array, d->size, tma);
             break;
         case PMIX_PROC_CPUSET:
-            // TODO(skg) Add TMA support when necessary.
-            pmix_hwloc_release_cpuset(d->array, d->size);
+            pmix_bfrops_base_tma_cpuset_free(d->array, d->size, tma);
             break;
         case PMIX_TOPO:
-            // TODO(skg) Add TMA support when necessary.
-            pmix_hwloc_release_topology(d->array, d->size);
+            pmix_bfrops_base_tma_topology_free(d->array, d->size, tma);
             break;
         case PMIX_GEOMETRY:
             pmix_bfrops_base_tma_geometry_free(d->array, d->size, tma);
@@ -3955,8 +4062,11 @@ void pmix_bfrops_base_tma_data_array_destruct(pmix_data_array_t *d,
             pmix_byte_object_t *const bo = (pmix_byte_object_t *)d->array;
             for (size_t n = 0; n < d->size; n++) {
                 if (NULL != bo[n].bytes) {
-                    // TODO(skg) Add TMA support when necessary.
-                    pmix_preg.release(bo[n].bytes);
+                    if (NULL != tma) {
+                        pmix_tma_free(tma, bo[n].bytes);
+                    } else {
+                        pmix_preg.release(bo[n].bytes);
+                    }
                 }
             }
             pmix_tma_free(tma, d->array);
@@ -4289,8 +4399,7 @@ void pmix_bfrops_base_tma_value_destruct(pmix_value_t *v,
             break;
         case PMIX_PROC_CPUSET:
             if (NULL != v->data.cpuset) {
-                // TODO(skg) Add TMA support when necessary.
-                pmix_hwloc_release_cpuset(v->data.cpuset, 1);
+                pmix_bfrops_base_tma_cpuset_free(v->data.cpuset, 1, tma);
             }
             break;
         case PMIX_GEOMETRY:
@@ -4335,8 +4444,13 @@ void pmix_bfrops_base_tma_value_destruct(pmix_value_t *v,
             break;
         case PMIX_REGEX:
             if (NULL != v->data.bo.bytes) {
-                // TODO(skg) Add TMA support when necessary.
-                pmix_preg.release(v->data.bo.bytes);
+                /* through an allocator, the bytes were copied in as a
+                 * byte object (see value_xfer) and are the allocator's */
+                if (NULL != tma) {
+                    pmix_tma_free(tma, v->data.bo.bytes);
+                } else {
+                    pmix_preg.release(v->data.bo.bytes);
+                }
             }
             break;
         case PMIX_DATA_BUFFER:

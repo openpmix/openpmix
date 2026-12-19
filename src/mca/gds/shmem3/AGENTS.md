@@ -247,14 +247,15 @@ not reach for a mutex.
 The core mechanism is a **bump allocator over shared memory**, the
 `pmix_tma_t` ("temporary memory allocator") wired up in `gds_shmem3.c`:
 
-- A job uses up to three segments, identified by
+- A job uses four kinds of segment, identified by
   `pmix_gds_shmem3_job_shmem3_id_t`: **`JOB`** (`smdata` — jobinfo,
   nodeinfo, appinfo lists + a local hash table), **`SESSION`**
-  (`session->smdata`), and **`MODEX`** (`smmodex` — the modex hash table).
+  (`session->smdata`), **`MODEX`** (`smmodex` — the modex hash table)
+  and **`LOCAL`** (`smlocal` — what the server's own clients committed
+  at `PMIX_LOCAL` and `PMIX_GLOBAL`).
 - **Server (writer).** `shmem3_segment_create_and_attach` pre-sizes a
   segment (data size × empirical "fluff" × the `segment_size_multiplier`
-  MCA param), creates it in a directory the host names - as a file whose
-  name is removed at once, see "Who may open a segment" - finds a free
+  MCA param), creates it as a memfd - see "Who may open a segment" - finds a free
   virtual-address hole with `pmix_vmem_find_hole`, and mmaps
   the segment there with `PMIX_SHMEM_MUST_MAP_AT_RADDR`. It retries on a
   lost hole (another thread, `dlopen`, the allocator, or ASan can steal the
@@ -793,8 +794,7 @@ own clients put at `PMIX_LOCAL` and `PMIX_GLOBAL` scope. The design is in
   published, `local_drop_published()` takes each value it holds out of
   `mypeer`'s `hash` store (`PMIX_GDS_DROP_PUBLISHED`). What stays in
   `hash`: `PMIX_REMOTE` puts (never published), values committed since
-  the last build, and values `pmix_gds_shmem3_segment_can_hold()`
-  refuses. So no server code may read a client's posted data with a bare
+  the last build. So no server code may read a client's posted data with a bare
   `PMIX_GDS_FETCH_KV` on `mypeer`: it goes through
   `pmix_gds_base_fetch_committed()` (see
   [`../base/AGENTS.md`](../base/AGENTS.md)), which reads this module's
@@ -865,19 +865,39 @@ against ours (`pmix_gds_base_host_locality()`), the reader's
 `PMIX_LOCAL`/`PMIX_REMOTE` scope standing in when the job data has none.
 Nothing of `nptr` is touched - this runs on the application's thread.
 
-### Values that cannot be shared
+### Every value type lives in the segment
 
-`pmix_gds_shmem3_segment_can_hold()` (`gds_shmem3_utils.c`) refuses
-`PMIX_PROC_CPUSET`, `PMIX_TOPO` and `PMIX_DATA_BUFFER`, at any depth of an
-info or value array: their copy routines allocate the payload from the
-copier's heap, so a reader would dereference an address in the server.
-Every segment writer - job, session, node, app, proc data, job updates,
-modex, local - goes through `pmix_gds_shmem3_hold_back()`, and a segment
-that left something out is marked `incomplete`; a `NULL`-key read of a
-job any of whose segments is incomplete declines (`job_incomplete()`), so
-the server answers it. A held-back modex value is stored in the server's
-own `hash` (the segment is otherwise its only copy there); every other
-held-back value is already in it.
+A reader follows every pointer in a stored value at the address the
+server wrote it, so everything a stored value reaches has to be inside
+the segment, at every depth and for every element type. Every copy into
+a segment goes through `pmix_bfrops_base_tma_copy_value()` with the
+segment's allocator, and every copy routine in
+[`bfrop_base_tma.h`](../../bfrops/base/bfrop_base_tma.h) passes that
+allocator down. Three types cannot simply be copied with it:
+
+- **A cpuset and a topology are hwloc objects**, and hwloc allocates them
+  itself (`hwloc_bitmap_dup()`, `hwloc_topology_dup()`) with no way to
+  supply an allocator. Through an allocator they are stored **flat**: a
+  cpuset as its list-format string, a topology as its XML export, both
+  under the source `PMIX_HWLOC_FLAT_SOURCE` (see
+  [`src/hwloc/pmix_hwloc.h`](../../../hwloc/pmix_hwloc.h)). A copy out of
+  the segment - with no allocator - rebuilds a live object, so a reader
+  gets the type that was put. Rebuilding a topology parses its XML on
+  every read; that was judged acceptable, since topologies rarely travel
+  this way.
+- **A data buffer is copied by `pmix_bfrops_base_tma_copy_dbuf_payload()`**,
+  not `PMIx_Data_copy_payload()`: the latter allocates from the heap and
+  writes its source, which a reader maps read-only.
+
+Nothing is left out of a segment, so a segment needs no record of having
+left something out. This replaced a hold-back that kept these three
+types in the server's own store and marked the segment `incomplete`;
+its checks looked inside only info and value arrays, so the types still
+reached a segment inside any other container, with heap pointers.
+`test/unit/tma_segment_copy` checks every container and payload through a
+test allocator over one region (every pointer inside it, the copy-out
+read-only); `test/unit/shmem3_value_types` reads each back from a real
+client with `PMIX_OPTIONAL`.
 
 ### A modex that outgrows its segment
 
@@ -1097,7 +1117,7 @@ arriving onto an empty chain. A chain that is a suffix of the server's
 still answers a keyed read correctly: its newest copy of a key is the
 newest there is, and a key it lacks misses and goes to the server. A
 NULL-key read cannot tell what is missing, so `modex_fetch()` declines
-it, and `job_incomplete()` counts the flag. The next whole generation
+it, and `job_incomplete()` reports the flag. The next whole generation
 clears it.
 
 A client numbers its modex generations by the server's number
