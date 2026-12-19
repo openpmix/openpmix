@@ -66,6 +66,9 @@ The ``bitmap`` field is an opaque pointer to the implementation-specific
 structure that holds the actual binding (e.g., an ``hwloc_cpuset_t``). Its
 interpretation depends on the value of ``source``.
 
+When two cpusets are compared, any two sources beginning with ``"hwloc"`` are
+the same source - a source may name hwloc's version (``"hwloc:2.12.2"``).
+
 The ``PMIX_CPUSET_STATIC_INIT`` macro is provided to statically initialize a
 `pmix_cpuset_t` structure.
 

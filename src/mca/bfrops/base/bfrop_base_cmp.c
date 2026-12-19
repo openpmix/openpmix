@@ -12,7 +12,7 @@
  * Copyright (c) 2015-2020 Intel, Inc.  All rights reserved.
  * Copyright (c) 2019      Mellanox Technologies, Inc.
  *                         All rights reserved.
- * Copyright (c) 2021-2025 Nanook Consulting  All rights reserved.
+ * Copyright (c) 2021-2026 Nanook Consulting  All rights reserved.
  * $COPYRIGHT$
  *
  * Additional copyrights may follow
@@ -23,6 +23,10 @@
 #include "src/include/pmix_config.h"
 
 #include <stdio.h>
+#include <string.h>
+#ifdef HAVE_STRINGS_H
+#    include <strings.h>
+#endif
 #ifdef HAVE_UNISTD_H
 #    include <unistd.h>
 #endif
@@ -316,12 +320,13 @@ static pmix_value_cmp_t cmp_topo(pmix_topology_t *t1,
     } else if (NULL == t1->source && NULL != t2->source) {
         return PMIX_VALUE_INCOMPATIBLE_OBJECTS;
     }
-    /* both are not NULL */
-    ret = strcmp(t1->source, t2->source);
-    if (0 != ret) {
+    /* both are not NULL. Only the "hwloc" prefix has to match: a
+     * source can carry hwloc's version ("hwloc:2.12.2", as
+     * PMIx_Load_topology reports), and a copy says just "hwloc" */
+    if (0 != strncasecmp(t1->source, "hwloc", 5) ||
+        0 != strncasecmp(t2->source, "hwloc", 5)) {
         return PMIX_VALUE_INCOMPATIBLE_OBJECTS;
     }
-    /* sources match */
 
     if (NULL == t1->topology && NULL == t2->topology) {
         return PMIX_EQUAL;
@@ -366,12 +371,13 @@ static pmix_value_cmp_t cmp_cpuset(pmix_cpuset_t *cs1,
     } else if (NULL == cs1->source && NULL != cs2->source) {
         return PMIX_VALUE_INCOMPATIBLE_OBJECTS;
     }
-    /* both are not NULL */
-    ret = strcmp(cs1->source, cs2->source);
-    if (0 != ret) {
+    /* both are not NULL. Only the "hwloc" prefix has to match: a
+     * source can carry hwloc's version ("hwloc:2.12.2", as
+     * PMIx_Load_topology reports), and a copy says just "hwloc" */
+    if (0 != strncasecmp(cs1->source, "hwloc", 5) ||
+        0 != strncasecmp(cs2->source, "hwloc", 5)) {
         return PMIX_VALUE_INCOMPATIBLE_OBJECTS;
     }
-    /* sources match */
 
     /* stringify the cpusets. Pass the pmix_cpuset_t, not its inner hwloc
      * bitmap - the same void * conversion described in cmp_topo() above. */
@@ -962,7 +968,7 @@ static pmix_value_cmp_t cmp_darray(pmix_data_array_t *d1,
             break;
         case PMIX_TOPO:
             t1 = (pmix_topology_t *)d1->array;
-            t2 = (pmix_topology_t *)d1->array;
+            t2 = (pmix_topology_t *)d2->array;
             for (n=0; n < d1->size; n++) {
                 rc = cmp_topo(&t1[n], &t2[n]);
                 if (PMIX_EQUAL != rc) {
@@ -973,7 +979,7 @@ static pmix_value_cmp_t cmp_darray(pmix_data_array_t *d1,
             break;
         case PMIX_PROC_CPUSET:
             cs1 = (pmix_cpuset_t *)d1->array;
-            cs2 = (pmix_cpuset_t *)d1->array;
+            cs2 = (pmix_cpuset_t *)d2->array;
             for (n=0; n < d1->size; n++) {
                 rc = cmp_cpuset(&cs1[n], &cs2[n]);
                 if (PMIX_EQUAL != rc) {
