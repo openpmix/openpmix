@@ -299,6 +299,26 @@ and `PMIX_TOPO` (`pmix_topology_t`); see
 - **`copy` uses `hwloc_topology_dup` / `hwloc_bitmap_dup`.** A duplicated
   topology is a full independent copy that its owner must
   `hwloc_topology_destroy`.
+- **A copy through an allocator stores the flat form.**
+  `pmix_hwloc_tma_copy_cpuset` / `_tma_copy_topology` with a non-NULL
+  `pmix_tma_t` - which only `gds/shmem3` builds, for its segments - cannot
+  dup: hwloc allocates bitmaps and topologies itself. They store a cpuset
+  as its list string (NULL when not bound) and a topology as its XML
+  export (NULL when empty), from the allocator, under the source
+  `PMIX_HWLOC_FLAT_SOURCE` ("pmix.flat") - the forms pack sends, and it
+  accepts what pack accepts, a NULL source included. A copy without an
+  allocator rebuilds a live object from either form;
+  `pmix_hwloc_copy_cpuset` / `_copy_topology` are that copy. The flat
+  source deliberately fails the `"hwloc"` test, so pack, print, compare,
+  size and the plain destructors refuse a flat object instead of reading
+  a string as hwloc's; a flat object is released with
+  `pmix_hwloc_tma_destruct_*` and its allocator. **The rebuild is
+  unpack's**: both load through `load_imported_xml()`, so a topology read
+  from a segment has unpack's flags and I/O filter - no `IS_THISSYSTEM`,
+  `IMPORT_SUPPORT` from 2.3 - and is the topology its reader got when it
+  fetched the value from its server. Do not make the rebuild a
+  `hwloc_topology_dup` look-alike; `test/unit/tma_segment_copy` compares
+  it against pack-then-unpack.
 
 ## Callers (who depends on this layer)
 

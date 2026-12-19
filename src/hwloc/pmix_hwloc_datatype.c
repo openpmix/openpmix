@@ -16,6 +16,8 @@
 
 #include "src/include/pmix_config.h"
 
+#include <limits.h>
+
 #include <hwloc.h>
 #include <hwloc/shmem.h>
 
@@ -106,11 +108,98 @@ pmix_status_t pmix_hwloc_unpack_cpuset(pmix_buffer_t *buf, pmix_cpuset_t *dest,
     return PMIX_SUCCESS;
 }
 
+static bool is_flat(const char *source)
+{
+    return (NULL != source && 0 == strcmp(source, PMIX_HWLOC_FLAT_SOURCE));
+}
+
 pmix_status_t pmix_hwloc_copy_cpuset(pmix_cpuset_t *dest, pmix_cpuset_t *src)
 {
+    return pmix_hwloc_tma_copy_cpuset(dest, src, NULL);
+}
+
+/* See the note on PMIX_HWLOC_FLAT_SOURCE in pmix_hwloc.h */
+pmix_status_t pmix_hwloc_tma_copy_cpuset(pmix_cpuset_t *dest, const pmix_cpuset_t *src,
+                                         pmix_tma_t *tma)
+{
+    hwloc_bitmap_t bitmap;
+    char *list;
+
     if (NULL == dest || NULL == src) {
         return PMIX_ERR_BAD_PARAM;
     }
+    dest->source = NULL;
+    dest->bitmap = NULL;
+
+    if (is_flat(src->source)) {
+        if (NULL != tma) {
+            /* flat to flat */
+            dest->source = pmix_tma_strdup(tma, PMIX_HWLOC_FLAT_SOURCE);
+            if (NULL != dest->source && NULL != src->bitmap) {
+                dest->bitmap = pmix_tma_strdup(tma, (const char *) src->bitmap);
+            }
+            if (NULL == dest->source || (NULL != src->bitmap && NULL == dest->bitmap)) {
+                pmix_hwloc_tma_destruct_cpuset(dest, tma);
+                return PMIX_ERR_NOMEM;
+            }
+            return PMIX_SUCCESS;
+        }
+        /* rebuild a live one, as unpack_cpuset does */
+        if (NULL == src->bitmap) {
+            /* not bound */
+            dest->source = strdup("hwloc");
+            return (NULL == dest->source) ? PMIX_ERR_NOMEM : PMIX_SUCCESS;
+        }
+        if (!pmix_hwloc_cpulist_ok((const char *) src->bitmap)) {
+            return PMIX_ERR_BAD_PARAM;
+        }
+        bitmap = hwloc_bitmap_alloc();
+        if (NULL == bitmap) {
+            return PMIX_ERR_NOMEM;
+        }
+        if (0 != hwloc_bitmap_list_sscanf(bitmap, (const char *) src->bitmap)) {
+            hwloc_bitmap_free(bitmap);
+            return PMIX_ERR_BAD_PARAM;
+        }
+        dest->source = strdup("hwloc");
+        if (NULL == dest->source) {
+            hwloc_bitmap_free(bitmap);
+            return PMIX_ERR_NOMEM;
+        }
+        dest->bitmap = bitmap;
+        return PMIX_SUCCESS;
+    }
+
+    if (NULL != tma) {
+        /* flatten what pack would send: a NULL source is hwloc's, and a
+         * NULL bitmap is a process that is not bound */
+        if (NULL != src->source && 0 != strncasecmp(src->source, "hwloc", 5)) {
+            return PMIX_ERR_NOT_SUPPORTED;
+        }
+        dest->source = pmix_tma_strdup(tma, PMIX_HWLOC_FLAT_SOURCE);
+        if (NULL == dest->source) {
+            return PMIX_ERR_NOMEM;
+        }
+        if (NULL == src->bitmap) {
+            return PMIX_SUCCESS;
+        }
+        /* the list format is what pack_cpuset sends, and
+         * hwloc_bitmap_list_sscanf reads every bitmap it writes, an
+         * infinite one ("8-") and an empty one ("") included. The return
+         * is the character count, with -1 on error. */
+        if (0 > hwloc_bitmap_list_asprintf(&list, src->bitmap)) {
+            pmix_hwloc_tma_destruct_cpuset(dest, tma);
+            return PMIX_ERR_NOMEM;
+        }
+        dest->bitmap = pmix_tma_strdup(tma, list);
+        free(list);
+        if (NULL == dest->bitmap) {
+            pmix_hwloc_tma_destruct_cpuset(dest, tma);
+            return PMIX_ERR_NOMEM;
+        }
+        return PMIX_SUCCESS;
+    }
+
     if (NULL == src->source ||
         0 != strncasecmp(src->source, "hwloc", 5)) {
         return PMIX_ERR_NOT_SUPPORTED;
@@ -122,8 +211,38 @@ pmix_status_t pmix_hwloc_copy_cpuset(pmix_cpuset_t *dest, pmix_cpuset_t *src)
     /* copy the src bitmap */
     dest->bitmap = hwloc_bitmap_dup(src->bitmap);
     dest->source = strdup("hwloc");
-
+    if (NULL == dest->bitmap || NULL == dest->source) {
+        if (NULL != dest->bitmap) {
+            hwloc_bitmap_free(dest->bitmap);
+            dest->bitmap = NULL;
+        }
+        free(dest->source);
+        dest->source = NULL;
+        return PMIX_ERR_NOMEM;
+    }
     return PMIX_SUCCESS;
+}
+
+void pmix_hwloc_tma_destruct_cpuset(pmix_cpuset_t *cpuset, pmix_tma_t *tma)
+{
+    if (NULL == cpuset) {
+        return;
+    }
+    if (NULL == tma) {
+        pmix_hwloc_destruct_cpuset(cpuset);
+        return;
+    }
+    /* through an allocator, the only form is the flat one; its two
+     * strings - either possibly missing after a failed copy - came from
+     * that allocator */
+    if (NULL != cpuset->bitmap) {
+        pmix_tma_free(tma, cpuset->bitmap);
+        cpuset->bitmap = NULL;
+    }
+    if (NULL != cpuset->source) {
+        pmix_tma_free(tma, cpuset->source);
+        cpuset->source = NULL;
+    }
 }
 
 char *pmix_hwloc_print_cpuset(pmix_cpuset_t *src)
@@ -282,51 +401,34 @@ pmix_status_t pmix_hwloc_pack_topology(pmix_buffer_t *buf, pmix_topology_t *src,
     return PMIX_SUCCESS;
 }
 
-pmix_status_t pmix_hwloc_unpack_topology(pmix_buffer_t *buf, pmix_topology_t *dest,
-                                         pmix_pointer_array_t *regtypes)
+/* Load a topology some other process exported - unpack_topology and the
+ * rebuild of a flat one both come here, so a topology read from a
+ * segment is the one its reader would have unpacked. len counts the
+ * terminating NUL.
+ *
+ * This is a topology imported from another process, not the machine we
+ * are running on, so we do NOT assert IS_THISSYSTEM here - that flag is
+ * reserved for the topology we actually bind against, which is
+ * established in pmix_hwloc.c. On hwloc 2.3+, IMPORT_SUPPORT pulls the
+ * origin machine's topology_support flags in from the XML, replacing the
+ * old, non-portable hand-serialization of those structs (see the pack
+ * routine). If the XML came from a pre-2.3 exporter it simply carries no
+ * support info and imported_support is left unset. */
+static pmix_status_t load_imported_xml(const char *xml, size_t len, hwloc_topology_t *out)
 {
-    /* NOTE: hwloc defines topology_t as a pointer to a struct! */
-    pmix_status_t rc;
-    char *xmlbuffer = NULL;
-    int cnt;
     hwloc_topology_t t;
     unsigned long flags;
 
-    /* unpack the xml string */
-    cnt = 1;
-    PMIX_BFROPS_UNPACK_TYPE(rc, buf, &xmlbuffer, &cnt, PMIX_STRING, regtypes);
-    if (PMIX_SUCCESS != rc) {
-        return rc;
+    if (INT_MAX < len) {
+        return PMIX_ERR_BAD_PARAM;
     }
-    /* if it is NULL, then return a NULL topology */
-    if (NULL == xmlbuffer) {
-        dest->source = strdup("hwloc");
-        dest->topology = NULL;
-        return PMIX_SUCCESS;
-    }
-
-    /* convert the xml */
     if (0 != hwloc_topology_init(&t)) {
-        rc = PMIX_ERROR;
-        free(xmlbuffer);
-        return rc;
+        return PMIX_ERROR;
     }
-    if (0 != hwloc_topology_set_xmlbuffer(t, xmlbuffer, strlen(xmlbuffer) + 1)) {
-        rc = PMIX_ERROR;
-        free(xmlbuffer);
+    if (0 != hwloc_topology_set_xmlbuffer(t, xml, (int) len)) {
         hwloc_topology_destroy(t);
-        return rc;
+        return PMIX_ERROR;
     }
-    free(xmlbuffer);
-
-    /* This is a topology imported from another process, not the machine we
-     * are running on, so we do NOT assert IS_THISSYSTEM here - that flag is
-     * reserved for the topology we actually bind against, which is
-     * established in pmix_hwloc.c. On hwloc 2.3+, IMPORT_SUPPORT pulls the
-     * origin machine's topology_support flags in from the XML, replacing the
-     * old, non-portable hand-serialization of those structs (see the pack
-     * routine). If the XML came from a pre-2.3 exporter it simply carries no
-     * support info and imported_support is left unset. */
     flags = HWLOC_TOPOLOGY_FLAG_INCLUDE_DISALLOWED;
 #if HWLOC_API_VERSION >= 0x00020300
     flags |= HWLOC_TOPOLOGY_FLAG_IMPORT_SUPPORT;
@@ -344,6 +446,38 @@ pmix_status_t pmix_hwloc_unpack_topology(pmix_buffer_t *buf, pmix_topology_t *de
         hwloc_topology_destroy(t);
         return PMIX_ERROR;
     }
+    *out = t;
+    return PMIX_SUCCESS;
+}
+
+pmix_status_t pmix_hwloc_unpack_topology(pmix_buffer_t *buf, pmix_topology_t *dest,
+                                         pmix_pointer_array_t *regtypes)
+{
+    /* NOTE: hwloc defines topology_t as a pointer to a struct! */
+    pmix_status_t rc;
+    char *xmlbuffer = NULL;
+    int cnt;
+    hwloc_topology_t t;
+
+    /* unpack the xml string */
+    cnt = 1;
+    PMIX_BFROPS_UNPACK_TYPE(rc, buf, &xmlbuffer, &cnt, PMIX_STRING, regtypes);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    /* if it is NULL, then return a NULL topology */
+    if (NULL == xmlbuffer) {
+        dest->source = strdup("hwloc");
+        dest->topology = NULL;
+        return PMIX_SUCCESS;
+    }
+
+    /* convert the xml */
+    rc = load_imported_xml(xmlbuffer, strlen(xmlbuffer) + 1, &t);
+    free(xmlbuffer);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
 
     dest->source = strdup("hwloc");
     dest->topology = (void *) t;
@@ -353,8 +487,108 @@ pmix_status_t pmix_hwloc_unpack_topology(pmix_buffer_t *buf, pmix_topology_t *de
 
 pmix_status_t pmix_hwloc_copy_topology(pmix_topology_t *dest, pmix_topology_t *src)
 {
+    return pmix_hwloc_tma_copy_topology(dest, src, NULL);
+}
+
+/* Build a live topology from a flat one, as unpack_topology builds one
+ * from the same XML off the wire. */
+static pmix_status_t rebuild_topology(pmix_topology_t *dest,
+                                      const pmix_hwloc_flat_topology_t *flat)
+{
+    hwloc_topology_t t;
+    pmix_status_t rc;
+
+    if (0 == flat->len || '\0' != flat->xml[flat->len - 1]) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    rc = load_imported_xml(flat->xml, flat->len, &t);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    dest->source = strdup("hwloc");
+    if (NULL == dest->source) {
+        hwloc_topology_destroy(t);
+        return PMIX_ERR_NOMEM;
+    }
+    dest->topology = (void *) t;
+    return PMIX_SUCCESS;
+}
+
+/* See the note on PMIX_HWLOC_FLAT_SOURCE in pmix_hwloc.h */
+pmix_status_t pmix_hwloc_tma_copy_topology(pmix_topology_t *dest,
+                                           const pmix_topology_t *src,
+                                           pmix_tma_t *tma)
+{
+    pmix_hwloc_flat_topology_t *flat;
+    const pmix_hwloc_flat_topology_t *sflat;
+    char *xml;
+    int len;
+
     if (NULL == dest || NULL == src) {
         return PMIX_ERR_BAD_PARAM;
+    }
+    dest->source = NULL;
+    dest->topology = NULL;
+
+    if (is_flat(src->source)) {
+        sflat = (const pmix_hwloc_flat_topology_t *) src->topology;
+        if (NULL == tma) {
+            if (NULL == sflat) {
+                /* the empty topology */
+                dest->source = strdup("hwloc");
+                return (NULL == dest->source) ? PMIX_ERR_NOMEM : PMIX_SUCCESS;
+            }
+            return rebuild_topology(dest, sflat);
+        }
+        /* flat to flat */
+        dest->source = pmix_tma_strdup(tma, PMIX_HWLOC_FLAT_SOURCE);
+        if (NULL == dest->source) {
+            return PMIX_ERR_NOMEM;
+        }
+        if (NULL != sflat) {
+            flat = (pmix_hwloc_flat_topology_t *)
+                pmix_tma_malloc(tma, sizeof(*flat) + sflat->len);
+            if (NULL == flat) {
+                pmix_hwloc_tma_destruct_topology(dest, tma);
+                return PMIX_ERR_NOMEM;
+            }
+            memcpy(flat, sflat, sizeof(*flat) + sflat->len);
+            dest->topology = flat;
+        }
+        return PMIX_SUCCESS;
+    }
+
+    if (NULL != tma) {
+        /* flatten what pack would send: a NULL source is hwloc's */
+        if (NULL != src->source && 0 != strncasecmp(src->source, "hwloc", 5)) {
+            return PMIX_ERR_NOT_SUPPORTED;
+        }
+        dest->source = pmix_tma_strdup(tma, PMIX_HWLOC_FLAT_SOURCE);
+        if (NULL == dest->source) {
+            return PMIX_ERR_NOMEM;
+        }
+        if (NULL == src->topology) {
+            /* the empty topology stays empty */
+            return PMIX_SUCCESS;
+        }
+        if (0 != hwloc_topology_export_xmlbuffer(src->topology, &xml, &len, 0)) {
+            pmix_hwloc_tma_destruct_topology(dest, tma);
+            return PMIX_ERROR;
+        }
+        /* len counts the terminating NUL */
+        flat = (pmix_hwloc_flat_topology_t *)
+            pmix_tma_malloc(tma, sizeof(*flat) + (size_t) len);
+        if (NULL == flat) {
+            hwloc_free_xmlbuffer(src->topology, xml);
+            pmix_hwloc_tma_destruct_topology(dest, tma);
+            return PMIX_ERR_NOMEM;
+        }
+        flat->len = (size_t) len;
+        memcpy(flat->xml, xml, (size_t) len);
+        /* hwloc_free_xmlbuffer, not free - see pmix_hwloc_pack_topology */
+        hwloc_free_xmlbuffer(src->topology, xml);
+        dest->topology = flat;
+        return PMIX_SUCCESS;
     }
     if (NULL == src->source || 0 != strncasecmp(src->source, "hwloc", 5)) {
         return PMIX_ERR_NOT_SUPPORTED;
@@ -520,6 +754,26 @@ void pmix_ploc_base_destruct_topology(pmix_topology_t *topo)
 {
     pmix_hwloc_destruct_topology(topo);
     return;
+}
+
+void pmix_hwloc_tma_destruct_topology(pmix_topology_t *topo, pmix_tma_t *tma)
+{
+    if (NULL == topo) {
+        return;
+    }
+    if (NULL == tma) {
+        pmix_hwloc_destruct_topology(topo);
+        return;
+    }
+    /* through an allocator, the only form is the flat one */
+    if (NULL != topo->topology) {
+        pmix_tma_free(tma, topo->topology);
+        topo->topology = NULL;
+    }
+    if (NULL != topo->source) {
+        pmix_tma_free(tma, topo->source);
+        topo->source = NULL;
+    }
 }
 
 void pmix_hwloc_release_topology(pmix_topology_t *src, size_t sz)

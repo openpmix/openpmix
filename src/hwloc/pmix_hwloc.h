@@ -392,6 +392,48 @@ PMIX_EXPORT void pmix_hwloc_destruct_topology(pmix_topology_t *ptr);
 
 PMIX_EXPORT void pmix_hwloc_release_topology(pmix_topology_t *ptr, size_t sz);
 
+/* Copies and releases through an allocator.
+ *
+ * hwloc allocates a bitmap and a topology itself, with no way to hand it
+ * another allocator, so neither can be built inside memory that some
+ * other process maps - a gds/shmem3 segment. A copy made through an
+ * allocator (tma != NULL) therefore stores the "flat" form instead:
+ *
+ *   cpuset    source PMIX_HWLOC_FLAT_SOURCE, bitmap a list-format string
+ *             ("0-3,8") from the allocator, or NULL for a process that
+ *             is not bound
+ *   topology  source PMIX_HWLOC_FLAT_SOURCE, topology a
+ *             pmix_hwloc_flat_topology_t from the allocator - the XML
+ *             export - or NULL for an empty topology
+ *
+ * These are the forms pack sends, and the copy into an allocator accepts
+ * what pack accepts: a NULL source is taken as hwloc's. A copy without an
+ * allocator (tma == NULL) of a flat source rebuilds a live hwloc object as
+ * unpack does - the same type, source "hwloc", and the topology loaded
+ * with unpack's flags and filter - so a reader gets what it got when it
+ * fetched the value from its server. The flat source does not begin with
+ * "hwloc", so every routine that requires a live object (pack, print,
+ * compare, size) refuses a flat one rather than reading a string as an
+ * hwloc object. Only a copy into an allocator ever produces one. */
+#define PMIX_HWLOC_FLAT_SOURCE "pmix.flat"
+
+typedef struct {
+    /* the length of xml, its terminating NUL included */
+    size_t len;
+    char xml[];
+} pmix_hwloc_flat_topology_t;
+
+PMIX_EXPORT pmix_status_t pmix_hwloc_tma_copy_cpuset(pmix_cpuset_t *dest, const pmix_cpuset_t *src,
+                                                     pmix_tma_t *tma);
+
+PMIX_EXPORT void pmix_hwloc_tma_destruct_cpuset(pmix_cpuset_t *cpuset, pmix_tma_t *tma);
+
+PMIX_EXPORT pmix_status_t pmix_hwloc_tma_copy_topology(pmix_topology_t *dest,
+                                                       const pmix_topology_t *src,
+                                                       pmix_tma_t *tma);
+
+PMIX_EXPORT void pmix_hwloc_tma_destruct_topology(pmix_topology_t *topo, pmix_tma_t *tma);
+
 /* The source string pmix_hwloc_load_topology reports when the caller did
  * not name one. It is static storage, so the destructor must not free it. */
 extern const char pmix_hwloc_load_source[];
