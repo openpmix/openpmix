@@ -197,7 +197,8 @@ walks is one of three things:
 |---|---|
 | the contents of a segment | written once, before any client can see it, and never again |
 | the segment itself | not unmapped while a read that could reach it is in progress |
-| the job directory, the modex and local generations, the tombstones | published whole: a node or array is complete before it is published and never rewritten |
+| the job directory, the modex and local generations | published whole: a node or array is complete before it is published and never rewritten |
+| the tombstones | an index of prepend-only bucket chains: a record is complete before it is published onto a bucket head; the index is replaced whole and the old one retired |
 
 Entering a chain is a single acquire-load paired with the release-store
 that published its head; the `->prior` pointers are immutable, so the
@@ -819,6 +820,11 @@ own clients put at `PMIX_LOCAL` and `PMIX_GLOBAL` scope. The design is in
   `pmix_server_commit` before the value is stored: it copies every
   published value of the key, from both tables, back into `hash` and
   marks it on `job->local_pending`. Then the commit proceeds as before.
+  The copy reads that key only (`pmix_gds_shmem3_local_held_key()`, over
+  `pmix_hash_fetch_every()`): every value of it, plain and qualified,
+  and nothing else the rank holds. It used to copy everything the rank
+  held and keep one key, so a re-put cost grew with all the rank had
+  published.
   A put first looks for its own identity (the key with exactly its
   qualifiers) with `pmix_gds_shmem3_local_holds()`, a keyed lookup, and
   does nothing if the chain does not hold it: a put changes only that
@@ -1341,15 +1347,46 @@ clients have mapped, and a segment a client can see is never written
 again — so `del_key` records that the key is gone and every read
 consults the record.
 
-**The record is process-local**, on `job->tombstones` — a chain, with
-the same discipline as the segment chain: a node is complete before it
-is published, never rewritten, never removed until the tracker dies. So
-recording a deletion and reading one both run without a lock. A key
-deleted again at a later generation publishes a *second* node rather
-than updating the first, because a published node is immutable;
+**The record is process-local**, on `job->tombstones` — an index
+(`pmix_gds_shmem3_tombstone_index_t`) of bucket chains, one set by rank
+and key and one by rank alone, each with the discipline of the segment
+chain: a record is complete before it is published onto a bucket head,
+and never rewritten. So recording a deletion and reading one both run
+without a lock, and a read walks one bucket, not every record. A key
+deleted again at a later generation publishes a *second* record rather
+than updating the first, because a published record is immutable;
 `tombstoned()` is satisfied by any matching entry, so the newer one says
 everything the updated one would have. A repeat that would not change
-the answer is skipped, which is what keeps the chain bounded. Putting it in
+the answer is skipped.
+
+**Records are not kept for the life of the job.**
+
+- On the server, `del_key()` records nothing for a key no segment holds
+  (`pmix_gds_shmem3_chains_hold()`): there is nothing for it to shadow,
+  and a client that attaches later maps only what the chains hold. A
+  client applies the same test once it holds a modex generation, since
+  every generation it maps after that is numbered above the record.
+  Before that it records every notice: one can reach it before it has
+  mapped the generation holding the key, and its modex count is zero,
+  the number that first generation will carry.
+- When a whole generation replaces a chain, `prune_tombstones()` keeps
+  only the records that still shadow a value something can read: a
+  modex generation up to the record's, or a local one below its count,
+  that holds the rank's key (`pmix_gds_shmem3_seg_holds()`), on a chain
+  or retired and not yet released, since a read may be in it; or job
+  data holding the key (`pmix_gds_shmem3_job_holds()`). A pruning that
+  would drop nothing leaves the index as it is.
+- So a record goes at the first whole generation after nothing it
+  shadows is left on a chain. One kept for a retired generation waits
+  for the next whole generation of either chain, and one against job
+  data is kept for the life of the job, since job data is never
+  republished.
+- An index is never changed in place except by adding a record. Pruning,
+  and growing one that is full (`TOMBSTONE_LOAD` records a bucket),
+  build a new index and publish it in one store; the old one is retired
+  (`pmix_gds_shmem3_retire()`) and freed once no read can be in it.
+
+Putting it in
 shared memory would mean a new segment, mapped by every local client,
 for a few bytes per deleted key — and it would not save the step that
 matters, because a client attaching after the removal has to be told

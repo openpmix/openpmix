@@ -66,6 +66,46 @@ pmix_gds_shmem3_local_held(
 );
 
 /**
+ * As pmix_gds_shmem3_local_held(), for one key only: every value of it,
+ * the plain one and each qualified one, the newest of each. Copies
+ * nothing of the rank's other keys.
+ */
+PMIX_EXPORT pmix_status_t
+pmix_gds_shmem3_local_held_key(
+    pmix_gds_shmem3_job_t *job,
+    pmix_rank_t rank,
+    bool global,
+    const char *key,
+    pmix_list_t *kvs
+);
+
+/** Does the job data hold a value of rank's key? Any segment of the
+ *  job chain. */
+PMIX_EXPORT bool
+pmix_gds_shmem3_job_holds(
+    pmix_gds_shmem3_job_t *job,
+    pmix_rank_t rank,
+    const char *key
+);
+
+/** Does this modex or local generation hold a value of rank's key? */
+PMIX_EXPORT bool
+pmix_gds_shmem3_seg_holds(
+    pmix_gds_shmem3_seg_t *seg,
+    pmix_rank_t rank,
+    const char *key
+);
+
+/** Does any segment on one of the job's chains - job, modex or local -
+ *  hold a value of rank's key, current or not? */
+PMIX_EXPORT bool
+pmix_gds_shmem3_chains_hold(
+    pmix_gds_shmem3_job_t *job,
+    pmix_rank_t rank,
+    const char *key
+);
+
+/**
  * Does one table of the published local chain hold a current value of
  * this identity for the rank - "key" with exactly these qualifiers, or
  * with none? A keyed read, so it costs a lookup per generation rather

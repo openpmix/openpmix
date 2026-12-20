@@ -239,6 +239,217 @@ pmix_gds_shmem3_retired_visit(
     }
 }
 
+void
+pmix_gds_shmem3_retired_visit_segs(
+    pmix_gds_shmem3_job_t *job,
+    void (*fn)(pmix_gds_shmem3_seg_t *, void *),
+    void *ctx
+) {
+    retired_t *r;
+
+    PMIX_LIST_FOREACH (r, &pmix_mca_gds_shmem3_component.retired, retired_t) {
+        if (r->job != job) {
+            continue;
+        }
+        for (pmix_gds_shmem3_seg_t *seg = r->segs; NULL != seg; seg = seg->prior) {
+            fn(seg, ctx);
+        }
+    }
+}
+
+/* The fewest buckets an index starts with, and how full one may get -
+ * records per bucket, on average - before it is built again larger. */
+#define TOMBSTONE_MIN_BUCKETS 64
+#define TOMBSTONE_LOAD        2
+
+static pmix_gds_shmem3_tombstone_index_t *
+tombstone_index_new(
+    size_t nrecords
+) {
+    size_t n = TOMBSTONE_MIN_BUCKETS;
+
+    /* the heads take 2 * n pointers, and n may double once more */
+    while (n < nrecords && n <= SIZE_MAX / (4 * sizeof(pmix_gds_shmem3_tombstone_t *))) {
+        n *= 2;
+    }
+    pmix_gds_shmem3_tombstone_index_t *const ix =
+        pmix_calloc(1, sizeof(*ix) + 2 * n * sizeof(ix->heads[0]));
+    if (PMIX_UNLIKELY(NULL == ix)) {
+        return NULL;
+    }
+    ix->nbuckets = n;
+    atomic_init(&ix->count, 0);
+    for (size_t b = 0; b < 2 * n; b++) {
+        atomic_init(&ix->heads[b], NULL);
+    }
+    return ix;
+}
+
+/* Publish a complete record onto both its buckets. A reader that loads
+ * either head after the release-store sees the record whole. */
+static pmix_status_t
+tombstone_insert(
+    pmix_gds_shmem3_tombstone_index_t *ix,
+    pmix_rank_t rank,
+    const char *key,
+    uint32_t generation,
+    uint32_t local_generation
+) {
+    pmix_gds_shmem3_tombstone_t *const t = pmix_calloc(1, sizeof(*t));
+    if (PMIX_UNLIKELY(NULL == t)) {
+        return PMIX_ERR_NOMEM;
+    }
+    t->key = strdup(key);
+    if (PMIX_UNLIKELY(NULL == t->key)) {
+        free(t);
+        return PMIX_ERR_NOMEM;
+    }
+    t->rank = rank;
+    t->generation = generation;
+    t->local_generation = local_generation;
+
+    _Atomic(pmix_gds_shmem3_tombstone_t *) *const kb =
+        &ix->heads[pmix_gds_shmem3_tombstone_slot(ix, rank, key)];
+    _Atomic(pmix_gds_shmem3_tombstone_t *) *const rb =
+        &ix->heads[ix->nbuckets + pmix_gds_shmem3_tombstone_slot(ix, rank, NULL)];
+    t->prior = atomic_load_explicit(kb, memory_order_relaxed);
+    t->rank_prior = atomic_load_explicit(rb, memory_order_relaxed);
+    atomic_store_explicit(kb, t, memory_order_release);
+    atomic_store_explicit(rb, t, memory_order_release);
+    atomic_store_explicit(&ix->count, atomic_load_explicit(&ix->count, memory_order_relaxed) + 1,
+                          memory_order_release);
+    return PMIX_SUCCESS;
+}
+
+void
+pmix_gds_shmem3_tombstone_index_free(
+    void *arg
+) {
+    pmix_gds_shmem3_tombstone_index_t *const ix = arg;
+
+    if (NULL == ix) {
+        return;
+    }
+    /* every record is on exactly one rank bucket */
+    for (size_t b = 0; b < ix->nbuckets; b++) {
+        pmix_gds_shmem3_tombstone_t *t =
+            atomic_load_explicit(&ix->heads[ix->nbuckets + b], memory_order_relaxed);
+        while (NULL != t) {
+            pmix_gds_shmem3_tombstone_t *const prior = t->rank_prior;
+            free(t->key);
+            free(t);
+            t = prior;
+        }
+    }
+    free(ix);
+}
+
+/* Copy into "to" every record of "from" that keep() says to keep (all,
+ * for no keep). The order within a bucket is not kept: every reader
+ * asks whether any record matches, never which came first. */
+static pmix_status_t
+tombstone_copy_into(
+    pmix_gds_shmem3_tombstone_index_t *from,
+    pmix_gds_shmem3_tombstone_index_t *to,
+    bool (*keep)(const pmix_gds_shmem3_tombstone_t *, void *),
+    void *ctx
+) {
+    for (size_t b = 0; b < from->nbuckets; b++) {
+        for (pmix_gds_shmem3_tombstone_t *t =
+                 atomic_load_explicit(&from->heads[from->nbuckets + b], memory_order_relaxed);
+             NULL != t; t = t->rank_prior) {
+            if (NULL != keep && !keep(t, ctx)) {
+                continue;
+            }
+            pmix_status_t rc = tombstone_insert(to, t->rank, t->key, t->generation,
+                                                t->local_generation);
+            if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+                return rc;
+            }
+        }
+    }
+    return PMIX_SUCCESS;
+}
+
+bool
+pmix_gds_shmem3_tombstone_rebuild(
+    pmix_gds_shmem3_job_t *job,
+    bool (*keep)(const pmix_gds_shmem3_tombstone_t *, void *),
+    void *ctx
+) {
+    pmix_gds_shmem3_tombstone_index_t *const old =
+        atomic_load_explicit(&job->tombstones, memory_order_relaxed);
+    size_t kept = 0;
+
+    if (NULL == old) {
+        return false;
+    }
+    /* sized for what is kept, so count it first */
+    for (size_t b = 0; b < old->nbuckets; b++) {
+        for (pmix_gds_shmem3_tombstone_t *t =
+                 atomic_load_explicit(&old->heads[old->nbuckets + b], memory_order_relaxed);
+             NULL != t; t = t->rank_prior) {
+            if (NULL == keep || keep(t, ctx)) {
+                kept++;
+            }
+        }
+    }
+    if (NULL != keep && kept == atomic_load_explicit(&old->count, memory_order_relaxed)) {
+        return false;
+    }
+    pmix_gds_shmem3_tombstone_index_t *ix = NULL;
+    if (0 < kept) {
+        ix = tombstone_index_new(kept);
+        if (PMIX_UNLIKELY(NULL == ix)) {
+            return false;
+        }
+        if (PMIX_UNLIKELY(PMIX_SUCCESS != tombstone_copy_into(old, ix, keep, ctx))) {
+            /* keeping too much costs time; dropping too much, answers */
+            pmix_gds_shmem3_tombstone_index_free(ix);
+            return false;
+        }
+    }
+    PMIX_GDS_SHMEM3_VOUT("%s: namespace=%s keeps %zu of %zu tombstones", __func__,
+                         job->nspace_id, kept,
+                         atomic_load_explicit(&old->count, memory_order_relaxed));
+    atomic_store_explicit(&job->tombstones, ix, memory_order_release);
+    /* a read that loaded the old one may still be in it */
+    pmix_gds_shmem3_retire(pmix_gds_shmem3_tombstone_index_free, old);
+    return true;
+}
+
+pmix_status_t
+pmix_gds_shmem3_tombstone_add(
+    pmix_gds_shmem3_job_t *job,
+    pmix_rank_t rank,
+    const char *key,
+    uint32_t generation,
+    uint32_t local_generation
+) {
+    pmix_gds_shmem3_tombstone_index_t *ix =
+        atomic_load_explicit(&job->tombstones, memory_order_relaxed);
+
+    if (NULL == ix) {
+        ix = tombstone_index_new(0);
+        if (PMIX_UNLIKELY(NULL == ix)) {
+            return PMIX_ERR_NOMEM;
+        }
+        /* empty, so nothing about it needs ordering until a record is
+         * published into it below */
+        atomic_store_explicit(&job->tombstones, ix, memory_order_release);
+    }
+    else if (atomic_load_explicit(&ix->count, memory_order_relaxed) >=
+             TOMBSTONE_LOAD * ix->nbuckets) {
+        /* full: build it again with twice the buckets, keeping all */
+        pmix_gds_shmem3_tombstone_rebuild(job, NULL, NULL);
+        ix = atomic_load_explicit(&job->tombstones, memory_order_relaxed);
+        if (NULL == ix) {
+            return PMIX_ERR_NOMEM;
+        }
+    }
+    return tombstone_insert(ix, rank, key, generation, local_generation);
+}
+
 pmix_status_t
 pmix_gds_shmem3_publish_jobdir(void)
 {

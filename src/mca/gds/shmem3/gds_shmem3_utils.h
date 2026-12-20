@@ -19,6 +19,10 @@
 
 #include "gds_shmem3.h"
 
+#include "src/util/pmix_fnv.h"
+
+#include <string.h>
+
 #define PMIX_GDS_SHMEM3_OUT(...)                                               \
 do {                                                                           \
     pmix_output(0, "gds:" PMIX_GDS_SHMEM3_NAME ":" __VA_ARGS__);               \
@@ -209,6 +213,88 @@ pmix_gds_shmem3_retired_visit(
     pmix_gds_shmem3_job_t *job,
     void (*fn)(pmix_gds_shmem3_job_t *, pmix_shmem_t *, void *),
     void *ctx
+);
+
+/** As pmix_gds_shmem3_retired_visit(), with each retired chain node -
+ *  for its generation, which the handle does not carry. */
+PMIX_EXPORT void
+pmix_gds_shmem3_retired_visit_segs(
+    pmix_gds_shmem3_job_t *job,
+    void (*fn)(pmix_gds_shmem3_seg_t *, void *),
+    void *ctx
+);
+
+/* ------------------------------------------------------------------
+ * Tombstones - see pmix_gds_shmem3_tombstone_index_t.
+ * ------------------------------------------------------------------ */
+
+static inline size_t
+pmix_gds_shmem3_tombstone_slot(
+    const pmix_gds_shmem3_tombstone_index_t *ix,
+    pmix_rank_t rank,
+    const char *key
+) {
+    uint64_t h = pmix_fnv1a64(PMIX_FNV1A64_INIT, &rank, sizeof(rank));
+    if (NULL != key) {
+        h = pmix_fnv1a64(h, key, strlen(key));
+    }
+    return (size_t)h & (ix->nbuckets - 1);
+}
+
+/** The newest record that may be for this rank and key: follow ->prior,
+ *  and match both, since a bucket is shared. Any thread. */
+static inline pmix_gds_shmem3_tombstone_t *
+pmix_gds_shmem3_tombstone_by_key(
+    pmix_gds_shmem3_tombstone_index_t *ix,
+    pmix_rank_t rank,
+    const char *key
+) {
+    return atomic_load_explicit(
+        &ix->heads[pmix_gds_shmem3_tombstone_slot(ix, rank, key)],
+        memory_order_acquire
+    );
+}
+
+/** As pmix_gds_shmem3_tombstone_by_key(), for any key of this rank:
+ *  follow ->rank_prior. Any thread. */
+static inline pmix_gds_shmem3_tombstone_t *
+pmix_gds_shmem3_tombstone_by_rank(
+    pmix_gds_shmem3_tombstone_index_t *ix,
+    pmix_rank_t rank
+) {
+    return atomic_load_explicit(
+        &ix->heads[ix->nbuckets + pmix_gds_shmem3_tombstone_slot(ix, rank, NULL)],
+        memory_order_acquire
+    );
+}
+
+/** Record that this job stops answering for rank's key at these
+ *  generations. Progress thread only. */
+PMIX_EXPORT pmix_status_t
+pmix_gds_shmem3_tombstone_add(
+    pmix_gds_shmem3_job_t *job,
+    pmix_rank_t rank,
+    const char *key,
+    uint32_t generation,
+    uint32_t local_generation
+);
+
+/** Publish a new index holding only the records keep() says to, and
+ *  retire the old one; keep NULL keeps them all, in a larger index. With
+ *  a keep() that drops nothing, the index stays as it is. Keeps
+ *  everything if the new one cannot be made. True if a new one was
+ *  published. Progress thread only. */
+PMIX_EXPORT bool
+pmix_gds_shmem3_tombstone_rebuild(
+    pmix_gds_shmem3_job_t *job,
+    bool (*keep)(const pmix_gds_shmem3_tombstone_t *, void *),
+    void *ctx
+);
+
+/** Free an index and its records. Only where no read can reach it. */
+PMIX_EXPORT void
+pmix_gds_shmem3_tombstone_index_free(
+    void *ix
 );
 
 /** Republish the job directory from the job list - after the list has
