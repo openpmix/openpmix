@@ -12,22 +12,26 @@
 #
 #
 [target full]
-PMIx was unable to create a shared memory backing file due
-to inadequate available space:
+PMIx was unable to create the file that shares this node's topology
+in memory, due to inadequate available space:
 
-  File: %s
+  Directory: %s
   Node: %s
   Shmem size: %lu
   Space available: %llu
 
-Please set the "PMIX_MCA_gds=hash" environmental variable to
-disable the shared memory system and try again.
+The server's clients read the topology from its XML form instead. To
+stop the server from trying, set the MCA parameter pmix_hwloc_hole_kind
+to "none".
 #
 [sys call fail]
+PMIx was unable to create the file that shares this node's topology
+in memory:
 
   Node: %s
   SysCall: %s
   Error: %s (%d)
 
-Please set the "PMIX_MCA_gds=hash" environmental variable to
-disable the shared memory system and try again.
+The server's clients read the topology from its XML form instead. To
+stop the server from trying, set the MCA parameter pmix_hwloc_hole_kind
+to "none".

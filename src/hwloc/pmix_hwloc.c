@@ -57,6 +57,7 @@
 #include "src/util/pmix_os_dirpath.h"
 #include "src/util/pmix_path.h"
 #include "src/util/pmix_printf.h"
+#include "src/util/pmix_random_bytes.h"
 #include "src/util/pmix_show_help.h"
 #include "src/util/pmix_vmem.h"
 
@@ -77,9 +78,10 @@ static size_t shmemsize = 0;
 static size_t shmemaddr;
 static char *shmemfile = NULL;
 static int shmemfd = -1;
-/* the directory hwloc.sm was created in, so it is removed from there */
+/* the directory the topology file was created in, and its name there,
+ * so it is checked and removed relative to that directory */
 static int shmemdirfd = -1;
-#define PMIX_HWLOC_SHMEM_NAME "hwloc.sm"
+static char shmemname[64];
 static bool space_available = false;
 static uint64_t amount_space_avail = 0;
 /* the acquisition latch - see pmix_hwloc_setup_topology */
@@ -100,8 +102,11 @@ static uintptr_t released_topology = 0;
  * finalizes. */
 const char pmix_hwloc_load_source[] = "hwloc:" HWLOC_VERSION;
 
-static int enough_space(const char *filename, size_t space_req, uint64_t *space_avail,
+static int enough_space(const char *dir, size_t space_req, uint64_t *space_avail,
                         bool *result);
+static pmix_status_t create_shmem_file(void);
+static bool shmem_file_is_ours(void);
+static void shmem_file_discard(void);
 static pmix_status_t load_xml(char *xml);
 static char *popstr(pmix_cb_t *cb);
 static size_t popsize(pmix_cb_t *cb);
@@ -160,6 +165,165 @@ pmix_status_t pmix_hwloc_register(void)
     return PMIX_SUCCESS;
 }
 
+/* A name that is already there is never taken over - see
+ * create_shmem_file() */
+static bool never_reclaim(const char *name, void *cbdata)
+{
+    PMIX_HIDE_UNUSED_PARAMS(name, cbdata);
+    return false;
+}
+
+/* Give the file len bytes of storage now. hwloc sizes the file and then
+ * writes it through a shared mapping, and a page the filesystem has no
+ * room for when it is first written is a SIGBUS in that write, not an
+ * error: a filesystem filled meanwhile - the free-space check is done
+ * before the file exists - would end the server. 0, or -1 with errno */
+static int reserve_blocks(int fd, size_t len, const char **what)
+{
+    static const char zeros[4096] = {0};
+    size_t done = 0;
+    ssize_t nb;
+
+#if defined(HAVE_POSIX_FALLOCATE)
+    int rc;
+
+    *what = "posix_fallocate(3)";
+    do {
+        rc = posix_fallocate(fd, 0, (off_t) len);
+    } while (EINTR == rc);
+    if (0 == rc) {
+        return 0;
+    }
+    if (EINVAL != rc && EOPNOTSUPP != rc) {
+        errno = rc;
+        return -1;
+    }
+    /* a filesystem that cannot allocate ahead: write the blocks instead */
+#endif
+    *what = "pwrite(2)";
+    while (done < len) {
+        const size_t want = (len - done < sizeof(zeros)) ? len - done : sizeof(zeros);
+
+        nb = pwrite(fd, zeros, want, (off_t) done);
+        if (0 > nb && EINTR == errno) {
+            continue;
+        }
+        if (0 >= nb) {
+            if (0 == nb) {
+                errno = ENOSPC;
+            }
+            return -1;
+        }
+        done += (size_t) nb;
+    }
+    return 0;
+}
+
+/* Create the topology file, in the server's session tmpdir, under a name
+ * of this server's own, and give it its storage. On success shmemdirfd,
+ * shmemfd, shmemname and shmemfile are all set; on failure whatever was
+ * set is for shmem_file_discard() to undo */
+static pmix_status_t create_shmem_file(void)
+{
+    uint64_t r;
+    int attempt, err;
+    const char *what = NULL;
+
+    shmemdirfd = pmix_os_dirpath_open_dir(pmix_server_globals.tmpdir);
+    if (0 > shmemdirfd) {
+        err = errno;
+        if (1 < pmix_output_get_verbosity(pmix_hwloc_output)) {
+            pmix_show_help("help-ploc.txt", "sys call fail", true, pmix_globals.hostname,
+                           "open(2)", strerror(err), err);
+        }
+        return PMIX_ERR_FILE_OPEN_FAILURE;
+    }
+    /* A name no other server uses, so servers sharing a tmpdir each keep
+     * a file of their own. One that is already there - left by an earlier
+     * process of the same pid, or made by someone else - is never removed
+     * or opened: another name is tried. The create is exclusive and does
+     * not follow a link at the name */
+    for (attempt = 0; attempt < 8; attempt++) {
+        if (PMIX_SUCCESS != pmix_util_random_bytes(&r, sizeof(r))) {
+            shmemname[0] = '\0';
+            if (1 < pmix_output_get_verbosity(pmix_hwloc_output)) {
+                pmix_show_help("help-ploc.txt", "sys call fail", true, pmix_globals.hostname,
+                               "pmix_util_random_bytes", "no random bytes for a name", 0);
+            }
+            return PMIX_ERR_FILE_OPEN_FAILURE;
+        }
+        (void) snprintf(shmemname, sizeof(shmemname), "hwloc.%lu.%016" PRIx64 ".sm",
+                        (unsigned long) getpid(), r);
+        shmemfd = pmix_os_dirpath_create_file_at(shmemdirfd, shmemname, O_RDWR, 0600,
+                                                 never_reclaim, NULL);
+        if (0 <= shmemfd || EEXIST != errno) {
+            break;
+        }
+    }
+    if (0 > shmemfd) {
+        err = errno;
+        shmemname[0] = '\0';
+        if (1 < pmix_output_get_verbosity(pmix_hwloc_output)) {
+            pmix_show_help("help-ploc.txt", "sys call fail", true, pmix_globals.hostname,
+                           "open(2)", strerror(err), err);
+        }
+        return PMIX_ERR_FILE_OPEN_FAILURE;
+    }
+    if (0 > pmix_asprintf(&shmemfile, "%s/%s", pmix_server_globals.tmpdir, shmemname)) {
+        shmemfile = NULL;
+        return PMIX_ERR_NOMEM;
+    }
+    if (0 != reserve_blocks(shmemfd, shmemsize, &what)) {
+        err = errno;
+        if (1 < pmix_output_get_verbosity(pmix_hwloc_output)) {
+            pmix_show_help("help-ploc.txt", "sys call fail", true, pmix_globals.hostname,
+                           what, strerror(err), err);
+        }
+        return PMIX_ERR_OUT_OF_RESOURCE;
+    }
+    return PMIX_SUCCESS;
+}
+
+/* Does the topology file's name still lead to the file this server
+ * created? The directory may be a job user's, who can rename and replace
+ * what is in it */
+static bool shmem_file_is_ours(void)
+{
+    struct stat named, held;
+
+    if ('\0' == shmemname[0] || 0 > shmemdirfd || 0 > shmemfd) {
+        return false;
+    }
+    if (0 != fstatat(shmemdirfd, shmemname, &named, AT_SYMLINK_NOFOLLOW) ||
+        0 != fstat(shmemfd, &held)) {
+        return false;
+    }
+    return named.st_dev == held.st_dev && named.st_ino == held.st_ino;
+}
+
+/* Let go of the topology file: remove it if its name still leads to it -
+ * whatever else is at the name is left alone - and close and forget
+ * everything about it */
+static void shmem_file_discard(void)
+{
+    if (shmem_file_is_ours()) {
+        (void) unlinkat(shmemdirfd, shmemname, 0);
+    }
+    shmemname[0] = '\0';
+    if (NULL != shmemfile) {
+        free(shmemfile);
+        shmemfile = NULL;
+    }
+    if (0 <= shmemfd) {
+        close(shmemfd);
+        shmemfd = -1;
+    }
+    if (0 <= shmemdirfd) {
+        close(shmemdirfd);
+        shmemdirfd = -1;
+    }
+}
+
 void pmix_hwloc_finalize(void)
 {
     /* Reclaim the shmem segment we created, if we created one. This is NOT
@@ -172,22 +336,8 @@ void pmix_hwloc_finalize(void)
      * and relying entirely on session-dir teardown to remove the file. Do it
      * unconditionally, and do it before the early-out below so it also runs
      * when the topology itself is externally owned. */
-    if (NULL != shmemfile) {
-        if (0 <= shmemdirfd) {
-            unlinkat(shmemdirfd, PMIX_HWLOC_SHMEM_NAME, 0);
-        }
-        free(shmemfile);
-        shmemfile = NULL;
-        shmemsize = 0;
-    }
-    if (0 <= shmemfd) {
-        close(shmemfd);
-        shmemfd = -1;
-    }
-    if (0 <= shmemdirfd) {
-        close(shmemdirfd);
-        shmemdirfd = -1;
-    }
+    shmem_file_discard();
+    shmemsize = 0;
 
     /* A topology the host handed us is the host's to destroy, but the
      * cache still has to be emptied. Left in place, the next cycle's
@@ -714,75 +864,50 @@ sharetopo:
         }
         return PMIX_SUCCESS;
     }
-    /* create the shmem file in our session dir so it
-     * will automatically get cleaned up */
-    pmix_asprintf(&shmemfile, "%s/" PMIX_HWLOC_SHMEM_NAME, pmix_server_globals.tmpdir);
-    /* let's make sure we have enough space for the backing file */
-    if (PMIX_SUCCESS != enough_space(shmemfile, shmemsize, &amount_space_avail, &space_available)) {
+    /* there must be room for it in the server's session tmpdir, where it
+     * is created so that it goes with the directory */
+    if (PMIX_SUCCESS != enough_space(pmix_server_globals.tmpdir, shmemsize, &amount_space_avail,
+                                     &space_available)) {
         pmix_output_verbose(2, pmix_hwloc_output,
                             "%s an error occurred while determining "
-                            "whether or not %s could be created for topo shmem.",
-                            PMIX_NAME_PRINT(&pmix_globals.myid), shmemfile);
-        free(shmemfile);
-        shmemfile = NULL;
+                            "whether or not a topology file could be created in %s.",
+                            PMIX_NAME_PRINT(&pmix_globals.myid), pmix_server_globals.tmpdir);
         return PMIX_SUCCESS;
     }
     if (!space_available) {
         if (1 < pmix_output_get_verbosity(pmix_hwloc_output)) {
-            pmix_show_help("help-ploc.txt", "target full", true, shmemfile,
+            pmix_show_help("help-ploc.txt", "target full", true, pmix_server_globals.tmpdir,
                            pmix_globals.hostname, (unsigned long) shmemsize,
                            (unsigned long long) amount_space_avail);
         }
-        free(shmemfile);
-        shmemfile = NULL;
         return PMIX_SUCCESS;
     }
-    /* Enough space is available, so create the segment. This process
-     * composes the whole of shmemfile, so anything already there is a
-     * file left over from an earlier run or something this code did not
-     * put there: the create is exclusive, and a leftover is removed once
-     * and the create retried. */
     /* Create it relative to a descriptor on the directory, and keep that
-     * to remove it by at finalize: the directory is the server's session
+     * to check and remove it by: the directory is the server's session
      * tmpdir, which a host may have given to the job's user, and a name
-     * resolved again later need not lead back to it */
-    /* Leave both descriptors valid or both -1: everything past this block
-     * uses them without re-checking */
-    shmemdirfd = pmix_os_dirpath_open_dir(pmix_server_globals.tmpdir);
-    if (0 <= shmemdirfd) {
-        shmemfd = pmix_os_dirpath_create_file_at(shmemdirfd, PMIX_HWLOC_SHMEM_NAME, O_RDWR,
-                                                 0600, NULL, NULL);
-        if (0 > shmemfd) {
-            int err = errno;
-            close(shmemdirfd);
-            shmemdirfd = -1;
-            errno = err;
-        }
-    }
-    if (0 > shmemdirfd) {
-        int err = errno;
-        if (1 < pmix_output_get_verbosity(pmix_hwloc_output)) {
-            pmix_show_help("help-ploc.txt", "sys call fail", true,
-                           pmix_globals.hostname, "open(2)", strerror(err), err);
-        }
-        free(shmemfile);
-        shmemfile = NULL;
+     * resolved again later need not lead back to it. Whatever it leaves
+     * set on a failure, shmem_file_discard() undoes */
+    rc = create_shmem_file();
+    if (PMIX_SUCCESS != rc) {
+        shmem_file_discard();
         return PMIX_SUCCESS;
     }
     /* populate the shmem segment with the topology */
-    rc = hwloc_shmem_topology_write(pmix_globals.topology.topology, shmemfd, 0, (void *) shmemaddr,
-                                    shmemsize, 0);
-    if (0 != rc) {
+    if (0 != hwloc_shmem_topology_write(pmix_globals.topology.topology, shmemfd, 0,
+                                        (void *) shmemaddr, shmemsize, 0)) {
         pmix_output_verbose(2, pmix_hwloc_output,
-                            "%s an error %d (%s) occurred while writing topology to %s",
-                            PMIX_NAME_PRINT(&pmix_globals.myid), rc, strerror(errno), shmemfile);
-        unlinkat(shmemdirfd, PMIX_HWLOC_SHMEM_NAME, 0);
-        free(shmemfile);
-        shmemfile = NULL;
-        close(shmemfd);
-        shmemfd = -1;
-        close(shmemdirfd);
-        shmemdirfd = -1;
+                            "%s an error (%s) occurred while writing topology to %s",
+                            PMIX_NAME_PRINT(&pmix_globals.myid), strerror(errno), shmemfile);
+        shmem_file_discard();
+        return PMIX_SUCCESS;
+    }
+    /* and the name must still lead to the file written - a client opens
+     * it by name */
+    if (!shmem_file_is_ours()) {
+        pmix_output_verbose(2, pmix_hwloc_output,
+                            "%s %s is no longer the topology file this server wrote",
+                            PMIX_NAME_PRINT(&pmix_globals.myid), shmemfile);
+        shmem_file_discard();
         return PMIX_SUCCESS;
     }
     pmix_output_verbose(2, pmix_hwloc_output, "%s:%s exported shmem",
@@ -3534,43 +3659,16 @@ static int get_locality_string_by_depth(int d, hwloc_cpuset_t cpuset, hwloc_cpus
     return 0;
 }
 
-static int enough_space(const char *filename, size_t space_req, uint64_t *space_avail, bool *result)
+static int enough_space(const char *dir, size_t space_req, uint64_t *space_avail, bool *result)
 {
     uint64_t avail = 0;
     size_t fluff = (size_t)(.05 * space_req);
-    bool enough = false;
-    char *last_sep = NULL;
-    /* the target file name is passed here, but we need to check the parent
-     * directory. store it so we can extract that info later. */
-    char *target_dir = strdup(filename);
     int rc;
 
-    if (NULL == target_dir) {
-        rc = PMIX_ERR_OUT_OF_RESOURCE;
-        goto out;
+    *result = false;
+    if (PMIX_SUCCESS == (rc = pmix_path_df(dir, &avail))) {
+        *result = (avail >= space_req + fluff);
     }
-    /* get the parent directory */
-    last_sep = strrchr(target_dir, PMIX_PATH_SEP[0]);
-    if (NULL == last_sep) {
-        /* no separator - cannot determine a parent directory */
-        rc = PMIX_ERR_BAD_PARAM;
-        goto out;
-    }
-    *last_sep = '\0';
-    /* now check space availability */
-    if (PMIX_SUCCESS != (rc = pmix_path_df(target_dir, &avail))) {
-        goto out;
-    }
-    /* do we have enough space? */
-    if (avail >= space_req + fluff) {
-        enough = true;
-    }
-
-out:
-    if (NULL != target_dir) {
-        free(target_dir);
-    }
-    *result = enough;
     *space_avail = avail;
     return rc;
 }

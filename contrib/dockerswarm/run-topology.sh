@@ -134,7 +134,7 @@ test_linux() {
     RUN 'prte --daemonize --host node1:2,node2:2 --pmixmca pmix_hwloc_hole_kind none >/dev/null 2>&1; sleep 3'
     stillshmem=""
     for n in 1 2; do
-        ON "$n" 'find /tmp -maxdepth 3 -name hwloc.sm 2>/dev/null | grep -q .' \
+        ON "$n" "find /tmp -maxdepth 3 -name 'hwloc.*.sm' 2>/dev/null | grep -q ." \
             && stillshmem="$stillshmem node$n"
     done
     if [ -n "$stillshmem" ]; then
@@ -159,7 +159,7 @@ test_linux() {
 
     # --- the server leaves nothing behind ----------------------------------
     # setup_topology writes the shmem segment into the session dir.  This
-    # checks the user-visible property -- nothing named hwloc.sm survives a
+    # checks the user-visible property -- no hwloc.<pid>.<random>.sm survives a
     # clean teardown -- which the session-dir removal also delivers; it does
     # not isolate pmix_hwloc_finalize's own unlink.  Still worth having: a
     # segment left behind after the daemons are gone is a real leak whichever
@@ -169,14 +169,14 @@ test_linux() {
     RUN 'prterun --host node1:2,node2:2 -np 4 --map-by node --timeout 120 /opt/prte/tests/topology >/dev/null 2>&1'
     leftovers=""
     for n in 1 2; do
-        if ON "$n" 'ls /tmp/*/hwloc.sm /tmp/hwloc.sm' >/dev/null 2>&1; then
+        if ON "$n" "find /tmp -maxdepth 3 -name 'hwloc.*.sm' 2>/dev/null | grep -q ."; then
             leftovers="$leftovers node$n"
         fi
     done
     if [ -z "$leftovers" ]; then
-        ok "no hwloc.sm left behind on node1/node2"
+        ok "no topology file left behind on node1/node2"
     else
-        bad "hwloc.sm survived teardown on:$leftovers"
+        bad "a topology file survived teardown on:$leftovers"
     fi
     cleanup_swarm
 }

@@ -324,6 +324,7 @@ test/unit/hwloc_setup_fail
 test/unit/hwloc_cycle
 test/unit/hwloc_lent_topology
 test/unit/hwloc_adopt
+test/unit/hwloc_share
 test/unit/progress_threads
 test/unit/runtime_init
 test/unit/resolve_api

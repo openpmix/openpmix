@@ -279,6 +279,31 @@ static bool has_entry(const char *dir, const char *prefix)
     return found;
 }
 
+/* The name of the server's topology file in dir - "hwloc.<pid>.<random>.sm"
+ * - written to out; false if there is none */
+static bool topo_file_in(const char *dir, char *out, size_t len)
+{
+    DIR *dp;
+    struct dirent *entry;
+    bool found = false;
+    size_t n;
+
+    dp = opendir(dir);
+    if (NULL == dp) {
+        return false;
+    }
+    while (!found && NULL != (entry = readdir(dp))) {
+        n = strlen(entry->d_name);
+        if (0 == strncmp(entry->d_name, "hwloc.", 6) && 3 < n && n < len &&
+            0 == strcmp(entry->d_name + n - 3, ".sm")) {
+            memcpy(out, entry->d_name, n + 1);
+            found = true;
+        }
+    }
+    closedir(dp);
+    return found;
+}
+
 /* write a file holding a line, so it is not empty */
 static void plant_line(const char *dir, const char *name)
 {
@@ -323,7 +348,7 @@ static void child(bool clean)
     alarm(60);
     PMIX_INFO_LOAD(&info[0], PMIX_SERVER_SCHEDULER, NULL, PMIX_BOOL);
     if (NULL != schedname) {
-        /* so the server writes hwloc.sm too, where the platform can */
+        /* so the server writes its topology file too, where the platform can */
         PMIX_INFO_LOAD(&info[1], PMIX_SERVER_SHARE_TOPOLOGY, NULL, PMIX_BOOL);
         ninfo = 2;
     }
@@ -385,14 +410,13 @@ static void child(bool clean)
         /* move the directory away and put a decoy at the old name, so
          * finalize can only get the right file by removing it from the
          * directory it was created in */
-        char decoy[PMIX_PATH_MAX * 2];
+        char decoy[PMIX_PATH_MAX * 2], topo[128];
         FILE *fp;
         bool had_hwloc;
 
         /* the server's shmem topology, where this platform makes one, is
          * in the same directory and is owed the same treatment */
-        snprintf(decoy, sizeof(decoy), "%s/hwloc.sm", tmpdir);
-        had_hwloc = file_exists(decoy);
+        had_hwloc = topo_file_in(tmpdir, topo, sizeof(topo));
         if (0 != rename(tmpdir, moveddir) || 0 != mkdir(tmpdir, 0700)) {
             _exit(CHILD_INITFAIL);
         }
@@ -403,15 +427,17 @@ static void child(bool clean)
             fclose(fp);
         }
         if (had_hwloc) {
-            snprintf(decoy, sizeof(decoy), "%s/hwloc.sm", tmpdir);
+            snprintf(decoy, sizeof(decoy), "%s/%s", tmpdir, topo);
             fp = fopen(decoy, "w");
             if (NULL != fp) {
                 fprintf(fp, "decoy\n");
                 fclose(fp);
             }
+            /* tell the case its name */
             snprintf(decoy, sizeof(decoy), "%s/had-hwloc", moveddir);
             fp = fopen(decoy, "w");
             if (NULL != fp) {
+                fprintf(fp, "%s\n", topo);
                 fclose(fp);
             }
         }
@@ -938,17 +964,28 @@ int main(void)
                "decoy was removed");
         snprintf(moved, sizeof(moved), "%s/had-hwloc", moveddir);
         if (file_exists(moved)) {
+            char topo[128] = "";
+            FILE *tfp = fopen(moved, "r");
+
+            if (NULL != tfp) {
+                if (NULL == fgets(topo, sizeof(topo), tfp)) {
+                    topo[0] = '\0';
+                }
+                topo[strcspn(topo, "\n")] = '\0';
+                fclose(tfp);
+            }
             unlink(moved);
-            snprintf(moved, sizeof(moved), "%s/hwloc.sm", moveddir);
-            report("hwloc.sm is removed from the directory it was created in",
-                   !file_exists(moved), "hwloc.sm left in the moved directory");
+            snprintf(moved, sizeof(moved), "%s/%s", moveddir, topo);
+            report("the topology file is removed from the directory it was created in",
+                   '\0' != topo[0] && !file_exists(moved),
+                   "topology file left in the moved directory");
             unlink(moved);
-            snprintf(moved, sizeof(moved), "%s/hwloc.sm", tmpdir);
-            report("a hwloc.sm now at the old name is left alone", file_exists(moved),
-                   "decoy hwloc.sm was removed");
+            snprintf(moved, sizeof(moved), "%s/%s", tmpdir, topo);
+            report("a file now at its old name is left alone", file_exists(moved),
+                   "decoy topology file was removed");
             unlink(moved);
         } else {
-            fprintf(stdout, "  SKIP: no shmem topology on this platform, so no hwloc.sm to check\n");
+            fprintf(stdout, "  SKIP: no shmem topology on this platform, so no topology file to check\n");
         }
         snprintf(moved, sizeof(moved), "%s/%s", moveddir, strrchr(path, '/') + 1);
         unlink(moved);
