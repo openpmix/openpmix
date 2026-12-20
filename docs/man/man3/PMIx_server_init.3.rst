@@ -320,7 +320,9 @@ Topology and behavior attributes
   implementation-specific description of the local node topology.
 * ``PMIX_SERVER_SHARE_TOPOLOGY`` (bool) |mdash| the server is to scalably
   expose the node topology to its local clients (for example, via shared-memory
-  backing stores), cleaning up any artifacts at finalize.
+  backing stores), cleaning up any artifacts at finalize. The shared-memory
+  copy can be opened only by clients of the server's own user (or root); other
+  clients read the topology as XML.
 * ``PMIX_HOMOGENEOUS_SYSTEM`` (bool) |mdash| the nodes in the system are
   topologically identical, so the server need not compute or exchange
   per-node topology descriptions.

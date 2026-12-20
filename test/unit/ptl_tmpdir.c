@@ -16,6 +16,9 @@
  *     without the sticky bit, will not start; with the sticky bit it does;
  *     as root, one below another user's directory will not, and a tmpdir
  *     of another user's that only they can write is used (Slurm's shape)
+ *   - a tmpdir whose path cannot be resolved (a loop of links) is
+ *     refused, or passed with warn; one of which only the root exists is
+ *     judged by the root
  *   - a report file already there is reused only if it is ours, and is
  *     left 0644 whatever it was or the umask is; as root, another user's
  *     file stops the server and is left as it was
@@ -186,6 +189,47 @@ static void test_paths(void)
     }
 }
 
+/* pmix_ptl_base_check_tmpdirs() on one session tmpdir, under one
+ * setting, in a child of our own */
+static pmix_status_t check_with(const char *tmpdir, const char *setting)
+{
+    int status;
+    pid_t pid;
+
+    fflush(stdout);
+    pid = fork();
+    if (0 == pid) {
+        pmix_ptl_base.tmpdir_check = (char *) setting;
+        pmix_ptl_base.session_tmpdir = (char *) tmpdir;
+        pmix_ptl_base.system_tmpdir = NULL;
+        _exit(PMIX_SUCCESS == pmix_ptl_base_check_tmpdirs() ? 0 : 1);
+    }
+    if (0 > pid || pid != waitpid(pid, &status, 0)) {
+        return PMIX_ERROR;
+    }
+    return (WIFEXITED(status) && 0 == WEXITSTATUS(status)) ? PMIX_SUCCESS : PMIX_ERROR;
+}
+
+static void test_unresolved(void)
+{
+    char loop[700], tmpdir[800], missing[128];
+
+    snprintf(loop, sizeof(loop), "%s/loop", base);
+    snprintf(tmpdir, sizeof(tmpdir), "%s/t", loop);
+    if (0 != symlink(loop, loop)) {
+        report("unresolved: fixture", 0, strerror(errno));
+        return;
+    }
+    report("a tmpdir whose path is a loop of links is refused",
+           PMIX_SUCCESS != check_with(tmpdir, "refuse"), "passed");
+    report("...and passed, with warn", PMIX_SUCCESS == check_with(tmpdir, "warn"), "refused");
+    /* nothing of it there but the root, which is judged */
+    snprintf(missing, sizeof(missing), "/ptltmp-missing-%ld/t", (long) getpid());
+    report("a tmpdir of which only the root is there is judged by the root",
+           PMIX_SUCCESS == check_with(missing, "refuse"), "refused");
+    (void) unlink(loop);
+}
+
 static void test_report_file(void)
 {
     char tmpdir[700], path[800], kept[900], buf[64];
@@ -266,6 +310,7 @@ int main(void)
 
     test_judge();
     test_paths();
+    test_unresolved();
     test_report_file();
 
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", base);

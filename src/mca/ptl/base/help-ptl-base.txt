@@ -572,6 +572,39 @@ That user could move this server's directories aside and put others at
 their names, and the server's clients would fail to connect. The server
 runs on, as ptl_base_tmpdir_check=warn says; "silent" would not check.
 #
+[tmpdir-unresolved]
+This PMIx server's %s tmpdir
+
+  %s
+
+could not be checked: a directory on its path could not be resolved or
+examined.
+
+  Directory:  %s
+  Error:      %s (%d)
+
+Each directory above a tmpdir is checked before the server uses it, and
+one that cannot be checked is not used. So the server will not start.
+
+Make sure the path is absolute, contains no loop of symbolic links,
+and can be searched by this server's user. To start
+anyway, set the MCA parameter ptl_base_tmpdir_check to "warn", or to
+"silent" not to check.
+#
+[tmpdir-unresolved-warn]
+This PMIx server's %s tmpdir
+
+  %s
+
+could not be checked: a directory on its path could not be resolved or
+examined.
+
+  Directory:  %s
+  Error:      %s (%d)
+
+The server runs on, as ptl_base_tmpdir_check=warn says; "silent" would
+not check.
+#
 [tmpdir-check-bad]
 The value of ptl_base_tmpdir_check could not be used:
 

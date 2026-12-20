@@ -1986,7 +1986,11 @@ interface (a loopback one, or none), binds, and makes the URI.
   can drive it case by case. `ptl_base_tmpdir_check` (`refuse`, `warn`,
   `silent`) is read only there: clients and tools never check a path,
   they check the server's uid. The user-private-group lookup
-  (`getgrgid_r`) runs only for a group-writable directory, at init.
+  (`getgrgid_r`) runs only for a group-writable directory, at init. A
+  path it cannot judge - `realpath()` failing other than `ENOENT`, a
+  relative path that is not there, an `lstat()` failing other than
+  `ENOENT`, or no memory to copy it - fails the check
+  (`tmpdir-unresolved`), as an unsafe directory does; it once passed.
 
 ## Framework open and close
 

@@ -1561,7 +1561,7 @@ object is enough.
 ### Composing a path PMIx will then open
 
 Several places here build a name out of PMIx's own naming scheme and
-then create something at it — an `hwloc.sm`, a
+then create something at it — a rendezvous file, a
 per-rank `stdout`, a session directory. Two rules keep those from landing
 somewhere other than where the caller asked, and both are about the
 difference between naming a thing and holding it.
