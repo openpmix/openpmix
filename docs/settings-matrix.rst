@@ -154,7 +154,8 @@ should. The sections after this one give the full tables.
        running as root only when told to (uid 0 in ``PMIX_SERVER_UID``,
        or root in ``ptl_base_server_access``).
      - Name the account in ``ptl_base_server_access``
-       (``users=<account>``) in the users' parameter file.
+       (``users=<account>``) in the users' parameter file - or, in a tool
+       that knows the account, name its uid in ``PMIX_SERVER_UID``.
    * - Something other than the server's own directory is at
        ``<system tmpdir>/pmix-user.<uid>``
      - the server reports it and runs on, writing its tool files in
@@ -397,9 +398,10 @@ directory* is ``PMIX_SYSTEM_TMPDIR`` when the host names one, else
 the server's user directory.
 
 **What a tool believes.** A tool reads a file only if its owner is the
-tool's own user or a user ``ptl_base_server_access`` names - or root,
-when the connect names uid 0 in ``PMIX_SERVER_UID`` - and talks only to
-a server that the kernel says runs as that user. A server whose files
+tool's own user or a user ``ptl_base_server_access`` names - or, when the
+connect gives ``PMIX_SERVER_UID``, only if it is one of the uids that
+names, root among them only if 0 is - and talks only to a server that the
+kernel says runs as that user. A server whose files
 tools of another user are to find runs as that user, or is named in
 those users' ``ptl_base_server_access``. That holds for a system
 server, scheduler or system controller too, root's included.

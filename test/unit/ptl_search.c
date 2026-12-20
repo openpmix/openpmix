@@ -914,6 +914,7 @@ static void test_vouched(void)
     const char *locked = PMIX_PTL_LOCK_TAG PMIX_PTL_LOCK_FLOCK "\n";
     struct stat st;
     FILE *fp;
+    uid_t owner_uid[1] = {4242}, other_uid[1] = {4243};
 
     snprintf(cur, sizeof(cur), "v%d.0.0", PMIX_PTL_LOCAL_MAJOR);
     snprintf(earlier, sizeof(earlier), "v%d.2.0", PMIX_PTL_LOCAL_MAJOR - 3);
@@ -952,9 +953,24 @@ static void test_vouched(void)
         snprintf(map, sizeof(map), "%s/map.all", searchdir);
         report("vouched: not a named file of another user we know",
                !pmix_ptl_base_named_file_vouches(path, &st, map), "vouched for");
+        /* an owner from outside our user namespace is no user we know:
+         * whatever made the file, it vouches for nothing */
         snprintf(map, sizeof(map), "%s/map.some", searchdir);
-        report("vouched: a named file whose owner is from outside our user namespace",
+        report("vouched: not a named file whose owner is from outside our user namespace",
+               !pmix_ptl_base_named_file_vouches(path, &st, map), "vouched for");
+        /* the users PMIX_SERVER_UID names are the users whose files vouch */
+        snprintf(map, sizeof(map), "%s/map.all", searchdir);
+        pmix_ptl_base.server_uids.given = true;
+        pmix_ptl_base.server_uids.uids = owner_uid;
+        pmix_ptl_base.server_uids.nuids = 1;
+        report("vouched: a named file of another user PMIX_SERVER_UID names",
                pmix_ptl_base_named_file_vouches(path, &st, map), "not vouched for");
+        pmix_ptl_base.server_uids.uids = other_uid;
+        report("vouched: ...and not where it names someone else",
+               !pmix_ptl_base_named_file_vouches(path, &st, map), "vouched for");
+        pmix_ptl_base.server_uids.given = false;
+        pmix_ptl_base.server_uids.uids = NULL;
+        pmix_ptl_base.server_uids.nuids = 0;
         snprintf(map, sizeof(map), "%s/map.all", searchdir);
         unlink(map);
         snprintf(map, sizeof(map), "%s/map.some", searchdir);

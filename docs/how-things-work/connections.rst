@@ -299,7 +299,7 @@ own directory is at that name, ``$XDG_RUNTIME_DIR/pmix``, where that is a
 directory of its user's that no other user can write. A root system
 server, scheduler or system controller writes its file in ``/run/pmix``.
 A tool looks there only when it runs as root or is told to take a server
-of root's (``PMIX_SERVER_UID`` 0), and in the directories of the other users whose servers it may talk to;
+of root's (0 among its ``PMIX_SERVER_UID``), and in the directories of the other users whose servers it may talk to - those ``PMIX_SERVER_UID`` names, where it is given, else those ``ptl_base_server_access`` names;
 it walks the whole system tmpdir, as an earlier release did, only with
 legacy servers on (``ptl_base_legacy_servers``). The details are in :doc:`ptl`. Each file holds the URI, the
 server's version, pid, uid and gid, the local socket's URI, the wire
@@ -557,12 +557,16 @@ A server that fails the check is not talked to. The process reports the
 uid and gid it found and what it expected.
 
 **A tool that names the server's user** - ``PMIX_SERVER_UID``, given to
-``PMIx_tool_init`` or ``PMIx_tool_attach_to_server`` - narrows the rule
-above to that one uid: the kernel's uid must equal it, on the local
-socket and over TCP alike. The uid must be one the rule takes - the
-tool's own, one ``ptl_base_server_access`` names, or 0, which is how a
-connect is told to take a server running as root.
-No other uid is taken in its place, and a server the
+``PMIx_tool_init`` or ``PMIx_tool_attach_to_server``, or with a connect
+directive to ``PMIx_server_init`` - replaces the rule above with the uids
+it names: one uid, or a string of decimal uids separated by commas. The
+kernel's uid must be one of them, on the local socket and over TCP alike.
+They are the only users taken: the tool's own user and
+``ptl_base_server_access`` do not apply to that connect, and a server
+running as root is taken only if 0 is among them. The process does what
+its caller said, not what a list the caller did not give would allow. The
+same uids decide which rendezvous files a search takes and which
+directories it looks in. A server the
 kernel cannot name is refused whatever its address came from (help topic
 ``server-uid-unnamed``): a source that vouches for the address says
 nothing of the server's user. Either refusal is
@@ -625,12 +629,12 @@ that **vouches** for it - one the user or the launcher answers for:
 
   - it is the file at the name, not a link to one nor one of several
     names for it, and a regular file only its owner can write;
-  - its owner is the user the process was told to expect, the process's
-    own user, a user ``ptl_base_server_access`` names, root where the
-    connect requires uid 0 (``PMIX_SERVER_UID``), or an id
-    from outside the process's user namespace. A process inside a
-    namespace cannot make a file such an id owns, so the file was made
-    outside, and the user named it.
+  - its owner is the user the process was told to expect, or a user
+    whose server the connect takes: one ``PMIX_SERVER_UID`` names, where
+    it was given, else the process's own user or a user
+    ``ptl_base_server_access`` names. An owner from outside the process's
+    user namespace is no user the process knows, and such a file vouches
+    for nothing.
 
   What release the file names, and whether its server is still running,
   play no part.

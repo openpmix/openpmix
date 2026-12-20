@@ -202,13 +202,18 @@ during initialization.
 * ``PMIX_SERVER_URI`` (char\*) |mdash| connect to the server at the given URI.
   The server must be on this host: a TCP address that is not this host's is
   not dialled, and the tool fails with ``PMIX_ERR_UNREACH``.
-* ``PMIX_SERVER_UID`` (uint32_t) |mdash| the effective uid the server must run
-  as. The tool connects only to a server the kernel reports running as that
-  uid, and fails with ``PMIX_ERR_INVALID_CRED`` otherwise |mdash| including
-  when the kernel cannot say who runs the server, whatever its address came
-  from. The uid must also be one the tool takes: its own, one
-  ``ptl_base_server_access`` names, or 0. Naming 0 is how a tool is told to
-  take a server running as root. It
+* ``PMIX_SERVER_UID`` (uint32_t, or char\*) |mdash| the effective uid the
+  server must run as: one uid, or, as a string, several - decimal uids
+  separated by commas (``"0,1000,1234"``), any one of which the server may
+  run as. The tool connects only to a server the kernel reports running as
+  a uid given, and fails with ``PMIX_ERR_INVALID_CRED`` otherwise |mdash|
+  including when the kernel cannot say who runs the server, whatever its
+  address came from. The uids given are the only ones taken: the tool's own
+  user and ``ptl_base_server_access`` do not apply to the connect, and a
+  server running as root is taken only if 0 is among them. A string that
+  names no uids |mdash| an empty one, an empty entry, a name, or a number
+  that is not a uid |mdash| fails with ``PMIX_ERR_BAD_PARAM`` before any
+  connection is made. It
   describes only the server being connected to: it never sets or describes
   the tool's own uid, nor that of a server the tool hosts itself
   (``PMIX_LAUNCHER``, ``PMIX_SERVER_SCHEDULER``). Without it, the tool takes

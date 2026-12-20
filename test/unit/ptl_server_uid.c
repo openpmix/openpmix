@@ -7,15 +7,16 @@
  * $HEADER$
  *
  * PMIX_SERVER_UID: a tool connects only to a server running as the uid
- * it names.
+ * it names, or as one of the uids a list of them names.
  *
  * A server of our own runs here; tools connect to it by its URI, at
- * PMIx_tool_init and by PMIx_tool_attach_to_server. Each names a uid for
- * the server: our own, which the server runs as, is connected to; any
- * other is refused with PMIX_ERR_INVALID_CRED - a server of our own uid is
- * one a tool takes without the attribute, so the refusal is the
- * attribute's alone. A value that is not a uint32 is refused with
- * PMIX_ERR_BAD_PARAM before any connection is made.
+ * PMIx_tool_init and by PMIx_tool_attach_to_server. Each names a uid, or
+ * a list, for the server: one naming our own, which the server runs as,
+ * is connected to; one that does not is refused with
+ * PMIX_ERR_INVALID_CRED - a server of our own uid is one a tool takes
+ * without the attribute, so the refusal is the attribute's alone. A list
+ * that names no uids is refused with PMIX_ERR_BAD_PARAM before any
+ * connection is made.
  *
  * Each tool runs in a child forked before any PMIx call, one after the
  * other, and reports its connect's outcome through its exit status; an
@@ -48,9 +49,11 @@
 #define TOOL_OTHER       4  // anything else
 
 typedef enum {
-    UID_OURS,     // the uid the server runs as
-    UID_OTHER,    // another
-    UID_BADTYPE   // a string, not a uint32
+    UID_OURS,      // the uid the server runs as
+    UID_OTHER,     // another
+    UID_LIST_OURS, // a list naming it among others
+    UID_LIST_OTHER,// a list of others
+    UID_BADLIST    // a string that is no list of uids
 } uid_case_t;
 
 typedef struct {
@@ -65,10 +68,16 @@ typedef struct {
 static tool_t tools[] = {
     {"init: a server of the uid named is connected to", false, UID_OURS, TOOL_CONNECTED, 0, -1},
     {"init: a server of another uid is refused", false, UID_OTHER, TOOL_WRONG_USER, 0, -1},
-    {"init: a uid that is not a uint32 is refused", false, UID_BADTYPE, TOOL_BAD_PARAM, 0, -1},
+    {"init: a list naming the uid is connected to", false, UID_LIST_OURS, TOOL_CONNECTED, 0, -1},
+    {"init: a list not naming it is refused", false, UID_LIST_OTHER, TOOL_WRONG_USER, 0, -1},
+    {"init: a string that is no list of uids is refused", false, UID_BADLIST, TOOL_BAD_PARAM, 0,
+     -1},
     {"attach: a server of the uid named is connected to", true, UID_OURS, TOOL_CONNECTED, 0, -1},
     {"attach: a server of another uid is refused", true, UID_OTHER, TOOL_WRONG_USER, 0, -1},
-    {"attach: a uid that is not a uint32 is refused", true, UID_BADTYPE, TOOL_BAD_PARAM, 0, -1},
+    {"attach: a list naming the uid is connected to", true, UID_LIST_OURS, TOOL_CONNECTED, 0, -1},
+    {"attach: a list not naming it is refused", true, UID_LIST_OTHER, TOOL_WRONG_USER, 0, -1},
+    {"attach: a string that is no list of uids is refused", true, UID_BADLIST, TOOL_BAD_PARAM, 0,
+     -1},
 };
 #define NTOOLS (sizeof(tools) / sizeof(tools[0]))
 
@@ -122,9 +131,16 @@ static int outcome(pmix_status_t rc)
 static void load_uid(pmix_info_t *info, uid_case_t which)
 {
     uint32_t u32 = (uint32_t) geteuid();
+    char list[64];
 
-    if (UID_BADTYPE == which) {
-        PMIX_INFO_LOAD(info, PMIX_SERVER_UID, "0", PMIX_STRING);
+    if (UID_BADLIST == which) {
+        PMIX_INFO_LOAD(info, PMIX_SERVER_UID, "1,,2", PMIX_STRING);
+        return;
+    }
+    if (UID_LIST_OURS == which || UID_LIST_OTHER == which) {
+        snprintf(list, sizeof(list), "%lu,%lu", (unsigned long) u32 + 1,
+                 (unsigned long) u32 + ((UID_LIST_OURS == which) ? 0 : 2));
+        PMIX_INFO_LOAD(info, PMIX_SERVER_UID, list, PMIX_STRING);
         return;
     }
     if (UID_OTHER == which) {
