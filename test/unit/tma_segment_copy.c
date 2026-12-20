@@ -71,6 +71,8 @@ static void report(const char *name, int passed)
 
 static char *region = NULL;
 static size_t region_used = 0;
+/* where the allocator stops: lowered to stand in for a full segment */
+static size_t region_cap = REGION_SIZE;
 
 typedef struct {
     size_t size;
@@ -81,7 +83,7 @@ static void *r_malloc(pmix_tma_t *tma, size_t size)
 {
     PMIX_HIDE_UNUSED_PARAMS(tma);
     size_t need = (sizeof(blkhdr_t) + size + 15u) & ~(size_t) 15u;
-    if (REGION_SIZE - region_used < need) {
+    if (region_cap - region_used < need) {
         return NULL;
     }
     blkhdr_t *h = (blkhdr_t *) (region + region_used);
@@ -835,6 +837,70 @@ static void payload_dbuf(pmix_value_t *v)
     v->data.dbuf = b;
 }
 
+/* A geometry, copied through an allocator that runs out of room at
+ * every point short of what the copy needs. Each attempt must fail
+ * cleanly, and the copy must succeed once there is room. The copy used
+ * to write through the coordinate array without checking that it had
+ * been allocated, and to give a partly built copy back with the heap's
+ * free() - both fatal when the allocator is a segment's. */
+static void run_geometry_cutoffs(void)
+{
+    uint32_t c0[3] = {1, 2, 3}, c1[2] = {4, 5};
+    pmix_coord_t coords[2];
+    pmix_geometry_t geo;
+    pmix_value_t src, *out;
+    pmix_status_t rc;
+    size_t need, cut;
+    bool clean = true;
+
+    memset(coords, 0, sizeof(coords));
+    coords[0].view = PMIX_COORD_LOGICAL_VIEW;
+    coords[0].coord = c0;
+    coords[0].dims = 3;
+    coords[1].view = PMIX_COORD_PHYSICAL_VIEW;
+    coords[1].coord = c1;
+    coords[1].dims = 2;
+    memset(&geo, 0, sizeof(geo));
+    geo.fabric = 7;
+    geo.uuid = (char *) "fabric-uuid";
+    geo.osname = (char *) "fab0";
+    geo.coordinates = coords;
+    geo.ncoords = 2;
+    PMIx_Value_construct(&src);
+    src.type = PMIX_GEOMETRY;
+    src.data.geometry = &geo;
+
+    /* how much a whole copy takes */
+    region_used = 0;
+    region_cap = REGION_SIZE;
+    out = NULL;
+    rc = pmix_bfrops_base_tma_copy_value(&out, &src, PMIX_VALUE, &rtma);
+    need = region_used;
+    report("geometry: copies with room to spare", PMIX_SUCCESS == rc && NULL != out);
+
+    for (cut = 0; cut < need; cut++) {
+        region_used = 0;
+        region_cap = cut;
+        out = NULL;
+        rc = pmix_bfrops_base_tma_copy_value(&out, &src, PMIX_VALUE, &rtma);
+        if (PMIX_SUCCESS == rc) {
+            clean = false;
+            fprintf(stdout, "        (copied in %zu of the %zu bytes it took)\n", cut, need);
+        }
+    }
+    report("geometry: every copy short of room fails, without a fault", clean);
+
+    region_used = 0;
+    region_cap = need;
+    out = NULL;
+    rc = pmix_bfrops_base_tma_copy_value(&out, &src, PMIX_VALUE, &rtma);
+    report("geometry: copies with exactly the room it takes", PMIX_SUCCESS == rc && NULL != out);
+
+    region_used = 0;
+    region_cap = REGION_SIZE;
+    src.data.geometry = NULL;
+}
+
 int main(int argc, char **argv)
 {
     pmix_status_t rc;
@@ -944,6 +1010,8 @@ int main(int argc, char **argv)
         }
     }
 #endif
+
+    run_geometry_cutoffs();
 
     munmap(region, REGION_SIZE);
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);

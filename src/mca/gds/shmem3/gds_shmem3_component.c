@@ -94,6 +94,11 @@ size_t pmix_gds_shmem3_arena_slot_size = 1024UL * 1024UL * 1024UL;
  * the chain answers for, and so is paid once every this-many fences. */
 size_t pmix_gds_shmem3_max_generations = 4;
 
+/* No fixed ceiling on a segment: one whose contents outgrow their
+ * estimate is built again at twice the size until it fits, and stops at
+ * the node's physical memory - see segment_size_ceiling(). */
+size_t pmix_gds_shmem3_max_segment_size = 0;
+
 /* Set from max_generations at registration, unless the user sets it: a
  * chain's generations and the one being built behind them must all be
  * mapped at once, and each wants a slot. Costs nothing but address
@@ -192,6 +197,23 @@ gds_shmem3_component_register(void)
         "every segment independently.",
         PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
         &pmix_gds_shmem3_arena_slot_size
+    );
+    if (varidx < 0) {
+        return PMIX_ERROR;
+    }
+
+    varidx = pmix_mca_base_component_var_register(
+        &pmix_mca_gds_shmem3_component.super,
+        "max_segment_size",
+        "The largest a shared-memory segment may be, in bytes. A segment "
+        "is sized from an estimate of what it will hold; one that "
+        "outgrows it is built again at twice the size, until it fits or "
+        "would pass this, and then its data is not stored. 0, the "
+        "default, sets no fixed limit: a segment may grow to the node's "
+        "physical memory. A segment never grows past the process's "
+        "file-size limit (RLIMIT_FSIZE), whatever this is set to.",
+        PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
+        &pmix_gds_shmem3_max_segment_size
     );
     if (varidx < 0) {
         return PMIX_ERROR;

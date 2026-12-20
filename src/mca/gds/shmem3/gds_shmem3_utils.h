@@ -53,7 +53,24 @@ do { } while (0)
 #define PMIX_GDS_SHMEM3_VVOUT_HERE()                                           \
 PMIX_GDS_SHMEM3_VVOUT("HERE AT %s,%d", __func__, __LINE__)
 
+/* PMIX_ERROR_LOG(), for a build that writes through tma. A segment that
+ * runs out of room is no error: its owner sees the mark and builds it
+ * again, larger - so a failure is logged only if tma is not full. */
+#define PMIX_GDS_SHMEM3_ERROR_LOG(r, tma)                                      \
+do {                                                                           \
+    if (!pmix_gds_shmem3_tma_full(tma)) {                                      \
+        PMIX_ERROR_LOG(r);                                                     \
+    }                                                                          \
+} while (0)
+
 BEGIN_C_DECLS
+
+/* Has this segment allocator run out of room? False for NULL, and for
+ * an allocator that is not one of this component's. */
+PMIX_EXPORT bool
+pmix_gds_shmem3_tma_full(
+    pmix_tma_t *tma
+);
 
 PMIX_EXPORT pmix_status_t
 pmix_gds_shmem3_get_job_tracker(

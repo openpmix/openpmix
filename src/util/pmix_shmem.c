@@ -51,14 +51,12 @@ typedef struct pmix_shmem_header_t {
     uint32_t layout_id;
 } pmix_shmem_header_t;
 
-static void *
-data_addr_from_base(
-    void *base_addr
-) {
-    const size_t header_offset = pmix_shmem_utils_pad_to_page(
-        sizeof(pmix_shmem_header_t)
-    );
-    return (void *)((uintptr_t)base_addr + header_offset);
+/* Where a segment's data starts: a page past its header. SIZE_MAX if
+ * the page size cannot be had - see pmix_shmem_utils_pad_to_page(). */
+static size_t
+data_offset(void)
+{
+    return pmix_shmem_utils_pad_to_page(sizeof(pmix_shmem_header_t));
 }
 
 /* Only the process that creates a segment writes to it. Everyone else
@@ -75,6 +73,7 @@ segment_attach(
 ) {
     pmix_status_t rc = PMIX_SUCCESS;
     void *mmap_addr = MAP_FAILED;
+    size_t doff = SIZE_MAX;
 
     /* A handle maps one segment at a time, and re-using an attached one
      * has to be refused rather than absorbed. The failure path below
@@ -89,6 +88,12 @@ segment_attach(
     if (0 > fd) {
         /* nobody handed us the segment */
         rc = PMIX_ERR_FILE_OPEN_FAILURE;
+        goto out;
+    }
+    /* without a page size there is no saying where the data starts */
+    doff = data_offset();
+    if (PMIX_UNLIKELY(SIZE_MAX == doff)) {
+        rc = PMIX_ERROR;
         goto out;
     }
 
@@ -164,7 +169,7 @@ out:
         return rc;
     }
     shmem->hdr_address = mmap_addr;
-    shmem->data_address = data_addr_from_base(mmap_addr);
+    shmem->data_address = (void *)((uintptr_t)mmap_addr + doff);
     return rc;
 }
 
@@ -217,7 +222,7 @@ pmix_shmem_segment_create(
     uint32_t layout_id
 ) {
     // Real size of the segment: the data region begins a full page in
-    // (data_addr_from_base() rounds the header up to a page boundary), so
+    // (data_offset() rounds the header up to a page boundary), so
     // this is larger than what the caller asked to store. The arithmetic
     // is in pmix_shmem_utils_segment_footprint() because callers placing
     // segments adjacently need the same answer, and two copies of it
@@ -244,6 +249,12 @@ pmix_shmem_segment_create(
     }
     shmem->creator = false;
     shmem->sealed = false;
+
+    /* a footprint that cannot be represented - see
+     * pmix_shmem_utils_segment_footprint() */
+    if (PMIX_UNLIKELY(SIZE_MAX == real_size)) {
+        return PMIX_ERR_OUT_OF_RESOURCE;
+    }
 
 #if !PMIX_HAVE_MEMFD
     (void)real_size;
@@ -569,7 +580,13 @@ pmix_shmem_utils_pad_to_page(
     size_t size
 ) {
     const size_t page_size = get_page_size();
+    if (PMIX_UNLIKELY(0 == page_size)) {
+        return SIZE_MAX;
+    }
     const size_t pad = ((~size) + page_size + 1) & (page_size - 1);
+    if (PMIX_UNLIKELY(size > SIZE_MAX - pad)) {
+        return SIZE_MAX;
+    }
     return size + pad;
 }
 
@@ -581,8 +598,12 @@ pmix_shmem_utils_segment_footprint(
      * "size + sizeof(header)" as a single quantity would under-allocate
      * the data region whenever size is not a page multiple, leaving the
      * tail of the requested range past the end of the mapping. */
-    return pmix_shmem_utils_pad_to_page(sizeof(pmix_shmem_header_t))
-           + pmix_shmem_utils_pad_to_page(size);
+    const size_t hdr = pmix_shmem_utils_pad_to_page(sizeof(pmix_shmem_header_t));
+    const size_t data = pmix_shmem_utils_pad_to_page(size);
+    if (PMIX_UNLIKELY(data > SIZE_MAX - hdr)) {
+        return SIZE_MAX;
+    }
+    return hdr + data;
 }
 
 static void

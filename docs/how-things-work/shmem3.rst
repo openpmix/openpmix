@@ -290,10 +290,13 @@ Two properties are easy to undo by accident:
   memfd is always new: its name is only a label, so nothing an earlier
   run left behind can be picked up.
 
-Overflowing a segment ``abort()``\ s the process with a guidance
-message. There is no growing: the pre-sizing arithmetic plus the
-``segment_size_multiplier`` MCA parameter is the only guard, so segments
-are sized generously.
+A segment never grows. When a build overflows its segment, the
+allocation fails and the allocator marks the build as out of room. Every
+segment the server builds is unpublished while it is written, so its
+owner gives the segment back and builds it again at twice the size,
+until it fits or a segment that size cannot be made. That holds for
+every kind: job, session, modex and local data. The estimates still
+matter: each rebuild is another full build.
 
 .. warning::
 
@@ -377,10 +380,9 @@ it describes:
 
 Do not open-code any of them here. And whatever is put in a segment must
 be in that segment's estimate *before* it is put there: the allocator
-cannot grow, so an index that rehashes runs off the end of the segment
-and aborts the server partway through ``register_job_info()`` — which
-presents as every client hanging forever for job data that is never
-coming, not as a crash on the process that actually failed.
+cannot grow, so an index that rehashes runs off the end of the segment,
+and the whole build is done again at twice the size. That is correct,
+but it costs a second build every time.
 
 
 Every segment carries its own key index
@@ -681,6 +683,12 @@ progress thread:
    information the host registered.
 #. ``get_local_job_data_info()`` packs it to measure it, producing both
    the element count and the key/value count discussed above.
+#. ``merge_own_session_array()``: if the host registered the job's
+   session before this first job, that description is held, waiting for
+   a segment. The job's own ``PMIX_SESSION_INFO_ARRAY`` is merged into
+   it now, so the build writes both. Where both name a key, the job's
+   value is the one kept, as it is wherever a session is described
+   again.
 #. ``prepare_shmem3_stores_for_local_job_data()`` reserves the arena and
    creates the job (and, if the job named a session, session) segments
    at the computed sizes.
@@ -691,9 +699,15 @@ progress thread:
    each to its own store; anything else is a plain job-level key stored
    into ``local_hashtab`` under ``PMIX_RANK_WILDCARD``, against the
    segment's own key index.
-#. The segments are marked ``READY_FOR_USE`` and then **published**
-   (below). The job's goes first: a client told about the session before
-   the job would find a job tracker with nothing in it.
+#. If either segment ran out of room, ``release_registration_build()``
+   gives both build slots back (and the arena the attempt reserved), and
+   the two steps above run again with segments twice the size. Any other
+   failure gives the slots back too, and leaves the job's tracker in
+   place, so the next client to connect builds again.
+#. ``publish_registration()`` marks the segments ``READY_FOR_USE`` and
+   **publishes** them (below). The job's goes first: a client told about
+   the session before the job would find a job tracker with nothing in
+   it.
 #. ``cache_connection_info_for_job_shmem3()`` packs ``job->conni`` — the
    namespace name, a seg blob per published job segment, the tombstone
    list, and a seg blob per published session segment. That buffer is
@@ -1780,8 +1794,18 @@ MCA Parameters
      - Meaning
    * - ``gds_shmem3_segment_size_multiplier``
      - ``1.0``
-     - Scales the computed segment sizes. Raise it if a job overflows a
-       segment (which aborts); prefer this over shaving the estimates.
+     - Scales the computed segment sizes. A segment that overflows is
+       built again at twice the size; raise this if that happens often
+       (each rebuild is reported at verbose level).
+   * - ``gds_shmem3_max_segment_size``
+     - ``0``
+     - The largest a segment may be, in bytes. A segment that keeps
+       outgrowing its estimate stops here, and its data is not stored;
+       the refusal is reported. ``0`` sets no fixed ceiling: a segment
+       may grow to the node's physical memory. Whatever this is set to,
+       a segment never grows past the process's file-size limit
+       (``RLIMIT_FSIZE``), since growing one past it would raise
+       ``SIGXFSZ`` and end the server.
    * - ``gds_shmem3_arena_slot_size``
      - 1 GiB
      - Address space reserved per modex slot. ``0`` disables the arena

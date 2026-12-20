@@ -70,7 +70,7 @@ set_host_aliases_from_cds(
     char **tmp = PMIx_Argv_split(cds, ',');
     if (PMIX_UNLIKELY(!tmp)) {
         rc = PMIX_ERR_NOMEM;
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
         goto out;
     }
 
@@ -79,14 +79,14 @@ set_host_aliases_from_cds(
         alias = PMIX_NEW(pmix_gds_shmem3_host_alias_t, tma);
         if (PMIX_UNLIKELY(!alias)) {
             rc = PMIX_ERR_NOMEM;
-            PMIX_ERROR_LOG(rc);
+            PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
             break;
         }
 
         alias->name = pmix_tma_strdup(tma, tmp[i]);
         if (PMIX_UNLIKELY(!alias->name)) {
             rc = PMIX_ERR_NOMEM;
-            PMIX_ERROR_LOG(rc);
+            PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
             break;
         }
         pmix_list_append(list, &alias->super);
@@ -108,9 +108,12 @@ cache_node_info(
     bool have_node_id_info = false;
 
     pmix_gds_shmem3_nodeinfo_t *iinfo = PMIX_NEW(pmix_gds_shmem3_nodeinfo_t, tma);
-    if (PMIX_UNLIKELY(!iinfo)) {
+    /* the constructor allocates both lists from the segment, and a
+     * segment that has run out of room answers with NULL - see
+     * tma_out_of_space() */
+    if (PMIX_UNLIKELY(!iinfo || !iinfo->aliases || !iinfo->info)) {
         rc = PMIX_ERR_NOMEM;
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
         return rc;
     }
     // Cache the values while searching for the nodeid and/or hostname.
@@ -123,7 +126,7 @@ cache_node_info(
             have_node_id_info = true;
             rc = PMIx_Value_get_number(&info[j].value, &iinfo->nodeid, PMIX_UINT32);
             if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 goto out;
             }
         }
@@ -133,7 +136,7 @@ cache_node_info(
             if (PMIX_STRING != info[j].value.type ||
                 NULL == info[j].value.data.string) {
                 rc = PMIX_ERR_TYPE_MISMATCH;
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 goto out;
             }
             have_node_id_info = true;
@@ -142,7 +145,7 @@ cache_node_info(
             );
             if (PMIX_UNLIKELY(!iinfo->hostname)) {
                 rc = PMIX_ERR_NOMEM;
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 goto out;
             }
         }
@@ -150,7 +153,7 @@ cache_node_info(
             if (PMIX_STRING != info[j].value.type ||
                 NULL == info[j].value.data.string) {
                 rc = PMIX_ERR_TYPE_MISMATCH;
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 goto out;
             }
             have_node_id_info = true;
@@ -161,19 +164,19 @@ cache_node_info(
                 info[j].value.data.string
             );
             if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 goto out;
             }
             // Need to cache this value as well.
             pmix_kval_t *kv = newkval(info[j].key, tma);
             if (PMIX_UNLIKELY(!kv)) {
                 rc = PMIX_ERR_NOMEM;
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 goto out;
             }
             rc = pmix_bfrops_base_tma_value_xfer(kv->value, &info[j].value, tma);
             if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 PMIX_RELEASE(kv);
                 goto out;
             }
@@ -183,14 +186,14 @@ cache_node_info(
             pmix_kval_t *kv = newkval(info[j].key, tma);
             if (PMIX_UNLIKELY(!kv)) {
                 rc = PMIX_ERR_NOMEM;
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 goto out;
             }
             rc = pmix_bfrops_base_tma_value_xfer(kv->value, &info[j].value, tma);
             if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 PMIX_RELEASE(kv);
-                break;
+                goto out;
             }
             pmix_list_append(cache, &kv->super);
         }
@@ -229,7 +232,7 @@ store_node_array(
     pmix_list_t *cache = PMIX_NEW(pmix_list_t, tma);
     if (PMIX_UNLIKELY(!cache)) {
         rc = PMIX_ERR_NOMEM;
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
         return rc;
     }
 
@@ -277,7 +280,7 @@ store_app_array(
     pmix_list_t *app_cache = PMIX_NEW(pmix_list_t, tma);
     if (PMIX_UNLIKELY(!app_cache)) {
         rc = PMIX_ERR_NOMEM;
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
         return rc;
     }
 
@@ -285,7 +288,7 @@ store_app_array(
     if (PMIX_UNLIKELY(!node_cache)) {
         PMIX_LIST_DESTRUCT(app_cache);
         rc = PMIX_ERR_NOMEM;
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
         return rc;
     }
 
@@ -298,7 +301,7 @@ store_app_array(
             uint32_t appnum;
             rc = PMIx_Value_get_number(&info[j].value, &appnum, PMIX_UINT32);
             if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 goto out;
             }
             // This is an error: there can be only
@@ -306,13 +309,14 @@ store_app_array(
             if (PMIX_UNLIKELY(NULL != app)) {
                 PMIX_RELEASE(app);
                 rc = PMIX_ERR_BAD_PARAM;
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 goto out;
             }
             app = PMIX_NEW(pmix_gds_shmem3_app_t, tma);
-            if (PMIX_UNLIKELY(!app)) {
+            // see the note on the node object in cache_node_info()
+            if (PMIX_UNLIKELY(!app || !app->appinfo || !app->nodeinfo)) {
                 rc = PMIX_ERR_NOMEM;
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 goto out;
             }
             app->appnum = appnum;
@@ -320,7 +324,7 @@ store_app_array(
         else if (PMIX_CHECK_KEY(&info[j], PMIX_NODE_INFO_ARRAY)) {
             rc = store_node_array(&info[j].value, node_cache);
             if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 goto out;
             }
         }
@@ -328,12 +332,12 @@ store_app_array(
             pmix_kval_t *kv = newkval(info[j].key, tma);
             if (PMIX_UNLIKELY(!kv)) {
                 rc = PMIX_ERR_NOMEM;
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 goto out;
             }
             rc = pmix_bfrops_base_tma_value_xfer(kv->value, &info[j].value, tma);
             if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 PMIX_RELEASE(kv);
                 goto out;
             }
@@ -346,9 +350,10 @@ store_app_array(
         // an appnum so long as only one app is in the job.
         if (0 == pmix_list_get_size(job->smdata->appinfo)) {
             app = PMIX_NEW(pmix_gds_shmem3_app_t, tma);
-            if (PMIX_UNLIKELY(!app)) {
+            // see the note on the node object in cache_node_info()
+            if (PMIX_UNLIKELY(!app || !app->appinfo || !app->nodeinfo)) {
                 rc = PMIX_ERR_NOMEM;
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 goto out;
             }
             app->appnum = 0;
@@ -357,7 +362,7 @@ store_app_array(
             // This is not allowed to happen: they are required
             // to provide us with an app number per the standard.
             rc = PMIX_ERR_BAD_PARAM;
-            PMIX_ERROR_LOG(rc);
+            PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
             goto out;
         }
     }
@@ -416,7 +421,6 @@ store_proc_data(
     }
 
     pmix_hash_table_t *const ht = job->smdata->local_hashtab;
-    pmix_tma_t *const tma = pmix_obj_get_tma(&ht->super);
 
     // Cycle through the values for this rank and store them, skipping
     // the entry that identified the array.
@@ -424,20 +428,27 @@ store_proc_data(
         if (j == idpos) {
             continue;
         }
-        pmix_kval_t *kv = PMIX_NEW(pmix_kval_t, tma);
-        kv->key = info[j].key;
-        kv->value = &info[j].value;
+        /* Borrowed, not allocated: pmix_hash_store() copies what it
+         * keeps into the segment, and an allocation here is one more
+         * that a full segment can refuse. */
+        pmix_kval_t kv;
+        PMIX_CONSTRUCT(&kv, pmix_kval_t);
+        kv.key = info[j].key;
+        kv.value = &info[j].value;
         PMIX_GDS_SHMEM3_VVOUT(
             "%s:%s for nspace=%s rank=%u key=%s",
             __func__, PMIX_NAME_PRINT(&pmix_globals.myid),
-            job->nspace_id, rank, kv->key
+            job->nspace_id, rank, kv.key
         );
         // Store it in the hash_table, numbering the key against the
         // segment's own index rather than this process's global one -
         // the clients that read this table do not share our numbering.
-        rc = pmix_hash_store(ht, rank, kv, NULL, 0, job->smdata->keyindex);
+        rc = pmix_hash_store(ht, rank, &kv, NULL, 0, job->smdata->keyindex);
+        kv.key = NULL;
+        kv.value = NULL;
+        PMIX_DESTRUCT(&kv);
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-            PMIX_ERROR_LOG(rc);
+            PMIX_GDS_SHMEM3_ERROR_LOG(rc, pmix_obj_get_tma(&ht->super));
             return rc;
         }
     }
@@ -530,7 +541,7 @@ pmix_gds_shmem3_store_session_info(
     pmix_list_t *ncache = PMIX_NEW(pmix_list_t, tma);
     if (PMIX_UNLIKELY(!ncache)) {
         rc = PMIX_ERR_NOMEM;
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
         return rc;
     }
 
@@ -544,7 +555,7 @@ pmix_gds_shmem3_store_session_info(
         if (PMIX_CHECK_KEY(&info[j], PMIX_NODE_INFO_ARRAY)) {
             rc = store_node_array(&info[j].value, ncache);
             if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 goto out;
             }
         }
@@ -552,12 +563,12 @@ pmix_gds_shmem3_store_session_info(
             pmix_kval_t *kval = newkval(info[j].key, tma);
             if (PMIX_UNLIKELY(!kval)) {
                 rc = PMIX_ERR_NOMEM;
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 goto out;
             }
             rc = pmix_bfrops_base_tma_value_xfer(kval->value, &info[j].value, tma);
             if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 PMIX_RELEASE(kval);
                 goto out;
             }
@@ -569,8 +580,10 @@ pmix_gds_shmem3_store_session_info(
     while ((ni = (pmix_gds_shmem3_nodeinfo_t *)pmix_list_remove_first(ncache))) {
         pmix_list_append(sesh->smdata->nodeinfo, &ni->super);
     }
-    /* The session's data is in its segment now, so no later source may
-     * write it - see the first-writer-wins note above. */
+    /* The session's data is in this build now, so no later source may
+     * write it again: what follows goes through
+     * pmix_gds_shmem3_session_describe(), which publishes only what
+     * differs - see pmix_gds_shmem3_store_session_array(). */
     sesh->described = true;
 out:
     PMIX_LIST_DESTRUCT(ncache);
@@ -602,10 +615,15 @@ pmix_gds_shmem3_store_qualified(
     const size_t nquals = ninfo - 1;
 
     pmix_info_t *quals = pmix_bfrops_base_tma_info_create(nquals, tma);
+    if (PMIX_UNLIKELY(0 < nquals && NULL == quals)) {
+        rc = PMIX_ERR_NOMEM;
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
+        return rc;
+    }
     for (size_t i = 1; i < ninfo; i++) {
         rc = pmix_bfrops_base_tma_info_xfer(&quals[i - 1], &info[i], tma);
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-            PMIX_ERROR_LOG(rc);
+            PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
             goto out;
         }
         // Every entry after the first is a qualifier, whether or not the
@@ -614,19 +632,18 @@ pmix_gds_shmem3_store_qualified(
         // over the destination's.
         pmix_bfrops_base_tma_info_qualifier(&quals[i - 1], tma);
     }
-    // Extract the primary value.
-    pmix_kval_t *kv = PMIX_NEW(pmix_kval_t, tma);
-    if (PMIX_UNLIKELY(!kv)) {
-        rc = PMIX_ERR_NOMEM;
-        PMIX_ERROR_LOG(rc);
-        goto out;
-    }
-    kv->key = info[0].key;
-    kv->value = &info[0].value;
+    // The primary value, borrowed - see store_proc_data().
+    pmix_kval_t kv;
+    PMIX_CONSTRUCT(&kv, pmix_kval_t);
+    kv.key = info[0].key;
+    kv.value = &info[0].value;
     // Store the result.
-    rc = pmix_hash_store(ht, rank, kv, quals, nquals, kidx);
+    rc = pmix_hash_store(ht, rank, &kv, quals, nquals, kidx);
+    kv.key = NULL;
+    kv.value = NULL;
+    PMIX_DESTRUCT(&kv);
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
     }
 out:
     pmix_bfrops_base_tma_info_free(quals, nquals, tma);
@@ -655,6 +672,9 @@ pmix_gds_shmem3_store_layout_entry(
     return PMIX_ERR_BAD_PARAM;
 }
 
+/* Write a job's registration into the job and session build slots. The
+ * caller publishes them, once it has checked that neither ran out of
+ * room - see server_register_new_job_info(). */
 pmix_status_t
 pmix_gds_shmem3_store_local_job_data_in_shmem3(
     pmix_gds_shmem3_job_t *job,
@@ -671,7 +691,7 @@ pmix_gds_shmem3_store_local_job_data_in_shmem3(
         if (PMIX_CHECK_KEY(kvi, PMIX_APP_INFO_ARRAY)) {
             rc = store_app_array(job, kvi->value);
             if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 break;
             }
         }
@@ -680,21 +700,21 @@ pmix_gds_shmem3_store_local_job_data_in_shmem3(
                 kvi->value, job->smdata->nodeinfo
             );
             if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 break;
             }
         }
         else if (PMIX_CHECK_KEY(kvi, PMIX_PROC_INFO_ARRAY)) {
             rc = store_proc_data(job, kvi);
             if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 break;
             }
         }
         else if (PMIX_CHECK_KEY(kvi, PMIX_SESSION_INFO_ARRAY)) {
             rc = pmix_gds_shmem3_store_session_array(job, kvi->value);
             if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, pmix_gds_shmem3_get_session_tma(job));
                 break;
             }
         }
@@ -702,14 +722,14 @@ pmix_gds_shmem3_store_local_job_data_in_shmem3(
             pmix_kval_t *kv = newkval(kvi->key, tma);
             if (PMIX_UNLIKELY(!kv)) {
                 rc = PMIX_ERR_NOMEM;
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 break;
             }
 
             rc = pmix_bfrops_base_tma_value_xfer(kv->value, kvi->value, tma);
             if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
                 PMIX_RELEASE(kv);
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 break;
             }
             rc = pmix_hash_store(
@@ -717,36 +737,9 @@ pmix_gds_shmem3_store_local_job_data_in_shmem3(
             );
             if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
                 PMIX_RELEASE(kv);
-                PMIX_ERROR_LOG(rc);
+                PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
                 break;
             }
-        }
-    }
-    if (PMIX_SUCCESS == rc) {
-        // Segments are ready for use.
-        pmix_gds_shmem3_set_status(
-            job, PMIX_GDS_SHMEM3_JOB_ID,
-            PMIX_GDS_SHMEM3_READY_FOR_USE
-        );
-        pmix_gds_shmem3_set_status(
-            job, PMIX_GDS_SHMEM3_SESSION_ID,
-            PMIX_GDS_SHMEM3_READY_FOR_USE
-        );
-        /* Both segments become readable here, whole. Until now they
-         * were described only by the build fields, which no reader
-         * touches. The job's goes first: a client told about the session
-         * before the job would find a job tracker with nothing in it. */
-        rc = pmix_gds_shmem3_publish_job_segment(job);
-        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-            /* the job's is not readable, so neither is the session's
-             * made readable after it: the caller is told, and no client
-             * is described a job with nothing in it */
-            PMIX_ERROR_LOG(rc);
-            return rc;
-        }
-        rc = pmix_gds_shmem3_publish_session_segment(job->session);
-        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-            PMIX_ERROR_LOG(rc);
         }
     }
     return rc;
