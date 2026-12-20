@@ -59,6 +59,22 @@ data_offset(void)
     return pmix_shmem_utils_pad_to_page(sizeof(pmix_shmem_header_t));
 }
 
+/* Make an inaccessible shared mapping writable, once it is marked not to
+ * be inherited. A child forked while the creator holds a writable
+ * mapping - a host launching something while a segment is being built -
+ * would hold a writable mapping of its own until it execs, and the seal
+ * is refused while any exists. Marked first, the mapping is never
+ * writable in a child. 0, or -1 with errno */
+static int writable_dontfork(void *addr, size_t size)
+{
+#ifdef MADV_DONTFORK
+    if (0 != madvise(addr, size, MADV_DONTFORK)) {
+        return -1;
+    }
+#endif
+    return mprotect(addr, size, PROT_READ | PROT_WRITE);
+}
+
 /* Only the process that creates a segment writes to it. Everyone else
  * maps it read-only from a read-only descriptor, so a reader cannot
  * change what every other reader sees. The descriptor is the caller's:
@@ -123,9 +139,12 @@ segment_attach(
     else if (must_map_at_raddr) {
         mmap_flags |= MAP_FIXED_NOREPLACE;
     }
+    // A writable mapping is made inaccessible, marked not to be inherited
+    // and only then opened for writing, so that no child forked meanwhile
+    // has a writable mapping of its own - see writable_dontfork()
     mmap_addr = mmap(
         (void *)desired_base_address, shmem->size,
-        writable ? (PROT_READ | PROT_WRITE) : PROT_READ, mmap_flags, fd, 0
+        writable ? PROT_NONE : PROT_READ, mmap_flags, fd, 0
     );
     if (MAP_FAILED == mmap_addr) {
         // EEXIST: the requested address is occupied. Report it as "not
@@ -144,6 +163,12 @@ segment_attach(
         (void)munmap(mmap_addr, shmem->size);
         mmap_addr = MAP_FAILED;
         rc = PMIX_ERR_NOT_AVAILABLE;
+        goto out;
+    }
+    if (writable && 0 != writable_dontfork(mmap_addr, shmem->size)) {
+        (void)munmap(mmap_addr, shmem->size);
+        mmap_addr = MAP_FAILED;
+        rc = PMIX_ERR_NOMEM;
         goto out;
     }
 out:
@@ -175,26 +200,37 @@ out:
 
 #if PMIX_HAVE_MEMFD
 /* Stamp a new segment's header through the creator's writable
- * descriptor. Only the header page is mapped, and only for as long as it
- * takes to write it. */
+ * descriptor. */
 static pmix_status_t
 add_internal_segment_header(
     int wfd,
     uint32_t layout_id
 ) {
-    const size_t len = pmix_shmem_utils_pad_to_page(sizeof(pmix_shmem_header_t));
-    void *addr = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, wfd, 0);
-    if (MAP_FAILED == addr) {
-        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
-        return PMIX_ERR_NOMEM;
-    }
-    pmix_shmem_header_t shmem_header = {
+    /* Written through the descriptor, not through a mapping: a writable
+     * shared mapping made here would be inherited by a child another
+     * thread forks before it is gone, and the only writable mapping a
+     * segment has is the one pmix_shmem_segment_attach() makes and marks
+     * MADV_DONTFORK. The rest of the header's page reads as zero, as
+     * every fresh memfd does. */
+    const pmix_shmem_header_t shmem_header = {
         .ref_count = 0,
         .magic = PMIX_SHMEM_HEADER_MAGIC,
         .layout_id = layout_id
     };
-    memmove(addr, &shmem_header, sizeof(shmem_header));
-    (void)munmap(addr, len);
+    const char *src = (const char *)&shmem_header;
+    size_t done = 0;
+    while (done < sizeof(shmem_header)) {
+        const ssize_t nb = pwrite(wfd, src + done, sizeof(shmem_header) - done,
+                                  (off_t)done);
+        if (0 > nb && EINTR == errno) {
+            continue;
+        }
+        if (0 >= nb) {
+            PMIX_ERROR_LOG(PMIX_ERR_OUT_OF_RESOURCE);
+            return PMIX_ERR_OUT_OF_RESOURCE;
+        }
+        done += (size_t)nb;
+    }
     return PMIX_SUCCESS;
 }
 
@@ -294,6 +330,23 @@ pmix_shmem_segment_create(
         return (EMFILE == err || ENFILE == err || ENOMEM == err) ? PMIX_ERR_OUT_OF_RESOURCE
                                                                  : PMIX_ERR_NOT_SUPPORTED;
     }
+    /* Readable by its owner only, and writable by no one through a name.
+     * A memfd starts out 0666 or 0777, and the writable descriptor is not
+     * the only way to it: /proc/<pid>/fd/N of any process holding either
+     * descriptor opens it again, to whoever may read that process's
+     * descriptor table - which includes the user a child of ours becomes.
+     * With the mode cleared, that open is refused for writing to all but
+     * a privileged process, and for reading to all but the owner; the
+     * owner's own read-only reopen below still works. The descriptors
+     * already open are unaffected. Done before anything else happens to
+     * the memfd, and refused outright if it cannot be done. */
+    if (0 != fchmod(wfd, S_IRUSR)) {
+        pmix_output_verbose(2, pmix_globals.debug_output,
+                            "shmem: cannot restrict the mode of %s: %s",
+                            backing_path, strerror(errno));
+        rc = PMIX_ERR_NOT_SUPPORTED;
+        goto out;
+    }
     if (0 != ftruncate(wfd, real_size)) {
         rc = PMIX_ERR_OUT_OF_RESOURCE;
         goto out;
@@ -371,15 +424,6 @@ pmix_shmem_segment_attach(
     if (PMIX_SUCCESS != rc) {
         return rc;
     }
-#ifdef MADV_DONTFORK
-    /* The writable mapping is not to be inherited. A child forked while
-     * the creator holds it - a host launching something while a segment
-     * is being built - would hold a writable mapping of its own until it
-     * execs, and the seal is refused while any exists. */
-    if (writable) {
-        (void)madvise(shmem->hdr_address, shmem->size, MADV_DONTFORK);
-    }
-#endif
     /* A reader's mapping holds the segment now, so the descriptor it was
      * made from is done with. The creator keeps both of its own: the
      * writable one to seal with, the read-only one to hand out. */
@@ -482,16 +526,12 @@ pmix_shmem_segment_seal(
          * the handle is what it was - unsealed, its creator's to write -
          * rather than read-only while it still says it may be written.
          * If even that fails, it is not left mapped at all. */
-        addr = mmap(shmem->hdr_address, shmem->size, PROT_READ | PROT_WRITE,
+        addr = mmap(shmem->hdr_address, shmem->size, PROT_NONE,
                     MAP_SHARED | MAP_FIXED, shmem->wfd, 0);
-        if (MAP_FAILED == addr || addr != shmem->hdr_address) {
+        if (MAP_FAILED == addr || addr != shmem->hdr_address ||
+            0 != writable_dontfork(addr, shmem->size)) {
             (void)pmix_shmem_segment_detach(shmem);
         }
-#ifdef MADV_DONTFORK
-        else {
-            (void)madvise(shmem->hdr_address, shmem->size, MADV_DONTFORK);
-        }
-#endif
         return PMIX_ERROR;
     }
     (void)close(shmem->wfd);
