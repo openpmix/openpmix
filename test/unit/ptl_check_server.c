@@ -68,6 +68,11 @@
 
 #define NCONNECTS 2000
 
+/* a PMIX_SERVER_UID naming the uids given */
+#define UIDS(...)                                                                 \
+    (&(pmix_ptl_uid_list_t){.given = true, .uids = (uid_t[]){__VA_ARGS__},        \
+                            .nuids = sizeof((uid_t[]){__VA_ARGS__}) / sizeof(uid_t)})
+
 static int npass = 0;
 static int nfail = 0;
 
@@ -136,7 +141,100 @@ static int connect_now(const struct sockaddr_in *addr)
     return sd;
 }
 
-static pmix_status_t check_sd_as(int sd, bool vouched, bool required, uid_t ruid)
+/* PMIX_SERVER_UID as a caller gives it - a number or a list - and what
+ * the connect then takes */
+static void parse_case(const char *name, const char *str, bool ok, size_t nuids,
+                       uid_t first, uid_t last)
+{
+    pmix_value_t val;
+    pmix_ptl_uid_list_t list = PMIX_PTL_UID_LIST_STATIC_INIT;
+    pmix_status_t rc;
+
+    PMIX_VALUE_LOAD(&val, str, PMIX_STRING);
+    rc = pmix_ptl_base_uid_list_parse(&val, &list);
+    PMIX_VALUE_DESTRUCT(&val);
+    if (ok) {
+        report(name, PMIX_SUCCESS == rc && list.given && nuids == list.nuids &&
+                     first == list.uids[0] && last == list.uids[list.nuids - 1],
+               PMIx_Error_string(rc));
+    } else {
+        report(name, PMIX_ERR_BAD_PARAM == rc && !list.given && NULL == list.uids,
+               PMIx_Error_string(rc));
+    }
+    pmix_ptl_base_uid_list_clear(&list);
+}
+
+static void test_uid_lists(uid_t me)
+{
+    pmix_value_t val;
+    pmix_ptl_uid_list_t list = PMIX_PTL_UID_LIST_STATIC_INIT, copy = PMIX_PTL_UID_LIST_STATIC_INIT;
+    pmix_ptl_uid_list_t saved;
+    uint32_t u32 = 4242;
+    bool flag = true;
+    char *str;
+    pmix_status_t rc;
+
+    PMIX_VALUE_LOAD(&val, &u32, PMIX_UINT32);
+    rc = pmix_ptl_base_uid_list_parse(&val, &list);
+    report("uids: a number is one uid", PMIX_SUCCESS == rc && list.given && 1 == list.nuids &&
+                                            4242 == list.uids[0],
+           PMIx_Error_string(rc));
+    rc = pmix_ptl_base_uid_list_copy(&copy, &list);
+    report("uids: a list copies", PMIX_SUCCESS == rc && copy.given && 1 == copy.nuids &&
+                                      4242 == copy.uids[0] && copy.uids != list.uids,
+           PMIx_Error_string(rc));
+    pmix_ptl_base_uid_list_clear(&copy);
+    pmix_ptl_base_uid_list_clear(&list);
+    report("uids: a cleared list is not given", !list.given && NULL == list.uids &&
+                                                    0 == list.nuids, "still given");
+    PMIX_VALUE_LOAD(&val, &flag, PMIX_BOOL);
+    rc = pmix_ptl_base_uid_list_parse(&val, &list);
+    report("uids: a value that is neither a number nor a string is refused",
+           PMIX_ERR_BAD_PARAM == rc && !list.given, PMIx_Error_string(rc));
+    u32 = UINT32_MAX;
+    PMIX_VALUE_LOAD(&val, &u32, PMIX_UINT32);
+    rc = pmix_ptl_base_uid_list_parse(&val, &list);
+    report("uids: the number that names no uid is refused",
+           PMIX_ERR_BAD_PARAM == rc && !list.given, PMIx_Error_string(rc));
+
+    parse_case("uids: one uid as a string", "1000", true, 1, 1000, 1000);
+    parse_case("uids: a list", "0,1000,42", true, 3, 0, 42);
+    parse_case("uids: blanks around an entry are allowed", " 0 , 1000,\t42 ", true, 3, 0, 42);
+    parse_case("uids: the highest uid", "4294967294", true, 1, 4294967294U, 4294967294U);
+    parse_case("uids: an empty string is refused", "", false, 0, 0, 0);
+    parse_case("uids: a leading comma is refused", ",1000", false, 0, 0, 0);
+    parse_case("uids: a trailing comma is refused", "1000,", false, 0, 0, 0);
+    parse_case("uids: an empty entry is refused", "1000,,42", false, 0, 0, 0);
+    parse_case("uids: a blank entry is refused", "1000, ,42", false, 0, 0, 0);
+    parse_case("uids: a name is refused", "1000,root", false, 0, 0, 0);
+    parse_case("uids: a negative number is refused", "-1", false, 0, 0, 0);
+    parse_case("uids: the number that names no uid is refused", "4294967295", false, 0, 0, 0);
+    parse_case("uids: a number past 32 bits is refused", "4294967296", false, 0, 0, 0);
+    parse_case("uids: trailing junk is refused", "1000x", false, 0, 0, 0);
+
+    str = pmix_ptl_base_uid_list_string(UIDS(0, 1000, 42));
+    report("uids: a list prints as it was given", NULL != str && 0 == strcmp(str, "0,1000,42"),
+           (NULL == str) ? "NULL" : str);
+    free(str);
+
+    /* what the connect under way takes: given, the list and only the
+     * list; not given, our own user */
+    saved = pmix_ptl_base.server_uids;
+    pmix_ptl_base.server_uids = *UIDS(me + 1);
+    report("taken: a listed user is taken", pmix_ptl_base_uid_taken(me + 1), "refused");
+    report("taken: ...and our own, unlisted, is not", !pmix_ptl_base_uid_taken(me), "taken");
+    report("taken: root is requested only by being listed", !pmix_ptl_base_root_requested(),
+           "requested");
+    pmix_ptl_base.server_uids = *UIDS(me + 1, 0);
+    report("taken: ...and then it is", pmix_ptl_base_root_requested() &&
+                                           pmix_ptl_base_uid_taken(0), "not requested");
+    pmix_ptl_base.server_uids.given = false;
+    report("taken: not given, our own user is taken", pmix_ptl_base_uid_taken(me), "refused");
+    report("taken: ...and no other", !pmix_ptl_base_uid_taken(me + 1), "taken");
+    pmix_ptl_base.server_uids = saved;
+}
+
+static pmix_status_t check_sd_as(int sd, bool vouched, const pmix_ptl_uid_list_t *required)
 {
     pmix_peer_t *peer;
     pmix_status_t rc;
@@ -144,14 +242,14 @@ static pmix_status_t check_sd_as(int sd, bool vouched, bool required, uid_t ruid
     peer = PMIX_NEW(pmix_peer_t);
     peer->sd = sd; /* closed when the peer is released */
     peer->transport = NULL;
-    rc = pmix_ptl_base_check_server(peer, false, 0, 0, vouched, required, ruid);
+    rc = pmix_ptl_base_check_server(peer, false, 0, 0, vouched, required);
     PMIX_RELEASE(peer);
     return rc;
 }
 
 static pmix_status_t check_sd_vouched(int sd, bool vouched)
 {
-    return check_sd_as(sd, vouched, false, 0);
+    return check_sd_as(sd, vouched, NULL);
 }
 
 static pmix_status_t check_sd(int sd)
@@ -186,7 +284,7 @@ static void test_no_table(const struct sockaddr_in *addr, int ls)
      * cannot be checked, whatever vouches for the address */
     sd = connect_now(addr);
     as = accept(ls, NULL, NULL);
-    rc = (0 > sd) ? PMIX_ERROR : check_sd_as(sd, true, true, geteuid());
+    rc = (0 > sd) ? PMIX_ERROR : check_sd_as(sd, true, UIDS(geteuid()));
     report("no table: a vouched server is refused where PMIX_SERVER_UID is given",
            PMIX_ERR_INVALID_CRED == rc, PMIx_Error_string(rc));
     if (0 <= as) {
@@ -366,54 +464,54 @@ static void test_judge(void)
     snprintf(none, sizeof(none), "%s/nonexistent", mapdir);
 
     j = pmix_ptl_base_judge_server(all, all, true, me, true, getegid(), false, 0, 0,
-                                   PMIX_PTL_USERNS_UNSTATED, false, false);
+                                   PMIX_PTL_USERNS_UNSTATED, false, NULL);
     report("judge: a server of our own user, the kernel naming it", PMIX_PTL_SERVER_OK == j,
            "not taken");
     j = pmix_ptl_base_judge_server(all, all, true, 4242, true, 4343, false, 0, 0,
-                                   PMIX_PTL_USERNS_UNSTATED, true, false);
+                                   PMIX_PTL_USERNS_UNSTATED, true, NULL);
     report("judge: another user we know is refused, vouched or not",
            PMIX_PTL_SERVER_WRONG_USER == j, "not refused");
     j = pmix_ptl_base_judge_server(some, some, true, 65534, true, 65534, false, 0, 0,
-                                   PMIX_PTL_USERNS_UNSTATED, false, false);
+                                   PMIX_PTL_USERNS_UNSTATED, false, NULL);
     report("judge: an id from outside our user namespace, nothing vouching, is refused",
            PMIX_PTL_SERVER_UNNAMED == j, "not refused as unnamed");
     j = pmix_ptl_base_judge_server(some, some, true, 65534, true, 65534, false, 0, 0,
-                                   PMIX_PTL_USERNS_UNSTATED, true, false);
+                                   PMIX_PTL_USERNS_UNSTATED, true, NULL);
     report("judge: ...and taken where its source vouches for it",
            PMIX_PTL_SERVER_OK_VOUCHED == j, "not taken");
     j = pmix_ptl_base_judge_server(some, some, true, 65534, true, 65534, true, 0, 0,
-                                   PMIX_PTL_USERNS_UNSTATED, true, false);
+                                   PMIX_PTL_USERNS_UNSTATED, true, NULL);
     report("judge: ...even with an identity given that it cannot be checked against",
            PMIX_PTL_SERVER_OK_VOUCHED == j, "not taken");
     j = pmix_ptl_base_judge_server(all, some, true, me, true, 65534, false, 0, 0,
-                                   PMIX_PTL_USERNS_UNSTATED, false, false);
+                                   PMIX_PTL_USERNS_UNSTATED, false, NULL);
     report("judge: a mapped uid with a gid from outside is not named",
            PMIX_PTL_SERVER_UNNAMED == j, "named");
     j = pmix_ptl_base_judge_server(none, none, true, 4242, true, 4343, false, 0, 0,
-                                   PMIX_PTL_USERNS_UNSTATED, false, false);
+                                   PMIX_PTL_USERNS_UNSTATED, false, NULL);
     report("judge: where there is no map, every id is named", PMIX_PTL_SERVER_WRONG_USER == j,
            "not judged by its id");
     j = pmix_ptl_base_judge_server(all, all, false, 0, false, 0, false, 0, 0,
-                                   PMIX_PTL_USERNS_UNSTATED, false, false);
+                                   PMIX_PTL_USERNS_UNSTATED, false, NULL);
     report("judge: no answer at all, nothing vouching, is refused",
            PMIX_PTL_SERVER_UNNAMED == j, "not refused");
     j = pmix_ptl_base_judge_server(all, all, false, 0, false, 0, false, 0, 0,
-                                   PMIX_PTL_USERNS_UNSTATED, true, false);
+                                   PMIX_PTL_USERNS_UNSTATED, true, NULL);
     report("judge: ...and taken where its source vouches", PMIX_PTL_SERVER_OK_VOUCHED == j,
            "not taken");
     j = pmix_ptl_base_judge_server(all, all, true, 4242, true, 4343, true, 4242, 4343,
-                                   PMIX_PTL_USERNS_UNSTATED, false, false);
+                                   PMIX_PTL_USERNS_UNSTATED, false, NULL);
     report("judge: the identity given is taken", PMIX_PTL_SERVER_OK == j, "not taken");
     j = pmix_ptl_base_judge_server(all, all, true, 4242, true, 4343, true, 4242, 1,
-                                   PMIX_PTL_USERNS_UNSTATED, false, false);
+                                   PMIX_PTL_USERNS_UNSTATED, false, NULL);
     report("judge: ...but not with another group", PMIX_PTL_SERVER_WRONG_USER == j,
            "taken");
     j = pmix_ptl_base_judge_server(shifted, shifted, true, 5, true, 6, true, 100005, 100006,
-                                   PMIX_PTL_USERNS_UNSTATED, false, false);
+                                   PMIX_PTL_USERNS_UNSTATED, false, NULL);
     report("judge: an identity given from outside matches the ids the maps translate to",
            PMIX_PTL_SERVER_OK == j, "not taken");
     j = pmix_ptl_base_judge_server(all, all, true, 4242, false, 0, true, 4242, 4343,
-                                   PMIX_PTL_USERNS_UNSTATED, false, false);
+                                   PMIX_PTL_USERNS_UNSTATED, false, NULL);
     report("judge: over TCP, with no gid, the uid given is enough", PMIX_PTL_SERVER_OK == j,
            "not taken");
 
@@ -423,60 +521,60 @@ static void test_judge(void)
      * a process of ours that happens to have the server's numbers is not
      * the server. With no word, only an identity map makes them one */
     j = pmix_ptl_base_judge_server(shifted, shifted, true, 5, true, 6, true, 5, 6,
-                                   PMIX_PTL_USERNS_SAME, false, false);
+                                   PMIX_PTL_USERNS_SAME, false, NULL);
     report("judge: a server in our user namespace matches the numbers it gave",
            PMIX_PTL_SERVER_OK == j, "not taken");
     j = pmix_ptl_base_judge_server(shifted, shifted, true, 5, true, 6, true, 100005, 100006,
-                                   PMIX_PTL_USERNS_SAME, false, false);
+                                   PMIX_PTL_USERNS_SAME, false, NULL);
     report("judge: ...and not the ids the maps would translate them to",
            PMIX_PTL_SERVER_WRONG_USER == j, "taken");
     j = pmix_ptl_base_judge_server(shifted, shifted, true, 5, true, 6, true, 5, 6,
-                                   PMIX_PTL_USERNS_OTHER, false, false);
+                                   PMIX_PTL_USERNS_OTHER, false, NULL);
     report("judge: a server in another user namespace is not matched by a process of ours "
            "with the same numbers",
            PMIX_PTL_SERVER_WRONG_USER == j, "taken");
     j = pmix_ptl_base_judge_server(shifted, shifted, true, 5, true, 6, true, 100005, 100006,
-                                   PMIX_PTL_USERNS_OTHER, false, false);
+                                   PMIX_PTL_USERNS_OTHER, false, NULL);
     report("judge: ...but matches the ids the maps translate the kernel's to",
            PMIX_PTL_SERVER_OK == j, "not taken");
     j = pmix_ptl_base_judge_server(shifted, shifted, true, 5, true, 6, true, 5, 6,
-                                   PMIX_PTL_USERNS_UNSTATED, false, false);
+                                   PMIX_PTL_USERNS_UNSTATED, false, NULL);
     report("judge: with no word on its namespace and a map that shifts ids, the numbers as "
            "they are do not match",
            PMIX_PTL_SERVER_WRONG_USER == j, "taken");
     j = pmix_ptl_base_judge_server(all, all, true, 4242, true, 4343, true, 4242, 4343,
-                                   PMIX_PTL_USERNS_OTHER, false, false);
+                                   PMIX_PTL_USERNS_OTHER, false, NULL);
     report("judge: with the identity map, another namespace's ids are the same numbers",
            PMIX_PTL_SERVER_OK == j, "not taken");
 
     /* the overflow ids, mapped by a subordinate-id range: no identity is
      * matched to them, by number or as the ids they map to */
     j = pmix_ptl_base_judge_server(subids, subids, true, ovu, true, ovg, true, ovu, ovg,
-                                   PMIX_PTL_USERNS_UNSTATED, false, false);
+                                   PMIX_PTL_USERNS_UNSTATED, false, NULL);
     report("judge: the overflow ids do not match an identity given as those numbers",
            PMIX_PTL_SERVER_UNNAMED == j, "matched");
     j = pmix_ptl_base_judge_server(subids, subids, true, ovu, true, ovg, true, 100000 + ovu,
-                                   100000 + ovg, PMIX_PTL_USERNS_UNSTATED, false, false);
+                                   100000 + ovg, PMIX_PTL_USERNS_UNSTATED, false, NULL);
     report("judge: ...nor one given as the ids the map takes them to",
            PMIX_PTL_SERVER_UNNAMED == j, "matched");
     j = pmix_ptl_base_judge_server(subids, subids, true, ovu, true, ovg, true, ovu, ovg,
-                                   PMIX_PTL_USERNS_UNSTATED, true, false);
+                                   PMIX_PTL_USERNS_UNSTATED, true, NULL);
     report("judge: ...and the server is taken only where its source vouches for it",
            PMIX_PTL_SERVER_OK_VOUCHED == j, "not taken");
     j = pmix_ptl_base_judge_server(subids, subids, true, 5, true, ovg, true, 100005,
-                                   100000 + ovg, PMIX_PTL_USERNS_UNSTATED, false, false);
+                                   100000 + ovg, PMIX_PTL_USERNS_UNSTATED, false, NULL);
     report("judge: a mapped uid with the overflow gid matches no identity",
            PMIX_PTL_SERVER_UNNAMED == j, "matched");
     j = pmix_ptl_base_judge_server(subids, subids, true, 5, true, 6, true, 100005, 100006,
-                                   PMIX_PTL_USERNS_UNSTATED, false, false);
+                                   PMIX_PTL_USERNS_UNSTATED, false, NULL);
     report("judge: ids the subordinate range maps match the identity they map to",
            PMIX_PTL_SERVER_OK == j, "not taken");
     j = pmix_ptl_base_judge_server(subids, subids, true, ovu, false, 0, true, ovu, 0,
-                                   PMIX_PTL_USERNS_UNSTATED, false, false);
+                                   PMIX_PTL_USERNS_UNSTATED, false, NULL);
     report("judge: over TCP, the overflow uid matches no identity",
            PMIX_PTL_SERVER_UNNAMED == j, "matched");
     j = pmix_ptl_base_judge_server(all, all, true, ovu, true, ovg, true, ovu, ovg,
-                                   PMIX_PTL_USERNS_UNSTATED, false, false);
+                                   PMIX_PTL_USERNS_UNSTATED, false, NULL);
     report("judge: with the identity map, those numbers are ids like any other",
            PMIX_PTL_SERVER_OK == j, "not taken");
 
@@ -485,40 +583,74 @@ static void test_judge(void)
      * that started us gave */
     if (0 != me) {
         j = pmix_ptl_base_judge_server(all, all, true, 0, true, 0, false, 0, 0,
-                                       PMIX_PTL_USERNS_UNSTATED, false, false);
+                                       PMIX_PTL_USERNS_UNSTATED, false, NULL);
         report("judge: a server running as root, not required, is refused",
                PMIX_PTL_SERVER_WRONG_USER == j, "taken");
         j = pmix_ptl_base_judge_server(all, all, true, 0, false, 0, false, 0, 0,
-                                       PMIX_PTL_USERNS_UNSTATED, false, false);
+                                       PMIX_PTL_USERNS_UNSTATED, false, NULL);
         report("judge: ...over TCP too", PMIX_PTL_SERVER_WRONG_USER == j, "taken");
     }
     j = pmix_ptl_base_judge_server(all, all, true, 0, true, 0, false, 0, 0,
-                                   PMIX_PTL_USERNS_UNSTATED, false, true);
+                                   PMIX_PTL_USERNS_UNSTATED, false, UIDS(0));
     report("judge: a server running as root is taken where uid 0 is required",
            PMIX_PTL_SERVER_OK == j, "refused");
     j = pmix_ptl_base_judge_server(all, all, true, 0, true, 0, true, 4242, 4343,
-                                   PMIX_PTL_USERNS_UNSTATED, false, true);
+                                   PMIX_PTL_USERNS_UNSTATED, false, UIDS(0));
     report("judge: requiring root does not replace the identity a starting server gave",
            PMIX_PTL_SERVER_WRONG_USER == j, "taken");
 
-    /* PMIX_SERVER_UID on top of the judgement: it narrows, never widens */
+    /* PMIX_SERVER_UID names the users whose server is taken, and those
+     * alone: we do what the caller says, not what a list it did not give
+     * would have allowed */
+    j = pmix_ptl_base_judge_server(all, all, true, 4242, true, 4343, false, 0, 0,
+                                   PMIX_PTL_USERNS_UNSTATED, false, UIDS(4242));
+    report("judge: a user PMIX_SERVER_UID names is taken, though not our own or one "
+           "ptl_base_server_access names",
+           PMIX_PTL_SERVER_OK == j, "refused");
+    j = pmix_ptl_base_judge_server(all, all, true, 4242, true, 4343, false, 0, 0,
+                                   PMIX_PTL_USERNS_UNSTATED, false, UIDS(7, 4242, 9));
+    report("judge: ...any one of the users it lists", PMIX_PTL_SERVER_OK == j, "refused");
+    j = pmix_ptl_base_judge_server(all, all, true, me, true, getegid(), false, 0, 0,
+                                   PMIX_PTL_USERNS_UNSTATED, false, UIDS(me + 1));
+    report("judge: our own user is refused where PMIX_SERVER_UID does not name it",
+           PMIX_PTL_SERVER_WRONG_USER == j, "taken");
+    if (0 != me) {
+        j = pmix_ptl_base_judge_server(all, all, true, 0, true, 0, false, 0, 0,
+                                       PMIX_PTL_USERNS_UNSTATED, false, UIDS(me));
+        report("judge: root is refused where PMIX_SERVER_UID lists users, none of them 0",
+               PMIX_PTL_SERVER_WRONG_USER == j, "taken");
+    }
+    j = pmix_ptl_base_judge_server(some, some, true, 65534, true, 65534, false, 0, 0,
+                                   PMIX_PTL_USERNS_UNSTATED, true, UIDS(65534));
+    report("judge: an id from outside our user namespace is not named by being listed",
+           PMIX_PTL_SERVER_OK_VOUCHED == j &&
+           PMIX_PTL_SERVER_UNNAMED == pmix_ptl_base_judge_required(j, 65534, UIDS(65534)),
+           "taken");
+
+    /* PMIX_SERVER_UID on top of a judgement: only a listed user stands */
     report("required: a server taken stands when it is the uid required",
-           PMIX_PTL_SERVER_OK == pmix_ptl_base_judge_required(PMIX_PTL_SERVER_OK, me, me),
+           PMIX_PTL_SERVER_OK == pmix_ptl_base_judge_required(PMIX_PTL_SERVER_OK, me, UIDS(me)),
            "refused");
     report("required: ...and is refused when it is another, root included",
            PMIX_PTL_SERVER_WRONG_USER == pmix_ptl_base_judge_required(PMIX_PTL_SERVER_OK, 0,
-                                                                      me + 1),
+                                                                      UIDS(me + 1)),
            "taken");
     report("required: a server taken because its source vouches is refused as unnamed",
            PMIX_PTL_SERVER_UNNAMED == pmix_ptl_base_judge_required(PMIX_PTL_SERVER_OK_VOUCHED,
-                                                                   me, me),
+                                                                   me, UIDS(me)),
            "taken");
     report("required: a refusal stands, even of the uid required",
            PMIX_PTL_SERVER_WRONG_USER == pmix_ptl_base_judge_required(PMIX_PTL_SERVER_WRONG_USER,
-                                                                      4242, 4242) &&
+                                                                      4242, UIDS(4242)) &&
            PMIX_PTL_SERVER_UNNAMED == pmix_ptl_base_judge_required(PMIX_PTL_SERVER_UNNAMED,
-                                                                   4242, 4242),
+                                                                   4242, UIDS(4242)),
            "taken");
+    report("required: a server stands when its uid is any one the list names",
+           PMIX_PTL_SERVER_OK == pmix_ptl_base_judge_required(PMIX_PTL_SERVER_OK, me,
+                                                              UIDS(me + 1, me, me + 2)),
+           "refused");
+
+    test_uid_lists(me);
 
     /* what a server makes of a peer the kernel reports as the overflow id:
      * from outside only where the map has no line for that id */
@@ -564,15 +696,14 @@ static void test_root_request(void)
     pmix_connection_t *cn;
     char *rootdir;
 
-    pmix_ptl_base.server_uid_given = false;
+    pmix_ptl_base.server_uids = (pmix_ptl_uid_list_t) PMIX_PTL_UID_LIST_STATIC_INIT;
     report("root: not taken by a plain connect", !pmix_ptl_base_root_requested(), "taken");
-    pmix_ptl_base.server_uid_given = true;
-    pmix_ptl_base.server_uid = 0;
+    pmix_ptl_base.server_uids = *UIDS(0);
     report("root: taken by a connect whose PMIX_SERVER_UID is 0", pmix_ptl_base_root_requested(),
            "not taken");
-    pmix_ptl_base.server_uid = 4242;
+    pmix_ptl_base.server_uids = *UIDS(4242);
     report("root: not by a PMIX_SERVER_UID of another", !pmix_ptl_base_root_requested(), "taken");
-    pmix_ptl_base.server_uid_given = false;
+    pmix_ptl_base.server_uids = (pmix_ptl_uid_list_t) PMIX_PTL_UID_LIST_STATIC_INIT;
 
     if (0 == geteuid()) {
         fprintf(stdout, "  SKIP: files and directories of root's - running as root\n");
@@ -585,15 +716,23 @@ static void test_root_request(void)
            !pmix_ptl_base_system_owner_ok(cn), "taken");
     report("root: ...and so is one a plain search finds", !pmix_ptl_base_search_owner_ok(cn),
            "taken");
-    pmix_ptl_base.server_uid_given = true;
-    pmix_ptl_base.server_uid = 0;
+    pmix_ptl_base.server_uids = *UIDS(0);
     report("root: a connect whose PMIX_SERVER_UID is 0 takes a system server's file of root's",
            pmix_ptl_base_system_owner_ok(cn), "passed over");
     report("root: ...and one a search finds", pmix_ptl_base_search_owner_ok(cn), "passed over");
-    pmix_ptl_base.server_uid_given = false;
+    pmix_ptl_base.server_uids = (pmix_ptl_uid_list_t) PMIX_PTL_UID_LIST_STATIC_INIT;
     cn->owner = geteuid();
     report("root: a system server's file of our own user's is taken",
            pmix_ptl_base_system_owner_ok(cn), "passed over");
+    pmix_ptl_base.server_uids = *UIDS(0);
+    report("root: ...but not where PMIX_SERVER_UID names only root",
+           !pmix_ptl_base_system_owner_ok(cn) && !pmix_ptl_base_search_owner_ok(cn), "taken");
+    cn->owner = 4242;
+    pmix_ptl_base.server_uids = *UIDS(0, 4242);
+    report("root: a file of another user PMIX_SERVER_UID names is taken",
+           pmix_ptl_base_system_owner_ok(cn) && pmix_ptl_base_search_owner_ok(cn),
+           "passed over");
+    pmix_ptl_base.server_uids = (pmix_ptl_uid_list_t) PMIX_PTL_UID_LIST_STATIC_INIT;
     PMIX_RELEASE(cn);
 
     /* root's places are looked in only by a connect told to take root's */
@@ -606,13 +745,17 @@ static void test_root_request(void)
            !dir_listed(false, rootdir), "looked in");
     report("root: ...nor a lookup of a system server, there or in /run/pmix",
            !dir_listed(true, rootdir) && !dir_listed(true, "/run/pmix"), "looked in");
-    pmix_ptl_base.server_uid_given = true;
-    pmix_ptl_base.server_uid = 0;
+    pmix_ptl_base.server_uids = *UIDS(0);
     report("root: with PMIX_SERVER_UID 0, a search looks in root's directory",
            dir_listed(false, rootdir), "not looked in");
     report("root: ...and a system server's lookup there and in /run/pmix",
            dir_listed(true, rootdir) && dir_listed(true, "/run/pmix"), "not looked in");
-    pmix_ptl_base.server_uid_given = false;
+    free(rootdir);
+    rootdir = pmix_ptl_base_user_dir(4242);
+    pmix_ptl_base.server_uids = *UIDS(4242);
+    report("dirs: a search looks in the directory of a user PMIX_SERVER_UID names",
+           NULL != rootdir && dir_listed(false, rootdir), "not looked in");
+    pmix_ptl_base.server_uids = (pmix_ptl_uid_list_t) PMIX_PTL_UID_LIST_STATIC_INIT;
     free(rootdir);
 }
 
@@ -690,7 +833,7 @@ int main(void)
      * uid required, and refused when another is */
     sd = connect_now(&addr);
     as = accept(ls, NULL, NULL);
-    rc = (0 > sd) ? PMIX_ERROR : check_sd_as(sd, false, true, geteuid());
+    rc = (0 > sd) ? PMIX_ERROR : check_sd_as(sd, false, UIDS(geteuid()));
     report("required: a server of the uid PMIX_SERVER_UID names is taken", PMIX_SUCCESS == rc,
            PMIx_Error_string(rc));
     if (0 <= as) {
@@ -698,9 +841,17 @@ int main(void)
     }
     sd = connect_now(&addr);
     as = accept(ls, NULL, NULL);
-    rc = (0 > sd) ? PMIX_ERROR : check_sd_as(sd, true, true, geteuid() + 1);
+    rc = (0 > sd) ? PMIX_ERROR : check_sd_as(sd, true, UIDS(geteuid() + 1));
     report("required: a server of any other uid is refused, vouched or not",
            PMIX_ERR_INVALID_CRED == rc, PMIx_Error_string(rc));
+    if (0 <= as) {
+        close(as);
+    }
+    sd = connect_now(&addr);
+    as = accept(ls, NULL, NULL);
+    rc = (0 > sd) ? PMIX_ERROR : check_sd_as(sd, false, UIDS(geteuid() + 1, geteuid()));
+    report("required: a server of one of the uids a list names is taken", PMIX_SUCCESS == rc,
+           PMIx_Error_string(rc));
     if (0 <= as) {
         close(as);
     }

@@ -83,7 +83,10 @@ Who the tool is, and whom it may reach
   its own user, or one that ``ptl_base_server_access`` names - and to
   one running as root only when told to, by uid 0 in
   ``PMIX_SERVER_UID``. Asking for a system server, scheduler or system
-  controller is not enough.
+  controller is not enough. ``PMIX_SERVER_UID`` may also name several
+  uids, as a string separated by commas; given, its uids are the only
+  ones the tool takes - its own user and ``ptl_base_server_access`` then
+  do not apply.
 * **A server takes tools only if its host asked for tool support.**
 * **Tools of another user are refused by default.** The host must
   allow them; and a tool it allows sees only the jobs whose access

@@ -199,8 +199,9 @@ These MCA parameters adjust the checks PMIx makes on connections:
    * - ``ptl_base_server_access``
      - none
      - Servers a client or tool will talk to on its host besides one
-       running as its own user (or as root, where the connect names uid
-       0 in ``PMIX_SERVER_UID``), when no server started it:
+       running as its own user, when no server started it and the
+       connect gives no ``PMIX_SERVER_UID`` (whose uids, given, are the
+       only ones taken - root's only if 0 is among them):
        ``users=<list>,groups=<list>``, each list user or group names or
        numbers separated by ``:``. Over TCP only ``users`` can match: the
        kernel records no group for a TCP connection. A name the system

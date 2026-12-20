@@ -398,8 +398,17 @@ char **pmix_ptl_base_rndz_dirs(bool system_role)
             add_dir(&dirs, pmix_ptl_base_user_dir(0));
         }
     }
-    for (n = 0; n < pmix_ptl_base.naccess_uids; n++) {
-        add_dir(&dirs, pmix_ptl_base_user_dir(pmix_ptl_base.access_uids[n]));
+    /* the directories of the other users whose servers this connect
+     * takes: those PMIX_SERVER_UID names, where it was given - else those
+     * ptl_base_server_access names */
+    if (pmix_ptl_base.server_uids.given) {
+        for (n = 0; n < pmix_ptl_base.server_uids.nuids; n++) {
+            add_dir(&dirs, pmix_ptl_base_user_dir(pmix_ptl_base.server_uids.uids[n]));
+        }
+    } else {
+        for (n = 0; n < pmix_ptl_base.naccess_uids; n++) {
+            add_dir(&dirs, pmix_ptl_base_user_dir(pmix_ptl_base.access_uids[n]));
+        }
     }
     return dirs;
 }
@@ -418,28 +427,11 @@ bool pmix_ptl_base_legacy_walk(void)
 #endif
 }
 
-/* Whether `owner` is a user whose server we take: our own, one
- * ptl_base_server_access names, or root when `root_ok` */
-static bool owner_taken(uid_t owner, bool root_ok)
-{
-    size_t n;
-
-    if (geteuid() == owner || (root_ok && 0 == owner)) {
-        return true;
-    }
-    for (n = 0; n < pmix_ptl_base.naccess_uids; n++) {
-        if (pmix_ptl_base.access_uids[n] == owner) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool pmix_ptl_base_system_owner_ok(const pmix_connection_t *cn)
 {
     /* asking for a system server is no reason to take root's: only being
      * told to is */
-    return cn->owner_known && owner_taken(cn->owner, pmix_ptl_base_root_requested());
+    return cn->owner_known && pmix_ptl_base_uid_taken(cn->owner);
 }
 
 bool pmix_ptl_base_search_owner_ok(const pmix_connection_t *cn)
@@ -453,8 +445,11 @@ bool pmix_ptl_base_search_owner_ok(const pmix_connection_t *cn)
                                          pmix_ptl_base.server_expect_userns);
     }
     /* root's only where the connect asked for a server running as root */
-    if (owner_taken(cn->owner, pmix_ptl_base_root_requested())) {
+    if (pmix_ptl_base_uid_taken(cn->owner)) {
         return true;
     }
-    return NULL != cn->local_uri && 0 < pmix_ptl_base.naccess_gids;
+    /* a group names users a file's owner does not say - but users named
+     * by PMIX_SERVER_UID are all there are */
+    return NULL != cn->local_uri && !pmix_ptl_base.server_uids.given &&
+           0 < pmix_ptl_base.naccess_gids;
 }
