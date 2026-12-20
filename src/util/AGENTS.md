@@ -1695,6 +1695,23 @@ the full size. Three things follow, and each is a contract:
   caller to tell segments apart by. Nothing is made in any directory, so
   nothing left by an earlier run can be found under it, and nothing a
   host removes can take a segment away.
+- **Until the seal, no one but a privileged process can open it for
+  writing.** A memfd starts out mode `0666` or `0777`, and
+  `/proc/<pid>/fd/N` of any process holding one of its descriptors opens
+  it again with the access that mode grants, for whoever may read that
+  process's descriptor table - a forked child of the server that has
+  become another user, say, if it is dumpable. So the create `fchmod`s
+  the memfd to `0400` before it does anything else with it, and fails
+  if it cannot. The owner's own read-only reopen through `/proc/self/fd`
+  still works; open descriptors are unaffected.
+- **The only writable mapping is the creator's attach.** The header is
+  stamped with `pwrite()`, not through a mapping: a writable shared
+  mapping is inherited by a child another thread forks while it exists,
+  and the attach's is the one marked `MADV_DONTFORK`. It is mapped
+  `PROT_NONE`, marked, and only then made writable
+  (`writable_dontfork()`), so it is never writable in a child - nor is
+  the one the seal puts back when sealing fails. A child holding one
+  would also make the seal fail.
 - **Where a sealable memfd cannot be made, there are no segments.**
   Without `memfd_create()` and the seals (`PMIX_HAVE_MEMFD` is 0, as on
   macOS) the create returns `PMIX_ERR_NOT_SUPPORTED`, and so does a

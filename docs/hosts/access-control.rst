@@ -393,6 +393,22 @@ part in who may read it.
   still reach the server's descriptors on its segments through
   ``/proc/<pid>/fd`` and read every one of them, of every job; the
   kernel stops a process of any other user.
+* A segment's memfd is made readable by its owner only (mode ``0400``)
+  as soon as it is created. A reopen through ``/proc/<pid>/fd`` is then
+  refused for writing to all but root, and for reading to all but the
+  server's own user and root, whoever holds the descriptor reopened.
+* A child the server forks to do work as a job's owner - opening its
+  output files, running its cleanup - holds a copy of the server's
+  descriptors, as any forked child does. Once it has become the owner
+  the kernel does not let that user reach them: a process whose user
+  has changed is not dumpable, unless ``fs.suid_dumpable`` says
+  otherwise.
+* **A host requirement.** A child the host forks from the server and
+  gives another user's identity must not be made dumpable
+  (``prctl(PR_SET_DUMPABLE, 1)``) before it execs, and the
+  ``fs.suid_dumpable`` sysctl must not be ``1``. Either lets that user
+  read the child's descriptor table and memory, and until it execs the
+  child holds a copy of everything the server held when it forked.
 * The server seals each segment before handing it out. After that the
   kernel refuses every write to it, every writable mapping of it and
   every resize, to every process - root and the server's own user
