@@ -543,6 +543,38 @@ static void test_put_bad_params(void)
     rc = PMIx_Put(PMIX_GLOBAL, "pmix.made.up", &val);
     check(PMIX_ERR_BAD_PARAM == rc, "PMIx_Put(any pmix-prefixed key) rejected");
 
+    /* a qualified value is stored under its first element's key, so that
+     * key is held to the same rule; a qualifier may use any key */
+    {
+        pmix_info_t qual[2];
+        pmix_data_array_t qarr;
+        pmix_value_t qv;
+
+        PMIX_INFO_LOAD(&qual[0], PMIX_HOSTNAME, "planted", PMIX_STRING);
+        PMIX_INFO_LOAD(&qual[1], "client.api.qualifier", "q", PMIX_STRING);
+        PMIX_INFO_SET_QUALIFIER(&qual[1]);
+        qarr.type = PMIX_INFO;
+        qarr.size = 2;
+        qarr.array = qual;
+        PMIX_VALUE_CONSTRUCT(&qv);
+        qv.type = PMIX_DATA_ARRAY;
+        qv.data.darray = &qarr;
+        rc = PMIx_Put(PMIX_GLOBAL, PMIX_QUALIFIED_VALUE, &qv);
+        check(PMIX_ERR_BAD_PARAM == rc,
+              "PMIx_Put(qualified value of a reserved key) rejected");
+        PMIX_INFO_DESTRUCT(&qual[0]);
+        PMIX_INFO_DESTRUCT(&qual[1]);
+
+        PMIX_INFO_LOAD(&qual[0], "client.api.qualified", "v", PMIX_STRING);
+        PMIX_INFO_LOAD(&qual[1], PMIX_HOSTNAME, "somehost", PMIX_STRING);
+        PMIX_INFO_SET_QUALIFIER(&qual[1]);
+        rc = PMIx_Put(PMIX_GLOBAL, PMIX_QUALIFIED_VALUE, &qv);
+        check(PMIX_SUCCESS == rc,
+              "PMIx_Put(qualified value with a reserved qualifier) succeeds");
+        PMIX_INFO_DESTRUCT(&qual[0]);
+        PMIX_INFO_DESTRUCT(&qual[1]);
+    }
+
     /* and the well-formed call still works */
     rc = PMIx_Put(PMIX_GLOBAL, "client.api.putkey", &val);
     check(PMIX_SUCCESS == rc, "PMIx_Put with valid arguments succeeds");
