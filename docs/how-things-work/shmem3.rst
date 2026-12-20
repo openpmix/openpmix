@@ -915,7 +915,17 @@ fall behind the server's store in a way the modex chain cannot:
   then records a tombstone for the key, as ``del_key`` does, and tells
   its clients; a delete records its own. Readers miss the key in the
   chain and ask the server, and the next generation carries the current
-  values, which a tombstone dated earlier does not shadow.
+  values, which a tombstone dated earlier does not shadow. The copy
+  reads only that key's values, so a commit costs about the same however
+  much else the rank has published.
+
+* **Tombstones do not accumulate.** None is recorded for a key no
+  segment holds. Each process keeps its records in an index by rank and
+  key, so a read checks one bucket rather than every record. When a whole
+  generation replaces a chain, the records it leaves nothing to shadow
+  are dropped: what remains is about what the last ``max_generations``
+  fences deleted or re-put, plus any against the job's own data, which
+  stay for the life of the job.
 
 * **A get of "everything a process posted"** (a ``NULL`` key) over a rank
   that has any tombstone goes to the server. A keyed get of a withdrawn key
@@ -1172,15 +1182,29 @@ This component cannot take a key out — the data is in a segment local
 clients have mapped. ``del_key`` records that the key is gone and every
 read consults the record.
 
-The record is **process-local**, on ``job->tombstones``, and it is a
-chain with the same discipline as the segment chain: a node is complete
-before it is published, never rewritten, never removed until the tracker
-dies. So recording a deletion and reading one both run without a lock. A
-key deleted again at a later generation publishes a *second* node rather
+The record is **process-local**, on ``job->tombstones``: an index of
+bucket chains, one set by rank and key and one by rank, each with the
+same discipline as the segment chain. A record is complete before it is
+published onto a bucket and never rewritten, so recording a deletion and
+reading one both run without a lock, and a read walks one bucket. A key
+deleted again at a later generation publishes a *second* record rather
 than updating the first; ``tombstoned()`` is satisfied by any matching
-entry, so the newer node says everything an update would have. A repeat
-that would not change the answer is skipped, which keeps the chain
-bounded.
+entry, so the newer one says everything an update would have. A repeat
+that would not change the answer is skipped.
+
+Records are not kept for the life of the job:
+
+* No process records a key none of its segments holds, except a client
+  that has yet to map a modex generation: a notice can reach it before
+  it has mapped the generation that holds the key, so it records every
+  notice until then.
+* When a whole generation replaces a chain, ``prune_tombstones()`` keeps
+  only the records that still shadow a value something can read: one in
+  a generation the record covers that holds its key, on a chain or
+  retired and still in use; or one in the job's data, which is kept for
+  the life of the job.
+* Pruning, and growing a full index, build a new index and publish it in
+  one store. The old one is retired and freed once no read can be in it.
 
 Putting tombstones in shared memory would mean a new segment, mapped by
 every local client, for a few bytes per deleted key — and it would not

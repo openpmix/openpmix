@@ -860,6 +860,75 @@ pmix_status_t pmix_hash_fetch(pmix_hash_table_t *table,
     return rc;
 }
 
+/* Every value "rank" holds of "key": the plain one and each qualified
+ * one. One pass over what the rank holds, comparing key ids, and only
+ * the matches are copied. */
+static pmix_status_t every_value(pmix_hash_table_t *table, pmix_rank_t rank,
+                                 const char *key, pmix_list_t *kvals,
+                                 pmix_keyindex_t *kidx, bool *held)
+{
+    pmix_keyindex_t *const keyindex = get_keyindex_ptr(kidx);
+    pmix_regattr_input_t *p;
+    pmix_proc_data_t *proc_data;
+    pmix_dstor_t *hv;
+    pmix_status_t rc;
+    const size_t mark = (NULL == kvals) ? 0 : pmix_list_get_size(kvals);
+    bool any = false;
+
+    /* a table id: a real rank, or PMIX_RANK_WILDCARD for job-level
+     * data; PMIX_RANK_UNDEF is a search, which this is not */
+    if (NULL == table || NULL == key || PMIX_RANK_UNDEF == rank) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    /* never registers: see pmix_hash_fetch() */
+    p = pmix_hash_find_key(UINT32_MAX, key, keyindex);
+    if (NULL == p) {
+        return PMIX_ERR_NOT_FOUND;
+    }
+    proc_data = lookup_proc(table, rank, false);
+    if (NULL == proc_data) {
+        return PMIX_ERR_NOT_FOUND;
+    }
+    for (int n = 0; n < proc_data->data->size; n++) {
+        hv = (pmix_dstor_t *) pmix_pointer_array_get_item(proc_data->data, n);
+        if (NULL == hv || hv->index != p->index) {
+            continue;
+        }
+        any = true;
+        if (NULL == kvals) {
+            break;
+        }
+        rc = make_copy(p, hv, kvals, proc_data, keyindex);
+        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+            give_back(kvals, mark);
+            return rc;
+        }
+    }
+    if (NULL != held) {
+        *held = any;
+    }
+    return any ? PMIX_SUCCESS : PMIX_ERR_NOT_FOUND;
+}
+
+pmix_status_t pmix_hash_fetch_every(pmix_hash_table_t *table, pmix_rank_t rank,
+                                    const char *key, pmix_list_t *kvals,
+                                    pmix_keyindex_t *kidx)
+{
+    if (NULL == kvals) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    return every_value(table, rank, key, kvals, kidx, NULL);
+}
+
+bool pmix_hash_holds(pmix_hash_table_t *table, pmix_rank_t rank, const char *key,
+                     pmix_keyindex_t *kidx)
+{
+    bool held = false;
+
+    (void) every_value(table, rank, key, NULL, kidx, &held);
+    return held;
+}
+
 pmix_status_t pmix_hash_fetch_lowest_rank(pmix_hash_table_t *table,
                                           pmix_rank_t maxrank,
                                           const char *key,
