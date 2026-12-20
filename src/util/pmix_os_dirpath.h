@@ -108,6 +108,27 @@ PMIX_EXPORT int pmix_os_dirpath_create_under(const char *root, const char *tail,
                                              const mode_t mode);
 
 /**
+ * Build a directory tree beneath a trusted root as
+ * pmix_os_dirpath_create_under() does, and return a descriptor on its
+ * final directory - the one the walk reached, so nothing done through it
+ * depends on what the name leads to afterwards.
+ *
+ * Unlike pmix_os_dirpath_create_under(), the mode of a final directory
+ * that was already there is left as it is: `mode` applies only to the
+ * directories this call makes.
+ *
+ * @param root    A directory that already exists. Trusted; not walked.
+ * @param tail    The relative path to build inside it. Walked.
+ * @param mode    Access permissions for the directories created.
+ * @param created Set true if the final directory was made by this call.
+ * @retval >=0    A traverse descriptor (PMIX_O_TRAVERSE, close-on-exec)
+ *                on the final directory. The caller closes it.
+ * @retval -1     errno says why; the user has been shown it.
+ */
+PMIX_EXPORT int pmix_os_dirpath_open_dir_under(const char *root, const char *tail,
+                                               const mode_t mode, bool *created);
+
+/**
  * Give the directories of `tail` beneath a trusted root to group `gid` -
  * each component in turn, and only those this process owns (which is to
  * say, those it created); any other is left as it is.

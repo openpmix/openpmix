@@ -2009,6 +2009,14 @@ interface (a loopback one, or none), binds, and makes the URI.
   relative path that is not there, an `lstat()` failing other than
   `ENOENT`, or no memory to copy it - fails the check
   (`tmpdir-unresolved`), as an unsafe directory does; it once passed.
+- **A directory a server makes for a file is walked below its tmpdirs.**
+  `open_dir()` makes it through `make_dir()`: the part of the path below
+  the session or system tmpdir with `pmix_os_dirpath_create_under()` -
+  one component at a time, no symlink followed, an existing component
+  used only if our euid owns it - and the tmpdir itself, or a path
+  outside both, with `pmix_os_dirpath_create()` as named. That is what a
+  host-named `PMIX_LAUNCHER_RENDEZVOUS_FILE` goes through;
+  `test/unit/rndz_stale.c` names one through a link below the tmpdir.
 
 ## Framework open and close
 

@@ -1098,6 +1098,32 @@ int main(void)
         }
     }
 
+    /* The directories of a rendezvous path the host names below the
+     * tmpdir are made one at a time, and a symlink on the way is not
+     * followed: the server does not start. They used to be made by name,
+     * through the link, and the server started */
+    {
+        char elsewhere[PMIX_PATH_MAX * 2], lnk[PMIX_PATH_MAX * 2], where[PMIX_PATH_MAX * 3];
+
+        snprintf(elsewhere, sizeof(elsewhere), "%s.elsewhere", tmpdir);
+        snprintf(lnk, sizeof(lnk), "%s/lnk", tmpdir);
+        if (0 != mkdir(elsewhere, 0700) || 0 != symlink(elsewhere, lnk)) {
+            report("a host-named rendezvous path through a link: fixture", 0, strerror(errno));
+        } else {
+            snprintf(where, sizeof(where), "%s/lnk/sub/rndz", tmpdir);
+            setenv("PMIX_LAUNCHER_RENDEZVOUS_FILE", where, 1);
+            rc = run_child(true);
+            unsetenv("PMIX_LAUNCHER_RENDEZVOUS_FILE");
+            report("a host-named rendezvous path through a link below the tmpdir is refused",
+                   CHILD_INITFAIL == rc, "the server started");
+        }
+        (void) unlink(lnk);
+        snprintf(where, sizeof(where), "rm -rf '%s'", elsewhere);
+        if (0 != system(where)) {
+            fprintf(stderr, "could not remove %s\n", elsewhere);
+        }
+    }
+
     free(path);
     cleanup();
 
