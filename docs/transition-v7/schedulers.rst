@@ -88,7 +88,8 @@ wrote the file.
   uid 0 in ``PMIX_SERVER_UID`` when it connects, or whose
   ``ptl_base_server_access`` names root;
 * a scheduler running as a service account - ``sched``, say - is found
-  only by runtimes whose PMIx parameters name that account:
+  only by runtimes that name its uid in ``PMIX_SERVER_UID`` when they
+  connect, or whose PMIx parameters name that account:
   ``ptl_base_server_access = users=sched`` in the parameter file of
   each account a runtime runs as.
 

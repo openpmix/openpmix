@@ -366,6 +366,13 @@
  * and connects to any server it would otherwise take */
 #define PMIX_CAP_SERVER_UID 63
 
+/* PMIX_SERVER_UID may name a list of uids - a string of them separated by
+ * commas - and, given, its uids are the only ones whose server the tool
+ * takes: its own user and ptl_base_server_access no longer apply, and root
+ * is taken only if it is listed. A library without this flag takes only a
+ * number, and a server only of a uid it would otherwise take */
+#define PMIX_CAP_SERVER_UID_LIST 64
+
 /* Defined when PMIx was configured with --enable-legacy-clients (or
  * --enable-legacy-peers): a server can take clients and tools of
  * releases before v7.0, which it then does only when

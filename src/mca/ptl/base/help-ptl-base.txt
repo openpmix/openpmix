@@ -117,9 +117,9 @@ never qualifies. Name the server's file, or pass its URI.
 #
 [server-uid-unnamed]
 This process on %s will not connect to the PMIx server it reached: it
-was told (PMIX_SERVER_UID) to connect only to a server running as
+was told (PMIX_SERVER_UID) to connect only to a server running as one of
 
-  uid %lu
+  uid(s) %s
 
 and the kernel cannot say which user runs this one.
 #

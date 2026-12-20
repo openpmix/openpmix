@@ -757,8 +757,9 @@ the connect's ``PMIX_TIMEOUT`` says otherwise; the wait defaults to 60
 seconds, and 0 removes the bound; ``handshake_max_retries`` is accepted
 and no longer used),
 ``server_access`` (servers a client or tool will
-talk to over the local socket besides one of its own user - and root's,
-where the connect names uid 0 in ``PMIX_SERVER_UID`` - as
+talk to over the local socket besides one of its own user, where the
+connect gives no ``PMIX_SERVER_UID`` - whose uids, given, are the only
+ones taken, root's among them only if 0 is - as
 ``users=<list>,groups=<list>``, each list user or group names or numbers
 separated by ``:``; a name the system does not know, an empty list, or
 a directive given twice fails init),
