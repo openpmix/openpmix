@@ -55,7 +55,7 @@ At a glance
 * :ref:`todo-get-pointer-values`
 * :ref:`todo-fabric-inventory`
 
-**Coverage gaps — 21.**  No CI race detector; the switchyard's
+**Coverage gaps — 22.**  No CI race detector; the switchyard's
 out-of-memory and finalize-race arms; a multi-namespace
 ``PMIx_Disconnect``; a spawn hosted by ``simptest``; the
 ``PMIx_Compute_distances`` reply path; two ``src/tool`` fixes (SIGCONT
@@ -66,7 +66,8 @@ drop counts; a ``pcompress`` module that fails to start;
 ``psec/munge``'s failed encode; ``plog/smtp`` (never
 run at all); the ``pnet`` fabric calls; ``pnet/simptest``'s end-to-end
 launch; the TSD finalize ordering; ``gds/shmem3`` on macOS; the
-client-side tombstone generation; and three ``src/hwloc`` findings.
+client-side tombstone generation; a client's measure of a segment in
+its arena; and three ``src/hwloc`` findings.
 Each is listed in full under `Coverage gaps`_.
 
 **Review coverage — 3 directories unread**, plus ``src/common`` and four
@@ -347,6 +348,18 @@ Coverage gaps
   actually reaches the modex, which takes the local table to miss for the
   rank or an explicit ``PMIX_REMOTE`` scope, and nothing arranges that
   today.
+* **A client measuring a segment's length in its arena has no test.**
+  The server sends a segment's size with its header page already
+  counted (it is the ``pmix_shmem_t`` size). The client used to pad it
+  again, so it measured a segment one page too long when checking that
+  the segment lies inside the job's arena and does not overlap a
+  generation it already holds. A segment that filled its slot then
+  looked as if it overlapped the next one, and the client gave up its
+  modex chain for nothing. ``client_admit_generation()``,
+  ``chain_overlaps()`` and ``note_retired_overlap()`` now use the size
+  as sent. A test needs forked clients attaching to a modex generation
+  whose footprint is exactly one slot: one run to learn the footprint,
+  and a second with ``gds_shmem3_arena_slot_size`` set to it.
 
 * **Three findings from the** ``src/hwloc`` **review have no test.**
   Their reasoning is in ``src/hwloc/AGENTS.md`` items 21, 22 and 29; what

@@ -1003,8 +1003,9 @@ pmix_hash_table_sizeof_storage(size_t nelements)
     /* Mirror pmix_hash_table_init()/init2(): the request is scaled by the
      * default density ratio and then rounded up. Keep the two in step -
      * a caller reserving storage from this and then calling init() has no
-     * other way to learn the answer, and being short is not a slow path
-     * for the bump allocator in gds/shmem3, it is an abort. */
+     * other way to learn the answer, and being short costs the bump
+     * allocator in gds/shmem3 a rebuild of the whole segment at twice the
+     * size. */
     const size_t est_capacity = nelements * PMIX_HASH_TABLE_DENSITY_DENOM
                                 / PMIX_HASH_TABLE_DENSITY_NUMER;
 

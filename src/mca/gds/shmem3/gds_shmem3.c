@@ -33,6 +33,9 @@
 
 #include "src/mca/bfrops/base/bfrop_base_tma.h"
 
+#include <sys/resource.h>
+#include <unistd.h>
+
 //
 // Notes for developers:
 // We cannot use PMIX_CONSTRUCT for data that are stored in shared memory
@@ -85,12 +88,6 @@
 #define EMSG_SHMEM3_IS_BROKEN "\n***\nAn unrecoverable error occurred in the " \
 "gds/shmem3 component.\nResolve this issue by disabling it. Set in your "      \
 "environment the following:\nPMIX_MCA_gds=hash\n***\n"
-
-#define EMSG_SHMEM3_OOM "\n***\nA memory allocation backed by shared-memory "  \
-"failed in the gds/shmem3 component.\nResolve this issue by either:"           \
-"\n1.) Increasing the value of PMIX_MCA_gds_shmem3_segment_size_multiplier "   \
-"\nor"                                                                         \
-"\n2.) Disabling gds/shmem3 via PMIX_MCA_gds=hash\n***\n"
 
 /**
  * Stores packed job information.
@@ -283,13 +280,10 @@ typedef struct {
     pmix_shmem_t *shmem3;
     /** Points to a value that maintains the next available address. */
     void **data_ptr;
-    /** A full segment fails the allocation instead of ending the process.
-     *  Set only where the owner can start over in a larger segment - see
-     *  server_store_modex(). */
-    bool recoverable;
-    /** A recoverable allocation has failed for want of space. Checked by
-     *  the owner after the build, so a caller that dropped the NULL still
-     *  cannot leave the segment looking complete. */
+    /** An allocation has failed for want of space - see
+     *  tma_out_of_space(). Checked by the owner after the build, so a
+     *  caller that dropped the NULL still cannot leave the segment looking
+     *  complete. */
     bool exhausted;
 } pmix_gds_shmem3_alloc_ctx_t;
 PMIX_CLASS_DECLARATION(pmix_gds_shmem3_alloc_ctx_t);
@@ -300,7 +294,6 @@ shmem3_allocator_construct(
 ) {
     a->shmem3 = NULL;
     a->data_ptr = NULL;
-    a->recoverable = false;
     a->exhausted = false;
 }
 
@@ -376,23 +369,19 @@ tma_set_curraddr(
 }
 
 /**
- * The segment cannot satisfy a request. Where the owner has said it can
- * start over (ctx->recoverable), note it and let the allocation fail;
- * everywhere else this is still the end of the process.
+ * The segment cannot satisfy a request: note it and let the allocation
+ * fail. Every segment the server builds is unpublished while it is
+ * written, so its owner answers this by giving the segment back and
+ * building it again in a larger one - see server_store_modex(),
+ * server_build_local(), server_register_new_job_info(),
+ * publish_session_update() and server_add_job_data().
  */
 static inline void
 tma_out_of_space(
     pmix_tma_t *tma
 ) {
-    pmix_gds_shmem3_alloc_ctx_t *const ctx = tma_get_alloc_ctx(tma);
-
     errno = ENOMEM;
-    if (ctx->recoverable) {
-        ctx->exhausted = true;
-        return;
-    }
-    perror(EMSG_SHMEM3_OOM);
-    abort();
+    tma_get_alloc_ctx(tma)->exhausted = true;
 }
 
 static inline bool
@@ -575,6 +564,14 @@ tma_init_function_pointers(
     tma->tma_realloc = tma_realloc;
     tma->tma_strdup = tma_strdup;
     tma->tma_free = tma_free;
+}
+
+bool
+pmix_gds_shmem3_tma_full(
+    pmix_tma_t *tma
+) {
+    return NULL != tma && tma_malloc == tma->tma_malloc &&
+           NULL != tma->data_context && tma_get_alloc_ctx(tma)->exhausted;
 }
 
 static void
@@ -801,6 +798,100 @@ release_local_build(
     job->local_build_whole = false;
 }
 
+/* The job segment's build slot - see release_modex_build(). Its published
+ * segments are on job->job_chain, which this leaves alone. */
+static void
+release_job_build(
+    pmix_gds_shmem3_job_t *job
+) {
+    if (NULL == job->shmem3) {
+        return;
+    }
+    if (NULL != job->smdata &&
+        (job->shmem3_status & PMIX_GDS_SHMEM3_MINE)) {
+        emit_segment_usage_stats(
+            job->shmem3, &job->smdata->tma,
+            get_shmem3_id_name(PMIX_GDS_SHMEM3_JOB_ID)
+        );
+        tma_release_alloc_ctx(&job->smdata->tma);
+    }
+    PMIX_RELEASE(job->shmem3);
+    job->shmem3 = NULL;
+    job->smdata = NULL;
+    job->shmem3_status = 0;
+}
+
+/* The session segment's build slot - see release_modex_build(). Its
+ * published segments are on sesh->segments, which this leaves alone. */
+static void
+release_session_build(
+    pmix_gds_shmem3_session_t *sesh
+) {
+    if (NULL == sesh->shmem3) {
+        return;
+    }
+    if (NULL != sesh->smdata &&
+        (sesh->shmem3_status & PMIX_GDS_SHMEM3_MINE)) {
+        emit_segment_usage_stats(
+            sesh->shmem3, &sesh->smdata->tma,
+            get_shmem3_id_name(PMIX_GDS_SHMEM3_SESSION_ID)
+        );
+        tma_release_alloc_ctx(&sesh->smdata->tma);
+    }
+    PMIX_RELEASE(sesh->shmem3);
+    sesh->shmem3 = NULL;
+    sesh->smdata = NULL;
+    sesh->shmem3_status = 0;
+}
+
+/* A job or session segment build ran out of room - see tma_out_of_space(). */
+static inline bool
+job_build_exhausted(
+    pmix_gds_shmem3_job_t *job
+) {
+    if (NULL == job->smdata || NULL == job->smdata->tma.data_context) {
+        return false;
+    }
+    return tma_get_alloc_ctx(&job->smdata->tma)->exhausted;
+}
+
+static inline bool
+session_build_exhausted(
+    pmix_gds_shmem3_session_t *sesh
+) {
+    if (NULL == sesh || NULL == sesh->smdata ||
+        NULL == sesh->smdata->tma.data_context) {
+        return false;
+    }
+    return tma_get_alloc_ctx(&sesh->smdata->tma)->exhausted;
+}
+
+/* Give the job's arena back to the state it was in before a build that
+ * failed, once that build's segment is released. A build that reserved
+ * the arena gives the whole of it back - nothing else can have been
+ * placed in it, since segments are built one at a time on the progress
+ * thread - so the next attempt reserves one sized for itself. Otherwise
+ * the build took only the static space after static_used_before. */
+static void
+arena_rewind(
+    pmix_gds_shmem3_job_t *job,
+    size_t arena_size_before,
+    size_t static_used_before
+) {
+    if (0 != arena_size_before) {
+        job->arena_static_used = static_used_before;
+        return;
+    }
+    if (0 != job->arena_size) {
+        pmix_vmem_release(job->arena_base, job->arena_size);
+        job->arena_base = 0;
+        job->arena_size = 0;
+        job->arena_static_used = 0;
+        job->arena_slot_bytes = 0;
+        job->arena_slots = 0;
+    }
+}
+
 static void
 job_destruct(
     pmix_gds_shmem3_job_t *job
@@ -851,20 +942,7 @@ job_destruct(
      * holding - either a segment that was being written when the job
      * went away, or the empty one publishing hands back. Either way
      * nothing ever saw it, so nothing can be reading it. */
-    if (NULL != job->shmem3) {
-        if (NULL != job->smdata &&
-            (job->shmem3_status & PMIX_GDS_SHMEM3_MINE)) {
-            emit_segment_usage_stats(
-                job->shmem3, &job->smdata->tma,
-                get_shmem3_id_name(PMIX_GDS_SHMEM3_JOB_ID)
-            );
-            tma_release_alloc_ctx(&job->smdata->tma);
-        }
-        PMIX_RELEASE(job->shmem3);
-        job->shmem3 = NULL;
-        job->smdata = NULL;
-        job->shmem3_status = 0;
-    }
+    release_job_build(job);
 
     /* Neither the job's nor the session's published segments are in the
      * block below: both are held by chains, which gave them back above.
@@ -1269,19 +1347,9 @@ session_destruct(
      * counts the object; releasing here makes it count the mappings
      * too. */
     pmix_gds_shmem3_chain_destruct(&s->segments);
-    if (NULL != s->shmem3) {
-        /* A segment that was being built when this session went away -
-         * never published, so nothing can be reading it. */
-        if (NULL != s->smdata && (s->shmem3_status & PMIX_GDS_SHMEM3_MINE)) {
-            emit_segment_usage_stats(
-                s->shmem3, &s->smdata->tma,
-                get_shmem3_id_name(PMIX_GDS_SHMEM3_SESSION_ID)
-            );
-            tma_release_alloc_ctx(&s->smdata->tma);
-        }
-        PMIX_RELEASE(s->shmem3);
-        s->shmem3 = NULL;
-    }
+    /* A segment that was being built when this session went away - never
+     * published, so nothing can be reading it. */
+    release_session_build(s);
     if (NULL != s->sinfo) {
         PMIX_INFO_FREE(s->sinfo, s->nsinfo);
         s->sinfo = NULL;
@@ -1333,14 +1401,14 @@ session_smdata_construct(
     job->session->smdata->sessioninfo = PMIX_NEW(pmix_list_t, tma);
     if (!job->session->smdata->sessioninfo) {
         rc = PMIX_ERR_NOMEM;
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
         goto out;
     }
 
     job->session->smdata->nodeinfo = PMIX_NEW(pmix_list_t, tma);
     if (!job->session->smdata->nodeinfo) {
         rc = PMIX_ERR_NOMEM;
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
         goto out;
     }
     pmix_gds_shmem3_vout_smsession(job->session);
@@ -1384,24 +1452,28 @@ job_smdata_construct(
     job->smdata->nodeinfo = PMIX_NEW(pmix_list_t, tma);
     if (!job->smdata->nodeinfo) {
         rc = PMIX_ERR_NOMEM;
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
         goto out;
     }
 
     job->smdata->appinfo = PMIX_NEW(pmix_list_t, tma);
     if (!job->smdata->appinfo) {
         rc = PMIX_ERR_NOMEM;
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
         goto out;
     }
     // Will always have local data, so set it up.
     job->smdata->local_hashtab = PMIX_NEW(pmix_hash_table_t, tma);
     if (!job->smdata->local_hashtab) {
         rc = PMIX_ERR_NOMEM;
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
         goto out;
     }
-    pmix_hash_table_init(job->smdata->local_hashtab, htsize);
+    rc = pmix_hash_table_init(job->smdata->local_hashtab, htsize);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
+        goto out;
+    }
     // The indices in that table are meaningless without the translation,
     // and the translation cannot be the process-global one because
     // clients do not share our numbering. Build it in the segment so it
@@ -1409,7 +1481,7 @@ job_smdata_construct(
     job->smdata->keyindex = PMIX_NEW(pmix_keyindex_t, tma);
     if (!job->smdata->keyindex) {
         rc = PMIX_ERR_NOMEM;
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
         goto out;
     }
     /* Sized to this segment's own key count, and it must be the same
@@ -1418,7 +1490,7 @@ job_smdata_construct(
      * segment. */
     rc = pmix_keyindex_init(job->smdata->keyindex, nkeys);
     if (PMIX_SUCCESS != rc) {
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
         goto out;
     }
 
@@ -1468,20 +1540,16 @@ shared_modex_construct(
     tma_set_curraddr(&sm->tma, addr_align(baseaddr, sm_size));
     // We can now safely get our TMA.
     pmix_tma_t *const tma = &sm->tma;
-    // Nothing reads this segment until it is published, so running out of
-    // room is answered by building a larger one - see server_store_modex()
-    // and server_build_local().
-    tma_get_alloc_ctx(tma)->recoverable = true;
     // Now that we know the TMA, initialize smdata structures using it.
     sm->hashtab = PMIX_NEW(pmix_hash_table_t, tma);
     if (!sm->hashtab) {
         rc = PMIX_ERR_NOMEM;
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
         return rc;
     }
     rc = pmix_hash_table_init(sm->hashtab, htsize);
     if (PMIX_SUCCESS != rc) {
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
         return rc;
     }
     // A local generation keeps its PMIX_GLOBAL values apart.
@@ -1489,12 +1557,12 @@ shared_modex_construct(
         sm->globaltab = PMIX_NEW(pmix_hash_table_t, tma);
         if (!sm->globaltab) {
             rc = PMIX_ERR_NOMEM;
-            PMIX_ERROR_LOG(rc);
+            PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
             return rc;
         }
         rc = pmix_hash_table_init(sm->globaltab, htsize);
         if (PMIX_SUCCESS != rc) {
-            PMIX_ERROR_LOG(rc);
+            PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
             return rc;
         }
     }
@@ -1506,14 +1574,14 @@ shared_modex_construct(
     sm->keyindex = PMIX_NEW(pmix_keyindex_t, tma);
     if (!sm->keyindex) {
         rc = PMIX_ERR_NOMEM;
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
         return rc;
     }
     /* Sized to this segment's own key count - see the note in
      * job_smdata_construct(). */
     rc = pmix_keyindex_init(sm->keyindex, nkeys);
     if (PMIX_SUCCESS != rc) {
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
         return rc;
     }
     return rc;
@@ -2299,13 +2367,46 @@ arena_alloc_modex(
 /**
  * Create and attach to a shared-memory segment.
  */
+/* The largest footprint a segment may have, and what sets it: the
+ * max_segment_size parameter if it is set, else the node's physical
+ * memory - and never past the file-size limit, since growing a memfd
+ * beyond that raises SIGXFSZ, which ends the process. SIZE_MAX if
+ * nothing can be found to bound it. */
+static size_t
+segment_size_ceiling(
+    const char **what
+) {
+    size_t ceiling = SIZE_MAX;
+    struct rlimit rl;
+
+    *what = "no limit";
+    if (0 < pmix_gds_shmem3_max_segment_size) {
+        ceiling = pmix_gds_shmem3_max_segment_size;
+        *what = "the gds_shmem3_max_segment_size parameter";
+    }
+    else {
+        const long pages = sysconf(_SC_PHYS_PAGES);
+        const long psize = sysconf(_SC_PAGE_SIZE);
+        if (0 < pages && 0 < psize &&
+            (size_t)pages <= SIZE_MAX / (size_t)psize) {
+            ceiling = (size_t)pages * (size_t)psize;
+            *what = "the node's physical memory";
+        }
+    }
+    if (0 == getrlimit(RLIMIT_FSIZE, &rl) && RLIM_INFINITY != rl.rlim_cur &&
+        (uintmax_t)rl.rlim_cur < (uintmax_t)ceiling) {
+        ceiling = (size_t)rl.rlim_cur;
+        *what = "the process's file-size limit (RLIMIT_FSIZE)";
+    }
+    return ceiling;
+}
+
 static pmix_status_t
 shmem3_segment_create_and_attach(
     pmix_gds_shmem3_job_t *job,
     pmix_gds_shmem3_job_shmem3_id_t shmem3_id,
     const char *segment_name,
-    size_t segment_size,
-    pmix_gds_shmem3_attach_ctx_t ctx
+    size_t segment_size
 ) {
     pmix_status_t rc = PMIX_SUCCESS;
     // Pad given size to fill remaining space on the last page.
@@ -2326,6 +2427,29 @@ shmem3_segment_create_and_attach(
     rc = pmix_gds_shmem3_get_job_shmem3_by_id(job, shmem3_id, &shmem3);
     if (PMIX_UNLIKELY(rc != PMIX_SUCCESS)) {
         PMIX_ERROR_LOG(rc);
+        goto out;
+    }
+    /* A build that failed hands its slot a new, empty handle; if that
+     * allocation failed too, the slot has none. */
+    if (PMIX_UNLIKELY(NULL == shmem3)) {
+        rc = PMIX_ERR_NOMEM;
+        PMIX_ERROR_LOG(rc);
+        goto out;
+    }
+    /* The one place every build asks for a segment, so the one place a
+     * segment that keeps outgrowing its estimate is stopped. The build
+     * is refused, not marked full, so whichever loop asked gives up. */
+    const char *what;
+    const size_t ceiling = segment_size_ceiling(&what);
+    const size_t footprint = pmix_shmem_utils_segment_footprint(real_segsize);
+    if (PMIX_UNLIKELY(footprint > ceiling)) {
+        PMIX_GDS_SHMEM3_OUT(
+            "the %s segment for namespace=%s would need %zu B, more than "
+            "the %zu B allowed by %s; its data is not stored",
+            get_shmem3_id_name(shmem3_id), job->nspace_id, footprint,
+            ceiling, what
+        );
+        rc = PMIX_ERR_OUT_OF_RESOURCE;
         goto out;
     }
     // Create a shared-memory segment backing store at the given path.
@@ -2478,26 +2602,20 @@ out_release:
         shmem3->wfd = -1;
     }
 
-    /* WHETHER THE TRACKER GOES depends on which case this is, and the
-     * caller is the only one that knows - the same distinction, for the
-     * same reason, that shmem3_attach() was given.
+    /* The tracker stays, whichever build this was.
      *
-     * During registration nothing has read this job yet, so a tracker
-     * whose first segment could not be built has nothing to keep and
-     * dropping it is the cleanup.
+     * After registration a job's clients are attached and reading - a
+     * modex generation, a session update and an addition to a registered
+     * job all build on such a job - and dropping the tracker would take
+     * away the job and session segments they have held since PMIx_Init:
+     * that is openpmix#4156 again, by way of a transient failure (no VM
+     * hole found) rather than a client that could not map.
      *
-     * Afterwards it is the opposite. A modex generation, a session
-     * update and an addition to a registered job all build a segment on
-     * a job whose clients are attached and reading - so dropping the
-     * tracker would take away the job and session segments they have
-     * held since PMIx_Init, and pmix_gds_shmem3_fetch() would answer
-     * every lookup for their own namespace with
-     * PMIX_ERR_INVALID_NAMESPACE. That is openpmix#4156 again, from the
-     * server side and by way of a transient failure - no VM hole found,
-     * a full tmpdir - rather than a client that could not map. */
-    if (PMIX_GDS_SHMEM3_ATTACH_INIT == ctx) {
-        drop_job_tracker(job);
-    }
+     * During registration the caller is still using the tracker: it gives
+     * back its build slots (release_registration_build()) and may build
+     * again. A registration that fails for good leaves the tracker with an
+     * empty job chain, which is what the next client to connect looks for
+     * to build the job data again - see server_register_job_info(). */
     return rc;
 }
 
@@ -2610,12 +2728,14 @@ server_cache_job_info(
 }
 
 /**
- *
+ * Create the job's segment, and the session's if this job is the first
+ * to describe its session, in segments "scale" times the estimate.
  */
 static pmix_status_t
 prepare_shmem3_stores_for_local_job_data(
     pmix_gds_shmem3_job_t *job,
-    pmix_gds_shmem3_packed_local_job_info_t *pji
+    pmix_gds_shmem3_packed_local_job_info_t *pji,
+    size_t scale
 ) {
     pmix_status_t rc = PMIX_SUCCESS;
     static const float fluff = 3.0;
@@ -2654,10 +2774,10 @@ prepare_shmem3_stores_for_local_job_data(
      * 511-byte maximum for each instead made this term alone dwarf the
      * payload it was protecting.
      *
-     * Leaving this out is not a slow leak, it is a hard failure: the
-     * TMA behind the segment is a bump allocator with nowhere to grow,
-     * so the server aborts partway through register_job_info() and
-     * every client sits waiting for job data that will never arrive. */
+     * Leaving this out is not a slow leak: the TMA behind the segment
+     * is a bump allocator with nowhere to grow, so every registration
+     * would run off the end of its segment and be built again at twice
+     * the size - see server_register_new_job_info(). */
     seg_size += pmix_keyindex_sizeof_storage(nkvals);
     seg_size += nkvals * pmix_hash_sizeof_key_entry(0);
     /* Three copies per registered key, plus the copy newkval() strdups
@@ -2669,6 +2789,10 @@ prepare_shmem3_stores_for_local_job_data(
     seg_size *= fluff;
     // Adjust (increase or decrease) segment size by the given parameter size.
     seg_size *= pmix_gds_shmem3_segment_size_multiplier;
+    if (seg_size > SIZE_MAX / scale) {
+        return PMIX_ERR_OUT_OF_RESOURCE;
+    }
+    seg_size *= scale;
     /* Reserve this job's address space before placing anything in it.
      * Everything below, and every modex this job ever produces, is then
      * carved from a range that clients will hold too - which is what a
@@ -2679,10 +2803,7 @@ prepare_shmem3_stores_for_local_job_data(
     // This will be the backing store for data associated with static, read-only
     // data shared between the server and its clients.
     rc = shmem3_segment_create_and_attach(
-        job, PMIX_GDS_SHMEM3_JOB_ID, "jobdata", seg_size,
-        /* registering: nothing has read this job yet */
-        PMIX_GDS_SHMEM3_ATTACH_INIT
-    );
+        job, PMIX_GDS_SHMEM3_JOB_ID, "jobdata", seg_size);
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
         PMIX_ERROR_LOG(rc);
         return rc;
@@ -2722,10 +2843,7 @@ prepare_shmem3_stores_for_local_job_data(
     }
 
     rc = shmem3_segment_create_and_attach(
-        job, PMIX_GDS_SHMEM3_SESSION_ID, session_name, seg_size,
-        /* registering: nothing has read this job yet */
-        PMIX_GDS_SHMEM3_ATTACH_INIT
-    );
+        job, PMIX_GDS_SHMEM3_SESSION_ID, session_name, seg_size);
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
         PMIX_ERROR_LOG(rc);
         return rc;
@@ -2733,13 +2851,13 @@ prepare_shmem3_stores_for_local_job_data(
     // Construct shared-memory data structures for job and session.
     rc = job_smdata_construct(job, htsize, pji->nkvals);
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, pmix_gds_shmem3_get_job_tma(job));
         return rc;
     }
 
     rc = session_smdata_construct(job, pji->session_id);
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-        PMIX_ERROR_LOG(rc);
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, pmix_gds_shmem3_get_session_tma(job));
         return rc;
     }
 
@@ -2747,9 +2865,9 @@ prepare_shmem3_stores_for_local_job_data(
      * PMIx_server_register_session, that description has been waiting for
      * a segment to live in - a session can be registered before any job
      * is running in it, and the segment is placed in, and named after, a
-     * job. This is the first job, so write it now; the job's own session
-     * array, if it carries one, then finds the session already described
-     * and leaves it alone. */
+     * job. This is the first job, so write it now. What the job's own
+     * session array adds or changes was merged into it before the build
+     * began - see merge_own_session_array(). */
     if (NULL != job->session->sinfo && !job->session->described) {
         pmix_value_t sval;
         rc = pmix_gds_base_wrap_session_info(
@@ -2762,7 +2880,7 @@ prepare_shmem3_stores_for_local_job_data(
         rc = pmix_gds_shmem3_store_session_array(job, &sval);
         pmix_gds_base_release_session_info(&sval);
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-            PMIX_ERROR_LOG(rc);
+            PMIX_GDS_SHMEM3_ERROR_LOG(rc, pmix_gds_shmem3_get_session_tma(job));
         }
     }
     return rc;
@@ -3670,6 +3788,123 @@ out:
     return rc;
 }
 
+/* Give back what a registration build that failed left in the build
+ * slots: the job's segment and its arena space, and the session's
+ * segment if no other job had already published one. What was
+ * published is left alone. Leaves both slots empty, ready to build
+ * again. */
+static pmix_status_t
+release_registration_build(
+    pmix_gds_shmem3_job_t *job,
+    size_t arena_size_before,
+    size_t static_used_before
+) {
+    pmix_gds_shmem3_session_t *const sesh = job->session;
+    pmix_status_t rc = PMIX_SUCCESS;
+
+    if (NULL == pmix_gds_shmem3_chain_head(&job->job_chain)) {
+        release_job_build(job);
+        arena_rewind(job, arena_size_before, static_used_before);
+        /* a slot left without a handle is refused by the next create */
+        job->shmem3 = PMIX_NEW(pmix_shmem_t);
+        if (PMIX_UNLIKELY(NULL == job->shmem3)) {
+            rc = PMIX_ERR_NOMEM;
+        }
+    }
+    if (NULL != sesh && NULL == pmix_gds_shmem3_chain_head(&sesh->segments)) {
+        release_session_build(sesh);
+        /* The description went into the segment just given back; it is
+         * still held where it came from (sesh->sinfo, or the job data),
+         * and the next build writes it again. */
+        sesh->described = false;
+        sesh->shmem3 = PMIX_NEW(pmix_shmem_t);
+        if (PMIX_UNLIKELY(NULL == sesh->shmem3)) {
+            rc = PMIX_ERR_NOMEM;
+        }
+    }
+    return rc;
+}
+
+/* Make a registration's segments readable, whole. Until now they were
+ * described only by the build fields, which no reader touches. */
+static pmix_status_t
+publish_registration(
+    pmix_gds_shmem3_job_t *job
+) {
+    pmix_status_t rc;
+
+    pmix_gds_shmem3_set_status(
+        job, PMIX_GDS_SHMEM3_JOB_ID, PMIX_GDS_SHMEM3_READY_FOR_USE
+    );
+    pmix_gds_shmem3_set_status(
+        job, PMIX_GDS_SHMEM3_SESSION_ID, PMIX_GDS_SHMEM3_READY_FOR_USE
+    );
+    /* The job's goes first: a client told about the session before the
+     * job would find a job tracker with nothing in it. If the job's is
+     * not readable, neither is the session's made readable after it: the
+     * caller is told, and no client is described a job with nothing in
+     * it. */
+    rc = pmix_gds_shmem3_publish_job_segment(job);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        PMIX_ERROR_LOG(rc);
+        return rc;
+    }
+    rc = pmix_gds_shmem3_publish_session_segment(job->session);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        PMIX_ERROR_LOG(rc);
+    }
+    return rc;
+}
+
+/* A session the host registered ahead of its first job is held, not
+ * written, until that job's registration builds the session's segment
+ * (see prepare_shmem3_stores_for_local_job_data()). The job's own
+ * PMIX_SESSION_INFO_ARRAY for the session has to reach that segment too,
+ * and the store meets it only after the held description has been
+ * written - so it used to be merged into what is held and go no further.
+ * Merge it now, before the build, so the build writes the whole of it.
+ * As everywhere else a session is described again, a key the job states
+ * replaces the one the host registered. A session that has a segment
+ * already, or none held, is left to the store, which handles both.
+ *
+ * The job is pointed at its session here, as the build would do first
+ * thing anyway (pmix_gds_shmem3_get_session_tracker() returns the same
+ * object when asked again). */
+static pmix_status_t
+merge_own_session_array(
+    pmix_gds_shmem3_job_t *job,
+    pmix_list_t *job_data,
+    uint32_t session_id
+) {
+    pmix_gds_shmem3_session_t *sesh;
+    pmix_kval_t *kv;
+    pmix_info_t *info;
+    size_t ninfo;
+    uint32_t sid;
+
+    if (UINT32_MAX == session_id) {
+        return PMIX_SUCCESS;
+    }
+    sesh = pmix_gds_shmem3_get_session_tracker(job, session_id, true);
+    if (PMIX_UNLIKELY(NULL == sesh)) {
+        return PMIX_ERR_NOT_FOUND;
+    }
+    if (NULL == sesh->sinfo || NULL != pmix_gds_shmem3_chain_head(&sesh->segments)) {
+        return PMIX_SUCCESS;
+    }
+    PMIX_LIST_FOREACH (kv, job_data, pmix_kval_t) {
+        if (!PMIX_CHECK_KEY(kv, PMIX_SESSION_INFO_ARRAY) ||
+            !pmix_gds_base_info_array(kv->value, &info, &ninfo) || 0 == ninfo ||
+            !PMIX_CHECK_KEY(&info[0], PMIX_SESSION_ID) ||
+            PMIX_SUCCESS != PMIx_Value_get_number(&info[0].value, &sid, PMIX_UINT32) ||
+            sid != sesh->id) {
+            continue;
+        }
+        return pmix_gds_shmem3_session_describe(sesh, job, info, ninfo);
+    }
+    return PMIX_SUCCESS;
+}
+
 static pmix_status_t
 server_register_new_job_info(
     pmix_gds_shmem3_job_t *job
@@ -3696,14 +3931,57 @@ server_register_new_job_info(
         PMIX_ERROR_LOG(rc);
         goto out;
     }
-    // Get the shared-memory segments ready for job data.
-    rc = prepare_shmem3_stores_for_local_job_data(job, &pji);
+    rc = merge_own_session_array(job, &job_cb.kvs, pji.session_id);
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
         PMIX_ERROR_LOG(rc);
         goto out;
     }
-    // Store fetched data into a shared-memory segment.
-    rc = pmix_gds_shmem3_store_local_job_data_in_shmem3(job, &job_cb.kvs);
+    /* The segments are sized from an estimate before anything is stored,
+     * and the allocator behind them cannot grow. Nothing reads either
+     * segment until the store publishes it at the end, so a build that
+     * runs out of room is given back and done again in segments twice
+     * the size, as server_store_modex() does for a modex. Any other
+     * failure is given back too, so that the next client to connect can
+     * build the job data afresh. */
+    const size_t arena_size_before = job->arena_size;
+    const size_t static_used_before = job->arena_static_used;
+    for (size_t scale = 1;; scale *= 2) {
+        rc = prepare_shmem3_stores_for_local_job_data(job, &pji, scale);
+        if (PMIX_SUCCESS == rc) {
+            rc = pmix_gds_shmem3_store_local_job_data_in_shmem3(job, &job_cb.kvs);
+        }
+        /* The mark, not rc: not every failed allocation below
+         * pmix_hash_store() comes back as an error. */
+        const bool job_full = job_build_exhausted(job);
+        const bool session_full = session_build_exhausted(job->session);
+        const bool exhausted = job_full || session_full;
+        if (PMIX_SUCCESS == rc && !exhausted) {
+            rc = publish_registration(job);
+            if (PMIX_SUCCESS == rc) {
+                break;
+            }
+        }
+        pmix_status_t lrc =
+            release_registration_build(job, arena_size_before, static_used_before);
+        if (PMIX_SUCCESS != lrc) {
+            rc = lrc;
+            break;
+        }
+        if (!exhausted) {
+            break;
+        }
+        if (scale > SIZE_MAX / 2) {
+            rc = PMIX_ERR_OUT_OF_RESOURCE;
+            break;
+        }
+        PMIX_GDS_SHMEM3_VOUT(
+            "%s: job data for namespace=%s needs more than %zu times the "
+            "estimate (job segment full: %s, session segment full: %s); "
+            "building it again at twice that",
+            __func__, job->nspace_id, scale,
+            job_full ? "yes" : "no", session_full ? "yes" : "no"
+        );
+    }
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
         PMIX_ERROR_LOG(rc);
     }
@@ -3840,7 +4118,8 @@ chain_overlaps(
             continue;
         }
         const uintptr_t base = (uintptr_t)shm->hdr_address;
-        const size_t blen = pmix_shmem_utils_segment_footprint(shm->size);
+        /* already the footprint: pmix_shmem_segment_create() set it */
+        const size_t blen = shm->size;
         if (addr < base + blen && base < addr + len) {
             return true;
         }
@@ -3869,7 +4148,8 @@ note_retired_overlap(
         return;
     }
     const uintptr_t base = (uintptr_t)shm->hdr_address;
-    const size_t blen = pmix_shmem_utils_segment_footprint(shm->size);
+    /* already the footprint: pmix_shmem_segment_create() set it */
+    const size_t blen = shm->size;
     if (ctx->addr < base + blen && base < ctx->addr + ctx->len) {
         ctx->hit = true;
     }
@@ -3921,7 +4201,9 @@ client_admit_generation(
     pmix_gds_shmem3_chain_t *const other =
         modex ? &job->local_chain : &job->modex_chain;
     const uintptr_t addr = (uintptr_t)usb->seg_hadr;
-    const size_t len = pmix_shmem_utils_segment_footprint(usb->seg_size);
+    /* the server sends the segment's footprint (its pmix_shmem_t size),
+     * so this is the length the attach maps - see shmem3_attach() */
+    const size_t len = usb->seg_size;
     const bool in_arena = addr_in_arena(job, addr, len);
     bool take = false;
 
@@ -4903,7 +5185,7 @@ server_store_modex_cb(pmix_proc_t *proc,
      * mapped, so it must never be written again: storing into it can
      * rehash the table and reallocate the key index underneath a reader,
      * and it was sized for the data that built it, so a larger second
-     * modex overruns the allocator and aborts the server. Every
+     * modex would overrun it. Every
      * generation therefore gets a segment of its own, and they are read
      * back through the chain - see modex_fetch() in gds_shmem3_fetch.c
      * and openpmix#4087; examples/modex_twice.c is the canary. */
@@ -4940,11 +5222,7 @@ server_store_modex_cb(pmix_proc_t *proc,
         // Create and attach to the shared-memory
         // segment that will back these data.
         rc = shmem3_segment_create_and_attach(
-            job, PMIX_GDS_SHMEM3_MODEX_ID, segname, minfo.size,
-            /* a live job - its clients are reading the segments this
-             * tracker owns */
-            PMIX_GDS_SHMEM3_ATTACH_UPDATE
-        );
+            job, PMIX_GDS_SHMEM3_MODEX_ID, segname, minfo.size);
         if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
             return rc;
@@ -5671,8 +5949,7 @@ local_write(
 
     char segname[PMIX_PATH_MAX];
     snprintf(segname, sizeof(segname), "localdata.%u", job->local_generation);
-    rc = shmem3_segment_create_and_attach(job, PMIX_GDS_SHMEM3_LOCAL_ID, segname, seg_size,
-                                          PMIX_GDS_SHMEM3_ATTACH_UPDATE);
+    rc = shmem3_segment_create_and_attach(job, PMIX_GDS_SHMEM3_LOCAL_ID, segname, seg_size);
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
         return rc;
@@ -5798,6 +6075,11 @@ server_build_local(
             rc = PMIX_ERR_OUT_OF_RESOURCE;
             break;
         }
+        PMIX_GDS_SHMEM3_VOUT(
+            "%s: local data generation %u for namespace=%s needs more than "
+            "%zu times the estimate; building it again at twice that",
+            __func__, (unsigned) job->local_generation, job->nspace_id, scale
+        );
     }
     if (PMIX_SUCCESS == rc) {
         job->local_build_whole = whole;
@@ -6133,8 +6415,9 @@ publish_session_update(
     /* Every term above is a per-entry constant, so it holds only while the
      * values are small. Measure what they carry, as server_add_job_data()
      * does: a value - a topology's XML, a data buffer - can be far larger
-     * than its entry, and a session segment that runs out of room is not
-     * rebuilt. The store copies each value into the segment once. */
+     * than its entry, and a session segment that runs out of room is
+     * built again at twice the size. The store copies each value into the
+     * segment once. */
     {
         pmix_buffer_t sizer;
         PMIX_CONSTRUCT(&sizer, pmix_buffer_t);
@@ -6152,32 +6435,52 @@ publish_session_update(
     seg_size *= 4;   // the same empirical fluff the other estimates carry
     seg_size *= pmix_gds_shmem3_segment_size_multiplier;
 
-    const char *name = get_shmem3_session_name(sesh->id, sesh->generation);
-    if (PMIX_UNLIKELY(NULL == name)) {
-        rc = PMIX_ERROR;
-        goto out;
+    /* Nothing reads the segment until it is published, so one that runs
+     * out of room is given back and built again at twice the size - as
+     * server_store_modex() does for a modex. Any other failure gives it
+     * back too, leaving the build slot empty for the next update. */
+    for (size_t scale = 1;; scale *= 2) {
+        if (seg_size > SIZE_MAX / scale) {
+            rc = PMIX_ERR_OUT_OF_RESOURCE;
+            break;
+        }
+        const char *name = get_shmem3_session_name(sesh->id, sesh->generation);
+        if (PMIX_UNLIKELY(NULL == name)) {
+            rc = PMIX_ERROR;
+            break;
+        }
+        rc = shmem3_segment_create_and_attach(
+            job, PMIX_GDS_SHMEM3_SESSION_ID, name, seg_size * scale);
+        if (PMIX_SUCCESS == rc) {
+            rc = session_smdata_construct(job, sesh->id);
+        }
+        if (PMIX_SUCCESS == rc) {
+            rc = pmix_gds_shmem3_store_session_info(job, sesh, &sval);
+        }
+        /* The mark, not rc: not every failed allocation below
+         * pmix_hash_store() comes back as an error. */
+        const bool exhausted = session_build_exhausted(sesh);
+        if (PMIX_SUCCESS == rc && !exhausted) {
+            rc = pmix_gds_shmem3_publish_session_segment(sesh);
+            if (PMIX_SUCCESS == rc) {
+                break;
+            }
+        }
+        release_session_build(sesh);
+        sesh->shmem3 = PMIX_NEW(pmix_shmem_t);
+        if (PMIX_UNLIKELY(NULL == sesh->shmem3)) {
+            rc = PMIX_ERR_NOMEM;
+            break;
+        }
+        if (!exhausted) {
+            break;
+        }
+        PMIX_GDS_SHMEM3_VOUT(
+            "%s: session %u update needs more than %zu B; building it "
+            "again at twice that",
+            __func__, (unsigned) sesh->id, seg_size * scale
+        );
     }
-    rc = shmem3_segment_create_and_attach(
-        job, PMIX_GDS_SHMEM3_SESSION_ID, name, seg_size,
-        /* a live job - its clients are reading the segments this
-         * tracker owns */
-        PMIX_GDS_SHMEM3_ATTACH_UPDATE
-    );
-    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-        PMIX_ERROR_LOG(rc);
-        goto out;
-    }
-    rc = session_smdata_construct(job, sesh->id);
-    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-        PMIX_ERROR_LOG(rc);
-        goto out;
-    }
-    rc = pmix_gds_shmem3_store_session_info(job, sesh, &sval);
-    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-        PMIX_ERROR_LOG(rc);
-        goto out;
-    }
-    rc = pmix_gds_shmem3_publish_session_segment(sesh);
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
         PMIX_ERROR_LOG(rc);
         goto out;
@@ -6646,6 +6949,98 @@ is_layout_entry(
             PMIX_CHECK_KEY(info, PMIX_PROC_INFO_ARRAY));
 }
 
+/* Write one revision of a job's data into a job segment of seg_size bytes,
+ * and publish it - see server_add_job_data(). changed holds the job-level
+ * values that differ from what the job answers now; the layout entries
+ * are taken from info. */
+static pmix_status_t
+add_job_write(
+    pmix_gds_shmem3_job_t *job,
+    pmix_info_t changed[],
+    size_t nchanged,
+    pmix_info_t info[],
+    size_t ninfo,
+    size_t nranks,
+    size_t nkeys,
+    size_t seg_size
+) {
+    pmix_status_t rc;
+    char segname[PMIX_PATH_MAX];
+
+    snprintf(segname, sizeof(segname), "jobdata.%u",
+             (unsigned) job->job_generation);
+    rc = shmem3_segment_create_and_attach(
+        job, PMIX_GDS_SHMEM3_JOB_ID, segname, seg_size);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        PMIX_ERROR_LOG(rc);
+        return rc;
+    }
+    /* the job-level values hang off the PMIX_RANK_WILDCARD element, and
+     * each rank a proc array describes has one of its own */
+    rc = job_smdata_construct(job, 1 + nranks, nkeys);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        PMIX_ERROR_LOG(rc);
+        return rc;
+    }
+
+    pmix_tma_t *const tma = &job->smdata->tma;
+    for (size_t n = 0; n < nchanged; n++) {
+        pmix_kval_t *kv = PMIX_NEW(pmix_kval_t, tma);
+        if (PMIX_UNLIKELY(NULL == kv)) {
+            return PMIX_ERR_NOMEM;
+        }
+        kv->key = pmix_tma_strdup(tma, changed[n].key);
+        kv->value = pmix_tma_calloc(tma, 1, sizeof(pmix_value_t));
+        if (PMIX_UNLIKELY(NULL == kv->key || NULL == kv->value)) {
+            return PMIX_ERR_NOMEM;
+        }
+        rc = pmix_bfrops_base_tma_value_xfer(kv->value, &changed[n].value, tma);
+        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+            PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
+            return rc;
+        }
+        rc = pmix_hash_store(job->smdata->local_hashtab, PMIX_RANK_WILDCARD,
+                             kv, NULL, 0, job->smdata->keyindex);
+        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+            PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
+            return rc;
+        }
+    }
+
+    /* and the layout, filed where the registration's build files it, so
+     * the readers that walk the chain find it the same way */
+    for (size_t n = 0; n < ninfo; n++) {
+        pmix_kval_t lkv;
+
+        if (!is_layout_entry(&info[n])) {
+            continue;
+        }
+        /* borrowed: the stores copy what they keep into the segment */
+        PMIX_CONSTRUCT(&lkv, pmix_kval_t);
+        lkv.key = info[n].key;
+        lkv.value = &info[n].value;
+        rc = pmix_gds_shmem3_store_layout_entry(job, &lkv);
+        lkv.key = NULL;
+        lkv.value = NULL;
+        PMIX_DESTRUCT(&lkv);
+        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+            PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
+            return rc;
+        }
+    }
+
+    /* The mark, not rc: not every failed allocation below
+     * pmix_hash_store() comes back as an error. */
+    if (job_build_exhausted(job)) {
+        return PMIX_ERR_OUT_OF_RESOURCE;
+    }
+    rc = pmix_gds_shmem3_publish_job_segment(job);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        PMIX_GDS_SHMEM3_ERROR_LOG(rc, tma);
+    }
+    return rc;
+}
+
 static pmix_status_t
 server_add_job_data(
     const char *nspace,
@@ -6737,10 +7132,8 @@ server_add_job_data(
      * estimate built from the key count alone holds only while the
      * values are small, and a host sending one large value - a topology
      * XML, a fabric coordinate array, a regex for a big irregular
-     * cluster - runs the bump allocator off the end of the segment.
-     * That is not a soft failure: tma_alloc_request_will_overflow()
-     * aborts, and the process is the server every client on this node
-     * is talking to.
+     * cluster - runs the bump allocator off the end of the segment,
+     * and the whole addition is built again at twice the size.
      *
      * The registration path measures its data for exactly this reason
      * (see the note on pji->packed_size in
@@ -6819,81 +7212,40 @@ server_add_job_data(
     seg_size *= 4;   // the same empirical fluff the other estimates carry
     seg_size *= pmix_gds_shmem3_segment_size_multiplier;
 
-    char segname[PMIX_PATH_MAX];
-    snprintf(segname, sizeof(segname), "jobdata.%u",
-             (unsigned) job->job_generation);
-    rc = shmem3_segment_create_and_attach(
-        job, PMIX_GDS_SHMEM3_JOB_ID, segname, seg_size,
-        /* a live job - its clients are reading the segments this
-         * tracker owns */
-        PMIX_GDS_SHMEM3_ATTACH_UPDATE
-    );
-    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-        PMIX_ERROR_LOG(rc);
-        free(changed);
-        return rc;
-    }
-    /* the job-level values hang off the PMIX_RANK_WILDCARD element, and
-     * each rank a proc array describes has one of its own */
-    rc = job_smdata_construct(job, 1 + nranks, nkeys);
-    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-        PMIX_ERROR_LOG(rc);
-        free(changed);
-        return rc;
-    }
-
-    pmix_tma_t *const tma = &job->smdata->tma;
-    for (size_t n = 0; n < nchanged; n++) {
-        pmix_kval_t *kv = PMIX_NEW(pmix_kval_t, tma);
-        if (PMIX_UNLIKELY(NULL == kv)) {
-            free(changed);
-            return PMIX_ERR_NOMEM;
+    /* Nothing reads the segment until it is published, so one that runs
+     * out of room is given back and built again at twice the size - as
+     * server_store_modex() does for a modex. Any other failure gives it
+     * back too, leaving the build slot empty for the next addition. */
+    const size_t arena_size_before = job->arena_size;
+    const size_t static_used_before = job->arena_static_used;
+    for (size_t scale = 1;; scale *= 2) {
+        if (seg_size > SIZE_MAX / scale) {
+            rc = PMIX_ERR_OUT_OF_RESOURCE;
+            break;
         }
-        kv->key = pmix_tma_strdup(tma, changed[n].key);
-        kv->value = pmix_tma_calloc(tma, 1, sizeof(pmix_value_t));
-        if (PMIX_UNLIKELY(NULL == kv->key || NULL == kv->value)) {
-            free(changed);
-            return PMIX_ERR_NOMEM;
+        rc = add_job_write(job, changed, nchanged, info, ninfo, nranks, nkeys,
+                           seg_size * scale);
+        if (PMIX_SUCCESS == rc) {
+            break;
         }
-        rc = pmix_bfrops_base_tma_value_xfer(kv->value, &changed[n].value, tma);
-        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-            PMIX_ERROR_LOG(rc);
-            free(changed);
-            return rc;
+        const bool exhausted = job_build_exhausted(job);
+        release_job_build(job);
+        arena_rewind(job, arena_size_before, static_used_before);
+        job->shmem3 = PMIX_NEW(pmix_shmem_t);
+        if (PMIX_UNLIKELY(NULL == job->shmem3)) {
+            rc = PMIX_ERR_NOMEM;
+            break;
         }
-        rc = pmix_hash_store(job->smdata->local_hashtab, PMIX_RANK_WILDCARD,
-                             kv, NULL, 0, job->smdata->keyindex);
-        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-            PMIX_ERROR_LOG(rc);
-            free(changed);
-            return rc;
+        if (!exhausted) {
+            break;
         }
+        PMIX_GDS_SHMEM3_VOUT(
+            "%s: job data addition for namespace=%s needs more than %zu B; "
+            "building it again at twice that",
+            __func__, nspace, seg_size * scale
+        );
     }
     free(changed);
-
-    /* and the layout, filed where the registration's build files it, so
-     * the readers that walk the chain find it the same way */
-    for (size_t n = 0; n < ninfo; n++) {
-        pmix_kval_t lkv;
-
-        if (!is_layout_entry(&info[n])) {
-            continue;
-        }
-        /* borrowed: the stores copy what they keep into the segment */
-        PMIX_CONSTRUCT(&lkv, pmix_kval_t);
-        lkv.key = info[n].key;
-        lkv.value = &info[n].value;
-        rc = pmix_gds_shmem3_store_layout_entry(job, &lkv);
-        lkv.key = NULL;
-        lkv.value = NULL;
-        PMIX_DESTRUCT(&lkv);
-        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-            PMIX_ERROR_LOG(rc);
-            return rc;
-        }
-    }
-
-    rc = pmix_gds_shmem3_publish_job_segment(job);
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
         PMIX_ERROR_LOG(rc);
         return rc;

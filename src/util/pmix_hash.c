@@ -401,12 +401,15 @@ pmix_status_t pmix_hash_store(pmix_hash_table_t *table,
      */
     p = pmix_hash_lookup_key(UINT32_MAX, kin->key, keyindex);
     if (PMIX_UNLIKELY(NULL == p)) {
-        /* we don't know this key */
+        /* An unknown key is registered here, so for a key that is given
+         * the only way to get nothing back is a failed allocation - and
+         * through a segment's allocator that means the segment is full,
+         * which its owner checks for. */
         pmix_output_verbose(10, pmix_gds_base_framework.framework_output,
-                            "%s UNKNOWN KEY: %s",
+                            "%s CANNOT REGISTER KEY: %s",
                             PMIX_NAME_PRINT(&pmix_globals.myid),
-                            kin->key);
-        return PMIX_ERR_BAD_PARAM;
+                            (NULL == kin->key) ? "NULL" : kin->key);
+        return (NULL == kin->key) ? PMIX_ERR_BAD_PARAM : PMIX_ERR_NOMEM;
     }
     kid = p->index;
 
@@ -459,7 +462,7 @@ pmix_status_t pmix_hash_store(pmix_hash_table_t *table,
          * TODO(skg) eventually, we want to eliminate this copy */
         rc = pmix_bfrops_base_tma_copy_value(&newval, kin->value, PMIX_VALUE, tma);
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-            PMIX_ERROR_LOG(rc);
+            PMIX_TMA_ERROR_LOG(rc, tma);
             /* a failed copy still hands back the value it started */
             if (NULL != newval) {
                 pmix_bfrops_base_tma_value_release(&newval, tma);
@@ -525,20 +528,20 @@ pmix_status_t pmix_hash_store(pmix_hash_table_t *table,
                 if (PMIX_INFO_IS_QUALIFIER(&qualifiers[n])) {
                     p = pmix_hash_lookup_key(UINT32_MAX, qualifiers[n].key, keyindex);
                     if (PMIX_UNLIKELY(NULL == p)) {
-                        /* we don't know this key */
+                        /* a failed allocation - see the key itself, above */
                         pmix_output_verbose(10, pmix_gds_base_framework.framework_output,
-                                            "%s UNKNOWN KEY: %s",
+                                            "%s CANNOT REGISTER KEY: %s",
                                             PMIX_NAME_PRINT(&pmix_globals.myid),
-                                            kin->key);
+                                            qualifiers[n].key);
                         erase_qualifiers(proc_data, hv->qualindex);
                         dstor_release(hv, tma);
-                        return PMIX_ERR_BAD_PARAM;
+                        return PMIX_ERR_NOMEM;
                     }
                     qarray[m].index = p->index;
                     key_hold(p->index, tma);
                     rc = pmix_bfrops_base_tma_copy_value(&qarray[m].value, &qualifiers[n].value, PMIX_VALUE, tma);
                     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-                        PMIX_ERROR_LOG(rc);
+                        PMIX_TMA_ERROR_LOG(rc, tma);
                         erase_qualifiers(proc_data, hv->qualindex);
                         dstor_release(hv, tma);
                         return rc;
@@ -552,7 +555,7 @@ pmix_status_t pmix_hash_store(pmix_hash_table_t *table,
     /* TODO(skg) eventually, we want to eliminate this copy */
     rc = pmix_bfrops_base_tma_copy_value(&hv->value, kin->value, PMIX_VALUE, tma);
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-        PMIX_ERROR_LOG(rc);
+        PMIX_TMA_ERROR_LOG(rc, tma);
         if (UINT32_MAX != hv->qualindex) {
             /* release the associated qualifiers */
             erase_qualifiers(proc_data, hv->qualindex);

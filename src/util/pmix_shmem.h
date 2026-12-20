@@ -262,7 +262,8 @@ pmix_shmem_segment_protect_data(
 );
 
 /**
- * Returns size padded to page boundary.
+ * Returns size padded to page boundary, or SIZE_MAX - a size no mapping
+ * can have - when the padded size cannot be represented.
  */
 PMIX_EXPORT size_t
 pmix_shmem_utils_pad_to_page(
@@ -282,7 +283,8 @@ pmix_shmem_utils_pad_to_page(
  * somewhere else, as corruption.
  *
  * Kept here, beside pmix_shmem_segment_create()'s own arithmetic, so the
- * two cannot drift.
+ * two cannot drift. Returns SIZE_MAX when the footprint cannot be
+ * represented; pmix_shmem_segment_create() refuses that size.
  */
 PMIX_EXPORT size_t
 pmix_shmem_utils_segment_footprint(
