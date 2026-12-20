@@ -113,7 +113,11 @@ PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_shmem_t);
  * written what the segment holds it seals it (pmix_shmem_segment_seal()),
  * and only then hands it out.
  *
- * The segment is a memfd, so it has no name anyone can open. The handle
+ * The segment is a memfd, so it has no name anyone can open, and it is
+ * made readable by its owner only (mode 0400) before anything else is
+ * done with it: a reopen through /proc/<pid>/fd of a process holding
+ * one of its descriptors gives write access to no one but a privileged
+ * process. The handle
  * holds two descriptors on it: the writable one (shmem->wfd) until the
  * seal, and a read-only one (shmem->fd) that is the only way in for
  * anyone else - a process is given a copy of it to read the segment. The
