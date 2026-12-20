@@ -263,10 +263,9 @@ The core mechanism is a **bump allocator over shared memory**, the
   times). All PMIx list/hash-table structures for the job are then
   allocated *inside* the segment through the TMA, so the pointers they
   contain are valid at the chosen base address. The TMA `free` is a no-op
-  (it is a bump allocator). Overflowing a job or session segment
-  `abort()`s with a guidance message — size those generously. A modex
-  segment is the exception: see "A modex that outgrows its segment"
-  below.
+  (it is a bump allocator). A segment that overflows is built again at
+  twice the size, whatever its kind: see "A segment that outgrows its
+  estimate" below.
 - **A segment is in no directory.** Each is a memfd, so nothing a host
   removes - a job's directory when the job ends, say - can take one
   away. That matters most for a **session's** segment: it is built by
@@ -485,7 +484,7 @@ fixed capacity whatever it would hold — a 2048-entry lookup and a
 now sized by `pmix_keyindex_init(ki, nkeys)`, and **the `nkeys` passed
 there has to be the one the estimate reserved for**: the allocator
 cannot grow, so an index that rehashes runs off the end of the segment
-(in a job segment, an abort; in a modex segment, a rebuild).
+(the build is then done again at twice the size).
 That cut the floor to ~12 KB and fixed a latent overrun in the other
 direction — past ~2055 distinct keys the old fixed lookup rehashed
 inside the bump allocator, past what the estimate had covered. Three
@@ -713,7 +712,7 @@ terabytes of empty space.
 
 | Parameter | Type | Meaning |
 |-----------|------|---------|
-| `gds_shmem3_segment_size_multiplier` | double (default `1.0`) | scales the computed segment sizes; raise it if a job overflows a job or session segment (which aborts). A modex segment that overflows is rebuilt larger instead. |
+| `gds_shmem3_segment_size_multiplier` | double (default `1.0`) | scales the computed segment sizes; a segment that overflows is rebuilt at twice the size, so raise it if that happens often. |
 | `gds_shmem3_arena_slot_size` | size_t (default 1 GiB) | address space reserved per modex slot. `0` disables the arena and restores independent placement. Virtual address space only — nothing is committed. |
 | `gds_shmem3_max_generations` | size_t (default `4`; `0` is taken as `1`) | the most generations a job's modex chain, and separately its local chain, holds. A generation built while the chain is at this length, or onto an empty one, is whole: it carries everything the chain answers and replaces it. See "Bounding the chains". |
 | `gds_shmem3_arena_modex_slots` | size_t (default `max_generations + 1`) | how many generations of each of a job's modex and local data the arena can hold at once. This many are reserved for each of the two, and the total is capped at 32. `0` reserves no slots. Past the last slot a generation is placed outside the arena. |
@@ -899,36 +898,63 @@ test allocator over one region (every pointer inside it, the copy-out
 read-only); `test/unit/shmem3_value_types` reads each back from a real
 client with `PMIX_OPTIONAL`.
 
-### A modex that outgrows its segment
+### A segment that outgrows its estimate
 
-A modex segment is sized before any of the contribution is unpacked, and
-the estimate can be wrong: a great many small keys cost far more than
-their packed size. So a modex build does not abort when its segment
-fills.
+Every segment is sized before anything is stored in it, and the estimate
+can be wrong: a great many small keys, or an array of info (each element
+carries a 512-byte key field), cost far more than their packed size. A
+segment never grows, so no build aborts when its segment fills. Each one
+is given back and built again larger.
 
-- `modex_smdata_construct()` marks the segment's allocator
-  `recoverable`. A full segment then fails the allocation and sets
-  `exhausted`, instead of calling `abort()`.
-- `server_store_modex_cb()` checks `exhausted` after every store and
-  returns `PMIX_ERR_SILENT`. It checks the flag, not `rc`, because not
-  every failed allocation below `pmix_hash_store()` comes back as an
-  error.
-- `server_store_modex()` then throws the build away
-  (`release_modex_build()`), puts `modex_generation` back, doubles
-  `job->modex_scale`, rewinds the buffer and walks it again. It stops
-  when the generation fits or a segment that size cannot be created; the
-  second is a failed fence, not a dead server.
+- `tma_out_of_space()` fails the allocation and sets the allocator's
+  `exhausted` mark. It never ends the process.
+- The owner of each build checks the mark, not only `rc`, before it
+  publishes: not every failed allocation below `pmix_hash_store()` comes
+  back as an error.
+- On a full segment the owner releases the build slot and builds again at
+  twice the size, until it fits or a segment that size cannot be created.
+  The second is a failed operation, not a dead server.
+- A segment stops growing at a ceiling: `gds_shmem3_max_segment_size` if
+  set, else the node's physical memory, and never past `RLIMIT_FSIZE`
+  (`segment_size_ceiling()`). `shmem3_segment_create_and_attach()` refuses
+  a larger one and says why. That is the one place every build asks for a
+  segment, and a refused create sets no `exhausted` mark, so the loop
+  that asked gives up. Past `RLIMIT_FSIZE`, the memfd resize would raise
+  `SIGXFSZ` and end the server.
+- The owners:
+  - modex: `server_store_modex()` (with `server_store_modex_cb()`
+    returning `PMIX_ERR_SILENT` on the mark) puts `modex_generation`
+    back, doubles `job->modex_scale` and rewinds the buffer;
+  - local data: `server_build_local()`;
+  - a job's registration, its job and session segments together:
+    `server_register_new_job_info()`. `release_registration_build()`
+    gives back both slots and the arena the attempt reserved
+    (`arena_rewind()`), and clears `session->described`, since the
+    description it marks was in the segment given back;
+  - a session update: `publish_session_update()`;
+  - a job-data addition: `server_add_job_data()` around
+    `add_job_write()`, which also rewinds the static arena space.
 
-This is safe only because the generation being built is unpublished. No
-reader can reach it until `publish_modex_generation()` runs at the end
-of a successful walk. Do not publish part of a generation early.
+This is safe only because the segment being built is unpublished. No
+reader can reach it until its publish routine runs at the end of a
+successful build. Do not publish part of one early.
 
-Any failed walk also empties the build slot. An occupied slot is what
-tells the next walk that a generation is already under way, so a
-half-built one left there would be carried into the next fence.
+Any failed build, full or not, also empties its build slot.
+`pmix_shmem_segment_create()` refuses a handle that is still attached,
+so a half-built segment left there would block every later build of
+that slot. An occupied modex slot is also what tells the next walk that
+a generation is already under way, so a half-built one left there would
+be carried into the next fence.
 
-A repeated walk repeats its side effects. The only one today is the
-deleted-key notice to local clients, which is idempotent.
+A failed build never takes the job's tracker with it. The registration
+loop is still using the tracker when a create or placement fails, and
+a registration that fails for good leaves it with an empty job chain,
+which is what the next client to connect looks for to build again.
+
+A repeated build repeats its side effects. For the modex that is the
+deleted-key notice to local clients, which is idempotent. A registration
+records the session description again (`pmix_gds_shmem3_session_record()`
+merges, so the second is a no-op).
 
 ### Who may open a segment
 
@@ -1184,7 +1210,13 @@ Three consequences worth knowing:
   its array once the callback returns) and written into the segment by
   the first job in the session. `described` says which half has
   happened, and is what keeps a host registration and a job's own
-  session array from both writing.
+  session array from both writing the build. That first job's own
+  session array is merged into what is held *before* its build starts
+  (`merge_own_session_array()`), so the segment carries both, and where
+  both name a key it holds the job's value - as an update to a published
+  session would, and as gds/hash does. Merging it during the build was
+  too late: the store meets the job's array after the held description
+  is written, and it went only into `sinfo`.
 - **A session's description can be updated, and an update is a new
   segment.** A published segment can never be rewritten - local clients
   have it mapped - so a change goes into a segment of its own at the
@@ -1414,12 +1446,10 @@ as success.
   Anything that changes how the address is chosen, packed, or reattached
   must keep both ends in agreement, and must preserve the
   `PMIX_ERR_TAKE_NEXT_OPTION` fallback for the address-mismatch case.
-- **Size segments generously.** Overflowing a job or session segment
-  `abort()`s the process; the pre-sizing math plus
-  `segment_size_multiplier` is the only guard there. Prefer raising the
-  multiplier over shaving the estimates. A modex segment is rebuilt
-  rather than aborted, but every rebuild is another full walk of the
-  contribution, so its estimate still matters.
+- **Size segments generously.** A segment that overflows is rebuilt at
+  twice the size rather than aborting, but every rebuild is another
+  full build, so the estimates still matter. Prefer raising the
+  multiplier over shaving the estimates.
 - **In a `PMIX_QUALIFIED_VALUE`, position says what is a qualifier.**
   Entry 0 is the value and every entry after it is a qualifier, whether
   or not the sender set `PMIX_INFO_QUALIFIER` on it. But

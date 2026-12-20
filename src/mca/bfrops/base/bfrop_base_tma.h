@@ -149,7 +149,7 @@ pmix_status_t pmix_bfrops_base_tma_copy_payload(pmix_buffer_t *dest,
     /* extend the dest if necessary */
     to_copy = src->pack_ptr - src->unpack_ptr;
     if (NULL == (ptr = pmix_bfrops_base_tma_buffer_extend(dest, to_copy, tma))) {
-        PMIX_ERROR_LOG(PMIX_ERR_OUT_OF_RESOURCE);
+        PMIX_TMA_ERROR_LOG(PMIX_ERR_OUT_OF_RESOURCE, tma);
         return PMIX_ERR_OUT_OF_RESOURCE;
     }
     memcpy(ptr, src->unpack_ptr, to_copy);
@@ -179,7 +179,7 @@ pmix_status_t pmix_bfrops_base_tma_embed_payload(pmix_buffer_t *dest,
 
     /* extend the dest if necessary */
     if (NULL == (ptr = pmix_bfrops_base_tma_buffer_extend(dest, src->size, tma))) {
-        PMIX_ERROR_LOG(PMIX_ERR_OUT_OF_RESOURCE);
+        PMIX_TMA_ERROR_LOG(PMIX_ERR_OUT_OF_RESOURCE, tma);
         return PMIX_ERR_OUT_OF_RESOURCE;
     }
     memcpy(ptr, src->bytes, src->size);
@@ -1292,13 +1292,18 @@ pmix_status_t pmix_bfrops_base_tma_copy_geometry(pmix_geometry_t **dest,
     if (NULL != src->osname) {
         dst->osname = pmix_tma_strdup(tma, src->osname);
     }
-    if (NULL != src->coordinates) {
+    if (NULL != src->coordinates && 0 < src->ncoords) {
+        dst->coordinates = (pmix_coord_t *)pmix_tma_calloc(tma, src->ncoords, sizeof(pmix_coord_t));
+        if (PMIX_UNLIKELY(NULL == dst->coordinates)) {
+            pmix_bfrops_base_tma_geometry_free(dst, 1, tma);
+            return PMIX_ERR_NOMEM;
+        }
         dst->ncoords = src->ncoords;
-        dst->coordinates = (pmix_coord_t *)pmix_tma_calloc(tma, dst->ncoords, sizeof(pmix_coord_t));
         for (size_t n = 0; n < dst->ncoords; n++) {
             pmix_status_t rc = pmix_bfrops_base_tma_fill_coord(&dst->coordinates[n], &src->coordinates[n], tma);
             if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-                PMIX_GEOMETRY_FREE(dst, 1);
+                /* through the allocator it came from, not the heap */
+                pmix_bfrops_base_tma_geometry_free(dst, 1, tma);
                 return rc;
             }
         }
@@ -3669,7 +3674,7 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
         rc = PMIX_ERR_UNKNOWN_DATA_TYPE;
     }
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-        PMIX_ERROR_LOG(rc);
+        PMIX_TMA_ERROR_LOG(rc, tma);
         pmix_tma_free(tma, p);
         p = NULL;
     }

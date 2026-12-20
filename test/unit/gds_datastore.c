@@ -60,11 +60,14 @@
 #include "src/util/pmix_output.h"
 
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 static int npass = 0;
@@ -5085,6 +5088,10 @@ static bool modex_key_reads_back(pmix_peer_t *peer, const char *nspace,
     return ok;
 }
 
+static FILE *outgrow_capture_begin(int *saved_out, int *saved_err);
+static void outgrow_capture_end(FILE *log, int saved_out, int saved_err, int failed_before);
+static int count_in_log(FILE *log, long from, const char *needle);
+
 /* A modex segment is sized before anything is stored in it, from an
  * estimate built on the first blob that arrives - and the allocator
  * behind it cannot grow. So the estimate is only an estimate: a
@@ -5096,7 +5103,8 @@ static bool modex_key_reads_back(pmix_peer_t *peer, const char *nspace,
  * from rank 2 cannot hold rank 3. Every key of both ranks must read back
  * afterwards, and the generation after it must still build - the
  * replacement segment takes the same name and slot as the one it
- * replaced.
+ * replaced. A store that is done again has not failed, so it may not
+ * print an error.
  */
 static void test_shmem3_modex_outgrows_estimate(void)
 {
@@ -5117,6 +5125,8 @@ static void test_shmem3_modex_outgrows_estimate(void)
     pmix_nspace_caddy_t *nsc;
     pmix_namespace_t *nsptr;
     const char *nsname = "gds-modexbig";
+    FILE *log = NULL;
+    int saved_out = -1, saved_err = -1, failed_before = nfail;
 
     fprintf(stdout, "\n-- shmem3 modex larger than its estimate --\n");
 
@@ -5172,6 +5182,8 @@ static void test_shmem3_modex_outgrows_estimate(void)
     }
     pmix_list_append(&nslist, &nsc->super);
 
+    /* the framework's output stream is closed at verbosity 0 */
+    log = outgrow_capture_begin(&saved_out, &saved_err);
     PMIX_CONSTRUCT(&buf, pmix_buffer_t);
     rc = build_modex_nkv(&buf, nsname, remote, nkeys, 2);
     if (PMIX_SUCCESS == rc) {
@@ -5179,6 +5191,14 @@ static void test_shmem3_modex_outgrows_estimate(void)
     }
     PMIX_DESTRUCT(&buf);
     report("a modex larger than its first blob suggests stores", PMIX_SUCCESS == rc);
+    if (NULL == log) {
+        fprintf(stdout, "    SKIP  cannot capture the gds output\n");
+    } else {
+        report("...after building it again larger",
+               0 < count_in_log(log, 0, "building it again at twice"));
+        report("...without reporting an error", 0 == count_in_log(log, 0, "PMIX ERROR"));
+        outgrow_capture_end(log, saved_out, saved_err, failed_before);
+    }
     if (PMIX_SUCCESS != rc) {
         fprintf(stdout, "        (store_modex: %s)\n", PMIx_Error_string(rc));
     }
@@ -6083,6 +6103,827 @@ static void test_qualified_deregistration(void)
     PMIX_RELEASE(peer);
 }
 
+/* ------------------------------------------------------------------ */
+/* shmem3 job and session segments larger than their estimates          */
+/* ------------------------------------------------------------------ */
+
+#define OUTGROW_NSPACE  "gds-outgrow"
+#define OUTGROW_NSPACE2 "gds-outgrow-session"
+#define OUTGROW_SID     31
+#define OUTGROW_SID2    32
+#define OUTGROW_NSPACE3 "gds-outgrow-merged"
+#define OUTGROW_SID3    35
+/* Enough nested entries to overflow each first estimate. An info is
+ * over 500 bytes in a segment - its key field is 512 - but about 15
+ * packed, and the estimates are taken from the packed size. */
+#define OUTGROW_SMALL   "gds.test.outgrow.small"
+#define OUTGROW_SMALL_VALUE 7u
+#define OUTGROW_N       4000
+
+/* An array of OUTGROW_N infos, "k<n>" = n, as a value. */
+static void outgrow_load(pmix_info_t *info, const char *key)
+{
+    pmix_data_array_t *da;
+    pmix_info_t *ia;
+    char k[16];
+
+    PMIX_DATA_ARRAY_CREATE(da, OUTGROW_N, PMIX_INFO);
+    ia = (pmix_info_t *) da->array;
+    for (uint32_t n = 0; n < OUTGROW_N; n++) {
+        snprintf(k, sizeof(k), "k%u", (unsigned) n);
+        PMIX_INFO_LOAD(&ia[n], k, &n, PMIX_UINT32);
+    }
+    PMIX_INFO_CONSTRUCT(info);
+    PMIX_LOAD_KEY(info->key, key);
+    info->value.type = PMIX_DATA_ARRAY;
+    info->value.data.darray = da;
+}
+
+/* Read key back through the peer's module, from the session's segment
+ * when sid is given, and check every entry. */
+static bool outgrow_reads_back(pmix_peer_t *peer, const char *nsname, const char *key,
+                               const uint32_t *sid)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_info_t qual[2];
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+    bool flag = true;
+    const pmix_data_array_t *da;
+    const pmix_info_t *ia;
+    bool ok = false;
+    char k[16];
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, nsname, PMIX_RANK_WILDCARD);
+    cb.proc = &proc;
+    cb.key = (char *) key;
+    cb.copy = true;
+    cb.scope = PMIX_SCOPE_UNDEF;
+    if (NULL != sid) {
+        /* PMIX_SESSION_INFO selects the session's realm; PMIX_SESSION_ID
+         * names the session */
+        PMIX_INFO_LOAD(&qual[0], PMIX_SESSION_INFO, &flag, PMIX_BOOL);
+        PMIX_INFO_LOAD(&qual[1], PMIX_SESSION_ID, sid, PMIX_UINT32);
+        PMIX_INFO_SET_QUALIFIER(&qual[1]);
+        cb.info = qual;
+        cb.ninfo = 2;
+    }
+    PMIX_GDS_FETCH_KV(rc, peer, &cb);
+    if (PMIX_SUCCESS == rc && 1 == pmix_list_get_size(&cb.kvs)) {
+        kv = (pmix_kval_t *) pmix_list_get_first(&cb.kvs);
+        if (NULL != kv->value && PMIX_DATA_ARRAY == kv->value->type &&
+            NULL != (da = kv->value->data.darray) && PMIX_INFO == da->type &&
+            OUTGROW_N == da->size) {
+            ia = (const pmix_info_t *) da->array;
+            ok = true;
+            for (uint32_t n = 0; ok && n < OUTGROW_N; n++) {
+                snprintf(k, sizeof(k), "k%u", (unsigned) n);
+                ok = PMIX_CHECK_KEY(&ia[n], k) && PMIX_UINT32 == ia[n].value.type &&
+                     n == ia[n].value.data.uint32;
+            }
+        }
+    }
+    if (!ok) {
+        fprintf(stdout, "        (fetch of %s: %s, %zu values)\n", key,
+                PMIx_Error_string(rc), pmix_list_get_size(&cb.kvs));
+    }
+    cb.key = NULL;
+    cb.proc = NULL;
+    cb.info = NULL;
+    cb.ninfo = 0;
+    PMIX_DESTRUCT(&cb);
+    if (NULL != sid) {
+        PMIX_INFO_DESTRUCT(&qual[0]);
+        PMIX_INFO_DESTRUCT(&qual[1]);
+    }
+    return ok;
+}
+
+/* OUTGROW_SMALL, read from session sid's segment. */
+static bool outgrow_small_reads_back(pmix_peer_t *peer, const char *nsname, uint32_t sid)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_info_t qual[2];
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+    bool flag = true, ok = false;
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, nsname, PMIX_RANK_WILDCARD);
+    PMIX_INFO_LOAD(&qual[0], PMIX_SESSION_INFO, &flag, PMIX_BOOL);
+    PMIX_INFO_LOAD(&qual[1], PMIX_SESSION_ID, &sid, PMIX_UINT32);
+    PMIX_INFO_SET_QUALIFIER(&qual[1]);
+    cb.proc = &proc;
+    cb.key = (char *) OUTGROW_SMALL;
+    cb.copy = true;
+    cb.scope = PMIX_SCOPE_UNDEF;
+    cb.info = qual;
+    cb.ninfo = 2;
+    PMIX_GDS_FETCH_KV(rc, peer, &cb);
+    if (PMIX_SUCCESS == rc && 1 == pmix_list_get_size(&cb.kvs)) {
+        kv = (pmix_kval_t *) pmix_list_get_first(&cb.kvs);
+        ok = NULL != kv->value && PMIX_UINT32 == kv->value->type &&
+             OUTGROW_SMALL_VALUE == kv->value->data.uint32;
+    }
+    if (!ok) {
+        fprintf(stdout, "        (fetch of %s: %s, %zu values)\n", OUTGROW_SMALL,
+                PMIx_Error_string(rc), pmix_list_get_size(&cb.kvs));
+    }
+    cb.key = NULL;
+    cb.proc = NULL;
+    cb.info = NULL;
+    cb.ninfo = 0;
+    PMIX_DESTRUCT(&cb);
+    PMIX_INFO_DESTRUCT(&qual[0]);
+    PMIX_INFO_DESTRUCT(&qual[1]);
+    return ok;
+}
+
+/* How many lines the gds framework wrote to "log" since "from" that
+ * contain "needle". */
+static int count_in_log(FILE *log, long from, const char *needle)
+{
+    char line[1024];
+    int n = 0;
+
+    fflush(stderr);
+    fseek(log, from, SEEK_SET);
+    while (NULL != fgets(line, sizeof(line), log)) {
+        if (NULL != strstr(line, needle)) {
+            n++;
+        }
+    }
+    fseek(log, 0, SEEK_END);
+    return n;
+}
+
+/* Register a one-process job in session sid whose job data (jobkey) or
+ * session data (seskey) carries an oversized value, and have its
+ * segments built. The registration's own build must have been redone
+ * because the named segment ("job segment" or "session segment") was
+ * full, and the value must read back. Returns the peer, or NULL.
+ *
+ * When the job data is the big one, the caller has registered the
+ * session beforehand with a small key of its own (OUTGROW_SMALL). The
+ * first attempt writes that description into its session segment
+ * before the job's segment fills, and marks the session described. A
+ * rebuild that kept that mark would leave the description out of the
+ * new session segment, so the small key would not read back from it. */
+static pmix_peer_t *outgrow_register(pmix_gds_base_module_t *mod, FILE *log, const char *nsname,
+                                     uint32_t sid, const char *jobkey, const char *seskey,
+                                     const char *full)
+{
+    pmix_info_t reg[5];
+    pmix_data_array_t *sarr;
+    pmix_info_t *sinfo;
+    pmix_nspace_t ns;
+    pmix_peer_t *peer;
+    pmix_buffer_t *reply;
+    pmix_status_t rc;
+    uint32_t nprocs = 1;
+    char *nodemap, *procmap;
+    char needle[128], what[128];
+    long mark;
+    int n = 0;
+
+    nodemap = strdup(pmix_globals.hostname);
+    procmap = strdup("0");
+    PMIX_INFO_LOAD(&reg[n++], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
+    PMIX_INFO_LOAD(&reg[n++], PMIX_NODE_MAP, nodemap, PMIX_STRING);
+    PMIX_INFO_LOAD(&reg[n++], PMIX_PROC_MAP, procmap, PMIX_STRING);
+    if (NULL != jobkey) {
+        outgrow_load(&reg[n++], jobkey);
+    }
+    PMIX_DATA_ARRAY_CREATE(sarr, (NULL == seskey) ? 1 : 2, PMIX_INFO);
+    sinfo = (pmix_info_t *) sarr->array;
+    PMIX_INFO_LOAD(&sinfo[0], PMIX_SESSION_ID, &sid, PMIX_UINT32);
+    if (NULL != seskey) {
+        outgrow_load(&sinfo[1], seskey);
+    }
+    PMIX_INFO_CONSTRUCT(&reg[n]);
+    PMIX_LOAD_KEY(reg[n].key, PMIX_SESSION_INFO_ARRAY);
+    reg[n].value.type = PMIX_DATA_ARRAY;
+    reg[n].value.data.darray = sarr;
+    n++;
+    PMIX_LOAD_NSPACE(ns, nsname);
+    rc = PMIx_server_register_nspace(ns, nprocs, reg, n, NULL, NULL);
+    for (int m = 0; m < n; m++) {
+        PMIX_INFO_DESTRUCT(&reg[m]);
+    }
+    free(nodemap);
+    free(procmap);
+    snprintf(what, sizeof(what), "a job whose %s data outgrows the estimate registers",
+             (NULL != jobkey) ? "job" : "session");
+    report(what, registered(rc));
+    if (!registered(rc)) {
+        return NULL;
+    }
+
+    /* its segments are built here, on the first peer to ask */
+    mark = ftell(log);
+    peer = mkgdspeer(nsname, nprocs, mod);
+    reply = PMIX_NEW(pmix_buffer_t);
+    PMIX_GDS_REGISTER_JOB_INFO(rc, peer, reply);
+    PMIX_RELEASE(reply);
+    report("...its job and session segments build", PMIX_SUCCESS == rc);
+    snprintf(needle, sizeof(needle), "job data for namespace=%s needs more than", nsname);
+    report("...after building them again larger", 0 < count_in_log(log, mark, needle));
+    report("...without reporting an error", 0 == count_in_log(log, mark, "PMIX ERROR"));
+    snprintf(needle, sizeof(needle), "%s full: yes", full);
+    snprintf(what, sizeof(what), "...because the %s was full", full);
+    report(what, 0 < count_in_log(log, mark, needle));
+    report("...and the value reads back whole",
+           outgrow_reads_back(peer, nsname, (NULL != jobkey) ? jobkey : seskey,
+                              (NULL != jobkey) ? NULL : &sid));
+    if (NULL != jobkey) {
+        report("...and the session's description is in the rebuilt session segment",
+               outgrow_small_reads_back(peer, nsname, sid));
+    }
+    return peer;
+}
+
+/* Send the gds framework's output, at verbosity 2, to a temporary file
+ * that a case can search. Returns the file, or NULL (and the case
+ * skips) when it cannot. *saved_out and *saved_err keep what to put
+ * back - see outgrow_capture_end(). */
+static FILE *outgrow_capture_begin(int *saved_out, int *saved_err)
+{
+    FILE *log = tmpfile();
+    int errfd = (NULL == log) ? -1 : dup(STDERR_FILENO);
+
+    if (0 > errfd || 0 > dup2(fileno(log), STDERR_FILENO)) {
+        if (0 <= errfd) {
+            close(errfd);
+        }
+        if (NULL != log) {
+            fclose(log);
+        }
+        return NULL;
+    }
+    *saved_err = errfd;
+    *saved_out = pmix_gds_base_framework.framework_output;
+    pmix_gds_base_framework.framework_output = pmix_output_open(NULL);
+    pmix_output_set_verbosity(pmix_gds_base_framework.framework_output, 2);
+    return log;
+}
+
+/* Undo outgrow_capture_begin(). If any case failed since "failed_before",
+ * the captured output - the store's own error reports among it - is
+ * copied to stdout, where the failure can be read. */
+static void outgrow_capture_end(FILE *log, int saved_out, int saved_err, int failed_before)
+{
+    char line[1024];
+
+    pmix_output_close(pmix_gds_base_framework.framework_output);
+    pmix_gds_base_framework.framework_output = saved_out;
+    fflush(stderr);
+    dup2(saved_err, STDERR_FILENO);
+    close(saved_err);
+    if (nfail != failed_before) {
+        fprintf(stdout, "        (gds output for the failed case follows)\n");
+        rewind(log);
+        while (NULL != fgets(line, sizeof(line), log)) {
+            fprintf(stdout, "        | %s", line);
+        }
+    }
+    fclose(log);
+}
+
+/* A job's registration, an addition to its data and an update to its
+ * session, each larger than the segment estimated for it, all store and
+ * read back.
+ *
+ * The job and session segments are sized from the packed size of what
+ * they will hold, and an array of info expands about 35 times on the way
+ * in. Each of these used to run the allocator off the end of its segment,
+ * which ended the server. Now each build is given back and done again at
+ * twice the size, as a modex already was. The server's verbose output
+ * says when a build is redone, and for a registration which segment was
+ * full; each case checks that its own was, so that a later change to an
+ * estimate cannot make the case pass without reaching the path it is
+ * here for. A build that is done again has not failed, so none of them
+ * may print an error.
+ *
+ * The registration is checked twice, once with the job's segment the one
+ * to overflow and once with the session's: the two are built from one
+ * estimate, so the larger of the two values decides which fills first.
+ * The first has its session registered beforehand, so that what the
+ * session said must survive the rebuild - see outgrow_register().
+ */
+static void test_shmem3_job_outgrows_estimate(void)
+{
+    pmix_gds_base_module_t *mod;
+    pmix_info_t dir, upd, small;
+    pmix_nspace_t ns, ns2, ns3;
+    pmix_peer_t *peer = NULL, *peer2 = NULL, *peer3 = NULL;
+    pmix_status_t rc;
+    uint32_t sid = OUTGROW_SID, smallval = OUTGROW_SMALL_VALUE;
+    char needle[128];
+    FILE *log;
+    int saved_out, saved_err, failed_before = nfail;
+    long mark;
+
+    fprintf(stdout, "\n-- shmem3 job and session segments larger than their estimates --\n");
+
+    PMIX_INFO_LOAD(&dir, PMIX_GDS_MODULE, "shmem3", PMIX_STRING);
+    mod = pmix_gds_base_assign_module(&dir, 1);
+    PMIX_INFO_DESTRUCT(&dir);
+    if (NULL == mod || 0 != strcmp(mod->name, "shmem3")) {
+        fprintf(stdout, "    SKIP  shmem3 is not available in this build\n");
+        return;
+    }
+
+    /* the framework's output stream is closed at verbosity 0 */
+    log = outgrow_capture_begin(&saved_out, &saved_err);
+    if (NULL == log) {
+        fprintf(stdout, "    SKIP  cannot capture the gds output\n");
+        return;
+    }
+
+    PMIX_LOAD_NSPACE(ns, OUTGROW_NSPACE);
+    PMIX_LOAD_NSPACE(ns2, OUTGROW_NSPACE2);
+    PMIX_LOAD_NSPACE(ns3, OUTGROW_NSPACE3);
+    PMIX_INFO_LOAD(&small, OUTGROW_SMALL, &smallval, PMIX_UINT32);
+    rc = PMIx_server_register_session(OUTGROW_SID, &small, 1, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&small);
+    report("a session registers ahead of its first job", PMIX_SUCCESS == rc);
+    peer = outgrow_register(mod, log, OUTGROW_NSPACE, OUTGROW_SID, "gds.test.outgrow.job",
+                            NULL, "job segment");
+    peer2 = outgrow_register(mod, log, OUTGROW_NSPACE2, OUTGROW_SID2, NULL,
+                             "gds.test.outgrow.session", "session segment");
+    /* registered first, with the big value in the first job's own session
+     * array: the build writes them merged, and that fills the session
+     * segment */
+    PMIX_INFO_LOAD(&small, OUTGROW_SMALL, &smallval, PMIX_UINT32);
+    rc = PMIx_server_register_session(OUTGROW_SID3, &small, 1, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&small);
+    report("a session registers ahead of a first job that adds to it", PMIX_SUCCESS == rc);
+    peer3 = outgrow_register(mod, log, OUTGROW_NSPACE3, OUTGROW_SID3, NULL,
+                             "gds.test.outgrow.merged", "session segment");
+    if (NULL != peer3) {
+        report("...and what the host registered reads back too",
+               outgrow_small_reads_back(peer3, OUTGROW_NSPACE3, OUTGROW_SID3));
+    }
+    if (NULL == peer) {
+        goto restore;
+    }
+
+    /* an addition to the running job's data */
+    mark = ftell(log);
+    outgrow_load(&upd, "gds.test.outgrow.added");
+    rc = PMIx_server_register_nspace(ns, -1, &upd, 1, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&upd);
+    report("an addition that outgrows the estimate stores", registered(rc));
+    snprintf(needle, sizeof(needle), "job data addition for namespace=%s needs more than",
+             OUTGROW_NSPACE);
+    report("...after building it again larger", 0 < count_in_log(log, mark, needle));
+    report("...without reporting an error", 0 == count_in_log(log, mark, "PMIX ERROR"));
+    report("...and reads back whole",
+           outgrow_reads_back(peer, OUTGROW_NSPACE, "gds.test.outgrow.added", NULL));
+
+    /* an update to the session */
+    mark = ftell(log);
+    outgrow_load(&upd, "gds.test.outgrow.sesupd");
+    rc = PMIx_server_register_session(sid, &upd, 1, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&upd);
+    report("a session update that outgrows the estimate stores", PMIX_SUCCESS == rc);
+    snprintf(needle, sizeof(needle), "session %u update needs more than", (unsigned) sid);
+    report("...after building it again larger", 0 < count_in_log(log, mark, needle));
+    report("...without reporting an error", 0 == count_in_log(log, mark, "PMIX ERROR"));
+    report("...and reads back whole",
+           outgrow_reads_back(peer, OUTGROW_NSPACE, "gds.test.outgrow.sesupd", &sid));
+
+restore:
+    outgrow_capture_end(log, saved_out, saved_err, failed_before);
+    if (NULL != peer) {
+        PMIX_RELEASE(peer);
+    }
+    if (NULL != peer2) {
+        PMIX_RELEASE(peer2);
+    }
+    if (NULL != peer3) {
+        PMIX_RELEASE(peer3);
+    }
+    PMIx_server_deregister_nspace(ns, NULL, NULL);
+    PMIx_server_deregister_nspace(ns2, NULL, NULL);
+    PMIx_server_deregister_nspace(ns3, NULL, NULL);
+    PMIx_server_deregister_session(OUTGROW_SID, NULL, NULL);
+    PMIx_server_deregister_session(OUTGROW_SID2, NULL, NULL);
+    PMIx_server_deregister_session(OUTGROW_SID3, NULL, NULL);
+}
+
+/* The descriptor number one past the n-th lowest free one: as a limit on
+ * descriptors, it leaves exactly n of them to open. -1 if there are not
+ * n free below 65536. */
+static int nth_free_fd_limit(int n)
+{
+    for (int fd = 0; fd < 65536; fd++) {
+        if (-1 == fcntl(fd, F_GETFD) && EBADF == errno) {
+            if (0 == --n) {
+                return fd + 1;
+            }
+        }
+    }
+    return -1;
+}
+
+/* A registration whose segments cannot all be created gives back what
+ * it built, keeps the job, and builds the job data when the next client
+ * asks.
+ *
+ * Creating a registration's segments used to drop the job's tracker when
+ * a create failed. Once a registration that runs out of room is built
+ * again, that left the rebuild running on a job that had just been
+ * freed. And a failed build left its segment attached in the build slot,
+ * where it refused every later create.
+ *
+ * Each segment takes two descriptors (its memfd and a read-only reopen),
+ * and a session segment, which is never placed in the job's arena, takes
+ * a third to read the address map for a hole. So the case runs twice:
+ * with two descriptors left the session segment cannot be created, and
+ * with four it is created but cannot be placed - the failure that used to
+ * drop the tracker. Once the limit is put back, the next request has to
+ * build both segments, on the same job, and the job's value has to read
+ * back out of them. */
+static void test_shmem3_registration_create_fails(void)
+{
+    pmix_gds_base_module_t *mod;
+    pmix_info_t dir, reg[5];
+    pmix_data_array_t *sarr;
+    pmix_info_t *sinfo;
+    pmix_nspace_t ns;
+    pmix_peer_t *peer;
+    pmix_buffer_t *reply;
+    pmix_status_t rc;
+    struct rlimit saved, low;
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_kval_t *kv;
+    uint32_t nprocs = 1, sid = 33, value = 42;
+    char *nodemap, *procmap;
+    int limit;
+
+    fprintf(stdout, "\n-- shmem3 registration whose segment cannot be created --\n");
+
+    PMIX_INFO_LOAD(&dir, PMIX_GDS_MODULE, "shmem3", PMIX_STRING);
+    mod = pmix_gds_base_assign_module(&dir, 1);
+    PMIX_INFO_DESTRUCT(&dir);
+    if (NULL == mod || 0 != strcmp(mod->name, "shmem3")) {
+        fprintf(stdout, "    SKIP  shmem3 is not available in this build\n");
+        return;
+    }
+
+    nodemap = strdup(pmix_globals.hostname);
+    procmap = strdup("0");
+    PMIX_INFO_LOAD(&reg[0], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
+    PMIX_INFO_LOAD(&reg[1], PMIX_NODE_MAP, nodemap, PMIX_STRING);
+    PMIX_INFO_LOAD(&reg[2], PMIX_PROC_MAP, procmap, PMIX_STRING);
+    PMIX_INFO_LOAD(&reg[3], "gds.test.createfail", &value, PMIX_UINT32);
+    /* the first job of its session, so its registration builds the
+     * session's segment too */
+    PMIX_DATA_ARRAY_CREATE(sarr, 1, PMIX_INFO);
+    sinfo = (pmix_info_t *) sarr->array;
+    PMIX_INFO_LOAD(&sinfo[0], PMIX_SESSION_ID, &sid, PMIX_UINT32);
+    PMIX_INFO_CONSTRUCT(&reg[4]);
+    PMIX_LOAD_KEY(reg[4].key, PMIX_SESSION_INFO_ARRAY);
+    reg[4].value.type = PMIX_DATA_ARRAY;
+    reg[4].value.data.darray = sarr;
+    PMIX_LOAD_NSPACE(ns, "gds-createfail");
+    rc = PMIx_server_register_nspace(ns, nprocs, reg, 5, NULL, NULL);
+    for (int n = 0; n < 5; n++) {
+        PMIX_INFO_DESTRUCT(&reg[n]);
+    }
+    free(nodemap);
+    free(procmap);
+    report("a job in a new session registers", registered(rc));
+    if (!registered(rc)) {
+        PMIx_server_deregister_session(sid, NULL, NULL);
+        return;
+    }
+    peer = mkgdspeer("gds-createfail", nprocs, mod);
+
+    for (int nfree = 2; nfree <= 4; nfree += 2) {
+        limit = nth_free_fd_limit(nfree);
+        if (0 > limit || 0 != getrlimit(RLIMIT_NOFILE, &saved) ||
+            (RLIM_INFINITY != saved.rlim_cur && (rlim_t) limit > saved.rlim_cur)) {
+            fprintf(stdout, "    SKIP  cannot place a descriptor limit\n");
+            goto out;
+        }
+        low = saved;
+        low.rlim_cur = (rlim_t) limit;
+        if (0 != setrlimit(RLIMIT_NOFILE, &low)) {
+            fprintf(stdout, "    SKIP  cannot lower the descriptor limit\n");
+            goto out;
+        }
+        reply = PMIX_NEW(pmix_buffer_t);
+        PMIX_GDS_REGISTER_JOB_INFO(rc, peer, reply);
+        PMIX_RELEASE(reply);
+        (void) setrlimit(RLIMIT_NOFILE, &saved);
+        report((2 == nfree) ? "a registration whose session segment cannot be created fails"
+                            : "a registration whose session segment cannot be placed fails",
+               PMIX_SUCCESS != rc);
+    }
+
+    reply = PMIX_NEW(pmix_buffer_t);
+    PMIX_GDS_REGISTER_JOB_INFO(rc, peer, reply);
+    PMIX_RELEASE(reply);
+    report("...and the next request builds the job data", PMIX_SUCCESS == rc);
+    if (PMIX_SUCCESS != rc) {
+        fprintf(stdout, "        (register_job_info: %s)\n", PMIx_Error_string(rc));
+    }
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, "gds-createfail", PMIX_RANK_WILDCARD);
+    cb.proc = &proc;
+    cb.key = (char *) "gds.test.createfail";
+    cb.copy = true;
+    cb.scope = PMIX_SCOPE_UNDEF;
+    PMIX_GDS_FETCH_KV(rc, peer, &cb);
+    kv = (PMIX_SUCCESS == rc && 1 == pmix_list_get_size(&cb.kvs))
+             ? (pmix_kval_t *) pmix_list_get_first(&cb.kvs)
+             : NULL;
+    report("...whose value reads back out of its segment",
+           NULL != kv && NULL != kv->value && PMIX_UINT32 == kv->value->type &&
+               value == kv->value->data.uint32);
+    cb.key = NULL;
+    cb.proc = NULL;
+    PMIX_DESTRUCT(&cb);
+
+out:
+    PMIX_RELEASE(peer);
+    PMIx_server_deregister_nspace(ns, NULL, NULL);
+    PMIx_server_deregister_session(sid, NULL, NULL);
+}
+
+/* A uint32 that session sid holds under key, read through peer's module.
+ * False if it holds none, or not a uint32. */
+static bool session_uint32(pmix_peer_t *peer, const char *nsname, uint32_t sid,
+                           const char *key, uint32_t *out)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_info_t qual[2];
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+    bool flag = true, ok = false;
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, nsname, PMIX_RANK_WILDCARD);
+    PMIX_INFO_LOAD(&qual[0], PMIX_SESSION_INFO, &flag, PMIX_BOOL);
+    PMIX_INFO_LOAD(&qual[1], PMIX_SESSION_ID, &sid, PMIX_UINT32);
+    PMIX_INFO_SET_QUALIFIER(&qual[1]);
+    cb.proc = &proc;
+    cb.key = (char *) key;
+    cb.copy = true;
+    cb.scope = PMIX_SCOPE_UNDEF;
+    cb.info = qual;
+    cb.ninfo = 2;
+    PMIX_GDS_FETCH_KV(rc, peer, &cb);
+    if (PMIX_SUCCESS == rc && 1 == pmix_list_get_size(&cb.kvs)) {
+        kv = (pmix_kval_t *) pmix_list_get_first(&cb.kvs);
+        if (NULL != kv->value && PMIX_UINT32 == kv->value->type) {
+            *out = kv->value->data.uint32;
+            ok = true;
+        }
+    }
+    cb.key = NULL;
+    cb.proc = NULL;
+    cb.info = NULL;
+    cb.ninfo = 0;
+    PMIX_DESTRUCT(&cb);
+    PMIX_INFO_DESTRUCT(&qual[0]);
+    PMIX_INFO_DESTRUCT(&qual[1]);
+    return ok;
+}
+
+/* A segment that keeps outgrowing its estimate stops at a ceiling: the
+ * max_segment_size parameter when it is set, and never past the
+ * process's file-size limit. Growing a memfd past that limit raises
+ * SIGXFSZ, which ends the process - so without the ceiling the second
+ * case does not fail, it kills the test. Each refusal has to say what
+ * stopped it, the job has to survive it, and the job's data has to build
+ * once the ceiling is lifted. */
+static void cap_case(pmix_gds_base_module_t *mod, FILE *log, const char *nsname,
+                     const char *what, const char *needle_what)
+{
+    pmix_info_t reg[4];
+    pmix_nspace_t ns;
+    pmix_peer_t *peer;
+    pmix_buffer_t *reply;
+    pmix_status_t rc;
+    uint32_t nprocs = 1;
+    char *nodemap = strdup(pmix_globals.hostname), *procmap = strdup("0");
+    char name[160], needle[160];
+    long mark;
+
+    PMIX_INFO_LOAD(&reg[0], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
+    PMIX_INFO_LOAD(&reg[1], PMIX_NODE_MAP, nodemap, PMIX_STRING);
+    PMIX_INFO_LOAD(&reg[2], PMIX_PROC_MAP, procmap, PMIX_STRING);
+    outgrow_load(&reg[3], "gds.test.cap.job");
+    PMIX_LOAD_NSPACE(ns, nsname);
+    rc = PMIx_server_register_nspace(ns, nprocs, reg, 4, NULL, NULL);
+    for (int m = 0; m < 4; m++) {
+        PMIX_INFO_DESTRUCT(&reg[m]);
+    }
+    free(nodemap);
+    free(procmap);
+    snprintf(name, sizeof(name), "%s: a job too large for it registers", what);
+    report(name, registered(rc));
+    if (!registered(rc)) {
+        return;
+    }
+    mark = ftell(log);
+    peer = mkgdspeer(nsname, nprocs, mod);
+    reply = PMIX_NEW(pmix_buffer_t);
+    PMIX_GDS_REGISTER_JOB_INFO(rc, peer, reply);
+    PMIX_RELEASE(reply);
+    snprintf(name, sizeof(name), "%s: ...its job data is refused", what);
+    report(name, PMIX_SUCCESS != rc);
+    snprintf(needle, sizeof(needle), "segment for namespace=%s would need", nsname);
+    snprintf(name, sizeof(name), "%s: ...saying so", what);
+    report(name, 0 < count_in_log(log, mark, needle));
+    snprintf(name, sizeof(name), "%s: ...and naming %s", what, needle_what);
+    report(name, 0 < count_in_log(log, mark, needle_what));
+    PMIX_RELEASE(peer);
+}
+
+static void test_shmem3_segment_ceiling(void)
+{
+    pmix_gds_base_module_t *mod;
+    pmix_info_t dir;
+    pmix_peer_t *peer;
+    pmix_buffer_t *reply;
+    pmix_status_t rc;
+    const void *storage = NULL;
+    size_t *cap;
+    struct rlimit saved, small;
+    pmix_nspace_t ns;
+    FILE *log;
+    int idx, saved_out, saved_err, failed_before = nfail;
+    const size_t ceiling = 1024 * 1024;
+
+    fprintf(stdout, "\n-- shmem3 segments stop growing at a ceiling --\n");
+
+    PMIX_INFO_LOAD(&dir, PMIX_GDS_MODULE, "shmem3", PMIX_STRING);
+    mod = pmix_gds_base_assign_module(&dir, 1);
+    PMIX_INFO_DESTRUCT(&dir);
+    if (NULL == mod || 0 != strcmp(mod->name, "shmem3")) {
+        fprintf(stdout, "    SKIP  shmem3 is not available in this build\n");
+        return;
+    }
+    idx = pmix_mca_base_var_find("pmix", "gds", "shmem3", "max_segment_size");
+    report("gds_shmem3_max_segment_size is registered", 0 <= idx);
+    if (0 > idx || PMIX_SUCCESS != pmix_mca_base_var_get_value(idx, &storage, NULL, NULL) ||
+        NULL == storage) {
+        return;
+    }
+    cap = (size_t *) storage;
+    report("...and defaults to no fixed ceiling", 0 == *cap);
+    if (0 != getrlimit(RLIMIT_FSIZE, &saved)) {
+        fprintf(stdout, "    SKIP  cannot read the file-size limit\n");
+        return;
+    }
+    log = outgrow_capture_begin(&saved_out, &saved_err);
+    if (NULL == log) {
+        fprintf(stdout, "    SKIP  cannot capture the gds output\n");
+        return;
+    }
+
+    *cap = ceiling;
+    cap_case(mod, log, "gds-cap-param", "parameter", "gds_shmem3_max_segment_size");
+    *cap = 0;
+
+    /* the log is a file too: let it grow past the limit already reached */
+    small = saved;
+    small.rlim_cur = (off_t) ftell(log) + ceiling;
+    if (RLIM_INFINITY != saved.rlim_max && small.rlim_cur > saved.rlim_max) {
+        small.rlim_cur = saved.rlim_max;
+    }
+    if (0 == setrlimit(RLIMIT_FSIZE, &small)) {
+        cap_case(mod, log, "gds-cap-fsize", "file-size limit", "RLIMIT_FSIZE");
+        (void) setrlimit(RLIMIT_FSIZE, &saved);
+    } else {
+        fprintf(stdout, "    SKIP  cannot lower the file-size limit\n");
+    }
+
+    /* with the ceiling lifted, the job the parameter stopped builds */
+    PMIX_LOAD_NSPACE(ns, "gds-cap-param");
+    peer = mkgdspeer("gds-cap-param", 1, mod);
+    reply = PMIX_NEW(pmix_buffer_t);
+    PMIX_GDS_REGISTER_JOB_INFO(rc, peer, reply);
+    PMIX_RELEASE(reply);
+    report("with no ceiling, the refused job builds", PMIX_SUCCESS == rc);
+    report("...and its value reads back whole",
+           PMIX_SUCCESS == rc && outgrow_reads_back(peer, "gds-cap-param", "gds.test.cap.job", NULL));
+    PMIX_RELEASE(peer);
+
+    outgrow_capture_end(log, saved_out, saved_err, failed_before);
+    PMIx_server_deregister_nspace(ns, NULL, NULL);
+    PMIX_LOAD_NSPACE(ns, "gds-cap-fsize");
+    PMIx_server_deregister_nspace(ns, NULL, NULL);
+}
+
+/* A session registered ahead of its first job, whose registration then
+ * describes the session as well, holds what both said.
+ *
+ * The host's description waits for the first job, whose registration
+ * builds the session's segment. The job's own PMIX_SESSION_INFO_ARRAY
+ * used to go only into what was held, never into that segment, so a key
+ * only the job named missed in every client and went to the server. Now
+ * both reach the segment, and where both name a key the job's value is
+ * the one held - as it is wherever a session is described again, and as
+ * it is in gds/hash, which this case reads too. */
+static void test_shmem3_session_job_adds(void)
+{
+    pmix_gds_base_module_t *mod, *hmod;
+    pmix_info_t dir, reg[4], pre;
+    pmix_data_array_t *sarr;
+    pmix_info_t *sinfo;
+    pmix_nspace_t ns;
+    pmix_peer_t *peer, *hpeer;
+    pmix_buffer_t *reply;
+    pmix_status_t rc;
+    uint32_t nprocs = 1, sid = 34, one = 1, three = 3, two = 2, a = 0, b = 0, ha = 0, hb = 0;
+    char *nodemap, *procmap;
+    bool got_a, got_b, hgot_a, hgot_b;
+
+    fprintf(stdout, "\n-- shmem3 session described by its host and by its first job --\n");
+
+    PMIX_INFO_LOAD(&dir, PMIX_GDS_MODULE, "shmem3", PMIX_STRING);
+    mod = pmix_gds_base_assign_module(&dir, 1);
+    PMIX_INFO_DESTRUCT(&dir);
+    if (NULL == mod || 0 != strcmp(mod->name, "shmem3")) {
+        fprintf(stdout, "    SKIP  shmem3 is not available in this build\n");
+        return;
+    }
+    PMIX_INFO_LOAD(&dir, PMIX_GDS_MODULE, "hash", PMIX_STRING);
+    hmod = pmix_gds_base_assign_module(&dir, 1);
+    PMIX_INFO_DESTRUCT(&dir);
+
+    PMIX_INFO_LOAD(&pre, "gds.test.both", &one, PMIX_UINT32);
+    rc = PMIx_server_register_session(sid, &pre, 1, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&pre);
+    report("a session registers ahead of its first job", PMIX_SUCCESS == rc);
+
+    nodemap = strdup(pmix_globals.hostname);
+    procmap = strdup("0");
+    PMIX_INFO_LOAD(&reg[0], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
+    PMIX_INFO_LOAD(&reg[1], PMIX_NODE_MAP, nodemap, PMIX_STRING);
+    PMIX_INFO_LOAD(&reg[2], PMIX_PROC_MAP, procmap, PMIX_STRING);
+    PMIX_DATA_ARRAY_CREATE(sarr, 3, PMIX_INFO);
+    sinfo = (pmix_info_t *) sarr->array;
+    PMIX_INFO_LOAD(&sinfo[0], PMIX_SESSION_ID, &sid, PMIX_UINT32);
+    PMIX_INFO_LOAD(&sinfo[1], "gds.test.both", &three, PMIX_UINT32);
+    PMIX_INFO_LOAD(&sinfo[2], "gds.test.jobonly", &two, PMIX_UINT32);
+    PMIX_INFO_CONSTRUCT(&reg[3]);
+    PMIX_LOAD_KEY(reg[3].key, PMIX_SESSION_INFO_ARRAY);
+    reg[3].value.type = PMIX_DATA_ARRAY;
+    reg[3].value.data.darray = sarr;
+    PMIX_LOAD_NSPACE(ns, "gds-sesjob");
+    rc = PMIx_server_register_nspace(ns, nprocs, reg, 4, NULL, NULL);
+    for (int n = 0; n < 4; n++) {
+        PMIX_INFO_DESTRUCT(&reg[n]);
+    }
+    free(nodemap);
+    free(procmap);
+    report("...and its first job registers, describing the session too", registered(rc));
+    if (!registered(rc)) {
+        PMIx_server_deregister_session(sid, NULL, NULL);
+        return;
+    }
+
+    peer = mkgdspeer("gds-sesjob", nprocs, mod);
+    reply = PMIX_NEW(pmix_buffer_t);
+    PMIX_GDS_REGISTER_JOB_INFO(rc, peer, reply);
+    PMIX_RELEASE(reply);
+    report("...whose segments build", PMIX_SUCCESS == rc);
+
+    got_b = session_uint32(peer, "gds-sesjob", sid, "gds.test.jobonly", &b);
+    got_a = session_uint32(peer, "gds-sesjob", sid, "gds.test.both", &a);
+    report("the key only the job named is in the session segment", got_b && two == b);
+    report("the key both named holds the job's value", got_a && three == a);
+    if (NULL != hmod) {
+        hpeer = mkgdspeer("gds-sesjob", nprocs, hmod);
+        hgot_b = session_uint32(hpeer, "gds-sesjob", sid, "gds.test.jobonly", &hb);
+        hgot_a = session_uint32(hpeer, "gds-sesjob", sid, "gds.test.both", &ha);
+        report("...as gds/hash says",
+               hgot_a == got_a && hgot_b == got_b && ha == a && hb == b);
+        if (!(hgot_a == got_a && hgot_b == got_b && ha == a && hb == b)) {
+            fprintf(stdout, "        (shmem3: both=%s%u jobonly=%s%u; hash: both=%s%u jobonly=%s%u)\n",
+                    got_a ? "" : "none ", (unsigned) a, got_b ? "" : "none ", (unsigned) b,
+                    hgot_a ? "" : "none ", (unsigned) ha, hgot_b ? "" : "none ", (unsigned) hb);
+        }
+        PMIX_RELEASE(hpeer);
+    }
+
+    PMIX_RELEASE(peer);
+    PMIx_server_deregister_nspace(ns, NULL, NULL);
+    PMIx_server_deregister_session(sid, NULL, NULL);
+}
+
 int main(int argc, char **argv)
 {
     pmix_status_t rc;
@@ -6121,6 +6962,10 @@ int main(int argc, char **argv)
     test_shmem3_shared_session();
     test_shmem3_modex_generations();
     test_shmem3_modex_outgrows_estimate();
+    test_shmem3_job_outgrows_estimate();
+    test_shmem3_registration_create_fails();
+    test_shmem3_segment_ceiling();
+    test_shmem3_session_job_adds();
     test_shmem3_modex_fold();
     test_shmem3_modex_skips_own();
     test_shmem3_local_scope();

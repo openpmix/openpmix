@@ -10,7 +10,7 @@
  * Copyright (c) 2004-2005 The Regents of the University of California.
  *                         All rights reserved.
  * Copyright (c) 2015-2020 Intel, Inc.  All rights reserved.
- * Copyright (c) 2021-2023 Nanook Consulting.  All rights reserved.
+ * Copyright (c) 2021-2026 Nanook Consulting.  All rights reserved.
  * $COPYRIGHT$
  *
  * Additional copyrights may follow
@@ -47,6 +47,20 @@ BEGIN_C_DECLS
             pmix_output(0, "PMIX ERROR: %s in file %s at line %d", PMIx_Error_string((r)), \
                         __FILE__, __LINE__);                                               \
         }                                                                                  \
+    } while (0)
+
+/* PMIX_ERROR_LOG(), for code that allocates through a TMA ("tma" may be
+ * NULL, for the heap). A TMA is a fixed-size region, and an allocation it
+ * refuses means the region is full; its owner checks for that itself,
+ * and usually builds again in a larger one (gds/shmem3 - see
+ * tma_out_of_space() there). Logging the refusal at every level it passes
+ * through would report as errors a failure that is recovered from. */
+#define PMIX_TMA_ERROR_LOG(r, tma)                                         \
+    do {                                                                   \
+        if (NULL == (tma) ||                                               \
+            (PMIX_ERR_NOMEM != (r) && PMIX_ERR_OUT_OF_RESOURCE != (r))) {  \
+            PMIX_ERROR_LOG(r);                                             \
+        }                                                                  \
     } while (0)
 
 END_C_DECLS

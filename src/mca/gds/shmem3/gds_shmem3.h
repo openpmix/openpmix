@@ -150,6 +150,7 @@ PMIX_EXPORT extern size_t pmix_gds_shmem3_arena_modex_slots;
  * generations behind it are given back. 1 makes every generation whole.
  */
 PMIX_EXPORT extern size_t pmix_gds_shmem3_max_generations;
+PMIX_EXPORT extern size_t pmix_gds_shmem3_max_segment_size;
 
 /**
  * How many job segments a job's arena reserves room for. The job's own
@@ -389,13 +390,18 @@ typedef struct {
      */
     pmix_info_t *sinfo;
     size_t nsinfo;
-    /** Has the session's data been written into the segment yet?
+    /** Has the session's description been written into the segment
+     *  being built?
      *
      *  Distinct from PMIX_GDS_SHMEM3_READY_FOR_USE, which is only set
      *  once the whole of a job's store completes. This says "the session
-     *  half is done", so that a host registration and a job's own
-     *  session array cannot both write - first writer wins, because a
-     *  segment a client can see is never written again.
+     *  half is done", so the build does not write a description twice;
+     *  one arriving after it goes through
+     *  pmix_gds_shmem3_session_describe(), which publishes only what
+     *  differs. A first job's own session array is merged into the held
+     *  description before its build (merge_own_session_array()), so it
+     *  is part of what is written. Cleared when a build is given back
+     *  (release_registration_build()).
      */
     bool described;
     /** How many segments this session has published. Names the next
