@@ -380,6 +380,13 @@
  * a group asked for is PMIX_REQUESTED_GRPID. */
 #define PMIX_CAP_RELAYED_ID      65
 
+/* The attributes and constants of operations on process sets (DPP) are
+ * defined: PMIX_ALLOC_SETOP for PMIx_Allocation_request, the PMIX_PSETOP_*
+ * types and attributes, PMIX_QUERY_LAUNCH_PSET and PMIX_QUERY_PSET_SOURCE_OP,
+ * and the PMIX_PSETOP_FINALIZED event. A library without this flag lacks
+ * them */
+#define PMIX_CAP_PSETOP          66
+
 /* Defined when PMIx was configured with --enable-legacy-clients (or
  * --enable-legacy-peers): a server can take clients and tools of
  * releases before v7.0, which it then does only when
