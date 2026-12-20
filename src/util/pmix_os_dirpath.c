@@ -342,6 +342,43 @@ int pmix_os_dirpath_create_under(const char *root, const char *tail,
     return rc;
 }
 
+int pmix_os_dirpath_open_dir_under(const char *root, const char *tail, const mode_t mode,
+                                   bool *created)
+{
+    int fd;
+    bool last_existed = false, reported = false;
+
+    if (NULL != created) {
+        *created = false;
+    }
+    if (NULL == root || NULL == tail || '\0' == tail[0]) {
+        errno = EINVAL;
+        return -1;
+    }
+    fd = open_trusted_root(root);
+    if (0 > fd) {
+        pmix_show_help("help-pmix-util.txt", "mkdir-failed", true,
+                       root, PMIX_RUNAS_STRERROR(errno));
+        errno = EPERM;
+        return -1;
+    }
+    fd = walk_tail(fd, root, tail, true, mode, PMIX_O_TRAVERSE, &last_existed, &reported);
+    if (0 > fd) {
+        const int err = errno;
+
+        if (!reported) {
+            pmix_show_help("help-pmix-util.txt", "mkdir-failed", true,
+                           tail, PMIX_RUNAS_STRERROR(err));
+        }
+        errno = err;
+        return -1;
+    }
+    if (NULL != created) {
+        *created = !last_existed;
+    }
+    return fd;
+}
+
 int pmix_os_dirpath_chgrp_under(const char *root, const char *tail, gid_t gid)
 {
     char **parts;
