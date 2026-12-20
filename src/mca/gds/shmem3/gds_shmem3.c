@@ -33,6 +33,8 @@
 
 #include "src/mca/bfrops/base/bfrop_base_tma.h"
 
+#include <ctype.h>
+#include <errno.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
@@ -921,18 +923,9 @@ job_destruct(
     }
     /* Nothing can still be reading these - we are the destructor, which
      * runs only once no read that could find this tracker is left. */
-    {
-        pmix_gds_shmem3_tombstone_t *t =
-            atomic_load_explicit(&job->tombstones, memory_order_acquire);
-        while (NULL != t) {
-            pmix_gds_shmem3_tombstone_t *const prior = t->prior;
-            if (NULL != t->key) {
-                free(t->key);
-            }
-            free(t);
-            t = prior;
-        }
-    }
+    pmix_gds_shmem3_tombstone_index_free(
+        atomic_load_explicit(&job->tombstones, memory_order_acquire));
+    atomic_store_explicit(&job->tombstones, NULL, memory_order_relaxed);
 
     /* The session's segment is deliberately not in here: it belongs to
      * the session object, which more than one job may hold, and is given
@@ -1065,6 +1058,93 @@ seal_if_built_here(
     return pmix_shmem_segment_seal(shmem3);
 }
 
+/* A record shadows a modex generation up to the one it was recorded at,
+ * and a local generation below the count it was recorded at - see
+ * tombstoned(). Does it shadow this one, and does this one hold its key?
+ * Only then is the record still doing anything. */
+static bool
+seg_needs(
+    pmix_gds_shmem3_seg_t *seg,
+    const pmix_gds_shmem3_tombstone_t *t
+) {
+    if (PMIX_GDS_SHMEM3_MODEX_ID == seg->smid) {
+        return seg->generation <= t->generation && pmix_gds_shmem3_seg_holds(seg, t->rank, t->key);
+    }
+    if (PMIX_GDS_SHMEM3_LOCAL_ID == seg->smid) {
+        return seg->generation < t->local_generation && pmix_gds_shmem3_seg_holds(seg, t->rank, t->key);
+    }
+    return false;
+}
+
+typedef struct {
+    const pmix_gds_shmem3_tombstone_t *t;
+    bool needed;
+} prune_ctx_t;
+
+static void
+note_retired_need(
+    pmix_gds_shmem3_seg_t *seg,
+    void *arg
+) {
+    prune_ctx_t *const ctx = arg;
+
+    if (!ctx->needed && seg_needs(seg, ctx->t)) {
+        ctx->needed = true;
+    }
+}
+
+/* Keep a record while something it shadows can still be read: a modex
+ * or local generation holding its key, on a chain or retired and not yet
+ * released (a read may still be in it), or the job's own data, which is
+ * never re-published. */
+static bool
+tombstone_still_shadows(
+    const pmix_gds_shmem3_tombstone_t *t,
+    void *arg
+) {
+    pmix_gds_shmem3_job_t *const job = arg;
+    pmix_gds_shmem3_seg_t *seg;
+
+    if (pmix_gds_shmem3_job_holds(job, t->rank, t->key)) {
+        return true;
+    }
+    for (seg = pmix_gds_shmem3_chain_head(&job->modex_chain); NULL != seg; seg = seg->prior) {
+        if (seg_needs(seg, t)) {
+            return true;
+        }
+    }
+    for (seg = pmix_gds_shmem3_chain_head(&job->local_chain); NULL != seg; seg = seg->prior) {
+        if (seg_needs(seg, t)) {
+            return true;
+        }
+    }
+    prune_ctx_t ctx = {.t = t, .needed = false};
+    pmix_gds_shmem3_retired_visit_segs(job, note_retired_need, &ctx);
+    return ctx.needed;
+}
+
+/* Drop the records nothing is left to shadow. Run once a whole
+ * generation has replaced a chain: what the chain held is then either
+ * released or retired, and a retired generation still counts. One a
+ * whole generation leaves behind still retired is dropped at the next
+ * whole generation of either chain. */
+static void
+prune_tombstones(
+    pmix_gds_shmem3_job_t *job
+) {
+    if (NULL == atomic_load_explicit(&job->tombstones, memory_order_relaxed)) {
+        return;
+    }
+    if (!pmix_gds_shmem3_tombstone_rebuild(job, tombstone_still_shadows, job)) {
+        return;
+    }
+    /* the cached job-info reply carries the records it had */
+    if (NULL != job->conni) {
+        PMIX_RELEASE(job->conni);
+        job->conni = NULL;
+    }
+}
+
 static pmix_status_t
 publish_modex_generation(
     pmix_gds_shmem3_job_t *job
@@ -1099,6 +1179,7 @@ publish_modex_generation(
         );
         atomic_store_explicit(&job->modex_incomplete, false,
                               memory_order_release);
+        prune_tombstones(job);
     }
     else {
         pmix_gds_shmem3_chain_publish(&job->modex_chain, seg);
@@ -1146,6 +1227,7 @@ publish_local_generation(
         pmix_gds_shmem3_retire_segs(
             job, pmix_gds_shmem3_chain_replace(&job->local_chain, seg)
         );
+        prune_tombstones(job);
     }
     else {
         pmix_gds_shmem3_chain_publish(&job->local_chain, seg);
@@ -3685,30 +3767,35 @@ pack_tombstones(
     pmix_gds_shmem3_tombstone_t *t;
     pmix_status_t rc = PMIX_SUCCESS;
     pmix_kval_t kv;
+    pmix_gds_shmem3_tombstone_index_t *const ix =
+        atomic_load_explicit(&job->tombstones, memory_order_acquire);
 
-    for (t = atomic_load_explicit(&job->tombstones, memory_order_acquire);
-         NULL != t; t = t->prior) {
-        if (NULL == t->key) {
-            continue;
-        }
-        PMIX_CONSTRUCT(&kv, pmix_kval_t);
-        kv.key = strdup(SHMEM3_TOMBSTONE_KEY);
-        kv.value = (pmix_value_t *) pmix_calloc(1, sizeof(pmix_value_t));
-        if (PMIX_UNLIKELY(NULL == kv.key || NULL == kv.value)) {
+    /* every record is on exactly one rank bucket */
+    for (size_t b = 0; NULL != ix && b < ix->nbuckets; b++) {
+        for (t = atomic_load_explicit(&ix->heads[ix->nbuckets + b], memory_order_acquire);
+             NULL != t; t = t->rank_prior) {
+            if (NULL == t->key) {
+                continue;
+            }
+            PMIX_CONSTRUCT(&kv, pmix_kval_t);
+            kv.key = strdup(SHMEM3_TOMBSTONE_KEY);
+            kv.value = (pmix_value_t *) pmix_calloc(1, sizeof(pmix_value_t));
+            if (PMIX_UNLIKELY(NULL == kv.key || NULL == kv.value)) {
+                PMIX_DESTRUCT(&kv);
+                return PMIX_ERR_NOMEM;
+            }
+            kv.value->type = PMIX_STRING;
+            if (0 > pmix_asprintf(&kv.value->data.string, "%s:%u:%s",
+                                  job->nspace_id, (unsigned) t->rank, t->key)) {
+                PMIX_DESTRUCT(&kv);
+                return PMIX_ERR_NOMEM;
+            }
+            PMIX_BFROPS_PACK(rc, peer, buffer, &kv, 1, PMIX_KVAL);
             PMIX_DESTRUCT(&kv);
-            return PMIX_ERR_NOMEM;
-        }
-        kv.value->type = PMIX_STRING;
-        if (0 > pmix_asprintf(&kv.value->data.string, "%s:%u:%s",
-                              job->nspace_id, (unsigned) t->rank, t->key)) {
-            PMIX_DESTRUCT(&kv);
-            return PMIX_ERR_NOMEM;
-        }
-        PMIX_BFROPS_PACK(rc, peer, buffer, &kv, 1, PMIX_KVAL);
-        PMIX_DESTRUCT(&kv);
-        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-            PMIX_ERROR_LOG(rc);
-            return rc;
+            if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+                PMIX_ERROR_LOG(rc);
+                return rc;
+            }
         }
     }
     return PMIX_SUCCESS;
@@ -4612,12 +4699,13 @@ del_key(
 
 /* Record a key the server has stopped answering for, from the job-info
  * reply. The value is "<nspace>:<rank>:<key>" - the key may itself
- * contain a colon, so only the first two separators are significant. */
+ * contain a colon, so only the first two separators are significant.
+ * The rank is decimal digits only, and must fit a pmix_rank_t. */
 static pmix_status_t
 unpack_tombstone(
     pmix_kval_t *kv
 ) {
-    char *sep1, *sep2;
+    char *sep1, *sep2, *end = NULL;
     pmix_proc_t proc;
     unsigned long rank;
 
@@ -4633,9 +4721,18 @@ unpack_tombstone(
     if (NULL == sep2 || sep2 == sep1 + 1) {
         return PMIX_ERR_BAD_PARAM;
     }
+    /* strtoul() would also take a sign or leading space */
+    if (!isdigit((unsigned char) sep1[1])) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    errno = 0;
+    rank = strtoul(sep1 + 1, &end, 10);
+    if (end != sep2 || ERANGE == errno || (unsigned long) (pmix_rank_t) rank != rank ||
+        PMIX_RANK_UNDEF == (pmix_rank_t) rank) {
+        return PMIX_ERR_BAD_PARAM;
+    }
     *sep1 = '\0';
     *sep2 = '\0';
-    rank = strtoul(sep1 + 1, NULL, 10);
     PMIX_LOAD_PROCID(&proc, kv->value->data.string, (pmix_rank_t) rank);
     return del_key(&proc, sep2 + 1);
 }
@@ -4865,10 +4962,12 @@ get_modex_sizing_data(
  * The removal is recorded instead, and every read consults the record.
  *
  * Called on the server when a deregistration or a client's delete
- * retracts a key, and on each client when its server passes that on -
- * so every process holding the segment ends up with the same record. A
- * client that attaches afterwards is given the list in the job-info
- * reply, which is why the cached reply is dropped here.
+ * retracts a key, and on each client when its server passes that on.
+ * Only a key one of the job's segments holds is recorded; a client
+ * that has yet to map a modex generation records every notice. A client that attaches afterwards is given the
+ * server's records in the job-info reply, which is why the cached reply
+ * is dropped here. Records go once nothing is left for them to shadow -
+ * see prune_tombstones().
  */
 static pmix_status_t
 del_key(
@@ -4892,17 +4991,35 @@ del_key(
         atomic_load_explicit(&job->modex_generation, memory_order_relaxed);
     const uint32_t local_generation = pmix_gds_shmem3_local_count(job);
 
+    /* A key no segment holds has nothing for a record to shadow. On the
+     * server, our own store applies the delete to what was committed
+     * since the last generation, and a client that attaches later maps
+     * only what is on the chains now.
+     *
+     * A client may take the same test once it holds a modex generation:
+     * every generation it maps after that carries a higher number than
+     * the one a record made now is dated with, so the record could only
+     * ever shadow what it holds already. Until then its modex count is
+     * zero, the number the first generation it maps will carry, and a
+     * notice can reach it before that generation is mapped - so it
+     * records the notice, and the record shadows that generation. */
+    if (!pmix_gds_shmem3_chains_hold(job, proc->rank, key) &&
+        (PMIX_PEER_IS_SERVER(pmix_globals.mypeer) ||
+         NULL != pmix_gds_shmem3_chain_head(&job->modex_chain))) {
+        return PMIX_SUCCESS;
+    }
+
     /* Already shadowed at or past this generation? Then recording it
      * again would not change any answer - tombstoned() is satisfied by
      * ANY matching entry, so the one already there says everything a
-     * new one would. This is the only reason to look before publishing;
-     * it is a pure read, and it is what keeps a key deleted repeatedly
-     * from growing the chain without bound.
+     * new one would. It is a pure read of the key's bucket.
      *
      * Only the progress thread writes here, so no lock is needed to
      * make the look-then-publish safe against another writer, and a
-     * reader cannot see a node before it is whole. */
-    for (t = atomic_load_explicit(&job->tombstones, memory_order_acquire);
+     * reader cannot see a record before it is whole. */
+    pmix_gds_shmem3_tombstone_index_t *const ix =
+        atomic_load_explicit(&job->tombstones, memory_order_relaxed);
+    for (t = (NULL == ix) ? NULL : pmix_gds_shmem3_tombstone_by_key(ix, proc->rank, key);
          NULL != t; t = t->prior) {
         if (t->rank == proc->rank && NULL != t->key &&
             0 == strcmp(t->key, key) && generation <= t->generation &&
@@ -4910,22 +5027,10 @@ del_key(
             return PMIX_SUCCESS;
         }
     }
-    t = pmix_calloc(1, sizeof(*t));
-    if (PMIX_UNLIKELY(NULL == t)) {
-        return PMIX_ERR_NOMEM;
+    rc = pmix_gds_shmem3_tombstone_add(job, proc->rank, key, generation, local_generation);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        return rc;
     }
-    t->rank = proc->rank;
-    t->key = strdup(key);
-    if (PMIX_UNLIKELY(NULL == t->key)) {
-        free(t);
-        return PMIX_ERR_NOMEM;
-    }
-    t->generation = generation;
-    t->local_generation = local_generation;
-    /* Complete before it is published; the release-store is what makes
-     * that so for the reader that acquire-loads the head. */
-    t->prior = atomic_load_explicit(&job->tombstones, memory_order_relaxed);
-    atomic_store_explicit(&job->tombstones, t, memory_order_release);
 
     /* the cached job-info reply still says the key exists, and it is
      * what the next client to attach is handed - build a fresh one */
@@ -5548,7 +5653,9 @@ local_note_pending(
 
 /* Put back into our own store what one table of the local chain holds of
  * "rkey" for this rank - every value of it, plain and qualified - and
- * record each for the next generation. Says whether there was any. */
+ * record each for the next generation. Says whether there was any.
+ * Copies that key's values only, so a re-put costs about the same
+ * however much else the rank has published. */
 static pmix_status_t
 local_restore_table(
     pmix_gds_shmem3_job_t *job,
@@ -5565,7 +5672,8 @@ local_restore_table(
     pmix_status_t rc = PMIX_SUCCESS;
 
     PMIX_CONSTRUCT(&held, pmix_list_t);
-    if (PMIX_ERR_NOMEM == pmix_gds_shmem3_local_held(job, proc->rank, global, &held)) {
+    if (PMIX_ERR_NOMEM == pmix_gds_shmem3_local_held_key(job, proc->rank, global, rkey,
+                                                         &held)) {
         PMIX_LIST_DESTRUCT(&held);
         return PMIX_ERR_NOMEM;
     }

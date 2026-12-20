@@ -525,23 +525,43 @@ typedef struct {
  * tombstone only shadows the generations of each chain up to the one it
  * was recorded at - each chain compared against its own number. */
 typedef struct pmix_gds_shmem3_tombstone_t {
-    /** The tombstone recorded before this one; NULL at the end.
-     *
-     * Same discipline as pmix_gds_shmem3_seg_t: a node is complete
-     * before it is published, is never written again, and is never
-     * removed until the job tracker is destroyed - so a reader that has
-     * acquire-loaded the head walks a chain that cannot change beneath
-     * it, and neither recording a deletion nor reading one needs a lock.
-     */
+    /** The record before this one in its key bucket - see
+     *  pmix_gds_shmem3_tombstone_index_t - and in its rank bucket. NULL
+     *  at the end of each. */
     struct pmix_gds_shmem3_tombstone_t *prior;
+    struct pmix_gds_shmem3_tombstone_t *rank_prior;
     pmix_rank_t rank;
     char *key;
     uint32_t generation;
     uint32_t local_generation;
 } pmix_gds_shmem3_tombstone_t;
 
-/** Head of a job's tombstone chain. */
-typedef _Atomic(pmix_gds_shmem3_tombstone_t *) pmix_gds_shmem3_tombstones_t;
+/* A job's tombstones, found by rank and key, and by rank alone.
+ *
+ * Each bucket is a chain with the discipline of pmix_gds_shmem3_seg_t: a
+ * record is complete before it is published onto the head of its
+ * bucket, and is never written again - so a reader that has
+ * acquire-loaded the index and then a bucket head walks a chain that
+ * cannot change beneath it, and neither recording a deletion nor reading
+ * one needs a lock. Only the progress thread writes.
+ *
+ * An index is never shrunk or reordered in place. When it fills, or when
+ * a whole generation leaves records with nothing left to shadow (see
+ * prune_tombstones() in gds_shmem3.c), a new one is built from the
+ * records that remain and published in its place, and the old one is
+ * retired - released once no read can still be in it. */
+typedef struct {
+    /** A power of two. */
+    size_t nbuckets;
+    /** How many records it holds. Written by the progress thread only;
+     *  read anywhere, so atomic. */
+    _Atomic size_t count;
+    /** nbuckets heads by rank and key, then nbuckets by rank. */
+    _Atomic(pmix_gds_shmem3_tombstone_t *) heads[];
+} pmix_gds_shmem3_tombstone_index_t;
+
+/** A job's tombstone index; NULL for a job nobody has deleted from. */
+typedef _Atomic(pmix_gds_shmem3_tombstone_index_t *) pmix_gds_shmem3_tombstones_t;
 
 
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_gds_shmem3_modex_seg_t);
@@ -612,12 +632,17 @@ typedef struct {
      *     only once every read that could reach them has finished (see
      *     pmix_gds_shmem3_read_begin()), so nothing is taken away
      *     mid-read;
-     *   - modex generations and tombstones are chains whose nodes are
-     *     complete before they are published and never rewritten - so
-     *     entering one is a single acquire-load and the rest of the walk
-     *     needs nothing. A chain is shortened only by publishing a whole
-     *     generation with no ->prior, which leaves the nodes behind it
-     *     intact for any read already among them.
+     *   - modex generations are chains whose nodes are complete before
+     *     they are published and never rewritten - so entering one is a
+     *     single acquire-load and the rest of the walk needs nothing. A
+     *     chain is shortened only by publishing a whole generation with
+     *     no ->prior, which leaves the nodes behind it intact for any
+     *     read already among them;
+     *   - tombstones are an index of such chains: one acquire-load for
+     *     the index, one for the bucket, and a record is complete before
+     *     it is published onto a bucket. The index is replaced whole,
+     *     never changed in place except by a record added to a bucket,
+     *     and the one it replaces is retired like a segment.
      *
      * A lock used to stand here because none of those three were true.
      * If you add state that a read consults, make it one of the three

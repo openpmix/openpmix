@@ -60,6 +60,8 @@
 #include "src/util/pmix_output.h"
 
 #include <dirent.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stddef.h>
@@ -2933,13 +2935,17 @@ static void test_shmem3_reply_refresh_keeps_job_segment(void)
 
     nodemap = strdup(pmix_globals.hostname);
     procmap = strdup("0-1");
-    PMIX_INFO_CREATE(info, 3);
+    PMIX_INFO_CREATE(info, 4);
     PMIX_INFO_LOAD(&info[0], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
     PMIX_INFO_LOAD(&info[1], PMIX_NODE_MAP, nodemap, PMIX_STRING);
     PMIX_INFO_LOAD(&info[2], PMIX_PROC_MAP, procmap, PMIX_STRING);
+    {
+        uint32_t one = 1;
+        PMIX_INFO_LOAD(&info[3], "gds.test.withdrawn", &one, PMIX_UINT32);
+    }
     PMIX_LOAD_NSPACE(ns, "gds-shmem3-rereg");
-    rc = PMIx_server_register_nspace(ns, nprocs, info, 3, NULL, NULL);
-    PMIX_INFO_FREE(info, 3);
+    rc = PMIx_server_register_nspace(ns, nprocs, info, 4, NULL, NULL);
+    PMIX_INFO_FREE(info, 4);
     free(nodemap);
     free(procmap);
     report("refresh: the job registers", registered(rc));
@@ -2988,18 +2994,44 @@ static void test_shmem3_reply_refresh_keeps_job_segment(void)
         }
     }
 
-    /* something a later client must be told about: drops the reply */
-    PMIX_LOAD_PROCID(&proc, "gds-shmem3-rereg", 0);
+    /* something a later client must be told about: a job-level key the
+     * job segment holds, withdrawn as a host withdraws one - at
+     * PMIX_RANK_WILDCARD. That drops the reply. */
+    PMIX_LOAD_PROCID(&proc, "gds-shmem3-rereg", PMIX_RANK_WILDCARD);
     PMIX_GDS_DEL_KEY(rc, peer->nptr, &proc, "gds.test.withdrawn");
     report("refresh: a key is withdrawn", PMIX_SUCCESS == rc);
 
-    /* the next client to connect gets a fresh reply */
+    /* the next client to connect gets a fresh reply, which tells it */
     reply = PMIX_NEW(pmix_buffer_t);
     PMIX_GDS_REGISTER_JOB_INFO(rc, peer, reply);
     if (PMIX_SUCCESS == rc) {
         second = buffer_count(reply, segname);
     }
+    report("refresh: ...and the next reply records the withdrawal",
+           PMIX_SUCCESS == rc && 1 == buffer_count(reply, "PMIX_GDS_SHMEM3_TOMBSTONE"));
     PMIX_RELEASE(reply);
+
+    /* This job has no modex. A client that has yet to map a modex
+     * generation records every notice, held key or not: the first one it
+     * maps would carry the number such a record is dated with. */
+    {
+        const uint32_t role = pmix_globals.mypeer->proc_type.type;
+        pmix_proc_t r0;
+        size_t nrec = 0;
+
+        pmix_globals.mypeer->proc_type.type = PMIX_PROC_CLIENT;
+        PMIX_LOAD_PROCID(&r0, "gds-shmem3-rereg", 0);
+        PMIX_GDS_DEL_KEY(rc, peer->nptr, &r0, "gds.test.unheld");
+        pmix_globals.mypeer->proc_type.type = role;
+        reply = PMIX_NEW(pmix_buffer_t);
+        if (PMIX_SUCCESS == rc) {
+            PMIX_GDS_REGISTER_JOB_INFO(rc, peer, reply);
+            nrec = buffer_count(reply, "PMIX_GDS_SHMEM3_TOMBSTONE");
+        }
+        PMIX_RELEASE(reply);
+        report("refresh: a client with no modex generation records a key nothing holds",
+               PMIX_SUCCESS == rc && 2 == nrec);
+    }
     report("refresh: the next reply still names the job segment once",
            PMIX_SUCCESS == rc && 1 == second);
     if (1 != second) {
@@ -5057,6 +5089,602 @@ cleanup:
     PMIX_RELEASE(peer);
 }
 
+/* ---------------------------------------------------------------------
+ * shmem3: what a re-put or a delete leaves behind
+ *
+ * Re-putting a key a published local generation holds, or deleting one,
+ * records a tombstone so that readers stop taking the published copy.
+ * Records used to be kept for the life of the job, one per re-put or
+ * delete, and each was checked by a walk of all of them - so an
+ * application re-putting its keys after each fence slowed the server
+ * with every round. Now a delete of a key no segment holds records
+ * nothing, and a whole generation drops the records it leaves nothing
+ * to shadow. The count is read from what a newly attaching client is
+ * handed, which carries every record.
+ * --------------------------------------------------------------------- */
+#define TBNS "gds-shm3tomb"
+#define TB_NKEYS 300
+
+static size_t tb_records(pmix_peer_t *peer)
+{
+    pmix_buffer_t *reply = PMIX_NEW(pmix_buffer_t);
+    pmix_status_t rc;
+    size_t n = 0;
+
+    PMIX_GDS_REGISTER_JOB_INFO(rc, peer, reply);
+    if (PMIX_SUCCESS == rc) {
+        n = buffer_count(reply, "PMIX_GDS_SHMEM3_TOMBSTONE");
+    }
+    PMIX_RELEASE(reply);
+    return n;
+}
+
+/* What a client is shown of a rank's key: a read through the job's own
+ * segments, at "scope" - PMIX_LOCAL with the PMIx_Get visibility rule for
+ * the local chain, PMIX_SCOPE_UNDEF for a remote rank's modex. Is "val"
+ * among the values? val 0: is anything shown at all? */
+static bool tb_shown(pmix_peer_t *peer, pmix_rank_t rank, const char *key, pmix_scope_t scope,
+                     uint32_t val)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+    bool shown = false;
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, TBNS, rank);
+    cb.proc = &proc;
+    cb.key = (char *) key;
+    cb.scope = scope;
+    cb.get_visibility = (PMIX_LOCAL == scope);
+    cb.copy = true;
+    PMIX_GDS_FETCH_KV(rc, peer, &cb);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_LIST_FOREACH (kv, &cb.kvs, pmix_kval_t) {
+            if (0 == val || (NULL != kv->value && PMIX_UINT32 == kv->value->type &&
+                             val == kv->value->data.uint32)) {
+                shown = true;
+            }
+        }
+    }
+    cb.key = NULL;
+    cb.proc = NULL;
+    PMIX_DESTRUCT(&cb);
+    return shown;
+}
+
+/* Does the server read rank 1's key at PMIX_LOCAL as "want"? 0: not at all. */
+static bool tb_is(const char *key, uint32_t want)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+    uint32_t got = 0;
+    bool found = false;
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, TBNS, 1);
+    cb.proc = &proc;
+    cb.key = (char *) key;
+    cb.scope = PMIX_LOCAL;
+    cb.copy = true;
+    rc = pmix_gds_base_fetch_committed(NULL, &cb);
+    if (PMIX_SUCCESS == rc && 1 == pmix_list_get_size(&cb.kvs)) {
+        kv = (pmix_kval_t *) pmix_list_get_first(&cb.kvs);
+        if (NULL != kv->value && PMIX_UINT32 == kv->value->type) {
+            got = kv->value->data.uint32;
+            found = true;
+        }
+    }
+    cb.key = NULL;
+    cb.proc = NULL;
+    PMIX_DESTRUCT(&cb);
+    return (0 == want) ? !found : (found && got == want);
+}
+
+/* Do all TB_NKEYS keys read as base + n? The first "skip" are not read. */
+static bool tb_all(uint32_t base, size_t skip)
+{
+    char key[32];
+
+    for (size_t n = skip; n < TB_NKEYS; n++) {
+        snprintf(key, sizeof(key), "tb.k%zu", n);
+        if (!tb_is(key, base + (uint32_t) n)) {
+            fprintf(stdout, "        (%s does not read as %u)\n", key, base + (unsigned) n);
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Is any of the TB_NKEYS keys shown to a client reading the chain with
+ * the value base + n? Between a re-put and the next fence the server
+ * reads the new value out of its own store, so this is the read that
+ * depends on the records then. */
+static bool tb_chain_shows_any(pmix_peer_t *peer, uint32_t base)
+{
+    char key[32];
+
+    for (size_t n = 0; n < TB_NKEYS; n++) {
+        snprintf(key, sizeof(key), "tb.k%zu", n);
+        if (tb_shown(peer, 1, key, PMIX_LOCAL, base + (uint32_t) n)) {
+            fprintf(stdout, "        (%s is shown as %u)\n", key, base + (unsigned) n);
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Commit rank 1's "tb.q" = val, qualified by "tb.qual" = 9, as
+ * lscope_change() commits a plain one. */
+static pmix_status_t tb_put_qualified(pmix_peer_t *peer, uint32_t val)
+{
+    pmix_proc_t proc;
+    pmix_kval_t *kv;
+    pmix_data_array_t *da;
+    pmix_info_t *iptr;
+    pmix_status_t rc;
+    uint32_t q = 9;
+
+    PMIX_LOAD_PROCID(&proc, TBNS, 1);
+    da = PMIx_Data_array_create(2, PMIX_INFO);
+    iptr = (pmix_info_t *) da->array;
+    PMIX_INFO_LOAD(&iptr[0], "tb.q", &val, PMIX_UINT32);
+    PMIX_INFO_LOAD(&iptr[1], "tb.qual", &q, PMIX_UINT32);
+    PMIX_INFO_SET_QUALIFIER(&iptr[1]);
+    kv = PMIX_NEW(pmix_kval_t);
+    kv->key = strdup(PMIX_QUALIFIED_VALUE);
+    PMIX_VALUE_CREATE(kv->value, 1);
+    kv->value->type = PMIX_DATA_ARRAY;
+    kv->value->data.darray = da;
+    PMIX_GDS_LOCAL_COMMITTING(rc, peer->nptr, peer, &proc, PMIX_LOCAL, kv);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_GDS_STORE_KV(rc, pmix_globals.mypeer, &proc, PMIX_LOCAL, kv);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_GDS_LOCAL_COMMITTED(rc, peer->nptr, peer, &proc, kv);
+    }
+    PMIX_RELEASE(kv);
+    return rc;
+}
+
+/* Does the server read rank 1's qualified "tb.q" as "want"? */
+static bool tb_qualified_is(uint32_t want)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_info_t qual;
+    pmix_kval_t *kv;
+    pmix_info_t *iptr;
+    size_t ni;
+    pmix_status_t rc;
+    uint32_t q = 9;
+    bool right = false;
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, TBNS, 1);
+    PMIX_INFO_LOAD(&qual, "tb.qual", &q, PMIX_UINT32);
+    PMIX_INFO_SET_QUALIFIER(&qual);
+    cb.proc = &proc;
+    cb.key = "tb.q";
+    cb.scope = PMIX_LOCAL;
+    cb.copy = true;
+    cb.info = &qual;
+    cb.ninfo = 1;
+    rc = pmix_gds_base_fetch_committed(NULL, &cb);
+    if (PMIX_SUCCESS == rc && 1 == pmix_list_get_size(&cb.kvs)) {
+        kv = (pmix_kval_t *) pmix_list_get_first(&cb.kvs);
+        right = (PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE) &&
+                 pmix_gds_base_info_array(kv->value, &iptr, &ni) && 0 < ni &&
+                 PMIX_UINT32 == iptr[0].value.type && want == iptr[0].value.data.uint32);
+    }
+    cb.key = NULL;
+    cb.proc = NULL;
+    cb.info = NULL;
+    cb.ninfo = 0;
+    PMIX_DESTRUCT(&cb);
+    PMIX_INFO_DESTRUCT(&qual);
+    return right;
+}
+
+/* Is the job-level "tb.job" shown to a client reading the job segment? */
+static bool tb_job_shown(pmix_peer_t *peer)
+{
+    pmix_cb_t cb;
+    pmix_proc_t proc;
+    pmix_status_t rc;
+    bool shown;
+
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    PMIX_LOAD_PROCID(&proc, TBNS, PMIX_RANK_WILDCARD);
+    cb.proc = &proc;
+    cb.key = "tb.job";
+    cb.copy = true;
+    cb.scope = PMIX_SCOPE_UNDEF;
+    PMIX_GDS_FETCH_KV(rc, peer, &cb);
+    shown = (PMIX_SUCCESS == rc && 0 < pmix_list_get_size(&cb.kvs));
+    cb.key = NULL;
+    cb.proc = NULL;
+    PMIX_DESTRUCT(&cb);
+    return shown;
+}
+
+/* Withdraw rank's key as a client does when its server tells it to:
+ * del_key() on a process that is not a server. Nothing else runs while
+ * the role is changed. */
+static pmix_status_t tb_client_del(pmix_peer_t *peer, const char *nspace, pmix_rank_t rank,
+                                   const char *key)
+{
+    const uint32_t role = pmix_globals.mypeer->proc_type.type;
+    pmix_proc_t proc;
+    pmix_status_t rc;
+
+    pmix_globals.mypeer->proc_type.type = PMIX_PROC_CLIENT;
+    PMIX_LOAD_PROCID(&proc, nspace, rank);
+    PMIX_GDS_DEL_KEY(rc, peer->nptr, &proc, key);
+    pmix_globals.mypeer->proc_type.type = role;
+    return rc;
+}
+
+/* Hand the module a job-info reply carrying one record, as a client
+ * attaching is handed the server's, and say how many records there are
+ * afterwards. */
+static size_t tb_deliver_record(pmix_peer_t *peer, pmix_gds_base_module_t *mod,
+                                const char *record)
+{
+    pmix_buffer_t buf;
+    pmix_kval_t kv;
+    pmix_value_t val;
+    pmix_status_t rc;
+
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    PMIX_VALUE_LOAD(&val, record, PMIX_STRING);
+    kv.key = "PMIX_GDS_SHMEM3_TOMBSTONE";
+    kv.value = &val;
+    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, &kv, 1, PMIX_KVAL);
+    PMIX_VALUE_DESTRUCT(&val);
+    if (PMIX_SUCCESS == rc) {
+        /* it describes no segment, so it is refused as job data; the
+         * record in it is taken first, or not at all */
+        (void) mod->store_job_info(TBNS, &buf);
+    }
+    PMIX_DESTRUCT(&buf);
+    return tb_records(peer);
+}
+
+/* A second thread reading rank 1's keys the way an application thread
+ * does - through the module's fetch, which takes no lock - while the
+ * main thread adds records and the index grows under it. Each key reads
+ * as its published value or not at all, and once it has read as not at
+ * all it stays that way: records are only added while this runs. */
+typedef struct {
+    pmix_peer_t *peer;
+    atomic_int stop;
+    atomic_size_t passes;
+    size_t wrong;
+    bool hidden[TB_NKEYS];
+} tb_reader_t;
+
+static void *tb_reader(void *arg)
+{
+    tb_reader_t *const r = arg;
+    char key[32];
+
+    while (!r->stop) {
+        for (size_t n = 0; n < TB_NKEYS; n++) {
+            pmix_cb_t cb;
+            pmix_proc_t proc;
+            pmix_kval_t *kv;
+            pmix_status_t rc;
+            bool seen = false;
+
+            snprintf(key, sizeof(key), "tb.k%zu", n);
+            PMIX_CONSTRUCT(&cb, pmix_cb_t);
+            PMIX_LOAD_PROCID(&proc, TBNS, 1);
+            cb.proc = &proc;
+            cb.key = key;
+            cb.scope = PMIX_LOCAL;
+            cb.get_visibility = true;
+            cb.copy = true;
+            PMIX_GDS_FETCH_KV(rc, r->peer, &cb);
+            if (PMIX_SUCCESS == rc) {
+                PMIX_LIST_FOREACH (kv, &cb.kvs, pmix_kval_t) {
+                    if (NULL == kv->value || PMIX_UINT32 != kv->value->type ||
+                        1000 + n != kv->value->data.uint32) {
+                        r->wrong++;
+                    }
+                    seen = true;
+                }
+            }
+            if (seen && r->hidden[n]) {
+                r->wrong++;
+            }
+            if (!seen) {
+                r->hidden[n] = true;
+            }
+            cb.key = NULL;
+            cb.proc = NULL;
+            PMIX_DESTRUCT(&cb);
+        }
+        r->passes++;
+    }
+    return NULL;
+}
+
+static pmix_status_t tb_put_all(pmix_peer_t *peer, uint32_t base)
+{
+    pmix_status_t rc = PMIX_SUCCESS;
+    char key[32];
+
+    for (size_t n = 0; n < TB_NKEYS && PMIX_SUCCESS == rc; n++) {
+        snprintf(key, sizeof(key), "tb.k%zu", n);
+        rc = lscope_change(peer, TBNS, 1, PMIX_LOCAL, key, base + (uint32_t) n);
+    }
+    return rc;
+}
+
+static void test_shmem3_tombstones(void)
+{
+    pmix_gds_base_module_t *mod, *was;
+    pmix_info_t *info, dir;
+    pmix_nspace_t ns;
+    pmix_peer_t *peer;
+    pmix_buffer_t *reply;
+    pmix_namespace_t *nsptr, *jobns = NULL;
+    pmix_status_t rc;
+    pmix_buffer_t buf;
+    pmix_server_trkr_t trk;
+    pmix_list_t nslist;
+    pmix_nspace_caddy_t *nsc;
+    pmix_rank_t remote[2] = {2, 3};
+    uint32_t nprocs = 4;
+    char *nodemap, *procmap;
+    const size_t *kp = NULL;
+    size_t K = 4, n;
+    int idx;
+
+    fprintf(stdout, "\n-- shmem3: a re-put or delete leaves only the records it needs --\n");
+    PMIX_CONSTRUCT(&nslist, pmix_list_t);
+
+    PMIX_INFO_LOAD(&dir, PMIX_GDS_MODULE, "shmem3", PMIX_STRING);
+    mod = pmix_gds_base_assign_module(&dir, 1);
+    PMIX_INFO_DESTRUCT(&dir);
+    if (NULL == mod || 0 != strcmp(mod->name, "shmem3")) {
+        fprintf(stdout, "    SKIP  shmem3 is not available in this build\n");
+        return;
+    }
+    idx = pmix_mca_base_var_find("pmix", "gds", "shmem3", "max_generations");
+    if (0 <= idx && PMIX_SUCCESS == pmix_mca_base_var_get_value(idx, &kp, NULL, NULL) &&
+        NULL != kp && 0 < *kp) {
+        K = *kp;
+    }
+
+    /* ranks 0-1 here, 2-3 on another node, whose data comes by modex */
+    if (0 > asprintf(&nodemap, "%s,gds-shm3tomb-node1", pmix_globals.hostname)) {
+        PMIX_DESTRUCT(&nslist);
+        return;
+    }
+    procmap = strdup("0-1;2-3");
+    PMIX_INFO_CREATE(info, 4);
+    PMIX_INFO_LOAD(&info[0], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_NODE_MAP, nodemap, PMIX_STRING);
+    PMIX_INFO_LOAD(&info[2], PMIX_PROC_MAP, procmap, PMIX_STRING);
+    {
+        uint32_t five = 5;
+        PMIX_INFO_LOAD(&info[3], "tb.job", &five, PMIX_UINT32);
+    }
+    PMIX_LOAD_NSPACE(ns, TBNS);
+    rc = PMIx_server_register_nspace(ns, 2, info, 4, NULL, NULL);
+    PMIX_INFO_FREE(info, 4);
+    free(nodemap);
+    free(procmap);
+    if (!registered(rc)) {
+        report("tombstones: a job registers", false);
+        PMIX_DESTRUCT(&nslist);
+        return;
+    }
+    PMIX_LIST_FOREACH (nsptr, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (0 == strcmp(nsptr->nspace, TBNS)) {
+            jobns = nsptr;
+            break;
+        }
+    }
+    if (NULL == jobns) {
+        report("tombstones: the job's namespace is known", false);
+        PMIX_DESTRUCT(&nslist);
+        return;
+    }
+    nsc = PMIX_NEW(pmix_nspace_caddy_t);
+    PMIX_RETAIN(jobns);
+    nsc->ns = jobns;
+    pmix_list_append(&nslist, &nsc->super);
+    memset(&trk, 0, sizeof(trk));
+    trk.collect_type = PMIX_COLLECT_YES;
+    was = jobns->compat.gds;
+    jobns->compat.gds = mod;
+    peer = mkgdspeer(TBNS, nprocs, mod);
+    reply = PMIX_NEW(pmix_buffer_t);
+    PMIX_GDS_REGISTER_JOB_INFO(rc, peer, reply);
+    PMIX_RELEASE(reply);
+    if (PMIX_SUCCESS != rc) {
+        report("tombstones: its job segment builds", false);
+        goto cleanup;
+    }
+
+    rc = tb_put_all(peer, 1000);
+    if (PMIX_SUCCESS == rc) {
+        rc = lscope_change(peer, TBNS, 1, PMIX_LOCAL, "tb.q", 1);
+    }
+    if (PMIX_SUCCESS == rc) {
+        rc = tb_put_qualified(peer, 2);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_GDS_BUILD_LOCAL(rc, peer->nptr);
+    }
+    report("tombstones: a local generation of many keys is published",
+           PMIX_SUCCESS == rc && tb_all(1000, 0));
+    report("...and nothing is recorded", 0 == tb_records(peer));
+    report("...and a client is shown the job-level key", tb_job_shown(peer));
+    report("...and the published values", tb_chain_shows_any(peer, 1000));
+
+    /* a modex generation, carrying a remote rank's key */
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    rc = build_modex_kv(&buf, TBNS, remote, 2, "tb.mx", 8, PMIX_COLLECT_YES);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_GDS_STORE_MODEX(rc, peer, TBNS, &buf, &trk);
+    }
+    PMIX_DESTRUCT(&buf);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+        PMIX_GDS_MARK_MODEX_COMPLETE(rc, peer, &nslist, &buf);
+        PMIX_DESTRUCT(&buf);
+    }
+    report("tombstones: a modex generation is published",
+           PMIX_SUCCESS == rc && tb_shown(peer, 2, "tb.mx", PMIX_SCOPE_UNDEF, 8));
+
+    rc = lscope_change(peer, TBNS, 1, PMIX_DEL_LOCAL, "tb.never", 0);
+    report("tombstones: a delete of a key never stored commits", PMIX_SUCCESS == rc);
+    report("...and records nothing", 0 == tb_records(peer));
+
+    {
+        tb_reader_t *r = calloc(1, sizeof(*r));
+        pthread_t tid;
+        size_t before = 0, during = 0;
+        bool started = false;
+
+        if (NULL != r) {
+            r->peer = peer;
+            started = (0 == pthread_create(&tid, NULL, tb_reader, r));
+        }
+        if (started) {
+            /* one whole pass first, so the reads overlap the growth */
+            while (0 == r->passes) {
+                usleep(100);
+            }
+            before = r->passes;
+        }
+        rc = tb_put_all(peer, 2000);
+        if (started) {
+            during = r->passes - before;
+            r->stop = 1;
+            pthread_join(tid, NULL);
+        }
+        report("tombstones: re-putting every published key commits", PMIX_SUCCESS == rc);
+        report("...while another thread reads every key, through the index growing twice",
+               started && 0 < during && 0 == r->wrong);
+        if (NULL != r && (0 == during || 0 != r->wrong)) {
+            fprintf(stdout, "        (%zu passes during the re-puts, %zu wrong answers)\n",
+                    during, r->wrong);
+        }
+        free(r);
+    }
+    report("...and each reads back new", tb_all(2000, 0));
+    report("...and a client reading the chain is shown none of the published values",
+           !tb_chain_shows_any(peer, 1000));
+    n = tb_records(peer);
+    report("...with one record per key withdrawn", TB_NKEYS == n);
+    if (TB_NKEYS != n) {
+        fprintf(stdout, "        (%zu records)\n", n);
+    }
+    /* the re-put takes back every value of its key, so the qualified
+     * one has to come back with the plain one it shares a key with */
+    rc = lscope_change(peer, TBNS, 1, PMIX_LOCAL, "tb.q", 3);
+    report("tombstones: re-putting a key that also has a qualified value commits",
+           PMIX_SUCCESS == rc && tb_is("tb.q", 3));
+    report("...and the qualified value still reads", tb_qualified_is(2));
+
+    /* a host withdraws a job-level key at PMIX_RANK_WILDCARD; the job
+     * segment, which is never rebuilt, goes on holding it */
+    {
+        pmix_proc_t wild;
+        PMIX_LOAD_PROCID(&wild, TBNS, PMIX_RANK_WILDCARD);
+        PMIX_GDS_DEL_KEY(rc, peer->nptr, &wild, "tb.job");
+    }
+    report("tombstones: withdrawing a job-level key records it",
+           PMIX_SUCCESS == rc && TB_NKEYS + 2 == tb_records(peer));
+    report("...and a client is not shown it", !tb_job_shown(peer));
+
+    /* and a remote rank's key, which only the modex holds */
+    {
+        pmix_proc_t r2;
+        PMIX_LOAD_PROCID(&r2, TBNS, 2);
+        PMIX_GDS_DEL_KEY(rc, peer->nptr, &r2, "tb.mx");
+    }
+    report("tombstones: withdrawing a modex key records it",
+           PMIX_SUCCESS == rc && TB_NKEYS + 3 == tb_records(peer));
+    report("...and a client is not shown it", !tb_shown(peer, 2, "tb.mx", PMIX_SCOPE_UNDEF, 0));
+
+    rc = lscope_change(peer, TBNS, 1, PMIX_DEL_LOCAL, "tb.k0", 0);
+    report("tombstones: deleting one of them commits", PMIX_SUCCESS == rc);
+    report("...and it reads as gone, the others as before",
+           tb_is("tb.k0", 0) && tb_all(2000, 1));
+
+    /* each fence brings a new key, so each builds a generation, and one
+     * of them is whole: the chain then holds fewer than K + 2. Nothing is
+     * re-put after the last. */
+    for (n = 0; n <= K && PMIX_SUCCESS == rc; n++) {
+        char key[32];
+        snprintf(key, sizeof(key), "tb.tick%zu", n);
+        rc = lscope_change(peer, TBNS, 1, PMIX_LOCAL, key, (uint32_t) (n + 1));
+        if (PMIX_SUCCESS == rc) {
+            PMIX_GDS_BUILD_LOCAL(rc, peer->nptr);
+        }
+    }
+    report("tombstones: fences up to a whole generation build",
+           PMIX_SUCCESS == rc && count_local_segments(TBNS) <= K);
+    n = tb_records(peer);
+    report("...which drops every record it leaves nothing to shadow, keeping the job-level "
+           "and modex ones", 2 == n);
+    report("...so a client is still not shown the withdrawn job-level key", !tb_job_shown(peer));
+    report("...nor the withdrawn modex key", !tb_shown(peer, 2, "tb.mx", PMIX_SCOPE_UNDEF, 0));
+    if (2 != n) {
+        fprintf(stdout, "        (%zu records)\n", n);
+    }
+    report("...and every key still reads as it should",
+           tb_is("tb.k0", 0) && tb_all(2000, 1));
+    report("...and a client reading the whole generation is shown the current values",
+           tb_shown(peer, 1, "tb.k5", PMIX_LOCAL, 2005) && !tb_shown(peer, 1, "tb.k0", PMIX_LOCAL, 0));
+    report("...and the qualified value still reads", tb_qualified_is(2));
+
+    rc = lscope_change(peer, TBNS, 1, PMIX_LOCAL, "tb.k1", 7);
+    report("tombstones: a re-put after it records one again",
+           PMIX_SUCCESS == rc && 3 == tb_records(peer) && tb_is("tb.k1", 7));
+
+    /* a client holding a modex generation takes the server's test */
+    rc = tb_client_del(peer, TBNS, 1, "tb.never");
+    report("tombstones: a client holding a modex generation records no key it does not hold",
+           PMIX_SUCCESS == rc && 3 == tb_records(peer));
+    rc = tb_client_del(peer, TBNS, 1, "tb.k2");
+    report("...and records one it holds", PMIX_SUCCESS == rc && 4 == tb_records(peer));
+
+    /* a record handed over in the job-info reply names a decimal rank */
+    {
+        static const char *bad[] = {TBNS ":1x:tb.k3", TBNS ":-1:tb.k3", TBNS ": 1:tb.k3",
+                                    TBNS ":+1:tb.k3", TBNS ":4294967296:tb.k3",
+                                    TBNS ":4294967295:tb.k3", TBNS "::tb.k3"};
+        const size_t had = tb_records(peer);
+        bool none = true;
+        for (size_t b = 0; b < sizeof(bad) / sizeof(bad[0]); b++) {
+            n = tb_deliver_record(peer, mod, bad[b]);
+            if (had != n) {
+                fprintf(stdout, "        (\"%s\" was taken)\n", bad[b]);
+                none = false;
+            }
+        }
+        report("tombstones: a handed-over record whose rank is not a rank is refused", none);
+        report("...and one whose rank is",
+               none && had + 1 == tb_deliver_record(peer, mod, TBNS ":1:tb.k3"));
+    }
+
+cleanup:
+    PMIX_LIST_DESTRUCT(&nslist);
+    jobns->compat.gds = was;
+    PMIX_GDS_DEL_NSPACE(rc, TBNS);
+    PMIX_RELEASE(peer);
+}
+
 /* Fetch one modex key for a rank and say whether it holds the value
  * build_modex_nkv() gave it. */
 static bool modex_key_reads_back(pmix_peer_t *peer, const char *nspace,
@@ -6970,6 +7598,7 @@ int main(int argc, char **argv)
     test_shmem3_modex_skips_own();
     test_shmem3_local_scope();
     test_shmem3_one_copy();
+    test_shmem3_tombstones();
     test_session_registration();
     test_session_registration_from_progress_thread();
     test_session_update();

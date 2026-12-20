@@ -58,6 +58,22 @@ PMIX_EXPORT pmix_status_t pmix_hash_fetch(pmix_hash_table_t *table, pmix_rank_t 
                                           pmix_list_t *kvals,
                                           pmix_keyindex_t *kidx);
 
+/* Every value one rank holds of "key" - the plain one and each
+ * qualified one, as pmix_hash_fetch() with a NULL key would give them -
+ * appended to "kvals". The cost is one pass over the rank's entries,
+ * comparing key ids, and a copy of each match only. "rank" is a real
+ * rank or PMIX_RANK_WILDCARD (job-level data), not PMIX_RANK_UNDEF.
+ * PMIX_ERR_NOT_FOUND if it holds none; on any other failure
+ * nothing is left appended. */
+PMIX_EXPORT pmix_status_t pmix_hash_fetch_every(pmix_hash_table_t *table, pmix_rank_t rank,
+                                                const char *key, pmix_list_t *kvals,
+                                                pmix_keyindex_t *kidx);
+
+/* Does one rank hold any value of "key"? As pmix_hash_fetch_every(),
+ * copying nothing. False for anything it cannot look up. */
+PMIX_EXPORT bool pmix_hash_holds(pmix_hash_table_t *table, pmix_rank_t rank,
+                                 const char *key, pmix_keyindex_t *kidx);
+
 /* Fetch "key" from the lowest-numbered rank below "maxrank" that holds
  * it - the answer a caller wants when it knows the key but not which
  * rank published it.

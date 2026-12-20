@@ -666,8 +666,9 @@ typedef enum {
  * it: a modex generation up to the one current when it was made, and a
  * local generation below the count held then (pmix_gds_shmem3_local_count).
  *
- * The list is empty for every job nobody has deleted from, which is the
- * ordinary case, so this costs a NULL test on the usual path. */
+ * There is no index for every job nobody has deleted from, which is the
+ * ordinary case, so this costs a NULL test on the usual path; otherwise
+ * it walks the one bucket the rank and key fall in. */
 static bool tombstoned(
     pmix_gds_shmem3_job_t *job,
     pmix_rank_t rank,
@@ -675,14 +676,16 @@ static bool tombstoned(
     uint32_t generation,
     ts_chain_t chain
 ) {
+    pmix_gds_shmem3_tombstone_index_t *const ix =
+        atomic_load_explicit(&job->tombstones, memory_order_acquire);
     pmix_gds_shmem3_tombstone_t *t;
 
-    if (NULL == key) {
+    if (NULL == key || NULL == ix) {
         return false;
     }
-    /* Entering the chain is one acquire-load; the ->prior pointers are
+    /* Entering a bucket is one acquire-load; the ->prior pointers are
      * immutable, so the rest of the walk needs nothing. */
-    for (t = atomic_load_explicit(&job->tombstones, memory_order_acquire);
+    for (t = pmix_gds_shmem3_tombstone_by_key(ix, rank, key);
          NULL != t; t = t->prior) {
         if (t->rank != rank || NULL == t->key || 0 != strcmp(t->key, key)) {
             continue;
@@ -706,16 +709,24 @@ static bool tombstoned(
 }
 
 /* Has this job withdrawn any key of this rank - of any rank, for
- * PMIX_RANK_UNDEF? Same lock-free walk as tombstoned(). */
+ * PMIX_RANK_UNDEF? Same lock-free walk as tombstoned(), over the rank's
+ * bucket. */
 static bool has_tombstone(
     pmix_gds_shmem3_job_t *job,
     pmix_rank_t rank
 ) {
+    pmix_gds_shmem3_tombstone_index_t *const ix =
+        atomic_load_explicit(&job->tombstones, memory_order_acquire);
     pmix_gds_shmem3_tombstone_t *t;
 
-    for (t = atomic_load_explicit(&job->tombstones, memory_order_acquire);
-         NULL != t; t = t->prior) {
-        if (PMIX_RANK_UNDEF == rank || t->rank == rank) {
+    if (NULL == ix) {
+        return false;
+    }
+    if (PMIX_RANK_UNDEF == rank) {
+        return 0 < atomic_load_explicit(&ix->count, memory_order_acquire);
+    }
+    for (t = pmix_gds_shmem3_tombstone_by_rank(ix, rank); NULL != t; t = t->rank_prior) {
+        if (t->rank == rank) {
             return true;
         }
     }
@@ -1330,7 +1341,11 @@ pmix_gds_shmem3_modex_held(
  * before, so a NULL-key read consults all of them and drops what a newer
  * one already supplied. A generation keeps the two scopes in two tables,
  * "tables" naming which to read; a value is in only one of them, as in
- * our store. See "Local data" in shmem3.rst. */
+ * our store. See "Local data" in shmem3.rst.
+ *
+ * "every" asks for every value of "key" - the plain one and each
+ * qualified one - which is walked as a NULL-key read is, over every
+ * generation, but copying only that key's values. */
 static pmix_status_t
 local_fetch_tables(
     pmix_gds_shmem3_job_t *job,
@@ -1339,6 +1354,7 @@ local_fetch_tables(
     const char *key,
     pmix_info_t *qualifiers,
     size_t nqual,
+    bool every,
     pmix_list_t *kvs
 ) {
     pmix_gds_shmem3_seg_t *seg;
@@ -1356,16 +1372,18 @@ local_fetch_tables(
         }
         mark = pmix_list_get_size(kvs);
         if (0 != (tables & LOCAL_TAB_LOCAL) && NULL != sm->hashtab) {
-            r2 = pmix_hash_fetch(sm->hashtab, rank, key, qualifiers,
-                                 nqual, kvs, sm->keyindex);
+            r2 = every ? pmix_hash_fetch_every(sm->hashtab, rank, key, kvs, sm->keyindex)
+                       : pmix_hash_fetch(sm->hashtab, rank, key, qualifiers,
+                                         nqual, kvs, sm->keyindex);
             if (PMIX_SUCCESS != r2 && !segment_missed(r2)) {
                 return r2;
             }
             any = any || (PMIX_SUCCESS == r2);
         }
         if (0 != (tables & LOCAL_TAB_GLOBAL) && NULL != sm->globaltab) {
-            r2 = pmix_hash_fetch(sm->globaltab, rank, key, qualifiers,
-                                 nqual, kvs, sm->keyindex);
+            r2 = every ? pmix_hash_fetch_every(sm->globaltab, rank, key, kvs, sm->keyindex)
+                       : pmix_hash_fetch(sm->globaltab, rank, key, qualifiers,
+                                         nqual, kvs, sm->keyindex);
             if (PMIX_SUCCESS != r2 && !segment_missed(r2)) {
                 return r2;
             }
@@ -1375,7 +1393,7 @@ local_fetch_tables(
             continue;
         }
         drop_tombstoned(job, rank, kvs, seg->generation, TS_LOCAL, mark);
-        if (NULL != key) {
+        if (NULL != key && !every) {
             if (pmix_list_get_size(kvs) > mark) {
                 return PMIX_SUCCESS;
             }
@@ -1397,7 +1415,7 @@ local_fetch(
     size_t nqual,
     pmix_list_t *kvs
 ) {
-    return local_fetch_tables(job, LOCAL_TAB_BOTH, rank, key, qualifiers, nqual, kvs);
+    return local_fetch_tables(job, LOCAL_TAB_BOTH, rank, key, qualifiers, nqual, false, kvs);
 }
 
 pmix_status_t
@@ -1408,7 +1426,83 @@ pmix_gds_shmem3_local_held(
     pmix_list_t *kvs
 ) {
     return local_fetch_tables(job, global ? LOCAL_TAB_GLOBAL : LOCAL_TAB_LOCAL, rank, NULL,
-                              NULL, 0, kvs);
+                              NULL, 0, false, kvs);
+}
+
+pmix_status_t
+pmix_gds_shmem3_local_held_key(
+    pmix_gds_shmem3_job_t *job,
+    pmix_rank_t rank,
+    bool global,
+    const char *key,
+    pmix_list_t *kvs
+) {
+    if (NULL == key) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    return local_fetch_tables(job, global ? LOCAL_TAB_GLOBAL : LOCAL_TAB_LOCAL, rank, key,
+                              NULL, 0, true, kvs);
+}
+
+/* Does any segment on one of this job's chains hold a value of rank's
+ * key - its job data, its modex or its local data? */
+bool
+pmix_gds_shmem3_seg_holds(
+    pmix_gds_shmem3_seg_t *seg,
+    pmix_rank_t rank,
+    const char *key
+) {
+    pmix_gds_shmem3_shared_modex_data_t *const sm = seg->smdata;
+
+    return NULL != sm &&
+           ((NULL != sm->hashtab && pmix_hash_holds(sm->hashtab, rank, key, sm->keyindex)) ||
+            (NULL != sm->globaltab && pmix_hash_holds(sm->globaltab, rank, key, sm->keyindex)));
+}
+
+bool
+pmix_gds_shmem3_chains_hold(
+    pmix_gds_shmem3_job_t *job,
+    pmix_rank_t rank,
+    const char *key
+) {
+    pmix_gds_shmem3_seg_t *seg;
+
+    /* PMIX_RANK_WILDCARD is where job-level keys are kept, and a host
+     * withdraws one at that rank */
+    if (PMIX_RANK_UNDEF == rank || NULL == key) {
+        return false;
+    }
+    if (pmix_gds_shmem3_job_holds(job, rank, key)) {
+        return true;
+    }
+    for (seg = pmix_gds_shmem3_chain_head(&job->modex_chain); NULL != seg; seg = seg->prior) {
+        if (pmix_gds_shmem3_seg_holds(seg, rank, key)) {
+            return true;
+        }
+    }
+    for (seg = pmix_gds_shmem3_chain_head(&job->local_chain); NULL != seg; seg = seg->prior) {
+        if (pmix_gds_shmem3_seg_holds(seg, rank, key)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool
+pmix_gds_shmem3_job_holds(
+    pmix_gds_shmem3_job_t *job,
+    pmix_rank_t rank,
+    const char *key
+) {
+    for (pmix_gds_shmem3_seg_t *seg = pmix_gds_shmem3_chain_head(&job->job_chain);
+         NULL != seg; seg = seg->prior) {
+        pmix_gds_shmem3_shared_job_data_t *const sd = seg->smdata;
+        if (NULL != sd && NULL != sd->local_hashtab &&
+            pmix_hash_holds(sd->local_hashtab, rank, key, sd->keyindex)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool
@@ -1426,7 +1520,7 @@ pmix_gds_shmem3_local_holds(
 
     PMIX_CONSTRUCT(&kvs, pmix_list_t);
     rc = local_fetch_tables(job, global ? LOCAL_TAB_GLOBAL : LOCAL_TAB_LOCAL, rank, key,
-                            qualifiers, nqual, &kvs);
+                            qualifiers, nqual, false, &kvs);
     found = (PMIX_ERR_NOMEM == rc || (PMIX_SUCCESS == rc && 0 < pmix_list_get_size(&kvs)));
     PMIX_LIST_DESTRUCT(&kvs);
     return found;
@@ -1739,7 +1833,8 @@ store_fetch(
         case STORE_LOCAL:
             return local_fetch(job, rank, key, qualifiers, nqual, kvs);
         case STORE_LOCAL_GLOBAL:
-            return local_fetch_tables(job, LOCAL_TAB_GLOBAL, rank, key, qualifiers, nqual, kvs);
+            return local_fetch_tables(job, LOCAL_TAB_GLOBAL, rank, key, qualifiers, nqual, false,
+                                      kvs);
         case STORE_MODEX:
             return modex_fetch(job, rank, key, qualifiers, nqual, kvs);
     }
@@ -1993,7 +2088,7 @@ shmem3_fetch_from_job(
         (PMIX_LOCAL == scope || PMIX_GLOBAL == scope)) {
         return local_fetch_tables(job,
                                   (PMIX_LOCAL == scope) ? LOCAL_TAB_LOCAL : LOCAL_TAB_GLOBAL,
-                                  proc->rank, key, qualifiers, nqual, kvs);
+                                  proc->rank, key, qualifiers, nqual, false, kvs);
     }
 
     /* Everything else reads the stores as the scope names them: the job's
@@ -2063,7 +2158,7 @@ shmem3_fetch_from_job(
             if (PMIX_SUCCESS != rc && PMIX_ERR_NOMEM != rc) {
                 /* the PMIX_GLOBAL table was read above */
                 rc = local_fetch_tables(job, LOCAL_TAB_LOCAL, proc->rank, key, qualifiers,
-                                        nqual, kvs);
+                                        nqual, false, kvs);
             }
         }
         if (PMIX_ERR_NOMEM == rc) {
@@ -2089,9 +2184,11 @@ shmem3_fetch_from_job(
  * segment is written once, before any client can see it, and never
  * again; nothing this read can reach is unmapped until it has ended; and
  * the two things this walks alongside the segments - the modex
- * generations and the tombstones - are chains whose nodes are complete
- * before they are published and never rewritten. So entering either is
- * one acquire-load and the walk that follows needs no synchronization.
+ * generations and the tombstones' buckets - are chains whose nodes are
+ * complete before they are published and never rewritten. So entering a
+ * chain is one acquire-load (two for a bucket: the index, then its head)
+ * and the walk that follows needs no synchronization. An index that is
+ * replaced is retired, as a segment is.
  *
  * That is the property this component exists for: a library pulling
  * thousands of values through PMIx_Get during its init pays no lock on
