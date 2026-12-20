@@ -170,13 +170,15 @@ pmix_status_t pmix_server_commit(pmix_peer_t *peer, pmix_buffer_t *buf)
         while (PMIX_SUCCESS == rc) {
             /* Only a key PMIx_Put takes may be committed - the "pmix"
              * prefix belongs to the Standard and the library, except for
-             * the PMIX_QUALIFIED_VALUE carrier (pmix_key_may_be_put). A
-             * reserved key is dropped here, before it reaches the store or
-             * the modex log, and the rest of the commit goes ahead: the
-             * client's own keys are no less valid for having arrived
-             * beside it. This client library refuses such a key at
-             * PMIx_Put, so it reaches us only from a peer that does not. */
-            if (NULL != kp->key && !pmix_key_may_be_put(kp->key)) {
+             * the PMIX_QUALIFIED_VALUE carrier, whose first element names
+             * the key the value is stored under and is held to the same
+             * rule (pmix_value_may_be_put). A reserved key is dropped
+             * here, before it reaches the store or the modex log, and the
+             * rest of the commit goes ahead: the client's own keys are no
+             * less valid for having arrived beside it. This client library
+             * refuses such a key at PMIx_Put, so it reaches us only from a
+             * peer that does not. */
+            if (NULL != kp->key && !pmix_value_may_be_put(kp->key, kp->value)) {
                 pmix_output_verbose(1, pmix_server_globals.fence_output,
                                     "%s commit from %s: dropping reserved key %s",
                                     PMIX_NAME_PRINT(&pmix_globals.myid),

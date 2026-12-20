@@ -2561,8 +2561,10 @@ PMIX_EXPORT pmix_status_t PMIx_Put(pmix_scope_t scope,
      * the same man page documents it as *the* way to post a value with
      * qualifiers, the caller's own key being the first element of the
      * data array it carries. So the prefix is refused except for that
-     * one carrier. */
-    if (PMIX_UNLIKELY(!pmix_key_may_be_put(key))) {
+     * one carrier - and for the carrier, the first element's key is held
+     * to the same rule, since that is the key the value is stored under.
+     * Its qualifiers may carry any key. */
+    if (PMIX_UNLIKELY(!pmix_value_may_be_put(key, val))) {
         return PMIX_ERR_BAD_PARAM;
     }
     /* A delete names a key to remove and carries no value; anything else
