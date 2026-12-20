@@ -70,6 +70,8 @@ The following rendezvous files are provided:
 
 * if ``PMIX_LAUNCHER_RENDEZVOUS_FILE`` is given (either via an attribute to an "init" function
   or as an envar), then the specified file (including any required path elements) will be created.
+  Path elements below the server's tmpdir are created one at a time, without following a symbolic
+  link, and one already there is used only if the server's user owns it.
 
 * if the server declares that it will support tool connections (i.e., the ``PMIX_SERVER_TOOL_SUPPORT``
   attribute was provided to ``PMIx_server_init``), then the following rendezvous files will be created

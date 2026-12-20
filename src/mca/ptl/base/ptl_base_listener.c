@@ -854,6 +854,76 @@ leave:
                         "ptl:base: the directory %s will be left at finalize", dirname);
 }
 
+/* Make and open the directory a server puts a file in, when it lies
+ * below one of the server's tmpdirs - checked at init
+ * (ptl_base_tmpdir.c). The part of the path below the tmpdir is made one
+ * component at a time, each reached without following a symlink and, if
+ * it was already there, used only if it is ours; the descriptor returned
+ * is on the directory that walk reached (pmix_os_dirpath_open_dir_under()).
+ * -1 with *rc PMIX_ERR_NOT_FOUND when the path is not below a tmpdir -
+ * a tmpdir itself, or a path outside them, is the host's - else -1 with
+ * *rc PMIX_ERR_SILENT once reported, or the descriptor with *created */
+static int open_dir_below_tmpdir(const char *dirname, mode_t mode, bool *created,
+                                 pmix_status_t *rc)
+{
+    const char *roots[2] = {pmix_ptl_base.session_tmpdir, pmix_ptl_base.system_tmpdir};
+    const char *tail;
+    char *root;
+    size_t len;
+    int i, fd;
+
+    *rc = PMIX_ERR_NOT_FOUND;
+    /* A tmpdir itself is the host's, even one that lies inside the other
+     * tmpdir - the system tmpdir is often named inside the session one */
+    for (i = 0; i < 2; i++) {
+        if (NULL == roots[i]) {
+            continue;
+        }
+        len = strlen(roots[i]);
+        while (1 < len && PMIX_PATH_SEP[0] == roots[i][len - 1]) {
+            --len;
+        }
+        if (0 != strncmp(dirname, roots[i], len)) {
+            continue;
+        }
+        tail = dirname + len;
+        while (PMIX_PATH_SEP[0] == *tail) {
+            ++tail;
+        }
+        if ('\0' == *tail) {
+            return -1;
+        }
+    }
+    for (i = 0; i < 2; i++) {
+        if (NULL == roots[i]) {
+            continue;
+        }
+        len = strlen(roots[i]);
+        while (1 < len && PMIX_PATH_SEP[0] == roots[i][len - 1]) {
+            --len;
+        }
+        /* "/" is no tmpdir to walk below: everything is */
+        if (2 > len || 0 != strncmp(dirname, roots[i], len) ||
+            (PMIX_PATH_SEP[0] != dirname[len] && '\0' != dirname[len])) {
+            continue;
+        }
+        tail = dirname + len;
+        while (PMIX_PATH_SEP[0] == *tail) {
+            ++tail;
+        }
+        root = strndup(roots[i], len);
+        if (NULL == root) {
+            *rc = PMIX_ERR_NOMEM;
+            return -1;
+        }
+        fd = pmix_os_dirpath_open_dir_under(root, tail, mode, created);
+        free(root);
+        *rc = (0 > fd) ? PMIX_ERR_SILENT : PMIX_SUCCESS;
+        return fd;
+    }
+    return -1;
+}
+
 /* Open a directory a server puts its files in, making it with the given
  * mode if it is not there. One this call makes is held in `made`, if
  * given, which pmix_ptl_close removes from wherever it has come to be. The descriptor,
@@ -863,6 +933,23 @@ static int open_dir(const char *dirname, mode_t mode, pmix_ptl_made_dir_t *made,
                     pmix_status_t *rc)
 {
     int dirfd;
+    bool created = false;
+
+    dirfd = open_dir_below_tmpdir(dirname, mode, &created, rc);
+    if (0 <= dirfd) {
+        if (created && NULL != made) {
+            made->created = true;
+            hold_made_dir(made, dirname, dirfd, mode);
+        }
+        *rc = PMIX_SUCCESS;
+        return dirfd;
+    }
+    if (PMIX_ERR_NOT_FOUND != *rc) {
+        if (PMIX_ERR_SILENT != *rc) {
+            PMIX_ERROR_LOG(*rc);
+        }
+        return -1;
+    }
 
     *rc = pmix_os_dirpath_create(dirname, mode);
     if (PMIX_ERR_SILENT == *rc) {

@@ -280,7 +280,12 @@ Connection attributes
 * ``PMIX_LAUNCHER_RENDEZVOUS_FILE`` (char\*) |mdash| full pathname of an
   additional rendezvous file in which the server is to write its contact
   information |mdash| for example, so that a debugger can find a launcher.
-  Missing directories on the path are created. The file is written whether or
+  Missing directories on the path are created. Below the server's tmpdir
+  (``PMIX_SERVER_TMPDIR`` or ``PMIX_SYSTEM_TMPDIR``) they are made one at a
+  time, without following a symbolic link, and one that is already there is
+  used only if the server's user owns it; otherwise the server does not
+  start. A path anywhere else is made as named, so every directory on it
+  should be writable only by the server's user or root. The file is written whether or
   not ``PMIX_SERVER_TOOL_SUPPORT`` is given; a tool that reads it is accepted
   only with that attribute.
 * ``PMIX_CONNECT_TO_SYSTEM``, ``PMIX_CONNECT_SYSTEM_FIRST``,
