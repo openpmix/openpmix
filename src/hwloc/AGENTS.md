@@ -232,7 +232,35 @@ After acquiring the topology it
 optionally *shares* it: exports v2 + v1 XML into
 `pmix_server_globals.gdata` (so clients can fetch it) and, unless
 `hole_kind == VMEM_HOLE_NONE`, writes it to a shmem segment in the
-session dir and advertises the file/addr/size keys. All of the
+session dir and advertises the file/addr/size keys.
+
+The segment file (`create_shmem_file()`, `shmem_file_is_ours()`,
+`shmem_file_discard()`):
+
+- **A name of the server's own:** `hwloc.<pid>.<random>.sm`, created
+  exclusively relative to a descriptor on the tmpdir, never following a
+  link. A name already there is never removed or reused - another is
+  tried, up to eight times - so servers sharing a tmpdir each keep their
+  own file, and nothing anyone else put there is touched.
+- **Storage before the write:** `reserve_blocks()` allocates the whole
+  length (`posix_fallocate`, else zeros through `pwrite`) before
+  `hwloc_shmem_topology_write()`, which sizes the file and writes it
+  through a shared mapping. A page the filesystem has no room for when
+  that mapping first touches it is a SIGBUS, not an error, and the
+  free-space check (`enough_space()`) runs before the file exists.
+- **Readable by its owner only (0600).** Clients of the server's own
+  user - or root - open it; any other client's open fails and it reads
+  the XML. It is not made readable to them: see "Keep the segment
+  `0600`" below. Sharing the topology in memory is an optimization, not
+  a requirement.
+- **Checked by identity:** before it is advertised, and before it is
+  removed at finalize, the name must still lead to the file created
+  (device and inode against the held descriptor). Otherwise it is not
+  advertised, and whatever is at the name is left alone.
+- `test/unit/hwloc_share.c` runs two servers in one tmpdir (Linux: it
+  needs a VM hole; as root it runs them as another user, and checks
+  that a root server's file cannot be opened by another user); `test/unit/rndz_stale.c` moves the
+  tmpdir away and plants a decoy at the file's old name. All of the
 `PMIX_HWLOC_*`/`PMIX_LOCAL_TOPO` keys it publishes are **deprecated keys
 kept for older RMs** — see [`pmix_deprecated.h`](../../include/pmix_deprecated.h);
 they are intentionally still emitted.
@@ -245,10 +273,10 @@ every client to have the *same* address range free. `set_flags` +
 from the `PMIX_MCA_pmix_hwloc_hole_kind` param (`none|begin|biggest|libs|
 heap|stack`, default `biggest` — note the doubled `pmix_hwloc`, per the
 warning above). If a hole can't be found or the backing store
-lacks space (`enough_space()`), the code **degrades gracefully to XML** —
-none of these are fatal. The two `help-ploc.txt` topics (`target full`,
-`sys call fail`) explain the shmem-disable escape hatch
-(`PMIX_MCA_gds=hash`) to users.
+lacks space (`enough_space()`, then `reserve_blocks()`), the code
+**degrades gracefully to XML** — none of these are fatal. The two
+`help-ploc.txt` topics (`target full`, `sys call fail`) are shown only at
+`hwloc` verbosity above 1.
 
 ## The datatype handlers (`pmix_hwloc_datatype.c`)
 
@@ -1092,7 +1120,7 @@ harness comes in:
 | `PMIX_LOCALITY_STRING` **as the host stores it**, fed to `PMIx_Get_relative_locality` | same |
 | the **multi-node answer** — on one host every peer is a node-mate, so a run cannot distinguish a correct result from "everything is local" | same (the exerciser fails itself if it finds no off-node peer) |
 | the **XML fallback** when no VM hole is available (`hwloc_hole_kind=none`) | `run-topology.sh` runs the whole suite a second time with shmem disabled |
-| the shmem segment actually being **reclaimed** at daemon teardown | `run-topology.sh` checks for a surviving `hwloc.sm` |
+| the shmem segment actually being **reclaimed** at daemon teardown | `run-topology.sh` checks for a surviving `hwloc.<pid>.<random>.sm` |
 | a process **re-sharing a topology it adopted** — the XML must be published even though the segment cannot be (item 21) | not yet exercised; would need a second-level server between the daemon and its clients |
 
 Item 8 is the cautionary tale for all of this: the unit test had hand-written

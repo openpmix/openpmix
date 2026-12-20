@@ -27,6 +27,10 @@
  *     its owner can write it, with the same group exception; or else it
  *     passes the rule for the directories above, as /tmp does.
  *
+ * A path that cannot be resolved - a loop of symbolic links, a directory
+ * the server may not search - or a directory on it that cannot be
+ * examined, is not one the walk can judge, and is treated as failing it.
+ *
  * Failing that, the server refuses to start - or only says so, with
  * ptl_base_tmpdir_check=warn, or does not look, with "silent": for a
  * container whose tmpdir is a world-writable volume no other user shares,
@@ -51,6 +55,7 @@
 #include "src/util/pmix_output.h"
 #include "src/util/pmix_printf.h"
 #include "src/util/pmix_show_help.h"
+#include "src/util/pmix_string_copy.h"
 
 pmix_ptl_dir_verdict_t pmix_ptl_base_judge_dir(uid_t owner, mode_t mode, bool last, uid_t euid,
                                                bool owner_unmapped, bool upg)
@@ -131,6 +136,21 @@ static bool unmapped(uid_t owner)
                                                         &out);
 }
 
+/* A directory of the path that could not be judged: it is there, but
+ * the path could not be resolved or the directory examined. Reported as
+ * an unsafe one is, and refused unless warn */
+static bool unresolved(const char *what, const char *tmpdir, const char *dir, int err, bool warn)
+{
+    if (warn) {
+        pmix_show_help("help-ptl-base.txt", "tmpdir-unresolved-warn", true, what, tmpdir, dir,
+                       strerror(err), err);
+    } else {
+        pmix_show_help("help-ptl-base.txt", "tmpdir-unresolved", true, what, tmpdir, dir,
+                       strerror(err), err);
+    }
+    return warn;
+}
+
 /* judge one directory of the path, reporting a failure */
 static bool check_dir(const char *what, const char *tmpdir, const char *dir, bool last, bool warn)
 {
@@ -139,8 +159,12 @@ static bool check_dir(const char *what, const char *tmpdir, const char *dir, boo
     const char *why;
 
     if (0 != lstat(dir, &st)) {
-        /* gone already: nothing here to judge */
-        return true;
+        if (ENOENT == errno) {
+            /* gone already: nothing here to judge */
+            return true;
+        }
+        /* there, but we cannot see what it is */
+        return unresolved(what, tmpdir, dir, errno, warn);
     }
     v = pmix_ptl_base_judge_dir(st.st_uid, st.st_mode, last, geteuid(), unmapped(st.st_uid),
                                 0 != (st.st_mode & S_IWGRP) &&
@@ -173,16 +197,27 @@ static bool check_one(const char *what, const char *tmpdir, bool warn)
      * part is judged as a directory above it */
     found = strdup(tmpdir);
     if (NULL == found) {
-        return true;
+        return unresolved(what, tmpdir, tmpdir, ENOMEM, warn);
     }
     while (NULL == realpath(found, resolved)) {
+        const int err = errno;
+
         p = strrchr(found, '/');
-        if (ENOENT != errno || NULL == p || p == found) {
+        if (ENOENT != err || NULL == p) {
+            /* a path that cannot be resolved - a loop of links, a
+             * directory we may not search, a name too long - is not one
+             * we can judge, and nor is a relative one that is not there */
+            const bool ok = unresolved(what, tmpdir, found, err, warn);
             free(found);
-            return true;
+            return ok;
+        }
+        exists = false;
+        if (p == found) {
+            /* only the root is there */
+            pmix_string_copy(resolved, "/", sizeof(resolved));
+            break;
         }
         *p = '\0';
-        exists = false;
     }
     free(found);
 

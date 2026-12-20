@@ -182,9 +182,9 @@ typedef bool (*pmix_os_dirpath_reclaim_fn_t)(const char *path, void *cbdata);
 /**
  * Create a file fresh at a name PMIx composes, reclaiming a leftover once.
  *
- * The names that go through here - a segment backing file, hwloc.sm, a
- * rendezvous file - are built from PMIx's own naming scheme, usually with
- * a pid in them, so anything already at the name is either left over from
+ * The names that go through here - a rendezvous file, say - are built
+ * from PMIx's own naming scheme, usually with a pid in them, so anything
+ * already at the name is either left over from
  * an earlier run whose pid has come round again or something this code
  * did not put there. The create is therefore O_CREAT | O_EXCL through
  * pmix_os_dirpath_open_file(), which declines both, a symlink included.

@@ -1125,9 +1125,8 @@ static void test_destroy_base_swapped_during_walk(void)
 /* ------------------------------------------------------------------ */
 /* pmix_os_dirpath_create_file                                         */
 /*                                                                     */
-/* The segment backing files, hwloc.sm and the rendezvous files are    */
-/* all created through this: exclusively, with a leftover at the name  */
-/* reclaimed once and never more than once.                            */
+/* The rendezvous files are created through this: exclusively, with  */
+/* a leftover at the name reclaimed once and never more than once.     */
 /* ------------------------------------------------------------------ */
 
 static int file_size(const char *path)
