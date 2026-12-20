@@ -2837,6 +2837,50 @@ int main(int argc, char **argv)
         report("...the qualified value is logged", c.logged[2]);
         report("...and it counts as a commit",
                nlog0 + 2 == c.nlog && ncommit0 + 1 == c.ncommit && c.recvd);
+        nlog0 = c.nlog;
+        ncommit0 = c.ncommit;
+
+        /* a qualified value is stored under its first element's key, so a
+         * reserved key there is dropped like any other - with an ordinary
+         * key beside it still stored */
+        {
+            static const char *qrkeys[] = {"pmix.ut.planted", "commit-ut.qr.ok", NULL};
+            /* (the first is the inner key; probed only so the order of
+             * found[] and logged[] matches the commit) */
+
+            msg = PMIX_NEW(pmix_buffer_t);
+            PMIX_INFO_LOAD(&qual[0], qrkeys[0], "planted", PMIX_STRING);
+            PMIX_INFO_LOAD(&qual[1], "commit-ut.qr.qualifier", "q", PMIX_STRING);
+            PMIX_INFO_SET_QUALIFIER(&qual[1]);
+            qarr.type = PMIX_INFO;
+            qarr.size = 2;
+            qarr.array = qual;
+            PMIX_VALUE_CONSTRUCT(&v[0]);
+            v[0].type = PMIX_DATA_ARRAY;
+            v[0].data.darray = &qarr;
+            kvs[0].key = PMIX_QUALIFIED_VALUE;
+            kvs[0].value = &v[0];
+            PMIX_VALUE_LOAD(&v[1], "ok", PMIX_STRING);
+            kvs[1].key = (char *) qrkeys[1];
+            kvs[1].value = &v[1];
+            packed = commit_block(msg, PMIX_REMOTE, kvs, 2);
+            PMIX_VALUE_DESTRUCT(&v[1]);
+            PMIX_INFO_DESTRUCT(&qual[0]);
+            PMIX_INFO_DESTRUCT(&qual[1]);
+            report("a commit of a qualified reserved key was packed", packed);
+            commit_run(&c, msg, qrkeys);
+            PMIX_RELEASE(msg);
+            report("a commit carrying a qualified reserved key is accepted",
+                   PMIX_SUCCESS == c.status);
+            report("...the ordinary key beside it is stored and logged",
+                   c.found[1] && c.logged[1]);
+            /* a qualified entry is not found by an unqualified fetch, nor
+             * logged under its inner key, so the log's length is what says
+             * the reserved one was dropped: the commit stores and logs a
+             * value together, and drops one before either */
+            report("...the qualified reserved key is dropped: the log grows by one",
+                   nlog0 + 1 == c.nlog && ncommit0 + 1 == c.ncommit);
+        }
     }
 
     /* --- a key committed again replaces its log entry --- */

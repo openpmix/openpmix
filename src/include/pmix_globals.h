@@ -1568,6 +1568,35 @@ static inline bool pmix_key_may_be_put(const char *key)
     return !PMIx_Check_reserved_key(key) || 0 == strcmp(key, PMIX_QUALIFIED_VALUE);
 }
 
+/* May a process put - and so commit - this value under this key? The
+ * key rule above, and for a PMIX_QUALIFIED_VALUE the same rule for the
+ * key the value is stored under: the first element of its array. The
+ * qualifiers after it may carry any key - a reserved one is the usual
+ * way to qualify a value - and the carrier itself is not a key a value
+ * can be stored under, so it is refused there too. A value whose shape
+ * names no first element (no value, not an array of info, an empty
+ * one) is the store's to refuse, as it always was. */
+static inline bool pmix_value_may_be_put(const char *key, const pmix_value_t *val)
+{
+    const pmix_data_array_t *darray;
+    const pmix_info_t *iptr;
+
+    if (!pmix_key_may_be_put(key)) {
+        return false;
+    }
+    if (0 != strcmp(key, PMIX_QUALIFIED_VALUE) || NULL == val ||
+        PMIX_DATA_ARRAY != val->type) {
+        return true;
+    }
+    darray = val->data.darray;
+    if (NULL == darray || PMIX_INFO != darray->type || 0 == darray->size ||
+        NULL == darray->array) {
+        return true;
+    }
+    iptr = (const pmix_info_t *) darray->array;
+    return !PMIx_Check_reserved_key(iptr[0].key);
+}
+
 static inline bool pmix_check_app_info(const char *key)
 {
     static const char *const keys[] = {

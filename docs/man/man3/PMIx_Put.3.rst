@@ -70,7 +70,8 @@ values between host architectures.
    ``key`` in a call to ``PMIx_Put``; doing so returns ``PMIX_ERR_BAD_PARAM``.
    ``PMIX_QUALIFIED_VALUE`` is the sole exception, because it names the
    *carrier* for a qualified value rather than the value's own key, which
-   travels inside the array it carries.
+   travels inside the array it carries. That key - the first element of the
+   array - is held to the same rule; the qualifiers after it may use any key.
 
 
 SCOPE
@@ -122,7 +123,8 @@ a PMIx error constant is returned, including:
 
 * ``PMIX_ERR_BAD_PARAM`` |mdash| the ``key`` is ``NULL``, exceeds
   ``PMIX_MAX_KEYLEN``, or uses the reserved ``"pmix"`` prefix other than as
-  ``PMIX_QUALIFIED_VALUE``.
+  ``PMIX_QUALIFIED_VALUE``, or is ``PMIX_QUALIFIED_VALUE`` and the first
+  element of ``val`` uses the reserved prefix.
 * ``PMIX_ERR_NOT_SUPPORTED`` |mdash| the requested ``scope`` is not supported by
   the implementation.
 * ``PMIX_ERR_NOT_AVAILABLE`` |mdash| the operation cannot be serviced because the
@@ -168,7 +170,8 @@ posted and then deleted ends up **absent**.
 that scope its later retrieval by using the reserved key
 ``PMIX_QUALIFIED_VALUE``. In that case ``val`` must be a ``pmix_value_t`` of type
 ``PMIX_DATA_ARRAY`` whose first element is the primary key-value pair and whose
-remaining elements are the qualifier key-value pairs. The stored value is later
+remaining elements are the qualifier key-value pairs. The primary key must not
+use the reserved ``"pmix"`` prefix; a qualifier's key may. The stored value is later
 obtained with :ref:`PMIx_Get(3) <man3-PMIx_Get>` by supplying the matching
 qualifiers, allowing several distinct values to be posted under the same key.
 
