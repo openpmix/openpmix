@@ -341,6 +341,15 @@ New and changed parameters
    * - ``ptl_base_max_pending_bytes``
      - 16 MiB
      - Total buffer allocated to connection requests still arriving.
+   * - ``ptl_base_max_queued_bytes``
+     - 64 MiB
+     - Most memory a server keeps queued to send to any one client or
+       tool, behind the message it is sending. A process that does not
+       read what it is sent has its connection closed at the limit; a
+       message to a process with nothing queued is always sent, whatever
+       its size. 0 means no limit. The queue also holds at most 16
+       messages carrying file descriptors (such as shared-memory
+       segments), a fixed limit handled the same way.
    * - ``bfrops_base_max_unpack_size``
      - 0
      - Optional ceiling on every size read from another process: the
@@ -354,6 +363,30 @@ New and changed parameters
    * - ``plog_base_max_suppressed``
      - 1024
      - Distinct log messages remembered for duplicate suppression.
+
+.. warning:: **Do not have applications write large amounts of output.**
+   Every byte a process writes to its standard output or error that
+   anyone has asked for is moved through the PMIx servers, at a cost in
+   memory and messaging bandwidth that slows the whole system. And
+   forwarded output is held to the same limit as everything else a
+   server sends: a tool or client that stops reading the output it
+   asked for - suspended with Ctrl-Z, held at a debugger breakpoint,
+   writing into a pager that is waiting - has its connection closed once
+   the messages queued to it hold more than ``ptl_base_max_queued_bytes``
+   of the server's memory, and the output queued to it is lost. Each
+   message also costs some memory of its own, so output written in many
+   small pieces reaches the limit before that many bytes of it are
+   queued. Write large results to files.
+
+.. note:: Descriptors a server has already written to a process's
+   socket, and the process has not yet read, are not counted against
+   the limit of 16 messages carrying them. On Linux the kernel counts
+   every descriptor in flight from any process of the server's user
+   against the server's open-file limit instead; a server running as
+   root is not held to it. A process that does not read what it is sent
+   can hold a server that is not root at that limit, and the server's
+   sends of descriptors to every process then wait until it reads. Such
+   a process is misbehaving; find it and stop it.
 
 See :ref:`label-settings-matrix` for how these combine with build
 options and host attributes, :ref:`label-sysadmin-authentication` for

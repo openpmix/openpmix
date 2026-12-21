@@ -158,6 +158,7 @@ pmix_ptl_base_t pmix_ptl_base = {
     .pending_cap = 0,
     .max_pending_bytes = PMIX_PTL_MAX_PENDING_BYTES,
     .pending_bytes = 0,
+    .max_queued_bytes = PMIX_PTL_MAX_QUEUED_BYTES,
     .foreign_tools = 0,
     .tool_queue_visits = 0,
     .max_write = INT_MAX
@@ -441,6 +442,16 @@ static int pmix_ptl_register(pmix_mca_base_register_flag_t flags)
                                       "(0 = no limit)",
                                       PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
                                       &pmix_ptl_base.max_pending_bytes);
+
+    (void) pmix_mca_base_var_register("pmix", "ptl", "base", "max_queued_bytes",
+                                      "Most memory a process keeps queued to send to any one "
+                                      "client or tool it serves, behind the message it is "
+                                      "sending. A message that would take a peer past it is "
+                                      "not queued, and the peer's connection is closed; a "
+                                      "message to a peer with nothing queued is always taken "
+                                      "(0 = no limit)",
+                                      PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
+                                      &pmix_ptl_base.max_queued_bytes);
 
     idx = pmix_mca_base_var_register("pmix", "ptl", "base", "report_uri",
                                      "Output URI [- => stdout, + => stderr: the local socket's URI; "

@@ -217,9 +217,22 @@ processes, use :ref:`PMIx_IOF_push(3) <man3-PMIx_IOF_push>`.
 
 Use of ``PMIX_RANK_WILDCARD`` to request the output of all processes in a
 namespace is supported but should be used with care due to the bandwidth and
-memory footprint it can incur. Every source must name a namespace; a request
-naming a source with an empty namespace is refused with
-``PMIX_ERR_BAD_PARAM``.
+memory footprint it can incur.
+
+.. warning:: **Applications should not write large amounts of output.**
+   All of it that is pulled is moved through the PMIx servers, at a cost
+   in memory and messaging bandwidth that slows the whole system. The
+   output a server forwards to the caller is held to the server's limit
+   on what it keeps queued to any one process
+   (``ptl_base_max_queued_bytes``, 64 MiB by default): a caller that
+   stops reading it - suspended with Ctrl-Z, held at a debugger
+   breakpoint, writing into a pager that is waiting - has its
+   connection closed once the messages queued to it hold more than that
+   (each message costs some memory beyond its bytes of output), and the
+   output queued to it is lost.
+
+Every source must name a namespace; a request naming a source with an
+empty namespace is refused with ``PMIX_ERR_BAD_PARAM``.
 
 The sources may belong to any job |mdash| a debugger pulling the output of the
 job it is attached to, for example. The server passes the request to its host

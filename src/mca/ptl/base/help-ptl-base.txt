@@ -710,3 +710,37 @@ runs as root, on Linux and macOS.
 
 The remedy is to rebuild the application against PMIx v7.0 or later,
 which connects on the local socket and presents its token itself.
+#
+[queue-bound]
+A PMIx server has more queued to send to one of its processes than
+it keeps for any one process, and has closed that process's
+connection:
+
+  Server host:  %s
+  Process:      %s:%u
+  Queued:       %lu bytes
+  Most kept:    %lu bytes
+
+The process was not reading what the server sent it. Messages to a
+process are kept until it reads them, up to the memory set by the
+ptl_base_max_queued_bytes MCA parameter (0 for no limit). Output
+forwarded to a tool or client counts too: one that is suspended or
+stopped at a breakpoint while a job writes large amounts of output
+reaches the limit, and applications should not write large amounts of
+output. This
+message is shown once; any other process whose connection is closed
+for the same reason is reported only at ptl_base_verbose level 1.
+#
+[queue-bound-fds]
+A PMIx server has more messages carrying file descriptors (such as
+shared-memory segments) queued to one of its processes than it keeps
+for any one process, and has closed that process's connection:
+
+  Server host:  %s
+  Process:      %s:%u
+  Queued:       %lu such messages
+  Most kept:    %lu
+
+The process was not reading what the server sent it. This message is
+shown once; any other process whose connection is closed for the same
+reason is reported only at ptl_base_verbose level 1.

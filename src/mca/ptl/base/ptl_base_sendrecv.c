@@ -54,12 +54,13 @@
 #include "src/mca/bfrops/base/base.h"
 
 /* How long pmix_ptl_base_flush_sends() is willing to wait on a peer that is
- * not draining its socket: at most MAX_RETRIES waits of RETRY_USEC each.
- * Small on purpose - the messages this path exists for are a few tens of
- * bytes on a socket the peer is about to read to EOF, so a full kernel
- * buffer here means the peer is wedged, not busy. */
-#define PMIX_PTL_FLUSH_MAX_RETRIES 10
-#define PMIX_PTL_FLUSH_RETRY_USEC  1000
+ * not draining its socket: DEADLINE_USEC for the whole flush, however many
+ * messages are queued, in waits of at most RETRY_USEC. Small on purpose -
+ * the messages this path exists for are a few tens of bytes on a socket
+ * the peer is about to read to EOF, so a full kernel buffer here means the
+ * peer is wedged, not busy. */
+#define PMIX_PTL_FLUSH_DEADLINE_USEC 10000
+#define PMIX_PTL_FLUSH_RETRY_USEC    1000
 
 /* How long a send waits before trying again when the kernel will not take
  * the descriptors it carries yet (see fd_wait()) */
@@ -155,6 +156,165 @@ void pmix_ptl_base_complete_recvs(pmix_peer_t *peer)
     PMIX_DESTRUCT(&done);
 }
 
+/* The memory a queued send holds, charged against its peer's bound: the
+ * buffer's allocation and the two objects that carry it. A short reply
+ * holds several times its wire length, so counting wire bytes would let a
+ * queue of short replies hold far more than the bound. A queued buffer is
+ * not packed into, so the charge is the same when the send leaves. */
+static size_t buffer_charge(const pmix_buffer_t *buf)
+{
+    size_t held = sizeof(pmix_ptl_send_t) + sizeof(pmix_buffer_t);
+
+    if (NULL != buf) {
+        held += (buf->bytes_allocated > buf->bytes_used) ? buf->bytes_allocated : buf->bytes_used;
+    }
+    return held;
+}
+
+static size_t send_charge(const pmix_ptl_send_t *snd)
+{
+    return buffer_charge(snd->data);
+}
+
+/* Does a buffer carry descriptors? Its count does not change while it is
+ * queued: they are attached to the writes, and closed or released only
+ * with the buffer */
+static bool carries_fds(const pmix_buffer_t *buf)
+{
+    return NULL != buf && 0 < buf->nfds;
+}
+
+/* Queue snd to peer - on deck if nothing is, else at the end of the queue
+ * - and count it in peer->queued_bytes. Every send queued to a peer comes
+ * through here, and every one that leaves the queue goes through
+ * send_done(), so the count is what the queue holds. */
+void pmix_ptl_base_enqueue(pmix_peer_t *peer, pmix_ptl_send_t *snd)
+{
+    if (NULL == peer->send_msg) {
+        peer->send_msg = snd;
+    } else {
+        pmix_list_append(&peer->send_queue, &snd->super);
+    }
+    peer->queued_bytes += send_charge(snd);
+    if (carries_fds(snd->data)) {
+        peer->queued_fd_msgs++;
+    }
+}
+
+/* A send has gone, or will not: take it out of the count and release it */
+static void send_done(pmix_peer_t *peer, pmix_ptl_send_t *snd)
+{
+    size_t charge = send_charge(snd);
+
+    peer->queued_bytes = (charge < peer->queued_bytes) ? peer->queued_bytes - charge : 0;
+    if (carries_fds(snd->data) && 0 < peer->queued_fd_msgs) {
+        peer->queued_fd_msgs--;
+    }
+    PMIX_RELEASE(snd);
+}
+
+/* Release everything still queued to peer */
+static void drop_queue(pmix_peer_t *peer)
+{
+    pmix_ptl_send_t *snd;
+
+    if (NULL != peer->send_msg) {
+        snd = peer->send_msg;
+        peer->send_msg = NULL;
+        send_done(peer, snd);
+    }
+    while (NULL != (snd = (pmix_ptl_send_t *) pmix_list_remove_first(&peer->send_queue))) {
+        send_done(peer, snd);
+    }
+}
+
+/* May buf be queued to peer?
+ *
+ * Nothing makes a peer read what is sent to it, so a peer that sends
+ * requests and never reads the replies has them queued here for as long
+ * as its connection lasts. The queue to each peer this process serves is
+ * held to two bounds:
+ *
+ * - the memory its messages hold (buffer_charge) to
+ *   ptl_base_max_queued_bytes (0: no limit);
+ * - its messages that carry descriptors to PMIX_PTL_MAX_QUEUED_FD_MSGS.
+ *   A descriptor sent by reference (gds/shmem3's segments) costs the
+ *   queue a reference rather than bytes, but the reference keeps what it
+ *   names: a segment the server has retired stays in memory while a
+ *   queued message holds it. Hardcoded: it is not a setting anyone could
+ *   choose a value for.
+ *
+ * A message that would take the queue past either is refused, and the
+ * peer's connection is shut down: its receive handler then sees the close
+ * and handles it as the loss of the peer, which drops the queue
+ * (lost_connection). Every message after that is refused too.
+ *
+ * The message on deck - the one being written - is not counted against
+ * the byte bound: it is going out, and a peer reading it is reading. So
+ * a message to a peer with nothing queued is always taken, whatever its
+ * size - job data for a large job can exceed the bound on its own - and
+ * what queues behind it is held to the bound. And a server of ours (our
+ * server, or a peer marked upstream) is never held to them: a client or
+ * tool has one server, and closing that connection would end the
+ * process's own session rather than protect it. */
+bool pmix_ptl_base_queue_full(pmix_peer_t *peer, const pmix_buffer_t *buf)
+{
+    static bool reported = false, reported_fds = false;
+    size_t max = pmix_ptl_base.max_queued_bytes;
+    size_t want = buffer_charge(buf);
+    size_t behind;
+    bool bytes_fit, fds_fit;
+
+    if (peer == pmix_client_globals.myserver || peer->upstream) {
+        return false;
+    }
+    if (peer->queue_overflowed) {
+        return true;
+    }
+    if (0 == peer->queued_bytes) {
+        return false;
+    }
+    /* what waits behind the message being written */
+    behind = peer->queued_bytes;
+    if (NULL != peer->send_msg) {
+        behind = (send_charge(peer->send_msg) < behind) ? behind - send_charge(peer->send_msg) : 0;
+    }
+    bytes_fit = (0 == max || (behind <= max && want <= max - behind));
+    fds_fit = (!carries_fds(buf) || peer->queued_fd_msgs < PMIX_PTL_MAX_QUEUED_FD_MSGS);
+    if (bytes_fit && fds_fit) {
+        return false;
+    }
+    peer->queue_overflowed = true;
+    if (!bytes_fit && !reported) {
+        reported = true;
+        pmix_show_help("help-ptl-base.txt", "queue-bound", true, pmix_globals.hostname,
+                       (NULL == peer->info) ? "UNKNOWN" : peer->info->pname.nspace,
+                       (unsigned) ((NULL == peer->info) ? PMIX_RANK_UNDEF
+                                                        : peer->info->pname.rank),
+                       (unsigned long) (behind + want), (unsigned long) max);
+    } else if (bytes_fit && !reported_fds) {
+        reported_fds = true;
+        pmix_show_help("help-ptl-base.txt", "queue-bound-fds", true, pmix_globals.hostname,
+                       (NULL == peer->info) ? "UNKNOWN" : peer->info->pname.nspace,
+                       (unsigned) ((NULL == peer->info) ? PMIX_RANK_UNDEF
+                                                        : peer->info->pname.rank),
+                       (unsigned long) peer->queued_fd_msgs,
+                       (unsigned long) PMIX_PTL_MAX_QUEUED_FD_MSGS);
+    }
+    pmix_output_verbose(1, pmix_ptl_base_framework.framework_output,
+                        "%s ptl:base:queue_full closing the connection to %s: "
+                        "%zu bytes queued behind the one being sent with this one (bound %zu), "
+                        "%zu with descriptors (bound %d)",
+                        PMIX_NAME_PRINT(&pmix_globals.myid),
+                        (NULL == peer->info) ? "UNKNOWN" : PMIX_PNAME_PRINT(&peer->info->pname),
+                        behind + want, max, peer->queued_fd_msgs,
+                        PMIX_PTL_MAX_QUEUED_FD_MSGS);
+    if (0 <= peer->sd) {
+        shutdown(peer->sd, SHUT_RDWR);
+    }
+    return true;
+}
+
 static void lost_connection(pmix_peer_t *peer);
 
 static void lost_connection(pmix_peer_t *peer)
@@ -193,6 +353,10 @@ static void lost_connection(pmix_peer_t *peer)
     peer->recv_msg = NULL;
     CLOSE_THE_SOCKET(peer->sd);
     peer->closed = true;
+    /* nothing can send what is still queued, and it holds memory - and,
+     * for a reply carrying descriptors, references on them - until the
+     * peer object goes, which may be much later */
+    drop_queue(peer);
     if (PMIX_PEER_IS_SERVER(pmix_globals.mypeer)) {
         /* A peer whose FINALIZE arrived has finalized, even if the host
          * has not answered it yet: peer->finalized is set only by that
@@ -657,9 +821,9 @@ void pmix_ptl_base_flush_sends(pmix_peer_t *peer)
 {
     pmix_ptl_send_t *msg;
     pmix_status_t rc;
-    int retries;
     fd_set wfds;
-    struct timeval tv;
+    struct timeval tv, now, deadline;
+    long left;
 
     if (NULL == peer || peer->sd < 0) {
         return;
@@ -672,6 +836,14 @@ void pmix_ptl_base_flush_sends(pmix_peer_t *peer)
         peer->send_ev_active = false;
     }
 
+    /* one deadline for the whole flush: a wait per message let a peer with
+     * many replies queued, and not reading them, hold the progress thread
+     * for as many waits */
+    pmix_ptl_base_monotime(&deadline);
+    deadline.tv_usec += PMIX_PTL_FLUSH_DEADLINE_USEC;
+    deadline.tv_sec += deadline.tv_usec / 1000000;
+    deadline.tv_usec %= 1000000;
+
     while (1) {
         if (NULL == peer->send_msg) {
             peer->send_msg = (pmix_ptl_send_t *) pmix_list_remove_first(&peer->send_queue);
@@ -680,11 +852,13 @@ void pmix_ptl_base_flush_sends(pmix_peer_t *peer)
             }
         }
         msg = peer->send_msg;
-        retries = 0;
         while (PMIX_SUCCESS != (rc = send_msg(peer->sd, msg))) {
+            pmix_ptl_base_monotime(&now);
+            left = (long) (deadline.tv_sec - now.tv_sec) * 1000000L +
+                   (long) (deadline.tv_usec - now.tv_usec);
             if ((PMIX_ERR_RESOURCE_BUSY != rc && PMIX_ERR_WOULD_BLOCK != rc &&
                  PMIX_ERR_OUT_OF_RESOURCE != rc) ||
-                PMIX_PTL_FLUSH_MAX_RETRIES <= retries) {
+                0 >= left) {
                 /* the peer is unreachable, or is not reading fast enough to
                  * be worth waiting on - drop this message and everything
                  * queued behind it */
@@ -692,12 +866,7 @@ void pmix_ptl_base_flush_sends(pmix_peer_t *peer)
                                     "%s ptl:base:flush_sends giving up on sd %d: %s",
                                     PMIX_NAME_PRINT(&pmix_globals.myid), peer->sd,
                                     PMIx_Error_string(rc));
-                PMIX_RELEASE(msg);
-                peer->send_msg = NULL;
-                while (NULL != (msg = (pmix_ptl_send_t *)
-                                pmix_list_remove_first(&peer->send_queue))) {
-                    PMIX_RELEASE(msg);
-                }
+                drop_queue(peer);
                 return;
             }
             /* the kernel buffer is full - give it a moment to drain. select
@@ -709,9 +878,8 @@ void pmix_ptl_base_flush_sends(pmix_peer_t *peer)
              * on the stack. A server hosting a few hundred local procs has
              * descriptors well past 1024, so such a socket just waits out
              * the interval - select with no sets is a portable sleep. */
-            ++retries;
             tv.tv_sec = 0;
-            tv.tv_usec = PMIX_PTL_FLUSH_RETRY_USEC;
+            tv.tv_usec = (PMIX_PTL_FLUSH_RETRY_USEC < left) ? PMIX_PTL_FLUSH_RETRY_USEC : left;
             if (PMIX_ERR_OUT_OF_RESOURCE != rc && FD_SETSIZE > peer->sd) {
                 /* (the socket is writable while the kernel refuses the
                  * descriptors, so for that this is the plain sleep) */
@@ -726,8 +894,8 @@ void pmix_ptl_base_flush_sends(pmix_peer_t *peer)
                             "%s ptl:base:flush_sends MSG SENT on sd %d tag %u",
                             PMIX_NAME_PRINT(&pmix_globals.myid), peer->sd,
                             ntohl(msg->hdr.tag));
-        PMIX_RELEASE(msg);
         peer->send_msg = NULL;
+        send_done(peer, msg);
     }
 }
 
@@ -977,8 +1145,8 @@ void pmix_ptl_base_send_handler(int sd, short flags, void *cbdata)
             // message is complete
             pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                                 "ptl:base:send_handler MSG SENT");
-            PMIX_RELEASE(msg);
             peer->send_msg = NULL;
+            send_done(peer, msg);
         } else if (PMIX_ERR_RESOURCE_BUSY == rc || PMIX_ERR_WOULD_BLOCK == rc) {
             /* exit this event and let the event lib progress */
             pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
@@ -997,8 +1165,8 @@ void pmix_ptl_base_send_handler(int sd, short flags, void *cbdata)
             // report the error
             pmix_event_del(&peer->send_event);
             peer->send_ev_active = false;
-            PMIX_RELEASE(msg);
             peer->send_msg = NULL;
+            send_done(peer, msg);
             lost_connection(peer);
             /* ensure we post the modified peer object before another thread
              * picks it back up */
@@ -1323,6 +1491,14 @@ void pmix_ptl_base_send(int sd, short args, void *cbdata)
         return;
     }
 
+    /* held to the peer's bound: nobody waits on a one-way send, so the
+     * message is simply not sent */
+    if (pmix_ptl_base_queue_full(queue->peer, queue->buf)) {
+        PMIX_RELEASE(queue->buf);
+        PMIX_RELEASE(queue);
+        return;
+    }
+
     snd = PMIX_NEW(pmix_ptl_send_t);
     if (NULL == snd) {
         goto nomem;
@@ -1335,13 +1511,7 @@ void pmix_ptl_base_send(int sd, short args, void *cbdata)
     snd->sdptr = (char *) &snd->hdr;
     snd->sdbytes = sizeof(pmix_ptl_hdr_t);
 
-    /* if there is no message on-deck, put this one there */
-    if (NULL == (queue->peer)->send_msg) {
-        (queue->peer)->send_msg = snd;
-    } else {
-        /* add it to the queue */
-        pmix_list_append(&(queue->peer)->send_queue, &snd->super);
-    }
+    pmix_ptl_base_enqueue(queue->peer, snd);
     /* Ensure the send event is active.
      *
      * Only claim it is if it really became so. A peer is on
@@ -1465,6 +1635,12 @@ void pmix_ptl_base_send_recv(int fd, short args, void *cbdata)
         return;
     }
 
+    /* held to the peer's bound: the caller is waiting, so the request is
+     * answered as one that could not be sent */
+    if (pmix_ptl_base_queue_full(ms->peer, ms->bfr)) {
+        goto unposted;
+    }
+
     snd = PMIX_NEW(pmix_ptl_send_t);
     if (NULL == snd) {
         goto unposted;
@@ -1477,13 +1653,7 @@ void pmix_ptl_base_send_recv(int fd, short args, void *cbdata)
     snd->sdptr = (char *) &snd->hdr;
     snd->sdbytes = sizeof(pmix_ptl_hdr_t);
 
-    /* if there is no message on-deck, put this one there */
-    if (NULL == ms->peer->send_msg) {
-        ms->peer->send_msg = snd;
-    } else {
-        /* add it to the queue */
-        pmix_list_append(&ms->peer->send_queue, &snd->super);
-    }
+    pmix_ptl_base_enqueue(ms->peer, snd);
     /* ensure the send event is active - see the note on the same
      * sequence in pmix_ptl_base_send() for why the flag follows the
      * event rather than leading it */

@@ -549,6 +549,14 @@ PMIX_EXPORT pmix_status_t pmix_ptl_base_post_loopback(struct pmix_peer_t *peer,
                                                       pmix_buffer_t *buf,
                                                       pmix_ptl_loopback_t kind);
 
+/* Queue snd to peer and count it against the peer's bounds; and whether
+ * buf may be queued to peer at all - false once it would pass
+ * ptl_base_max_queued_bytes or PMIX_PTL_MAX_QUEUED_FD_MSGS, when the
+ * peer's connection is also shut down. Progress thread only. See
+ * ptl_base_sendrecv.c */
+PMIX_EXPORT void pmix_ptl_base_enqueue(struct pmix_peer_t *peer, pmix_ptl_send_t *snd);
+PMIX_EXPORT bool pmix_ptl_base_queue_full(struct pmix_peer_t *peer, const pmix_buffer_t *buf);
+
 #define PMIX_ACTIVATE_POST_MSG(ms)                                        \
     do {                                                                  \
         pmix_event_assign(&((ms)->ev), pmix_globals.evbase, -1, EV_WRITE, \
@@ -582,6 +590,10 @@ PMIX_EXPORT pmix_status_t pmix_ptl_base_post_loopback(struct pmix_peer_t *peer,
              * socket to queue it on, so hand it straight back to the                          \
              * recv waiting for it */                                                           \
             (r) = pmix_ptl_base_post_loopback((p), (t), (b), PMIX_PTL_LOOPBACK_REPLY);          \
+        } else if (pmix_ptl_base_queue_full((p), (b))) {                                        \
+            /* the peer is not reading what it is sent, and its                                 \
+             * connection is being closed for it */                                             \
+            (r) = PMIX_ERR_OUT_OF_RESOURCE;                                                     \
         } else {                                                                                \
             snd = PMIX_NEW(pmix_ptl_send_t);                                                    \
             /* an unchecked allocation here wrote through NULL and took                         \
@@ -602,13 +614,7 @@ PMIX_EXPORT pmix_status_t pmix_ptl_base_post_loopback(struct pmix_peer_t *peer,
             /* always start with the header */                                                  \
             snd->sdptr = (char *) &snd->hdr;                                                    \
             snd->sdbytes = sizeof(pmix_ptl_hdr_t);                                              \
-            /* if there is no message on-deck, put this one there */                            \
-            if (NULL == (p)->send_msg) {                                                        \
-                (p)->send_msg = snd;                                                            \
-            } else {                                                                            \
-                /* add it to the queue */                                                       \
-                pmix_list_append(&(p)->send_queue, &snd->super);                                \
-            }                                                                                   \
+            pmix_ptl_base_enqueue((p), snd);                                                    \
             /* ensure the send event is active */                                               \
             if (!(p)->send_ev_active && 0 <= (p)->sd) {                                         \
                 (p)->send_ev_active = true;                                                     \
