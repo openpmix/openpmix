@@ -1467,12 +1467,11 @@ static pmix_dstor_t *lookup_keyval(pmix_proc_data_t *proc_data, uint32_t kid,
 static pmix_proc_data_t *lookup_proc(pmix_hash_table_t *jtable, uint32_t id, bool create)
 {
     pmix_proc_data_t *proc_data = NULL;
-    pmix_tma_t *const tma = pmix_obj_get_tma(&jtable->super);
 
     pmix_hash_table_get_value_uint32(jtable, id, (void **) &proc_data);
     if (NULL == proc_data && create) {
         /* The proc clearly exists, so create a data structure for it */
-        proc_data = PMIX_NEW(pmix_proc_data_t, tma);
+        proc_data = PMIX_NEW(pmix_proc_data_t, pmix_obj_get_tma(&jtable->super));
         if (PMIX_UNLIKELY(NULL == proc_data)) {
             return NULL;
         }

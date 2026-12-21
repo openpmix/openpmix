@@ -14,7 +14,7 @@
  * Copyright (c) 2013-2020 Intel, Inc.  All rights reserved.
  * Copyright (c) 2016      Research Organization for Information Science
  *                         and Technology (RIST). All rights reserved.
- * Copyright (c) 2021-2022 Nanook Consulting  All rights reserved.
+ * Copyright (c) 2021-2026 Nanook Consulting  All rights reserved.
  * Copyright (c) 2021-2023 Triad National Security, LLC. All rights reserved.
  * $COPYRIGHT$
  *
@@ -212,7 +212,12 @@ typedef void (*pmix_destruct_t)(pmix_object_t *);
 
 /* types **************************************************************/
 
-/** Memory allocator for objects */
+/** Memory allocator for objects.
+ *
+ * An allocator is private to the process that made it. What it allocates
+ * may be mapped by others, so nothing it builds refers to it by address:
+ * an object records only the number pmix_tma_register() gave its
+ * allocator, and the allocator is found from that. */
 typedef struct pmix_tma {
     /** Pointer to the TMA's malloc() function. */
     void *(*tma_malloc)(struct pmix_tma *, size_t);
@@ -235,7 +240,28 @@ typedef struct pmix_tma {
      * value that maintains the next available address.
      */
     void **data_ptr;
+    /** The number pmix_tma_register() gave this allocator, zero until it
+     *  has one. */
+    uint32_t id;
 } pmix_tma_t;
+
+/**
+ * Give an allocator a number, which the objects built with it record.
+ * The allocator is not copied: it must stay where it is until
+ * pmix_tma_deregister(). A number is not given out again, so an object
+ * that outlives its allocator finds none rather than someone else's.
+ *
+ * @return PMIX_SUCCESS, PMIX_ERR_BAD_PARAM for one that has a number
+ *         already, or PMIX_ERR_NOMEM
+ */
+PMIX_EXPORT int pmix_tma_register(pmix_tma_t *tma);
+
+/** Forget an allocator. Nothing may allocate through it, or through an
+ *  object built with it, after this. */
+PMIX_EXPORT void pmix_tma_deregister(pmix_tma_t *tma);
+
+/** The allocator of that number in this process, NULL if there is none. */
+PMIX_EXPORT pmix_tma_t *pmix_tma_lookup(uint32_t id);
 
 static inline void *pmix_tma_malloc(pmix_tma_t *tma, size_t size)
 {
@@ -346,15 +372,7 @@ PMIX_EXPORT extern pmix_atomic_int32_t pmix_class_init_epoch;
             .obj_magic_id = PMIX_OBJ_MAGIC_ID,      \
             .obj_class = PMIX_CLASS(BASE_CLASS),    \
             .obj_reference_count = 1,               \
-            .obj_tma = {                            \
-                .tma_malloc = NULL,                 \
-                .tma_calloc = NULL,                 \
-                .tma_realloc = NULL,                \
-                .tma_strdup = NULL,                 \
-                .tma_free = NULL,                   \
-                .data_context = NULL,               \
-                .data_ptr = NULL                    \
-            },                                      \
+            .obj_tma_id = 0,                        \
             .cls_init_file_name = __FILE__,         \
             .cls_init_lineno = __LINE__             \
         }
@@ -363,15 +381,7 @@ PMIX_EXPORT extern pmix_atomic_int32_t pmix_class_init_epoch;
         {                                           \
             .obj_class = PMIX_CLASS(BASE_CLASS),    \
             .obj_reference_count = 1,               \
-            .obj_tma = {                            \
-                .tma_malloc = NULL,                 \
-                .tma_calloc = NULL,                 \
-                .tma_realloc = NULL,                \
-                .tma_strdup = NULL,                 \
-                .tma_free = NULL,                   \
-                .data_context = NULL,               \
-                .data_ptr = NULL                    \
-            }                                       \
+            .obj_tma_id = 0                         \
         }
 #endif
 
@@ -386,14 +396,28 @@ struct pmix_object_t {
         struct's memory */
     uint64_t obj_magic_id;
 #endif
-    pmix_class_t *obj_class;                 /**< class descriptor */
+    pmix_class_t *obj_class;                 /**< class descriptor, NULL if the
+                                                  object has an allocator */
     pmix_atomic_int32_t obj_reference_count; /**< reference count */
-    pmix_tma_t obj_tma;                      /**< allocator for this object */
+    uint32_t obj_tma_id;                     /**< number of this object's allocator,
+                                                  zero for the heap */
 #if PMIX_ENABLE_DEBUG
     const char *cls_init_file_name; /**< In debug mode store the file where the object get constructed */
     int cls_init_lineno; /**< In debug mode store the line number where the object get constructed */
 #endif                   /* PMIX_ENABLE_DEBUG */
 };
+
+/**
+ * Was this object built with an allocator of its own? Such an object may
+ * be in memory another process mapped, so it holds no address outside
+ * that memory: not its class descriptor's, nor (in a debug build) that
+ * of a file name. A process that only reads the object can ask this,
+ * where pmix_obj_get_tma() answers only the one that built it.
+ */
+static inline bool pmix_obj_has_tma(const pmix_object_t *obj)
+{
+    return 0 != obj->obj_tma_id;
+}
 
 /* macros ************************************************************/
 
@@ -451,7 +475,7 @@ static inline pmix_object_t *pmix_obj_new_debug_tma(pmix_class_t *type, pmix_tma
     pmix_object_t *object = pmix_obj_new_tma(type, tma);
     if (NULL != object) {
         object->obj_magic_id = PMIX_OBJ_MAGIC_ID;
-        object->cls_init_file_name = file;
+        object->cls_init_file_name = pmix_obj_has_tma(object) ? NULL : file;
         object->cls_init_lineno = line;
     }
     return object;
@@ -487,7 +511,8 @@ static inline pmix_object_t *pmix_obj_new_debug_tma(pmix_class_t *type, pmix_tma
 #if PMIX_ENABLE_DEBUG
 #    define PMIX_RETAIN(object)                                                      \
         do {                                                                         \
-            assert(NULL != ((pmix_object_t *) (object))->obj_class);                 \
+            assert(NULL != ((pmix_object_t *) (object))->obj_class ||                \
+                   pmix_obj_has_tma((pmix_object_t *) (object)));                    \
             assert(PMIX_OBJ_MAGIC_ID == ((pmix_object_t *) (object))->obj_magic_id); \
             pmix_obj_update((pmix_object_t *) (object), 1);                          \
             assert(((pmix_object_t *) (object))->obj_reference_count >= 0);          \
@@ -501,10 +526,11 @@ static inline pmix_object_t *pmix_obj_new_debug_tma(pmix_class_t *type, pmix_tma
  * an object change.
  */
 #if PMIX_ENABLE_DEBUG
-#    define PMIX_REMEMBER_FILE_AND_LINENO(OBJECT, FILE, LINENO)      \
-        do {                                                         \
-            ((pmix_object_t *) (OBJECT))->cls_init_file_name = FILE; \
-            ((pmix_object_t *) (OBJECT))->cls_init_lineno = LINENO;  \
+#    define PMIX_REMEMBER_FILE_AND_LINENO(OBJECT, FILE, LINENO)              \
+        do {                                                                 \
+            ((pmix_object_t *) (OBJECT))->cls_init_file_name                 \
+                = pmix_obj_has_tma((pmix_object_t *) (OBJECT)) ? NULL : FILE; \
+            ((pmix_object_t *) (OBJECT))->cls_init_lineno = LINENO;          \
         } while (0)
 #    define PMIX_SET_MAGIC_ID(OBJECT, VALUE)                      \
         do {                                                      \
@@ -523,24 +549,23 @@ static inline pmix_object_t *pmix_obj_new_debug_tma(pmix_class_t *type, pmix_tma
  * Note: If the object is freed, then the value of the pointer is set
  * to NULL.
  *
+ * Note: No destructor is run for an object built with an allocator. What
+ * such an object holds is given back with the memory its allocator
+ * manages, all at once.
+ *
  * @param object        Pointer to the object
  */
 #if PMIX_ENABLE_DEBUG
 #    define PMIX_RELEASE(object)                                           \
         do {                                                               \
             pmix_object_t *_obj = (pmix_object_t *) object;                \
-            assert(NULL != _obj->obj_class);                               \
+            assert(NULL != _obj->obj_class || pmix_obj_has_tma(_obj));     \
             assert(PMIX_OBJ_MAGIC_ID == _obj->obj_magic_id);               \
             if (0 == pmix_obj_update(_obj, -1)) {                          \
                 PMIX_SET_MAGIC_ID((object), 0);                            \
                 pmix_obj_run_destructors(_obj);                            \
                 PMIX_REMEMBER_FILE_AND_LINENO(object, __FILE__, __LINE__); \
-                if (NULL != _obj->obj_tma.tma_free) {                      \
-                    pmix_tma_free(&_obj->obj_tma, object);                 \
-                }                                                          \
-                else {                                                     \
-                    free(object);                                          \
-                }                                                          \
+                pmix_obj_free(_obj);                                       \
                 object = NULL;                                             \
             }                                                              \
         } while (0)
@@ -550,16 +575,28 @@ static inline pmix_object_t *pmix_obj_new_debug_tma(pmix_class_t *type, pmix_tma
             pmix_object_t *_obj = (pmix_object_t *) object; \
             if (0 == pmix_obj_update(_obj, -1)) {           \
                 pmix_obj_run_destructors(_obj);             \
-                if (NULL != _obj->obj_tma.tma_free) {       \
-                    pmix_tma_free(&_obj->obj_tma, object);  \
-                }                                           \
-                else {                                      \
-                    free(object);                           \
-                }                                           \
+                pmix_obj_free(_obj);                        \
                 object = NULL;                              \
             }                                               \
         } while (0)
 #endif
+
+/**
+ * Record what an object being initialized is and what allocates for it.
+ * The one place that does, for PMIX_NEW and PMIX_CONSTRUCT alike.
+ */
+static inline void pmix_obj_set_class(pmix_object_t *obj, pmix_class_t *cls, pmix_tma_t *tma)
+{
+    if (NULL == tma) {
+        obj->obj_class = cls;
+        obj->obj_tma_id = 0;
+    } else {
+        /* an unregistered allocator would make this a heap object */
+        assert(0 != tma->id);
+        obj->obj_class = NULL;
+        obj->obj_tma_id = tma->id;
+    }
+}
 
 /**
  * Construct (initialize) objects that are not dynamically allocated.
@@ -567,21 +604,6 @@ static inline pmix_object_t *pmix_obj_new_debug_tma(pmix_class_t *type, pmix_tma
  * @param object        Pointer to the object
  * @param type          The object type
  */
-static inline void pmix_obj_construct_tma(pmix_object_t *obj, pmix_tma_t *tma)
-{
-    if (NULL == tma) {
-        obj->obj_tma.tma_malloc = NULL;
-        obj->obj_tma.tma_calloc = NULL;
-        obj->obj_tma.tma_realloc = NULL;
-        obj->obj_tma.tma_strdup = NULL;
-        obj->obj_tma.tma_free = NULL;
-        obj->obj_tma.data_context = NULL;
-        obj->obj_tma.data_ptr = NULL;
-    } else {
-        obj->obj_tma = *tma;
-    }
-}
-
 #define PMIX_CONSTRUCT_INTERNAL_TMA(object, type, t)               \
     do {                                                           \
         /* Start from zero, before anything below writes.  A        \
@@ -595,10 +617,9 @@ static inline void pmix_obj_construct_tma(pmix_object_t *obj, pmix_tma_t *tma)
         if (!PMIX_CLASS_IS_INITIALIZED(type)) {                    \
             pmix_class_initialize((type));                         \
         }                                                          \
-        ((pmix_object_t *) (object))->obj_class = (type);          \
+        pmix_obj_set_class((pmix_object_t *) (object), (type), (t)); \
         ((pmix_object_t *) (object))->obj_reference_count = 1;     \
-        pmix_obj_construct_tma(((pmix_object_t *) (object)), (t)); \
-        pmix_obj_run_constructors((pmix_object_t *) (object));     \
+        pmix_obj_run_constructors((pmix_object_t *) (object), (type)); \
         PMIX_REMEMBER_FILE_AND_LINENO(object, __FILE__, __LINE__); \
     } while (0)
 
@@ -675,14 +696,14 @@ PMIX_EXPORT int pmix_class_finalize(void);
  * of its depth.
  *
  * @param object        Pointer to the object.
+ * @param cls           Its class, which an object with an allocator does
+ *                      not record
  */
-static inline void pmix_obj_run_constructors(pmix_object_t *object)
+static inline void pmix_obj_run_constructors(pmix_object_t *object, pmix_class_t *cls)
 {
     pmix_construct_t *cls_construct;
 
-    assert(NULL != object->obj_class);
-
-    cls_construct = object->obj_class->cls_construct_array;
+    cls_construct = cls->cls_construct_array;
     while (NULL != *cls_construct) {
         (*cls_construct)(object);
         cls_construct++;
@@ -695,12 +716,17 @@ static inline void pmix_obj_run_constructors(pmix_object_t *object)
  *
  * Do not use this function directly: use PMIX_DESTRUCT() instead.
  *
+ * An object with an allocator has none run - see PMIX_RELEASE().
+ *
  * @param size          Pointer to the object.
  */
 static inline void pmix_obj_run_destructors(pmix_object_t *object)
 {
     pmix_destruct_t *cls_destruct;
 
+    if (pmix_obj_has_tma(object)) {
+        return;
+    }
     assert(NULL != object->obj_class);
 
     cls_destruct = object->obj_class->cls_destruct_array;
@@ -752,10 +778,9 @@ static inline pmix_object_t *pmix_obj_new_tma(pmix_class_t *cls, pmix_tma_t *tma
          * object header is already set up and a memset there would erase
          * it. This is the one point where nothing has been initialized. */
         memset(object, 0, cls->cls_sizeof);
-        object->obj_class = cls;
+        pmix_obj_set_class(object, cls, tma);
         atomic_init(&object->obj_reference_count, 1);
-        pmix_obj_construct_tma(object, tma);
-        pmix_obj_run_constructors(object);
+        pmix_obj_run_constructors(object, cls);
     }
     return object;
 }
@@ -791,19 +816,29 @@ static inline int pmix_obj_update(pmix_object_t *object, int inc)
 }
 
 /**
- * Get a pointer to a given object's memory allocator. Returns a pointer to the
- * TMA, if available. Returns NULL Otherwise.
+ * The allocator an object was built with, NULL for the heap.
+ *
+ * Only the process that built the object can ask, and only while it is
+ * still building: the number means nothing in another process, and the
+ * allocator is forgotten once there is nothing left to allocate. Code
+ * that only reads an object uses pmix_obj_has_tma().
  */
-static inline pmix_tma_t *
-pmix_obj_get_tma(
-    pmix_object_t *obj
-) {
-    // Look for a given function pointer. If it isn't NULL, then assume that
-    // this object has a custom memory allocator.
-    if (obj->obj_tma.tma_malloc) {
-        return &obj->obj_tma;
+static inline pmix_tma_t *pmix_obj_get_tma(pmix_object_t *obj)
+{
+    return pmix_obj_has_tma(obj) ? pmix_tma_lookup(obj->obj_tma_id) : NULL;
+}
+
+/** Give back an object's own storage - see PMIX_RELEASE(). */
+static inline void pmix_obj_free(pmix_object_t *obj)
+{
+    if (!pmix_obj_has_tma(obj)) {
+        free(obj);
+        return;
     }
-    return NULL;
+    pmix_tma_t *tma = pmix_tma_lookup(obj->obj_tma_id);
+    if (NULL != tma) {
+        pmix_tma_free(tma, obj);
+    }
 }
 
 END_C_DECLS

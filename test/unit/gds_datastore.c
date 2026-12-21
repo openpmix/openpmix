@@ -2529,10 +2529,11 @@ static int count_unchanged(FILE *log)
  *
  * What shmem3 publishes is not visible from here, so this reads its
  * verbose output: an update that changes nothing says so. */
+#define RESTATED 8
 static void test_shmem3_restatement(void)
 {
     pmix_gds_base_module_t *mod;
-    pmix_info_t dir, info[5];
+    pmix_info_t dir, info[RESTATED];
     pmix_topology_t topo = PMIX_TOPOLOGY_STATIC_INIT;
     pmix_cpuset_t bound, unbound, unsourced;
     pmix_nspace_t ns;
@@ -2570,7 +2571,7 @@ static void test_shmem3_restatement(void)
     PMIx_Parse_cpuset_string("hwloc:1,3", &unsourced);
     free(unsourced.source);
     unsourced.source = NULL;
-    for (int n = 0; n < 5; n++) {
+    for (int n = 0; n < RESTATED; n++) {
         PMIX_INFO_CONSTRUCT(&info[n]);
     }
     PMIX_INFO_LOAD(&info[0], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
@@ -2586,19 +2587,40 @@ static void test_shmem3_restatement(void)
     PMIX_LOAD_KEY(info[4].key, "gds.test.restate.unsourced");
     info[4].value.type = PMIX_PROC_CPUSET;
     info[4].value.data.cpuset = &unsourced;
+    /* a pointer, an array of them, and one inside an array of infos: a
+     * segment holds each without the pointer */
+    PMIX_LOAD_KEY(info[5].key, "gds.test.restate.ptr");
+    info[5].value.type = PMIX_POINTER;
+    info[5].value.data.ptr = &topo;
+    PMIX_LOAD_KEY(info[6].key, "gds.test.restate.ptrs");
+    info[6].value.type = PMIX_DATA_ARRAY;
+    info[6].value.data.darray = PMIx_Data_array_create(2, PMIX_POINTER);
+    ((void **) info[6].value.data.darray->array)[0] = &topo;
+    ((void **) info[6].value.data.darray->array)[1] = &bound;
+    PMIX_LOAD_KEY(info[7].key, "gds.test.restate.nested");
+    info[7].value.type = PMIX_DATA_ARRAY;
+    info[7].value.data.darray = PMIx_Data_array_create(2, PMIX_INFO);
+    {
+        pmix_info_t *in = (pmix_info_t *) info[7].value.data.darray->array;
+
+        PMIX_INFO_LOAD(&in[0], "gds.test.restate.count", &nprocs, PMIX_UINT32);
+        PMIX_LOAD_KEY(in[1].key, "gds.test.restate.inner");
+        in[1].value.type = PMIX_POINTER;
+        in[1].value.data.ptr = &topo;
+    }
 
     nodemap = strdup(pmix_globals.hostname);
     procmap = strdup("0");
     {
-        pmix_info_t reg[7];
+        pmix_info_t reg[RESTATED + 2];
 
         memcpy(reg, info, sizeof(info));
-        PMIX_INFO_LOAD(&reg[5], PMIX_NODE_MAP, nodemap, PMIX_STRING);
-        PMIX_INFO_LOAD(&reg[6], PMIX_PROC_MAP, procmap, PMIX_STRING);
+        PMIX_INFO_LOAD(&reg[RESTATED], PMIX_NODE_MAP, nodemap, PMIX_STRING);
+        PMIX_INFO_LOAD(&reg[RESTATED + 1], PMIX_PROC_MAP, procmap, PMIX_STRING);
         PMIX_LOAD_NSPACE(ns, "gds-restate");
-        rc = PMIx_server_register_nspace(ns, nprocs, reg, 7, NULL, NULL);
-        PMIX_INFO_DESTRUCT(&reg[5]);
-        PMIX_INFO_DESTRUCT(&reg[6]);
+        rc = PMIx_server_register_nspace(ns, nprocs, reg, RESTATED + 2, NULL, NULL);
+        PMIX_INFO_DESTRUCT(&reg[RESTATED]);
+        PMIX_INFO_DESTRUCT(&reg[RESTATED + 1]);
     }
     free(nodemap);
     free(procmap);
@@ -2630,7 +2652,7 @@ static void test_shmem3_restatement(void)
     pmix_gds_base_framework.framework_output = pmix_output_open(NULL);
     pmix_output_set_verbosity(pmix_gds_base_framework.framework_output, 2);
 
-    rc = PMIx_server_register_nspace(ns, -1, info, 5, NULL, NULL);
+    rc = PMIx_server_register_nspace(ns, -1, info, RESTATED, NULL, NULL);
     before = count_unchanged(log);
     fseek(log, 0, SEEK_END);
 
@@ -2638,7 +2660,11 @@ static void test_shmem3_restatement(void)
     PMIX_CPUSET_DESTRUCT(&bound);
     PMIX_CPUSET_CONSTRUCT(&bound);
     PMIx_Parse_cpuset_string("hwloc:4-7", &bound);
-    PMIx_server_register_nspace(ns, -1, info, 5, NULL, NULL);
+    PMIx_server_register_nspace(ns, -1, info, RESTATED, NULL, NULL);
+    fseek(log, 0, SEEK_END);
+    /* and a value that shares its array with a pointer */
+    ((pmix_info_t *) info[7].value.data.darray->array)[0].value.data.uint32 = 99;
+    PMIx_server_register_nspace(ns, -1, info, RESTATED, NULL, NULL);
     fseek(log, 0, SEEK_END);
 
     pmix_output_close(pmix_gds_base_framework.framework_output);
@@ -2647,15 +2673,18 @@ static void test_shmem3_restatement(void)
     dup2(errfd, STDERR_FILENO);
     close(errfd);
 
-    report("restating unchanged cpusets - one with no source - and a topology publishes nothing",
+    report("restating unchanged cpusets - one with no source - a topology and pointers publishes nothing",
            registered(rc) && 1 == before);
-    report("restating a changed cpuset publishes it", before == count_unchanged(log));
+    report("restating a changed cpuset, then a changed value beside a pointer, publishes each",
+           before == count_unchanged(log));
     fclose(log);
     PMIX_RELEASE(peer);
 
 dereg:
     PMIx_server_deregister_nspace(ns, NULL, NULL);
 out:
+    PMIX_INFO_DESTRUCT(&info[6]);
+    PMIX_INFO_DESTRUCT(&info[7]);
     PMIX_CPUSET_DESTRUCT(&bound);
     PMIX_CPUSET_DESTRUCT(&unbound);
     PMIX_CPUSET_DESTRUCT(&unsourced);

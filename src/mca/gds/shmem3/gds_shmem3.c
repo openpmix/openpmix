@@ -273,29 +273,13 @@ typedef struct {
 /** Distinguishes our header from whatever else a bad pointer points at. */
 #define PMIX_GDS_SHMEM3_TMA_ALLOC_MAGIC 0x504d495833544d41ULL // "PMIX3TMA"
 
-/**
- * Holds allocation context information.
- */
-typedef struct {
-    pmix_object_t super;
-    /** Handle to shared-memory backing store. */
-    pmix_shmem_t *shmem3;
-    /** Points to a value that maintains the next available address. */
-    void **data_ptr;
-    /** An allocation has failed for want of space - see
-     *  tma_out_of_space(). Checked by the owner after the build, so a
-     *  caller that dropped the NULL still cannot leave the segment looking
-     *  complete. */
-    bool exhausted;
-} pmix_gds_shmem3_alloc_ctx_t;
-PMIX_CLASS_DECLARATION(pmix_gds_shmem3_alloc_ctx_t);
-
 static void
 shmem3_allocator_construct(
     pmix_gds_shmem3_alloc_ctx_t *a
 ) {
+    memset(&a->tma, 0, sizeof(a->tma));
     a->shmem3 = NULL;
-    a->data_ptr = NULL;
+    a->next = NULL;
     a->exhausted = false;
 }
 
@@ -303,8 +287,9 @@ static void
 shmem3_allocator_destruct(
     pmix_gds_shmem3_alloc_ctx_t *a
 ) {
+    pmix_tma_deregister(&a->tma);
     a->shmem3 = NULL;
-    a->data_ptr = NULL;
+    a->next = NULL;
 }
 
 PMIX_CLASS_INSTANCE(
@@ -341,25 +326,11 @@ tma_get_alloc_ctx(
     return tma->data_context;
 }
 
-/* Let go of the allocator context a segment's tma points to. The tma is
- * in the segment, which is sealed once it is published, so its pointer is
- * read and never written: PMIX_RELEASE() of tma->data_context itself
- * would clear it, a write the seal faults. */
-static inline void
-tma_release_alloc_ctx(
-    pmix_tma_t *tma
-) {
-    pmix_gds_shmem3_alloc_ctx_t *ctx = tma_get_alloc_ctx(tma);
-    if (NULL != ctx) {
-        PMIX_RELEASE(ctx);
-    }
-}
-
 static inline void *
 tma_get_curraddr(
     pmix_tma_t *tma
 ) {
-    return *(tma_get_alloc_ctx(tma)->data_ptr);
+    return tma_get_alloc_ctx(tma)->next;
 }
 
 static inline void
@@ -367,7 +338,38 @@ tma_set_curraddr(
     pmix_tma_t *tma,
     void *newaddr
 ) {
-    *(tma_get_alloc_ctx(tma)->data_ptr) = newaddr;
+    tma_get_alloc_ctx(tma)->next = newaddr;
+}
+
+/* How much of its segment an allocator has handed out */
+static inline size_t
+alloc_ctx_used(
+    const pmix_gds_shmem3_alloc_ctx_t *ctx
+) {
+    return (size_t)((uintptr_t)ctx->next - (uintptr_t)ctx->shmem3->data_address);
+}
+
+/* A build ran out of room - see tma_out_of_space(). */
+static inline bool
+alloc_ctx_exhausted(
+    const pmix_gds_shmem3_alloc_ctx_t *ctx
+) {
+    return NULL != ctx && ctx->exhausted;
+}
+
+/* A segment is built and is about to be published: note in the chain node
+ * how much of it was used, and let go of its allocator. Nothing allocates
+ * in a sealed segment. A segment attached by a client has none. */
+static inline void
+alloc_ctx_finish(
+    pmix_gds_shmem3_alloc_ctx_t **ctx,
+    pmix_gds_shmem3_seg_t *seg
+) {
+    if (NULL != *ctx) {
+        seg->used = alloc_ctx_used(*ctx);
+        PMIX_RELEASE(*ctx);
+        *ctx = NULL;
+    }
 }
 
 /**
@@ -576,22 +578,35 @@ pmix_gds_shmem3_tma_full(
            NULL != tma->data_context && tma_get_alloc_ctx(tma)->exhausted;
 }
 
-static void
-tma_init(
-    pmix_shmem_t *shmem3_backing_store,
-    pmix_tma_t *tma,
-    void *data_ptr
+/* Lay a root structure of root_size bytes down at the base of a segment,
+ * zeroed, and make the allocator that hands out the rest. */
+static pmix_status_t
+alloc_ctx_new(
+    pmix_shmem_t *shmem3,
+    size_t root_size,
+    pmix_gds_shmem3_alloc_ctx_t **out
 ) {
-    // Only available in the allocator's address space.
     pmix_gds_shmem3_alloc_ctx_t *ctx = PMIX_NEW(pmix_gds_shmem3_alloc_ctx_t);
+    if (PMIX_UNLIKELY(NULL == ctx)) {
+        return PMIX_ERR_NOMEM;
+    }
+    tma_init_function_pointers(&ctx->tma);
+    ctx->tma.data_context = ctx;
+    ctx->shmem3 = shmem3;
+    ctx->next = addr_align(shmem3->data_address, root_size);
 
-    tma_init_function_pointers(tma);
-    tma->data_context = (void *)ctx;
-
-    ctx->shmem3 = shmem3_backing_store;
-    ctx->data_ptr = data_ptr;
+    pmix_status_t rc = pmix_tma_register(&ctx->tma);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        PMIX_RELEASE(ctx);
+        return rc;
+    }
+    memset(shmem3->data_address, 0, root_size);
+    *out = ctx;
+    return PMIX_SUCCESS;
 }
 
+/* The three classes below live only in segments, so none has a
+ * destructor: what they hold goes when the segment does. */
 static void
 host_alias_construct(
     pmix_gds_shmem3_host_alias_t *a
@@ -599,21 +614,11 @@ host_alias_construct(
     a->name = NULL;
 }
 
-static void
-host_alias_destruct(
-    pmix_gds_shmem3_host_alias_t *a
-) {
-    pmix_tma_t *const tma = pmix_obj_get_tma(&a->super.super);
-    if (a->name) {
-        pmix_tma_free(tma, a->name);
-    }
-}
-
 PMIX_CLASS_INSTANCE(
     pmix_gds_shmem3_host_alias_t,
     pmix_list_item_t,
     host_alias_construct,
-    host_alias_destruct
+    NULL
 );
 
 static void
@@ -628,26 +633,11 @@ nodeinfo_construct(
     n->info = PMIX_NEW(pmix_list_t, tma);
 }
 
-static void
-nodeinfo_destruct(
-    pmix_gds_shmem3_nodeinfo_t *n
-) {
-    pmix_tma_t *const tma = pmix_obj_get_tma(&n->super.super);
-
-    pmix_tma_free(tma, n->hostname);
-    if (n->aliases) {
-        PMIX_LIST_DESTRUCT(n->aliases);
-    }
-    if (n->info) {
-        PMIX_LIST_DESTRUCT(n->info);
-    }
-}
-
 PMIX_CLASS_INSTANCE(
     pmix_gds_shmem3_nodeinfo_t,
     pmix_list_item_t,
     nodeinfo_construct,
-    nodeinfo_destruct
+    NULL
 );
 
 static void
@@ -667,6 +657,7 @@ job_construct(
     job->shmem3_status = 0;
     job->shmem3 = PMIX_NEW(pmix_shmem_t);
     job->smdata = NULL;
+    job->alloc = NULL;
     // Modex
     job->modex_shmem3_status = 0;
     job->modex_generation = 0;
@@ -674,6 +665,7 @@ job_construct(
     job->modex_scale = 1;
     job->modex_shmem3 = PMIX_NEW(pmix_shmem_t);
     job->smmodex = NULL;
+    job->modex_alloc = NULL;
     job->modex_build_whole = false;
     job->modex_merge_bytes = 0;
     job->modex_merge_keys = 0;
@@ -682,6 +674,7 @@ job_construct(
     job->local_shmem3_status = 0;
     job->local_shmem3 = PMIX_NEW(pmix_shmem_t);
     job->smlocal = NULL;
+    job->local_alloc = NULL;
     job->local_generation = 0;
     atomic_init(&job->local_chain, NULL);
     job->local_build_whole = false;
@@ -722,18 +715,16 @@ get_shmem3_id_name(
     }
 }
 
-/* Report a segment's utilization. Takes the segment and its allocator
+/* Report a segment's utilization. Takes the segment's allocator
  * rather than a (job, id) pair because the session's segment belongs to
  * the session object, which has no job to be asked about. */
 static void
 emit_segment_usage_stats(
-    const pmix_shmem_t *shmem3,
-    pmix_tma_t *tma,
+    const pmix_gds_shmem3_alloc_ctx_t *ctx,
     const char *smname
 ) {
-    const size_t shmem3_size = shmem3->size;
-    const size_t bytes_used = (size_t)((uintptr_t)tma_get_curraddr(tma)
-                            - (uintptr_t)shmem3->data_address);
+    const size_t shmem3_size = ctx->shmem3->size;
+    const size_t bytes_used = alloc_ctx_used(ctx);
     const float utilization = (bytes_used / (float)shmem3_size) * 100.0;
 
     PMIX_GDS_SHMEM3_VOUT(
@@ -757,15 +748,11 @@ release_modex_build(
     if (NULL == job->modex_shmem3) {
         return;
     }
-    if (NULL != job->smmodex &&
-        (job->modex_shmem3_status & PMIX_GDS_SHMEM3_MINE)) {
+    if (NULL != job->modex_alloc) {
         // Emit usage status before we potentially destroy the segment.
-        emit_segment_usage_stats(
-            job->modex_shmem3, &job->smmodex->tma,
-            get_shmem3_id_name(PMIX_GDS_SHMEM3_MODEX_ID)
-        );
-        // Points to a pmix_gds_shmem3_alloc_ctx_t.
-        tma_release_alloc_ctx(&job->smmodex->tma);
+        emit_segment_usage_stats(job->modex_alloc, get_shmem3_id_name(PMIX_GDS_SHMEM3_MODEX_ID));
+        PMIX_RELEASE(job->modex_alloc);
+        job->modex_alloc = NULL;
     }
     /* Releases memory for the structures located in shared-memory.
      * This will also unmap in case we need to later remap something
@@ -785,13 +772,11 @@ release_local_build(
     if (NULL == job->local_shmem3) {
         return;
     }
-    if (NULL != job->smlocal &&
-        (job->local_shmem3_status & PMIX_GDS_SHMEM3_MINE)) {
-        emit_segment_usage_stats(
-            job->local_shmem3, &job->smlocal->tma,
-            get_shmem3_id_name(PMIX_GDS_SHMEM3_LOCAL_ID)
-        );
-        tma_release_alloc_ctx(&job->smlocal->tma);
+    if (NULL != job->local_alloc) {
+        // Emit usage status before we potentially destroy the segment.
+        emit_segment_usage_stats(job->local_alloc, get_shmem3_id_name(PMIX_GDS_SHMEM3_LOCAL_ID));
+        PMIX_RELEASE(job->local_alloc);
+        job->local_alloc = NULL;
     }
     PMIX_RELEASE(job->local_shmem3);
     job->local_shmem3 = NULL;
@@ -809,13 +794,11 @@ release_job_build(
     if (NULL == job->shmem3) {
         return;
     }
-    if (NULL != job->smdata &&
-        (job->shmem3_status & PMIX_GDS_SHMEM3_MINE)) {
-        emit_segment_usage_stats(
-            job->shmem3, &job->smdata->tma,
-            get_shmem3_id_name(PMIX_GDS_SHMEM3_JOB_ID)
-        );
-        tma_release_alloc_ctx(&job->smdata->tma);
+    if (NULL != job->alloc) {
+        // Emit usage status before we potentially destroy the segment.
+        emit_segment_usage_stats(job->alloc, get_shmem3_id_name(PMIX_GDS_SHMEM3_JOB_ID));
+        PMIX_RELEASE(job->alloc);
+        job->alloc = NULL;
     }
     PMIX_RELEASE(job->shmem3);
     job->shmem3 = NULL;
@@ -832,13 +815,11 @@ release_session_build(
     if (NULL == sesh->shmem3) {
         return;
     }
-    if (NULL != sesh->smdata &&
-        (sesh->shmem3_status & PMIX_GDS_SHMEM3_MINE)) {
-        emit_segment_usage_stats(
-            sesh->shmem3, &sesh->smdata->tma,
-            get_shmem3_id_name(PMIX_GDS_SHMEM3_SESSION_ID)
-        );
-        tma_release_alloc_ctx(&sesh->smdata->tma);
+    if (NULL != sesh->alloc) {
+        // Emit usage status before we potentially destroy the segment.
+        emit_segment_usage_stats(sesh->alloc, get_shmem3_id_name(PMIX_GDS_SHMEM3_SESSION_ID));
+        PMIX_RELEASE(sesh->alloc);
+        sesh->alloc = NULL;
     }
     PMIX_RELEASE(sesh->shmem3);
     sesh->shmem3 = NULL;
@@ -851,21 +832,14 @@ static inline bool
 job_build_exhausted(
     pmix_gds_shmem3_job_t *job
 ) {
-    if (NULL == job->smdata || NULL == job->smdata->tma.data_context) {
-        return false;
-    }
-    return tma_get_alloc_ctx(&job->smdata->tma)->exhausted;
+    return alloc_ctx_exhausted(job->alloc);
 }
 
 static inline bool
 session_build_exhausted(
     pmix_gds_shmem3_session_t *sesh
 ) {
-    if (NULL == sesh || NULL == sesh->smdata ||
-        NULL == sesh->smdata->tma.data_context) {
-        return false;
-    }
-    return tma_get_alloc_ctx(&sesh->smdata->tma)->exhausted;
+    return NULL != sesh && alloc_ctx_exhausted(sesh->alloc);
 }
 
 /* Give the job's arena back to the state it was in before a build that
@@ -981,33 +955,7 @@ pmix_gds_shmem3_seg_release(
     if (NULL == seg) {
         return;
     }
-    /* Mirrors what job_destruct() does for the current generation -
-     * keep the two in step. Order matters: the allocator context is
-     * reached through smdata, so it goes first. */
     if (NULL != seg->shmem3) {
-        if ((PMIX_GDS_SHMEM3_MINE & seg->status) && NULL != seg->smdata) {
-            pmix_tma_t *tma = NULL;
-            switch (seg->smid) {
-                case PMIX_GDS_SHMEM3_JOB_ID:
-                    tma = &((pmix_gds_shmem3_shared_job_data_t *)
-                            seg->smdata)->tma;
-                    break;
-                case PMIX_GDS_SHMEM3_SESSION_ID:
-                    tma = &((pmix_gds_shmem3_shared_session_data_t *)
-                            seg->smdata)->tma;
-                    break;
-                case PMIX_GDS_SHMEM3_MODEX_ID:
-                case PMIX_GDS_SHMEM3_LOCAL_ID:
-                    tma = &((pmix_gds_shmem3_shared_modex_data_t *)
-                            seg->smdata)->tma;
-                    break;
-                default:
-                    break;
-            }
-            if (NULL != tma) {
-                tma_release_alloc_ctx(tma);
-            }
-        }
         PMIX_RELEASE(seg->shmem3);
     }
     free(seg);
@@ -1167,6 +1115,7 @@ publish_modex_generation(
     seg->status = job->modex_shmem3_status;
     seg->shmem3 = job->modex_shmem3;
     seg->smdata = job->smmodex;
+    alloc_ctx_finish(&job->modex_alloc, seg);
     seg->generation = job->modex_generation;
     seg->whole = job->modex_build_whole;
 
@@ -1219,6 +1168,7 @@ publish_local_generation(
     seg->status = job->local_shmem3_status;
     seg->shmem3 = job->local_shmem3;
     seg->smdata = job->smlocal;
+    alloc_ctx_finish(&job->local_alloc, seg);
     seg->generation = job->local_generation;
     seg->whole = job->local_build_whole;
 
@@ -1279,6 +1229,7 @@ pmix_gds_shmem3_publish_job_segment(
     seg->status = job->shmem3_status;
     seg->shmem3 = job->shmem3;
     seg->smdata = job->smdata;
+    alloc_ctx_finish(&job->alloc, seg);
 
     seg->generation = job->job_generation;
     pmix_gds_shmem3_chain_publish(&job->job_chain, seg);
@@ -1318,6 +1269,7 @@ pmix_gds_shmem3_publish_session_segment(
     seg->status = sesh->shmem3_status;
     seg->shmem3 = sesh->shmem3;
     seg->smdata = sesh->smdata;
+    alloc_ctx_finish(&sesh->alloc, seg);
     seg->generation = sesh->generation;
 
     pmix_gds_shmem3_chain_publish(&sesh->segments, seg);
@@ -1366,26 +1318,13 @@ app_construct(
     a->appnum = 0;
     a->appinfo = PMIX_NEW(pmix_list_t, tma);
     a->nodeinfo = PMIX_NEW(pmix_list_t, tma);
-    a->job = NULL;
-}
-
-static void
-app_destruct(
-    pmix_gds_shmem3_app_t *a
-) {
-    if (a->appinfo) {
-        PMIX_LIST_DESTRUCT(a->appinfo);
-    }
-    if (a->nodeinfo) {
-        PMIX_LIST_DESTRUCT(a->nodeinfo);
-    }
 }
 
 PMIX_CLASS_INSTANCE(
     pmix_gds_shmem3_app_t,
     pmix_list_item_t,
     app_construct,
-    app_destruct
+    NULL
 );
 
 static void
@@ -1403,6 +1342,7 @@ session_construct(
     s->shmem3 = PMIX_NEW(pmix_shmem_t);
     s->shmem3_status = 0;
     s->smdata = NULL;
+    s->alloc = NULL;
     s->chain_incomplete = false;
     atomic_init(&s->segments, NULL);
 }
@@ -1459,24 +1399,13 @@ session_smdata_construct(
     // Setup the shared information structure. It will be at the base address of
     // the shared-memory segment. The memory is already allocated, so let the
     // session know about its data located at the base of the segment.
-    const size_t smdata_size = sizeof(*job->session->smdata);
-    void *const baseaddr = job->session->shmem3->data_address;
-
-    job->session->smdata = baseaddr;
-    memset(job->session->smdata, 0, smdata_size);
-    // Save the starting address for TMA memory allocations.
-    job->session->smdata->current_addr = baseaddr;
-    // Setup the TMA.
-    tma_init(
-        job->session->shmem3,
-        &job->session->smdata->tma,
-        &job->session->smdata->current_addr
-    );
-    // Now we need to update the TMA's pointer to account for our using up some
-    // space for its header.
-    tma_set_curraddr(&job->session->smdata->tma, addr_align(baseaddr, smdata_size));
-    // We can now safely get our TMA.
-    pmix_tma_t *const tma = &job->session->smdata->tma;
+    rc = alloc_ctx_new(job->session->shmem3, sizeof(*job->session->smdata), &job->session->alloc);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        PMIX_ERROR_LOG(rc);
+        return rc;
+    }
+    job->session->smdata = job->session->shmem3->data_address;
+    pmix_tma_t *const tma = &job->session->alloc->tma;
     // Now that we know the TMA, initialize smdata structures using it.
     job->session->smdata->id = sid;
 
@@ -1516,20 +1445,13 @@ job_smdata_construct(
     // Setup the shared information structure. It will be at the base address of
     // the shared-memory segment. The memory is already allocated, so let the
     // job know about its data located at the base of the segment.
-    const size_t smdata_size = sizeof(*job->smdata);
-    void *const baseaddr = job->shmem3->data_address;
-
-    job->smdata = baseaddr;
-    memset(job->smdata, 0, smdata_size);
-    // Save the starting address for TMA memory allocations.
-    job->smdata->current_addr = baseaddr;
-    // Setup the TMA.
-    tma_init(job->shmem3, &job->smdata->tma, &job->smdata->current_addr);
-    // Now we need to update the TMA's pointer to account for our using up some
-    // space for its header.
-    tma_set_curraddr(&job->smdata->tma, addr_align(baseaddr, smdata_size));
-    // We can now safely get our TMA.
-    pmix_tma_t *const tma = &job->smdata->tma;
+    rc = alloc_ctx_new(job->shmem3, sizeof(*job->smdata), &job->alloc);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        PMIX_ERROR_LOG(rc);
+        return rc;
+    }
+    job->smdata = job->shmem3->data_address;
+    pmix_tma_t *const tma = &job->alloc->tma;
     // Now that we know the TMA, initialize smdata structures using it.
     job->smdata->nodeinfo = PMIX_NEW(pmix_list_t, tma);
     if (!job->smdata->nodeinfo) {
@@ -1599,6 +1521,7 @@ static pmix_status_t
 shared_modex_construct(
     pmix_shmem_t *shm,
     pmix_gds_shmem3_shared_modex_data_t **out,
+    pmix_gds_shmem3_alloc_ctx_t **ctx,
     size_t htsize,
     size_t nkeys,
     bool scoped
@@ -1608,20 +1531,13 @@ shared_modex_construct(
     // the shared-memory segment. The memory is already allocated, so let the
     // job know about its data located at the base of the segment.
     pmix_gds_shmem3_shared_modex_data_t *sm = shm->data_address;
-    const size_t sm_size = sizeof(*sm);
-    void *const baseaddr = shm->data_address;
-
+    rc = alloc_ctx_new(shm, sizeof(*sm), ctx);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        PMIX_ERROR_LOG(rc);
+        return rc;
+    }
     *out = sm;
-    memset(sm, 0, sm_size);
-    // Save the starting address for TMA memory allocations.
-    sm->current_addr = baseaddr;
-    // Setup the TMA.
-    tma_init(shm, &sm->tma, &sm->current_addr);
-    // Now we need to update the TMA's pointer to account for our using up some
-    // space for its header.
-    tma_set_curraddr(&sm->tma, addr_align(baseaddr, sm_size));
-    // We can now safely get our TMA.
-    pmix_tma_t *const tma = &sm->tma;
+    pmix_tma_t *const tma = &(*ctx)->tma;
     // Now that we know the TMA, initialize smdata structures using it.
     sm->hashtab = PMIX_NEW(pmix_hash_table_t, tma);
     if (!sm->hashtab) {
@@ -1675,7 +1591,7 @@ modex_smdata_construct(
     size_t htsize,
     size_t nkeys
 ) {
-    pmix_status_t rc = shared_modex_construct(job->modex_shmem3, &job->smmodex,
+    pmix_status_t rc = shared_modex_construct(job->modex_shmem3, &job->smmodex, &job->modex_alloc,
                                               htsize, nkeys, false);
     if (PMIX_SUCCESS == rc) {
         pmix_gds_shmem3_vout_smmodex(job);
@@ -2115,8 +2031,6 @@ init_client_side_sm_data(
     }
     // Segment is ready for use by the client.
     pmix_gds_shmem3_set_status(job, shmem3_id, PMIX_GDS_SHMEM3_READY_FOR_USE);
-    // Note: don't update the TMA to point to its local function pointers
-    // because clients should only be reading from the shared-memory segment.
 
     /* A modex generation becomes visible to this process's readers here,
      * whole - the same discipline the server follows. Until now it was
@@ -5074,8 +4988,7 @@ measure_chain(
         if (NULL == sm || NULL == seg->shmem3) {
             continue;
         }
-        *bytes += (size_t)((uintptr_t)sm->current_addr
-                           - (uintptr_t)seg->shmem3->data_address);
+        *bytes += seg->used;
         if (NULL != sm->keyindex &&
             sm->keyindex->next_id > sm->keyindex->boundary) {
             *keys += sm->keyindex->next_id - sm->keyindex->boundary;
@@ -5152,10 +5065,7 @@ static inline bool
 modex_build_exhausted(
     pmix_gds_shmem3_job_t *job
 ) {
-    if (NULL == job->smmodex || NULL == job->smmodex->tma.data_context) {
-        return false;
-    }
-    return tma_get_alloc_ctx(&job->smmodex->tma)->exhausted;
+    return alloc_ctx_exhausted(job->modex_alloc);
 }
 
 /* The keys a complete blob no longer carries, stored as tombstones into
@@ -6024,10 +5934,7 @@ static inline bool
 local_build_exhausted(
     pmix_gds_shmem3_job_t *job
 ) {
-    if (NULL == job->smlocal || NULL == job->smlocal->tma.data_context) {
-        return false;
-    }
-    return tma_get_alloc_ctx(&job->smlocal->tma)->exhausted;
+    return alloc_ctx_exhausted(job->local_alloc);
 }
 
 /* Write one generation from the gathered values, in a segment sized
@@ -6072,7 +5979,7 @@ local_write(
         PMIX_ERROR_LOG(rc);
         return rc;
     }
-    rc = shared_modex_construct(job->local_shmem3, &job->smlocal, nranks, nkeys, true);
+    rc = shared_modex_construct(job->local_shmem3, &job->smlocal, &job->local_alloc, nranks, nkeys, true);
     if (local_build_exhausted(job)) {
         return PMIX_ERR_SILENT;
     }
@@ -6384,6 +6291,73 @@ session_current_value(
     return NULL;
 }
 
+static bool
+restates_array(
+    const pmix_data_array_t *held,
+    const pmix_data_array_t *given
+);
+
+/* Does a value given to us say what the one we hold does? As
+ * PMIx_Value_compare(), but for pointers: a segment holds a PMIX_POINTER
+ * without its pointer and an array of them with no elements, so stating
+ * one again changes nothing a reader could see, whatever the pointer. */
+static bool
+restates_value(
+    const pmix_value_t *held,
+    const pmix_value_t *given
+) {
+    if (held->type == given->type) {
+        if (PMIX_POINTER == held->type) {
+            return true;
+        }
+        if (PMIX_DATA_ARRAY == held->type) {
+            return restates_array(held->data.darray, given->data.darray);
+        }
+    }
+    return PMIX_EQUAL == PMIx_Value_compare((pmix_value_t *) held, (pmix_value_t *) given);
+}
+
+static bool
+restates_array(
+    const pmix_data_array_t *held,
+    const pmix_data_array_t *given
+) {
+    if (NULL != held && NULL != given && held->type == given->type) {
+        if (PMIX_POINTER == held->type) {
+            return true;
+        }
+        /* the arrays that can hold a pointer further down */
+        if ((PMIX_INFO == held->type || PMIX_VALUE == held->type ||
+             PMIX_DATA_ARRAY == held->type) &&
+            NULL != held->array && NULL != given->array) {
+            if (held->size != given->size) {
+                return false;
+            }
+            for (size_t n = 0; n < held->size; n++) {
+                bool same;
+                if (PMIX_INFO == held->type) {
+                    const pmix_info_t *const h = &((const pmix_info_t *) held->array)[n];
+                    const pmix_info_t *const g = &((const pmix_info_t *) given->array)[n];
+                    same = PMIX_CHECK_KEY(h, g->key) && restates_value(&h->value, &g->value);
+                } else if (PMIX_VALUE == held->type) {
+                    same = restates_value(&((const pmix_value_t *) held->array)[n],
+                                          &((const pmix_value_t *) given->array)[n]);
+                } else {
+                    same = restates_array(&((const pmix_data_array_t *) held->array)[n],
+                                          &((const pmix_data_array_t *) given->array)[n]);
+                }
+                if (!same) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+    pmix_value_t h = {.type = PMIX_DATA_ARRAY, .data.darray = (pmix_data_array_t *) held};
+    pmix_value_t g = {.type = PMIX_DATA_ARRAY, .data.darray = (pmix_data_array_t *) given};
+    return PMIX_EQUAL == PMIx_Value_compare(&h, &g);
+}
+
 /* Reduce a description to what has actually changed.
  *
  * A host describing a session mostly restates what we already hold -
@@ -6432,8 +6406,7 @@ session_changed_entries(
 
             PMIx_Value_construct(&held);
             if (PMIX_SUCCESS == PMIx_Value_xfer(&held, cur->value)) {
-                same = (PMIX_EQUAL ==
-                        PMIx_Value_compare(&held, (pmix_value_t *) &info[n].value));
+                same = restates_value(&held, &info[n].value);
             }
             PMIx_Value_destruct(&held);
             if (same) {
@@ -7006,9 +6979,7 @@ job_changed_entries(
         /* not const: PMIX_RELEASE() nulls what it is given */
         pmix_kval_t *cur = job_current_value(job, info[n].key);
         if (NULL != cur) {
-            const bool same =
-                (PMIX_EQUAL == PMIx_Value_compare(cur->value,
-                                    (pmix_value_t *) &info[n].value));
+            const bool same = restates_value(cur->value, &info[n].value);
             PMIX_RELEASE(cur);
             if (same) {
                 continue;
@@ -7083,7 +7054,7 @@ add_job_write(
         return rc;
     }
 
-    pmix_tma_t *const tma = &job->smdata->tma;
+    pmix_tma_t *const tma = &job->alloc->tma;
     for (size_t n = 0; n < nchanged; n++) {
         pmix_kval_t *kv = PMIX_NEW(pmix_kval_t, tma);
         if (PMIX_UNLIKELY(NULL == kv)) {

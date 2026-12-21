@@ -296,6 +296,12 @@ static void walk_value(const pmix_value_t *v)
             walk_dbuf(v->data.dbuf);
         }
         break;
+    case PMIX_POINTER:
+        /* never stored: it means nothing to a reader */
+        if (NULL != v->data.ptr) {
+            nstray++;
+        }
+        break;
     default:
         break;
     }
@@ -633,7 +639,14 @@ static int payload_equal(const pmix_value_t *orig, const pmix_value_t *got)
     case PMIX_DATA_BUFFER:
         return NULL != got->data.dbuf && dbuf_equal(orig->data.dbuf, got->data.dbuf);
     case PMIX_DATA_ARRAY:
+        if (NULL != orig->data.darray && PMIX_POINTER == orig->data.darray->type) {
+            /* stored with no elements */
+            return NULL != got->data.darray && PMIX_POINTER == got->data.darray->type &&
+                   0 == got->data.darray->size;
+        }
         return darray_equal(orig->data.darray, got->data.darray);
+    case PMIX_POINTER:
+        return NULL == got->data.ptr;
     default:
         return PMIX_EQUAL == PMIx_Value_compare((pmix_value_t *) orig, (pmix_value_t *) got);
     }
@@ -923,6 +936,14 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    /* an object built in the region records the allocator's number */
+    rc = pmix_tma_register(&rtma);
+    if (PMIX_SUCCESS != rc) {
+        fprintf(stderr, "could not register the allocator: %s\n", PMIx_Error_string(rc));
+        PMIx_server_finalize();
+        return 1;
+    }
+
     fprintf(stdout, "\n=== copying values into an allocator and back ===\n\n");
 
     payload_value_array(&v);
@@ -961,6 +982,20 @@ int main(int argc, char **argv)
 
     payload_dbuf(&v);
     run_payload("data buffer", &v);
+    PMIx_Value_destruct(&v);
+
+    PMIx_Value_construct(&v);
+    v.type = PMIX_POINTER;
+    v.data.ptr = &local;
+    run_payload("pointer", &v);
+    PMIx_Value_destruct(&v);
+
+    PMIx_Value_construct(&v);
+    v.type = PMIX_DATA_ARRAY;
+    v.data.darray = PMIx_Data_array_create(2, PMIX_POINTER);
+    ((void **) v.data.darray->array)[0] = &local;
+    ((void **) v.data.darray->array)[1] = &local;
+    run_payload("array of pointers", &v);
     PMIx_Value_destruct(&v);
 
     payload_empty_topo(&v);

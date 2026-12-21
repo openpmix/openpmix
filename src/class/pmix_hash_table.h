@@ -16,7 +16,7 @@
  *                         All rights reserved.
  * Copyright (c) 2022      Triad National Security, LLC. All rights reserved.
  *
- * Copyright (c) 2021-2022 Nanook Consulting.  All rights reserved.
+ * Copyright (c) 2021-2026 Nanook Consulting.  All rights reserved.
  * $COPYRIGHT$
  *
  * Additional copyrights may follow
@@ -51,6 +51,17 @@ BEGIN_C_DECLS
 
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_hash_table_t);
 
+/** What a table's keys are. A number rather than the address of the
+ *  functions that handle them, so a table built in a shared segment says
+ *  the same thing in every process that maps it - so never give one of
+ *  these another's value. */
+typedef enum {
+    PMIX_HASH_KEY_NONE = 0, /**< nothing stored yet */
+    PMIX_HASH_KEY_UINT32,
+    PMIX_HASH_KEY_UINT64,
+    PMIX_HASH_KEY_PTR
+} pmix_hash_key_type_t;
+
 struct pmix_hash_table_t {
     pmix_object_t super;                    /**< subclass of pmix_object_t */
     const char *ht_label;                   /**< label for debugging */
@@ -60,7 +71,7 @@ struct pmix_hash_table_t {
     size_t ht_growth_trigger;               /**< size hits this and table is grown  */
     int ht_density_numer, ht_density_denom; /**< max allowed density of table */
     int ht_growth_numer, ht_growth_denom;   /**< growth factor when grown  */
-    const struct pmix_hash_type_methods_t *ht_type_methods;
+    pmix_hash_key_type_t ht_key_type;       /**< what kind of key is stored */
 };
 typedef struct pmix_hash_table_t pmix_hash_table_t;
 
@@ -76,7 +87,7 @@ typedef struct pmix_hash_table_t pmix_hash_table_t;
     .ht_density_denom = 0,                          \
     .ht_growth_numer = 0,                           \
     .ht_growth_denom = 0,                           \
-    .ht_type_methods = NULL                         \
+    .ht_key_type = PMIX_HASH_KEY_NONE               \
 }
 /**
  *  Initializes the table size, must be called before using

@@ -201,16 +201,10 @@ static void test_class_sizeof(void)
 /* Regressions                                                          */
 /* ------------------------------------------------------------------ */
 
-/* PMIX_NEW() carried its own copy of the TMA-clearing code and cleared one
- * fewer member than pmix_obj_construct_tma() did, leaving a stray
- * uninitialized function pointer in every heap object in the library.
- * pmix_obj_get_tma() keys off tma_malloc alone, so it never showed up as a
- * crash -- it just meant anything copying or inspecting the whole struct
- * read garbage. The offending member (tma_memmove) has since been deleted
- * as dead weight, but the invariant it broke is the one that matters:
- * PMIX_NEW and PMIX_CONSTRUCT must leave *every* pmix_tma_t member
- * cleared, and both must do it through the one shared helper. */
-static void test_new_clears_whole_tma(void)
+/* An object names its allocator by number, and zero is the heap. PMIX_NEW
+ * and PMIX_CONSTRUCT record it through one shared helper; both have to
+ * leave a heap object saying so. */
+static void test_new_is_a_heap_object(void)
 {
     pmix_list_item_t *obj = PMIX_NEW(pmix_list_item_t);
     pmix_object_t *base = (pmix_object_t *) obj;
@@ -220,35 +214,148 @@ static void test_new_clears_whole_tma(void)
         return;
     }
 
-    report("PMIX_NEW: tma_malloc cleared", NULL == base->obj_tma.tma_malloc);
-    report("PMIX_NEW: tma_calloc cleared", NULL == base->obj_tma.tma_calloc);
-    report("PMIX_NEW: tma_realloc cleared", NULL == base->obj_tma.tma_realloc);
-    report("PMIX_NEW: tma_strdup cleared", NULL == base->obj_tma.tma_strdup);
-    report("PMIX_NEW: tma_free cleared", NULL == base->obj_tma.tma_free);
-    report("PMIX_NEW: data_context cleared", NULL == base->obj_tma.data_context);
-    report("PMIX_NEW: data_ptr cleared", NULL == base->obj_tma.data_ptr);
+    report("PMIX_NEW: allocator number is zero", 0 == base->obj_tma_id);
+    report("PMIX_NEW: has no custom allocator", !pmix_obj_has_tma(base));
     report("PMIX_NEW: reports no custom allocator", NULL == pmix_obj_get_tma(base));
 
     PMIX_RELEASE(obj);
 }
 
-/* PMIX_CONSTRUCT() has always gone through pmix_obj_construct_tma(); check
- * it agrees with PMIX_NEW() now that they share the code. */
-static void test_construct_clears_whole_tma(void)
+static void test_construct_is_a_heap_object(void)
 {
     pmix_list_item_t item;
     pmix_object_t *base = (pmix_object_t *) &item;
 
-    memset(&item, 0xa5, sizeof(item)); /* poison, so "cleared" means cleared */
+    memset(&item, 0xa5, sizeof(item)); /* poison, so "zero" means set */
     PMIX_CONSTRUCT(&item, pmix_list_item_t);
 
-    report("PMIX_CONSTRUCT: tma_malloc cleared", NULL == base->obj_tma.tma_malloc);
-    report("PMIX_CONSTRUCT: tma_free cleared", NULL == base->obj_tma.tma_free);
-    report("PMIX_CONSTRUCT: data_ptr cleared", NULL == base->obj_tma.data_ptr);
+    report("PMIX_CONSTRUCT: allocator number is zero", 0 == base->obj_tma_id);
     report("PMIX_CONSTRUCT: reports no custom allocator", NULL == pmix_obj_get_tma(base));
     report("PMIX_CONSTRUCT: refcount is 1", 1 == base->obj_reference_count);
 
     PMIX_DESTRUCT(&item);
+}
+
+/* ------------------------------------------------------------------ */
+/* Objects with an allocator                                            */
+/* ------------------------------------------------------------------ */
+
+static int ntma_free = 0;
+
+static void *t_malloc(pmix_tma_t *tma, size_t size)
+{
+    PMIX_HIDE_UNUSED_PARAMS(tma);
+    return malloc(size);
+}
+static void *t_calloc(pmix_tma_t *tma, size_t n, size_t size)
+{
+    PMIX_HIDE_UNUSED_PARAMS(tma);
+    return calloc(n, size);
+}
+static void *t_realloc(pmix_tma_t *tma, void *ptr, size_t size)
+{
+    PMIX_HIDE_UNUSED_PARAMS(tma);
+    return realloc(ptr, size);
+}
+static char *t_strdup(pmix_tma_t *tma, const char *str)
+{
+    PMIX_HIDE_UNUSED_PARAMS(tma);
+    return strdup(str);
+}
+static void t_free(pmix_tma_t *tma, void *ptr)
+{
+    PMIX_HIDE_UNUSED_PARAMS(tma);
+    ++ntma_free;
+    free(ptr);
+}
+#define T_TMA {.tma_malloc = t_malloc, .tma_calloc = t_calloc, .tma_realloc = t_realloc, \
+               .tma_strdup = t_strdup, .tma_free = t_free}
+
+typedef struct {
+    pmix_object_t super;
+    int value;
+} counted_t;
+static int nctor = 0, ndtor = 0;
+static void counted_con(counted_t *p)
+{
+    p->value = 42;
+    ++nctor;
+}
+static void counted_des(counted_t *p)
+{
+    PMIX_HIDE_UNUSED_PARAMS(p);
+    ++ndtor;
+}
+static PMIX_CLASS_INSTANCE(counted_t, pmix_object_t, counted_con, counted_des);
+
+static void test_allocator_numbers(void)
+{
+    pmix_tma_t many[20], one = T_TMA;
+    const pmix_tma_t init = T_TMA;
+    uint32_t first, dropped;
+    bool ok = true;
+
+    report("allocators: number zero is none", NULL == pmix_tma_lookup(0));
+    report("allocators: registered", PMIX_SUCCESS == pmix_tma_register(&one));
+    first = one.id;
+    report("allocators: its number is not zero", 0 != first);
+    report("allocators: found by its number", &one == pmix_tma_lookup(first));
+    report("allocators: not registered twice", PMIX_ERR_BAD_PARAM == pmix_tma_register(&one));
+
+    for (int n = 0; n < 20; n++) {
+        many[n] = init;
+        ok = ok && PMIX_SUCCESS == pmix_tma_register(&many[n]);
+    }
+    for (int n = 0; n < 20; n++) {
+        ok = ok && &many[n] == pmix_tma_lookup(many[n].id);
+    }
+    report("allocators: many at once are each found", ok);
+
+    dropped = many[3].id;
+    pmix_tma_deregister(&many[3]);
+    report("allocators: a forgotten one is not found", NULL == pmix_tma_lookup(dropped));
+    report("allocators: the last still is", &many[19] == pmix_tma_lookup(many[19].id));
+    pmix_tma_register(&many[3]);
+    report("allocators: a number is not used again", dropped != many[3].id);
+    for (int n = 0; n < 20; n++) {
+        pmix_tma_deregister(&many[n]);
+    }
+    pmix_tma_deregister(&one);
+    report("allocators: none left", NULL == pmix_tma_lookup(first));
+}
+
+static void test_object_with_allocator(void)
+{
+    pmix_tma_t tma = T_TMA;
+    pmix_object_t *base;
+    counted_t *obj;
+
+    nctor = ndtor = ntma_free = 0;
+    pmix_tma_register(&tma);
+    obj = PMIX_NEW(counted_t, &tma);
+    if (NULL == obj) {
+        report("allocator object: created", 0);
+        pmix_tma_deregister(&tma);
+        return;
+    }
+    base = &obj->super;
+    report("allocator object: constructor ran", 1 == nctor && 42 == obj->value);
+    report("allocator object: records the allocator's number", tma.id == base->obj_tma_id);
+    report("allocator object: finds its allocator", &tma == pmix_obj_get_tma(base));
+    report("allocator object: holds no class pointer", NULL == base->obj_class);
+#if PMIX_ENABLE_DEBUG
+    report("allocator object: holds no file name", NULL == base->cls_init_file_name);
+#endif
+    /* through a second pointer: a release that frees clears the one it
+     * is given */
+    counted_t *other = obj;
+    PMIX_RETAIN(obj);
+    PMIX_RELEASE(other);
+    report("allocator object: retain and release", NULL != other && 0 == ntma_free);
+    PMIX_RELEASE(obj);
+    report("allocator object: given back to its allocator", NULL == obj && 1 == ntma_free);
+    report("allocator object: destructor did not run", 0 == ndtor);
+    pmix_tma_deregister(&tma);
 }
 
 /* A statically initialized object has to describe the same state that
@@ -345,8 +452,10 @@ int main(int argc, char **argv)
     test_class_parent();
     test_hierarchy_depth();
     test_class_sizeof();
-    test_new_clears_whole_tma();
-    test_construct_clears_whole_tma();
+    test_new_is_a_heap_object();
+    test_construct_is_a_heap_object();
+    test_allocator_numbers();
+    test_object_with_allocator();
     test_static_init();
     test_obj_update_returns_new_value();
     test_destruct_of_static_init_object();

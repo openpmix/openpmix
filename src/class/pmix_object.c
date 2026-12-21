@@ -12,7 +12,7 @@
  * Copyright (c) 2014-2020 Intel, Inc.  All rights reserved.
  * Copyright (c) 2016      Research Organization for Information Science
  *                         and Technology (RIST). All rights reserved.
- * Copyright (c) 2021-2025 Nanook Consulting  All rights reserved.
+ * Copyright (c) 2021-2026 Nanook Consulting  All rights reserved.
  * Copyright (c) 2022      Triad National Security, LLC. All rights reserved.
  * $COPYRIGHT$
  *
@@ -90,6 +90,16 @@ static void **classes = NULL;
 static int num_classes = 0;
 static int max_classes = 0;
 static const int increment = 10;
+
+/* The allocators this process has at work, found by number. There are
+ * only as many as there are segments being built, so a search is short.
+ * The lock is for the lookup: a thread that builds nothing can still ask
+ * for the allocator of an object it holds. */
+static pthread_mutex_t tma_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pmix_tma_t **tmas = NULL;
+static size_t num_tmas = 0;
+static size_t max_tmas = 0;
+static uint32_t last_tma_id = 0;
 
 /*
  * Local functions
@@ -256,4 +266,77 @@ static void expand_array(void)
     for (i = num_classes; i < max_classes; ++i) {
         classes[i] = NULL;
     }
+}
+
+/* call with tma_mutex held */
+static pmix_tma_t *find_tma(uint32_t id)
+{
+    for (size_t n = 0; n < num_tmas; n++) {
+        if (id == tmas[n]->id) {
+            return tmas[n];
+        }
+    }
+    return NULL;
+}
+
+int pmix_tma_register(pmix_tma_t *tma)
+{
+    if (NULL == tma || 0 != tma->id) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+
+    pthread_mutex_lock(&tma_mutex);
+    if (num_tmas == max_tmas) {
+        const size_t n = max_tmas + 8;
+        pmix_tma_t **grown = (pmix_tma_t **) realloc(tmas, n * sizeof(pmix_tma_t *));
+        if (NULL == grown) {
+            pthread_mutex_unlock(&tma_mutex);
+            return PMIX_ERR_NOMEM;
+        }
+        tmas = grown;
+        max_tmas = n;
+    }
+    /* zero is the heap, and should the count ever come around, a number
+     * still in use is passed over */
+    do {
+        ++last_tma_id;
+    } while (0 == last_tma_id || NULL != find_tma(last_tma_id));
+    tma->id = last_tma_id;
+    tmas[num_tmas++] = tma;
+    pthread_mutex_unlock(&tma_mutex);
+    return PMIX_SUCCESS;
+}
+
+void pmix_tma_deregister(pmix_tma_t *tma)
+{
+    if (NULL == tma || 0 == tma->id) {
+        return;
+    }
+
+    pthread_mutex_lock(&tma_mutex);
+    for (size_t n = 0; n < num_tmas; n++) {
+        if (tma == tmas[n]) {
+            tmas[n] = tmas[--num_tmas];
+            break;
+        }
+    }
+    if (0 == num_tmas) {
+        free(tmas);
+        tmas = NULL;
+        max_tmas = 0;
+    }
+    pthread_mutex_unlock(&tma_mutex);
+    tma->id = 0;
+}
+
+pmix_tma_t *pmix_tma_lookup(uint32_t id)
+{
+    pmix_tma_t *tma = NULL;
+
+    if (0 != id) {
+        pthread_mutex_lock(&tma_mutex);
+        tma = find_tma(id);
+        pthread_mutex_unlock(&tma_mutex);
+    }
+    return tma;
 }
