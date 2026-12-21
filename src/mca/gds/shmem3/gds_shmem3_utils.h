@@ -454,20 +454,18 @@ static inline pmix_tma_t *
 pmix_gds_shmem3_get_job_tma(
     pmix_gds_shmem3_job_t *job
 ) {
-    return &job->smdata->tma;
+    return (NULL == job->alloc) ? NULL : &job->alloc->tma;
 }
 
 static inline pmix_tma_t *
 pmix_gds_shmem3_get_session_tma(
     pmix_gds_shmem3_job_t *job
 ) {
-    // smdata lives in the session's shared-memory segment, so it is NULL
-    // until that segment has been constructed (server) or attached
-    // (client). Do not form &NULL->tma.
-    if (NULL == job->session || NULL == job->session->smdata) {
+    // There is an allocator only while the server builds the segment.
+    if (NULL == job->session || NULL == job->session->alloc) {
         return NULL;
     }
-    return &job->session->smdata->tma;
+    return &job->session->alloc->tma;
 }
 
 static inline void
@@ -477,13 +475,11 @@ pmix_gds_shmem3_vout_smdata(
     PMIX_GDS_SHMEM3_VOUT(
         "shmem3_hdr@%p, "
         "shmem3_data@%p, "
-        "smdata tma@%p, "
         "appinfo@%p, "
         "nodeinfo@%p, "
         "local_hashtab@%p",
         (void *)job->shmem3->hdr_address,
         (void *)job->shmem3->data_address,
-        (void *)&job->smdata->tma,
         (void *)job->smdata->appinfo,
         (void *)job->smdata->nodeinfo,
         (void *)job->smdata->local_hashtab
@@ -497,12 +493,10 @@ pmix_gds_shmem3_vout_smmodex(
     PMIX_GDS_SHMEM3_VOUT(
         "modex_shmem3@%p, "
         "smmodex@%p, "
-        "smmodex tma@%p, "
         "hashtab@%p, "
         "keyindex@%p (table@%p, next_id=%u)",
         (void *)job->modex_shmem3->data_address,
         (void *)job->smmodex,
-        (void *)&job->smmodex->tma,
         (void *)job->smmodex->hashtab,
         (void *)job->smmodex->keyindex,
         (NULL == job->smmodex->keyindex)
@@ -519,12 +513,10 @@ pmix_gds_shmem3_vout_smsession(
     PMIX_GDS_SHMEM3_VOUT(
         "shmem3_hdr@%p, "
         "shmem3_data@%p, "
-        "smdata tma@%p, "
         "sessioninfo@%p, "
         "nodeinfo@%p",
         (void *)sesh->shmem3->hdr_address,
         (void *)sesh->shmem3->data_address,
-        (void *)&sesh->smdata->tma,
         (void *)sesh->smdata->sessioninfo,
         (void *)sesh->smdata->nodeinfo
     );

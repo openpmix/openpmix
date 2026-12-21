@@ -33,11 +33,10 @@
  * WHAT THIS DOES AND DOES NOT MODEL
  *
  * The second process here comes from fork() over a MAP_SHARED mapping, so
- * the segment lands at the same address in both and the function pointers
- * inside the embedded pmix_tma_t stay valid. Real gds/shmem3 peers are
- * unrelated processes that map the segment at a negotiated fixed address
- * and whose method pointers are *not* comparable -- which is why
- * pmix_hash_table.c skips its key-type assert for TMA tables. So this
+ * the segment lands at the same address in both, and the child inherits
+ * the parent's list of allocators. Real gds/shmem3 peers are unrelated
+ * processes that map the segment at a negotiated fixed address and only
+ * read it. So this
  * covers the memory model and the container layout across a process
  * boundary; it does not cover segment negotiation or attach. That belongs
  * to gds/shmem3 and the swarm group tests.
@@ -85,9 +84,8 @@ static void report(const char *name, int passed)
 /* real component keeps a registry for that, which is more than this    */
 /* needs.                                                              */
 /*                                                                      */
-/* Note that every pmix_tma_t member is filled in. A partially           */
-/* initialized TMA is a bug: pmix_obj_get_tma() decides "this object     */
-/* has a custom allocator" by testing tma_malloc alone.                  */
+/* Note that every pmix_tma_t member is filled in, and the allocator is  */
+/* registered before anything is built: an object records its number.    */
 /* ------------------------------------------------------------------ */
 
 #define SEG_SIZE   (4 * 1024 * 1024)
@@ -190,9 +188,8 @@ static char *tma_shared_strdup(pmix_tma_t *tma, const char *s)
 static void tma_shared_free(pmix_tma_t *tma, void *ptr)
 {
     /* A bump allocator does not reclaim, exactly as gds/shmem3's does not.
-     * It still has to be non-NULL: PMIX_RELEASE tests tma_free to decide
-     * whether to hand the object back to the TMA or to libc free(), and a
-     * NULL here would send segment memory to free(). */
+     * It still has to be non-NULL: PMIX_RELEASE of an object in the
+     * segment calls it. */
     PMIX_HIDE_UNUSED_PARAMS(tma, ptr);
 }
 
@@ -223,6 +220,8 @@ typedef struct {
     /* Objects the parent builds before forking. */
     pmix_object_t *shared_obj;
     pmix_hash_table_t *ht;
+    pmix_hash_table_t *pht;   /* keyed by pointer */
+    pmix_hash_table_t *empty; /* nothing ever stored */
     pmix_pointer_array_t *pa;
     /* One result slot per child, so output is not interleaved. */
     int kid_ok[NKIDS];
@@ -345,7 +344,7 @@ static void test_containers_read_from_another_process(void)
             if (ok) {
                 const char *pkey = "shared-ptr-key";
                 if (PMIX_SUCCESS
-                        != pmix_hash_table_get_value_ptr(sh->ht, pkey, strlen(pkey), &val)
+                        != pmix_hash_table_get_value_ptr(sh->pht, pkey, strlen(pkey), &val)
                     || (uintptr_t) val != 0x5150) {
                     ok = 0;
                     detail = 3;
@@ -458,67 +457,39 @@ static void test_objects_land_in_the_segment(void)
                && (unsigned char *) sh->pa->free_bits < hi);
 }
 
-/* The key-type check in pmix_hash_table.c is now unconditional -- it used
- * to be compiled out unless --enable-debug, so in an optimized build there
- * was nothing for a TMA table to be exempt *from*. Now there is, and the
- * "NULL == pmix_obj_get_tma(&ht->super)" clause is the only thing keeping
- * gds/shmem3's tables working in the builds that ship.
- *
- * Why the exemption has to exist: ht_type_methods points at a static in
- * whichever process last touched the table. In a segment shared between a
- * server and its clients that address means nothing to a peer, so a peer
- * comparing it against its own would reject every lookup of a table it can
- * read perfectly well. This case pins that: a TMA-backed table answers
- * lookups regardless of what its methods pointer currently says.
- *
- * Deleting the exemption makes these fail here, and makes gds/shmem3
- * unusable in an optimized build.
- *
- * The other half is that a lookup must not WRITE that field on a TMA
- * table. This case used to assert the opposite - that a lookup retargets
- * the pointer, and "repairs" a foreign one - which described what the
- * code did rather than what it should do. Doing that is the bug: a
- * gds/shmem3 client stamping its own address into the segment leaves the
- * server dispatching through a foreign pointer the next time it grows or
- * removes from that table. Answering the lookup and leaving the field
- * alone satisfies the exemption strictly better, so that is what is
- * asserted now. */
-static void test_tma_table_is_exempt_from_the_key_type_check(void)
+/* A table says what its keys are by number, which means the same in every
+ * process that maps it, so the key-type check holds for a table in a
+ * segment as for any other. And a lookup must not write to such a table:
+ * gds/shmem3 clients map it read-only, and the server seals it. */
+static void test_lookup_does_not_write_the_table(void)
 {
     void *val = NULL;
     const char *pkey = "shared-ptr-key";
-    const struct pmix_hash_type_methods_t *saved;
+    pmix_hash_table_t before;
 
-    report("tma exemption: the table really is TMA-backed",
-           NULL != pmix_obj_get_tma(&sh->ht->super));
+    report("key type: the table really has an allocator", pmix_obj_has_tma(&sh->ht->super));
+    report("key type: recorded by the store", PMIX_HASH_KEY_UINT32 == sh->ht->ht_key_type);
 
-    /* a uint32 lookup, then a ptr lookup, on the one table -- neither may
-     * be refused because the table is in a shared segment, and neither may
-     * write to it */
-    report("tma exemption: uint32 lookup answered",
+    memcpy(&before, sh->ht, sizeof(before));
+    report("key type: a uint32 lookup is answered",
            PMIX_SUCCESS == pmix_hash_table_get_value_uint32(sh->ht, 1, &val));
-    saved = sh->ht->ht_type_methods;
-    report("tma exemption: ptr lookup answered on the same table",
-           PMIX_SUCCESS == pmix_hash_table_get_value_ptr(sh->ht, pkey, strlen(pkey), &val));
-    report("tma exemption: the lookup left the methods pointer alone",
-           saved == sh->ht->ht_type_methods);
-    report("tma exemption: uint32 lookup still answered afterwards",
-           PMIX_SUCCESS == pmix_hash_table_get_value_uint32(sh->ht, 2, &val));
+    report("key type: a lookup of another type is refused",
+           PMIX_ERROR == pmix_hash_table_get_value_ptr(sh->ht, pkey, strlen(pkey), &val));
+    report("key type: the ptr table answers its own type",
+           PMIX_SUCCESS == pmix_hash_table_get_value_ptr(sh->pht, pkey, strlen(pkey), &val)
+               && 0x5150 == (uintptr_t) val);
+    report("key type: lookups left the table alone", 0 == memcmp(&before, sh->ht, sizeof(before)));
 
-    /* and a methods pointer that means nothing in this address space -- what
-     * a peer mapping another process's segment actually sees -- must not
-     * make the table unreadable either, nor tempt the reader into
-     * "fixing" it */
-    sh->ht->ht_type_methods = (const struct pmix_hash_type_methods_t *) (uintptr_t) 0xdeadbeef;
-    report("tma exemption: a foreign methods pointer does not block a lookup",
-           PMIX_SUCCESS == pmix_hash_table_get_value_uint32(sh->ht, 3, &val));
-    report("tma exemption: the lookup did not overwrite the foreign pointer",
-           (const struct pmix_hash_type_methods_t *) (uintptr_t) 0xdeadbeef
-               == sh->ht->ht_type_methods);
-
-    /* leave the table as we found it: the writer owns this field, and a
-     * later store in this process is what legitimately sets it */
-    sh->ht->ht_type_methods = saved;
+    /* a table nothing was stored in has no type, and a lookup must not
+     * give it one */
+    report("key type: an empty table finds nothing",
+           PMIX_ERR_NOT_FOUND == pmix_hash_table_get_value_uint32(sh->empty, 3, &val));
+    report("key type: ...by a uint64 key either",
+           PMIX_ERR_NOT_FOUND == pmix_hash_table_get_value_uint64(sh->empty, 3, &val));
+    report("key type: ...or by a ptr key",
+           PMIX_ERR_NOT_FOUND
+               == pmix_hash_table_get_value_ptr(sh->empty, pkey, strlen(pkey), &val));
+    report("key type: ...and is still of no type", PMIX_HASH_KEY_NONE == sh->empty->ht_key_type);
 }
 
 /* ------------------------------------------------------------------ */
@@ -544,6 +515,10 @@ static int build_shared_state(void)
     sh->arena.cursor = (sizeof(shared_t) + ALIGNMENT - 1) & ~((size_t) ALIGNMENT - 1);
     sh->arena.capacity = SEG_SIZE;
     tma_shared_init(&sh->tma, &sh->arena);
+    if (PMIX_SUCCESS != pmix_tma_register(&sh->tma)) {
+        fprintf(stderr, "could not register the allocator\n");
+        return -1;
+    }
 
     sh->shared_obj = (pmix_object_t *) PMIX_NEW(pmix_list_item_t, &sh->tma);
     if (NULL == sh->shared_obj) {
@@ -577,11 +552,19 @@ static int build_shared_state(void)
         }
     }
 
+    sh->empty = PMIX_NEW(pmix_hash_table_t, &sh->tma);
+    sh->pht = PMIX_NEW(pmix_hash_table_t, &sh->tma);
+    if (NULL == sh->empty || PMIX_SUCCESS != pmix_hash_table_init(sh->empty, 4)
+        || NULL == sh->pht || PMIX_SUCCESS != pmix_hash_table_init(sh->pht, 4)) {
+        fprintf(stderr, "could not build the other shared tables\n");
+        return -1;
+    }
+
     /* The ptr-keyed entry goes in last: it is the one whose *key bytes*
      * the table copies through the TMA, so it only works if set_value_ptr
      * really is allocating from the segment. */
     if (PMIX_SUCCESS
-        != pmix_hash_table_set_value_ptr(sh->ht, pkey, strlen(pkey),
+        != pmix_hash_table_set_value_ptr(sh->pht, pkey, strlen(pkey),
                                          (void *) (uintptr_t) 0x5150)) {
         fprintf(stderr, "could not store the shared ptr key\n");
         return -1;
@@ -602,7 +585,7 @@ int main(int argc, char **argv)
     }
 
     test_objects_land_in_the_segment();
-    test_tma_table_is_exempt_from_the_key_type_check();
+    test_lookup_does_not_write_the_table();
     test_containers_read_from_another_process();
     test_child_writes_visible_to_parent();
     test_refcount_across_processes();

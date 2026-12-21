@@ -79,7 +79,11 @@
  *    and a data buffer's bytes are the segment's, so nothing is left out
  *    and the "incomplete" flag of version 3 is gone. A peer built before
  *    this would read a flat cpuset's string as an hwloc bitmap. */
-#define PMIX_GDS_SHMEM3_LAYOUT_VERSION 5u
+/* 6: a segment holds no address outside the job's segments. The allocator
+ *    is the server's own, an object names it by number and has no class
+ *    pointer, a hash table names its key type by number, and a
+ *    PMIX_POINTER value is stored without its pointer. */
+#define PMIX_GDS_SHMEM3_LAYOUT_VERSION 6u
 
 #define PMIX_GDS_SHMEM3_LAYOUT_ID                                            \
     ((uint32_t)(                                                             \
@@ -88,7 +92,6 @@
       +   5u * (uint32_t)sizeof(pmix_list_t)                                 \
       +   7u * (uint32_t)sizeof(pmix_list_item_t)                            \
       +  11u * (uint32_t)sizeof(pmix_hash_table_t)                           \
-      +  13u * (uint32_t)sizeof(pmix_tma_t)                                  \
       +  17u * (uint32_t)sizeof(pmix_value_t)                                \
       +  19u * (uint32_t)sizeof(pmix_info_t)                                 \
       +  23u * (uint32_t)sizeof(pmix_kval_t)                                 \
@@ -249,6 +252,28 @@ typedef struct {
 PMIX_EXPORT extern
 pmix_gds_shmem3_component_t pmix_mca_gds_shmem3_component;
 
+/** What fills a segment while the server builds it.
+ *
+ * It is the server's own and never in the segment, which records only the
+ * allocator's number (see pmix_tma_register()). It lives from the time a
+ * segment's root structure is laid down until the segment is published or
+ * given back; a client has none. */
+typedef struct {
+    pmix_object_t super;
+    /** The allocator itself; its data_context points back here. */
+    pmix_tma_t tma;
+    /** Handle to shared-memory backing store. */
+    pmix_shmem_t *shmem3;
+    /** The next available address in it. */
+    void *next;
+    /** An allocation has failed for want of space - see
+     *  tma_out_of_space(). Checked by the owner after the build, so a
+     *  caller that dropped the NULL still cannot leave the segment looking
+     *  complete. */
+    bool exhausted;
+} pmix_gds_shmem3_alloc_ctx_t;
+PMIX_CLASS_DECLARATION(pmix_gds_shmem3_alloc_ctx_t);
+
 typedef struct {
     pmix_list_item_t super;
     /** Hostname. */
@@ -270,10 +295,6 @@ typedef struct {
 PMIX_CLASS_DECLARATION(pmix_gds_shmem3_nodeinfo_t);
 
 typedef struct {
-    /** Shared-memory allocator for data this structure. */
-    pmix_tma_t tma;
-    /** Holds the current address of the shared-memory allocator. */
-    void *current_addr;
     /** Session ID. */
     uint32_t id;
     /** Session information. */
@@ -321,6 +342,8 @@ typedef struct pmix_gds_shmem3_seg_t {
     /** The shared_*_data_t at the base of the segment, of the type
      *  ->smid names. */
     void *smdata;
+    /** How much of the segment its allocator handed out. Server only. */
+    size_t used;
     /** which generation this was, so a tombstone recorded later can be
      * told from one recorded before it - see pmix_gds_shmem3_tombstone_t */
     uint32_t generation;
@@ -416,6 +439,8 @@ typedef struct {
     pmix_gds_shmem3_status_t shmem3_status;
     /** Session data stored in shared-memory, while it is being built. */
     pmix_gds_shmem3_shared_session_data_t *smdata;
+    /** What fills it - see pmix_gds_shmem3_alloc_ctx_t. */
+    pmix_gds_shmem3_alloc_ctx_t *alloc;
     /** Every published segment describing this session, newest first.
      *
      * A session's resources change under it - PMIX_SESSION_EXTEND grows
@@ -441,10 +466,6 @@ PMIX_CLASS_DECLARATION(pmix_gds_shmem3_session_t);
  * located in shared-memory and managed by a shared-memory TMA.
  */
 typedef struct {
-    /** Shared-memory allocator for data this structure. */
-    pmix_tma_t tma;
-    /** Holds the current address of the shared-memory allocator. */
-    void *current_addr;
     /** List containing this job's node information. */
     pmix_list_t *nodeinfo;
     /** List of applications in this job. */
@@ -467,10 +488,6 @@ typedef struct {
 } pmix_gds_shmem3_shared_job_data_t;
 
 typedef struct {
-    /** Shared-memory allocator for data this structure. */
-    pmix_tma_t tma;
-    /** Holds the current address of the shared-memory allocator. */
-    void *current_addr;
     /** Stores static modex data. In a local generation, only what was
      *  put at PMIX_LOCAL scope - see globaltab. */
     pmix_hash_table_t *hashtab;
@@ -615,8 +632,12 @@ typedef struct {
     pmix_shmem_t *modex_shmem3;
     /** Points to shared job data located in a shared-memory segment. */
     pmix_gds_shmem3_shared_job_data_t *smdata;
+    /** What fills the segment smdata is in, while it is being built. */
+    pmix_gds_shmem3_alloc_ctx_t *alloc;
     /** Points to shared modex data located in a shared-memory segment. */
     pmix_gds_shmem3_shared_modex_data_t *smmodex;
+    /** As alloc, for smmodex. */
+    pmix_gds_shmem3_alloc_ctx_t *modex_alloc;
     /* There is no lock here, and that is the design rather than an
      * omission.
      *
@@ -731,6 +752,8 @@ typedef struct {
     pmix_gds_shmem3_status_t local_shmem3_status;
     pmix_shmem_t *local_shmem3;
     pmix_gds_shmem3_shared_modex_data_t *smlocal;
+    /** As alloc, for smlocal. */
+    pmix_gds_shmem3_alloc_ctx_t *local_alloc;
     /** Dates tombstones and names segments, as modex_generation
      *  does for the modex - both ends advance it. */
     pmix_atomic_uint32_t local_generation;
@@ -792,8 +815,6 @@ typedef struct {
     pmix_list_t *appinfo;
     /** Node information. */
     pmix_list_t *nodeinfo;
-    /* Application job info. */
-    pmix_gds_shmem3_job_t *job;
 } pmix_gds_shmem3_app_t;
 PMIX_CLASS_DECLARATION(pmix_gds_shmem3_app_t);
 

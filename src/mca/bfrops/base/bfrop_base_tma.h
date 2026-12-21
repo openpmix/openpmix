@@ -430,6 +430,24 @@ void pmix_bfrops_base_tma_load_procid(pmix_proc_t *p,
     p->rank = rk;
 }
 
+/* Copy process ids. Through an allocator, only the namespace itself goes
+ * into the copy: the bytes after its terminator are whatever the caller's
+ * memory held, and others will read the copy. */
+static inline
+void pmix_bfrops_base_tma_procs_xfer(pmix_proc_t *dest,
+                                     const pmix_proc_t *src,
+                                     size_t n,
+                                     pmix_tma_t *tma)
+{
+    if (NULL == tma) {
+        memcpy(dest, src, n * sizeof(pmix_proc_t));
+        return;
+    }
+    for (size_t i = 0; i < n; i++) {
+        pmix_bfrops_base_tma_load_procid(&dest[i], src[i].nspace, src[i].rank, tma);
+    }
+}
+
 static inline
 void pmix_bfrops_base_tma_data_buffer_load(pmix_data_buffer_t *b,
                                            char *bytes,
@@ -644,7 +662,7 @@ pmix_status_t pmix_bfrops_base_tma_copy_pinfo(pmix_proc_info_t **dest,
     if (PMIX_UNLIKELY(NULL == p)) {
         return PMIX_ERR_NOMEM;
     }
-    memcpy(&p->proc, &src->proc, sizeof(pmix_proc_t));
+    pmix_bfrops_base_tma_procs_xfer(&p->proc, &src->proc, 1, tma);
     if (NULL != src->hostname) {
         p->hostname = pmix_tma_strdup(tma, src->hostname);
     }
@@ -3029,7 +3047,8 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
             rc = PMIX_ERR_NOMEM;
             break;
         }
-        memcpy(p->array, src->array, src->size * sizeof(pmix_proc_t));
+        pmix_bfrops_base_tma_procs_xfer((pmix_proc_t *) p->array, (pmix_proc_t *) src->array,
+                                        src->size, tma);
         break;
     case PMIX_PROC_RANK:
         p->array = pmix_tma_calloc(tma, src->size, sizeof(pmix_rank_t));
@@ -3228,6 +3247,12 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
         memcpy(p->array, src->array, src->size * sizeof(pmix_persistence_t));
         break;
     case PMIX_POINTER: {
+        if (NULL != tma) {
+            /* others will read this copy, and an address means nothing to
+             * them: like the packer, keep the type and no elements */
+            p->size = 0;
+            break;
+        }
         p->array = pmix_tma_calloc(tma, src->size, sizeof(char *));
         if (PMIX_UNLIKELY(NULL == p->array)) {
             rc = PMIX_ERR_NOMEM;
@@ -3281,7 +3306,7 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
         pmix_proc_info_t *const pi = (pmix_proc_info_t *)p->array;
         pmix_proc_info_t *const si = (pmix_proc_info_t *)src->array;
         for (size_t n = 0; n < src->size; n++) {
-            memcpy(&pi[n].proc, &si[n].proc, sizeof(pmix_proc_t));
+            pmix_bfrops_base_tma_procs_xfer(&pi[n].proc, &si[n].proc, 1, tma);
             if (NULL != si[n].hostname) {
                 pi[n].hostname = pmix_tma_strdup(tma, si[n].hostname);
             } else {
@@ -3790,7 +3815,7 @@ pmix_status_t pmix_bfrops_base_tma_value_xfer(pmix_value_t *p,
         if (PMIX_UNLIKELY(NULL == p->data.proc)) {
             return PMIX_ERR_NOMEM;
         }
-        memcpy(p->data.proc, src->data.proc, sizeof(pmix_proc_t));
+        pmix_bfrops_base_tma_procs_xfer(p->data.proc, src->data.proc, 1, tma);
         break;
     case PMIX_BYTE_OBJECT:
     case PMIX_COMPRESSED_STRING:
@@ -3826,7 +3851,9 @@ pmix_status_t pmix_bfrops_base_tma_value_xfer(pmix_value_t *p,
     case PMIX_DATA_ARRAY:
         return pmix_bfrops_base_tma_copy_darray(&p->data.darray, src->data.darray, PMIX_DATA_ARRAY, tma);
     case PMIX_POINTER:
-        p->data.ptr = src->data.ptr;
+        /* an address means nothing to whoever else reads a copy made with
+         * an allocator, so such a copy holds none - as if it was packed */
+        p->data.ptr = (NULL == tma) ? src->data.ptr : NULL;
         break;
     case PMIX_ALLOC_DIRECTIVE:
         memcpy(&p->data.adir, &src->data.adir, sizeof(pmix_alloc_directive_t));

@@ -14,7 +14,7 @@
  * Copyright (c) 2013      Los Alamos National Security, LLC. All rights
  *                         reserved.
  * Copyright (c) 2013-2020 Intel, Inc.  All rights reserved.
- * Copyright (c) 2021-2024 Nanook Consulting  All rights reserved.
+ * Copyright (c) 2021-2026 Nanook Consulting  All rights reserved.
  * $COPYRIGHT$
  *
  * Additional copyrights may follow
@@ -585,7 +585,7 @@ static inline void _pmix_list_append(pmix_list_t *list, pmix_list_item_t *item
 
     assert(0 == item->pmix_list_item_refcount);
     assert(NULL == item->pmix_list_item_belong_to);
-    item->super.cls_init_file_name = FILE_NAME;
+    item->super.cls_init_file_name = pmix_obj_has_tma(&item->super) ? NULL : FILE_NAME;
     item->super.cls_init_lineno = LINENO;
 #endif
 

@@ -52,7 +52,6 @@ struct pmix_hash_element_t {
             size_t key_size;
         } ptr;
     } key;
-    pmix_tma_t *tma; /* The heap memory manager used for this element. */
     void *value; /* the value */
 };
 typedef struct pmix_hash_element_t pmix_hash_element_t;
@@ -62,10 +61,12 @@ struct pmix_hash_type_methods_t {
      * The value is not owned by the hash table
      * The key,key_size of pointer keys is
      */
-    void (*elt_destructor)(pmix_hash_element_t *elt);
+    void (*elt_destructor)(pmix_hash_element_t *elt, pmix_tma_t *tma);
     /* Hash the key of the element -- for growing and adjusting-after-removal */
     uint64_t (*hash_elt)(pmix_hash_element_t *elt);
 };
+
+static const struct pmix_hash_type_methods_t *hash_table_methods(const pmix_hash_table_t *ht);
 
 /* interact with the class-like mechanism */
 
@@ -92,7 +93,7 @@ static void pmix_hash_table_construct(pmix_hash_table_t *ht)
     ht->ht_capacity = ht->ht_size = ht->ht_growth_trigger = 0;
     ht->ht_density_numer = ht->ht_density_denom = 0;
     ht->ht_growth_numer = ht->ht_growth_denom = 0;
-    ht->ht_type_methods = NULL;
+    ht->ht_key_type = PMIX_HASH_KEY_NONE;
 }
 
 static void pmix_hash_table_destruct(pmix_hash_table_t *ht)
@@ -164,7 +165,7 @@ pmix_hash_table_init2(pmix_hash_table_t *ht, size_t estimated_max_size, int dens
     ht->ht_growth_numer = growth_numer;
     ht->ht_growth_denom = growth_denom;
     ht->ht_growth_trigger = capacity * density_numer / density_denom;
-    ht->ht_type_methods = NULL;
+    ht->ht_key_type = PMIX_HASH_KEY_NONE;
     return PMIX_SUCCESS;
 }
 
@@ -182,11 +183,13 @@ pmix_hash_table_init(pmix_hash_table_t *ht, size_t table_size)
 int /* PMIX_ return code */
 pmix_hash_table_remove_all(pmix_hash_table_t *ht)
 {
+    pmix_tma_t *const tma = pmix_obj_get_tma(&ht->super);
+    const struct pmix_hash_type_methods_t *const methods = hash_table_methods(ht);
     size_t ii;
     for (ii = 0; ii < ht->ht_capacity; ii += 1) {
         pmix_hash_element_t *elt = &ht->ht_table[ii];
-        if (elt->valid && ht->ht_type_methods && ht->ht_type_methods->elt_destructor) {
-            ht->ht_type_methods->elt_destructor(elt);
+        if (elt->valid && NULL != methods && NULL != methods->elt_destructor) {
+            methods->elt_destructor(elt, tma);
         }
         elt->valid = 0;
         elt->value = NULL;
@@ -194,7 +197,7 @@ pmix_hash_table_remove_all(pmix_hash_table_t *ht)
     ht->ht_size = 0;
     /* the tests reuse the hash table for different types after removing all */
     /* so we should allow that by forgetting what type it used to be */
-    ht->ht_type_methods = NULL;
+    ht->ht_key_type = PMIX_HASH_KEY_NONE;
     return PMIX_SUCCESS;
 }
 
@@ -202,6 +205,7 @@ static int /* PMIX_ return code */
 pmix_hash_grow(pmix_hash_table_t *ht)
 {
     pmix_tma_t *const tma = pmix_obj_get_tma(&ht->super);
+    const struct pmix_hash_type_methods_t *const methods = hash_table_methods(ht);
     size_t jj, ii;
     pmix_hash_element_t *old_table;
     pmix_hash_element_t *new_table;
@@ -232,7 +236,7 @@ pmix_hash_grow(pmix_hash_table_t *ht)
         pmix_hash_element_t *new_elt;
         old_elt = &old_table[jj];
         if (old_elt->valid) {
-            for (ii = (ht->ht_type_methods->hash_elt(old_elt) % new_capacity);; ii += 1) {
+            for (ii = (methods->hash_elt(old_elt) % new_capacity);; ii += 1) {
                 if (ii == new_capacity) {
                     ii = 0;
                 }
@@ -259,6 +263,7 @@ pmix_hash_grow(pmix_hash_table_t *ht)
 static int /* PMIX_ return code */
 pmix_hash_table_remove_elt_at(pmix_hash_table_t *ht, size_t ii)
 {
+    const struct pmix_hash_type_methods_t *const methods = hash_table_methods(ht);
     size_t jj, capacity = ht->ht_capacity;
     pmix_hash_element_t *elts = ht->ht_table;
     pmix_hash_element_t *elt;
@@ -271,8 +276,8 @@ pmix_hash_table_remove_elt_at(pmix_hash_table_t *ht, size_t ii)
     }
 
     elt->valid = 0;
-    if (ht->ht_type_methods->elt_destructor) {
-        ht->ht_type_methods->elt_destructor(elt);
+    if (NULL != methods->elt_destructor) {
+        methods->elt_destructor(elt, pmix_obj_get_tma(&ht->super));
     }
 
     /* need to possibly re-insert followers because of the now-gap */
@@ -294,7 +299,7 @@ pmix_hash_table_remove_elt_at(pmix_hash_table_t *ht, size_t ii)
             break; /* done */
         }
         /* rehash it and move it if necessary */
-        for (jj = ht->ht_type_methods->hash_elt(elt) % capacity;; jj += 1) {
+        for (jj = methods->hash_elt(elt) % capacity;; jj += 1) {
             if (jj == capacity) {
                 jj = 0;
             }
@@ -329,44 +334,29 @@ static const struct pmix_hash_type_methods_t pmix_hash_type_methods_uint32
  *
  * Comparing before storing is not micro-optimization: an unconditional
  * store turns every operation into a write to the table's head cache
- * line, including the ones that are otherwise pure reads. The methods
- * are already right in the overwhelmingly common case, so this is a
+ * line, including the ones that are otherwise pure reads. The type is
+ * already right in the overwhelmingly common case, so this is a
  * load and a perfectly predicted branch.
  */
-static inline void hash_table_set_type(pmix_hash_table_t *ht,
-                                       const struct pmix_hash_type_methods_t *methods)
+static inline void hash_table_set_type(pmix_hash_table_t *ht, pmix_hash_key_type_t type)
 {
-    if (methods != ht->ht_type_methods) {
-        ht->ht_type_methods = methods;
+    if (type != ht->ht_key_type) {
+        ht->ht_key_type = type;
     }
 }
 
 /* The same, for a lookup - which must not write to a table it does not
- * own.
- *
- * &pmix_hash_type_methods_* is the address of a file-scope static in
- * whichever process is executing. For a table in a TMA segment that
- * address means nothing to the peers sharing it, and under ASLR it
- * differs in every one of them. gds/shmem3 has one writer (the server)
- * and many readers, all mapping the same tables, so a reader that
- * stamped its own address into the segment would leave the *writer*
- * dispatching through a foreign pointer the next time
- * pmix_hash_grow() or pmix_hash_table_remove_elt_at() called
- * ht_type_methods->hash_elt().
- *
- * So a lookup on a TMA table leaves the field alone. The owner sets it
- * when it stores, which is the only process that has any business
- * writing there. This is the same exemption the type check makes, for
- * the same reason - it just has to cover the assignment as well as the
- * check.
+ * own. A table with an allocator is in a segment that gds/shmem3 clients
+ * map read-only and the server seals, so only the store that fills it
+ * says what its keys are.
  */
 static inline void hash_table_note_type_for_lookup(pmix_hash_table_t *ht,
-                                                   const struct pmix_hash_type_methods_t *methods)
+                                                   pmix_hash_key_type_t type)
 {
-    if (NULL != pmix_obj_get_tma(&ht->super)) {
+    if (pmix_obj_has_tma(&ht->super)) {
         return;
     }
-    hash_table_set_type(ht, methods);
+    hash_table_set_type(ht, type);
 }
 
 int /* PMIX_ return code */
@@ -390,19 +380,18 @@ pmix_hash_table_get_value_uint32(pmix_hash_table_t *ht, uint32_t key, void **val
      * only thing that enforces it. It used to sit inside
      * "#if PMIX_ENABLE_DEBUG", so in every build that ships, mixing key
      * types was silent: the assignment below simply retargets
-     * ht_type_methods, and from that point on a ptr-keyed table has no
+     * ht_key_type, and from that point on a ptr-keyed table has no
      * elt_destructor (every copied key leaks) while pmix_hash_grow() and
      * pmix_hash_table_remove_elt_at() rehash its elements through
      * key.u32 -- the low bytes of a key pointer -- scattering live
-     * entries to slots no later lookup will probe. One pointer compare,
+     * entries to slots no later lookup will probe. One compare,
      * on a path that already does a division, does not buy that. Only
      * the diagnostic belongs behind the debug switch.
      *
-     * The TMA exemption is real and stays: a table living in a shared
-     * segment may carry method pointers another process installed, which
-     * mean nothing in this address space. */
-    if (PMIX_UNLIKELY(NULL == pmix_obj_get_tma(&ht->super) && NULL != ht->ht_type_methods
-                      && &pmix_hash_type_methods_uint32 != ht->ht_type_methods)) {
+     * It applies to a table in a shared segment too: the type is a number
+     * and means the same in every process. */
+    if (PMIX_UNLIKELY(PMIX_HASH_KEY_NONE != ht->ht_key_type
+                      && PMIX_HASH_KEY_UINT32 != ht->ht_key_type)) {
 #if PMIX_ENABLE_DEBUG
         pmix_output(0, "pmix_hash_table_get_value_uint32:"
                        "hash table is for a different key type");
@@ -410,7 +399,7 @@ pmix_hash_table_get_value_uint32(pmix_hash_table_t *ht, uint32_t key, void **val
         return PMIX_ERROR;
     }
 
-    hash_table_note_type_for_lookup(ht, &pmix_hash_type_methods_uint32);
+    hash_table_note_type_for_lookup(ht, PMIX_HASH_KEY_UINT32);
     for (ii = key % capacity;; ii += 1) {
         if (ii == capacity) {
             ii = 0;
@@ -433,7 +422,6 @@ pmix_hash_table_set_value_uint32(pmix_hash_table_t *ht, uint32_t key, void *valu
     int rc;
     size_t ii, capacity = ht->ht_capacity;
     pmix_hash_element_t *elt;
-    pmix_tma_t *const tma = pmix_obj_get_tma(&ht->super);
 
     /* An un-init'd table has no slots, and every lookup below starts
      * with "key % capacity" -- a division by zero. This check used to
@@ -447,10 +435,9 @@ pmix_hash_table_set_value_uint32(pmix_hash_table_t *ht, uint32_t key, void *valu
         return PMIX_ERR_BAD_PARAM;
     }
     /* One key type per table; see pmix_hash_table_get_value_uint32() for
-     * why this check is not inside "#if PMIX_ENABLE_DEBUG" and why the
-     * TMA exemption is. */
-    if (PMIX_UNLIKELY(NULL == pmix_obj_get_tma(&ht->super) && NULL != ht->ht_type_methods
-                      && &pmix_hash_type_methods_uint32 != ht->ht_type_methods)) {
+     * why this check is not inside "#if PMIX_ENABLE_DEBUG". */
+    if (PMIX_UNLIKELY(PMIX_HASH_KEY_NONE != ht->ht_key_type
+                      && PMIX_HASH_KEY_UINT32 != ht->ht_key_type)) {
 #if PMIX_ENABLE_DEBUG
         pmix_output(0, "pmix_hash_table_set_value_uint32:"
                        "hash table is for a different key type");
@@ -458,7 +445,7 @@ pmix_hash_table_set_value_uint32(pmix_hash_table_t *ht, uint32_t key, void *valu
         return PMIX_ERROR;
     }
 
-    hash_table_set_type(ht, &pmix_hash_type_methods_uint32);
+    hash_table_set_type(ht, PMIX_HASH_KEY_UINT32);
     for (ii = key % capacity;; ii += 1) {
         if (ii == capacity) {
             ii = 0;
@@ -469,7 +456,6 @@ pmix_hash_table_set_value_uint32(pmix_hash_table_t *ht, uint32_t key, void *valu
             elt->key.u32 = key;
             elt->value = value;
             elt->valid = 1;
-            elt->tma = tma;
             ht->ht_size += 1;
             if (ht->ht_size >= ht->ht_growth_trigger) {
                 if (PMIX_SUCCESS != (rc = pmix_hash_grow(ht))) {
@@ -503,10 +489,9 @@ int pmix_hash_table_remove_value_uint32(pmix_hash_table_t *ht, uint32_t key)
         return PMIX_ERROR;
     }
     /* One key type per table; see pmix_hash_table_get_value_uint32() for
-     * why this check is not inside "#if PMIX_ENABLE_DEBUG" and why the
-     * TMA exemption is. */
-    if (PMIX_UNLIKELY(NULL == pmix_obj_get_tma(&ht->super) && NULL != ht->ht_type_methods
-                      && &pmix_hash_type_methods_uint32 != ht->ht_type_methods)) {
+     * why this check is not inside "#if PMIX_ENABLE_DEBUG". */
+    if (PMIX_UNLIKELY(PMIX_HASH_KEY_NONE != ht->ht_key_type
+                      && PMIX_HASH_KEY_UINT32 != ht->ht_key_type)) {
 #if PMIX_ENABLE_DEBUG
         pmix_output(0, "pmix_hash_table_remove_value_uint32:"
                        "hash table is for a different key type");
@@ -514,7 +499,7 @@ int pmix_hash_table_remove_value_uint32(pmix_hash_table_t *ht, uint32_t key)
         return PMIX_ERROR;
     }
 
-    hash_table_set_type(ht, &pmix_hash_type_methods_uint32);
+    hash_table_set_type(ht, PMIX_HASH_KEY_UINT32);
     for (ii = key % capacity;; ii += 1) {
         pmix_hash_element_t *elt;
         if (ii == capacity) {
@@ -560,10 +545,9 @@ pmix_hash_table_get_value_uint64(pmix_hash_table_t *ht, uint64_t key, void **val
         return PMIX_ERROR;
     }
     /* One key type per table; see pmix_hash_table_get_value_uint32() for
-     * why this check is not inside "#if PMIX_ENABLE_DEBUG" and why the
-     * TMA exemption is. */
-    if (PMIX_UNLIKELY(NULL == pmix_obj_get_tma(&ht->super) && NULL != ht->ht_type_methods
-                      && &pmix_hash_type_methods_uint64 != ht->ht_type_methods)) {
+     * why this check is not inside "#if PMIX_ENABLE_DEBUG". */
+    if (PMIX_UNLIKELY(PMIX_HASH_KEY_NONE != ht->ht_key_type
+                      && PMIX_HASH_KEY_UINT64 != ht->ht_key_type)) {
 #if PMIX_ENABLE_DEBUG
         pmix_output(0, "pmix_hash_table_get_value_uint64:"
                        "hash table is for a different key type");
@@ -571,7 +555,7 @@ pmix_hash_table_get_value_uint64(pmix_hash_table_t *ht, uint64_t key, void **val
         return PMIX_ERROR;
     }
 
-    hash_table_note_type_for_lookup(ht, &pmix_hash_type_methods_uint64);
+    hash_table_note_type_for_lookup(ht, PMIX_HASH_KEY_UINT64);
     for (ii = key % capacity;; ii += 1) {
         if (ii == capacity) {
             ii = 0;
@@ -594,7 +578,6 @@ pmix_hash_table_set_value_uint64(pmix_hash_table_t *ht, uint64_t key, void *valu
     int rc;
     size_t ii, capacity = ht->ht_capacity;
     pmix_hash_element_t *elt;
-    pmix_tma_t *const tma = pmix_obj_get_tma(&ht->super);
 
     /* An un-init'd table has no slots, and every lookup below starts
      * with "key % capacity" -- a division by zero. This check used to
@@ -608,10 +591,9 @@ pmix_hash_table_set_value_uint64(pmix_hash_table_t *ht, uint64_t key, void *valu
         return PMIX_ERR_BAD_PARAM;
     }
     /* One key type per table; see pmix_hash_table_get_value_uint32() for
-     * why this check is not inside "#if PMIX_ENABLE_DEBUG" and why the
-     * TMA exemption is. */
-    if (PMIX_UNLIKELY(NULL == pmix_obj_get_tma(&ht->super) && NULL != ht->ht_type_methods
-                      && &pmix_hash_type_methods_uint64 != ht->ht_type_methods)) {
+     * why this check is not inside "#if PMIX_ENABLE_DEBUG". */
+    if (PMIX_UNLIKELY(PMIX_HASH_KEY_NONE != ht->ht_key_type
+                      && PMIX_HASH_KEY_UINT64 != ht->ht_key_type)) {
 #if PMIX_ENABLE_DEBUG
         pmix_output(0, "pmix_hash_table_set_value_uint64:"
                        "hash table is for a different key type");
@@ -619,7 +601,7 @@ pmix_hash_table_set_value_uint64(pmix_hash_table_t *ht, uint64_t key, void *valu
         return PMIX_ERROR;
     }
 
-    hash_table_set_type(ht, &pmix_hash_type_methods_uint64);
+    hash_table_set_type(ht, PMIX_HASH_KEY_UINT64);
     for (ii = key % capacity;; ii += 1) {
         if (ii == capacity) {
             ii = 0;
@@ -630,7 +612,6 @@ pmix_hash_table_set_value_uint64(pmix_hash_table_t *ht, uint64_t key, void *valu
             elt->key.u64 = key;
             elt->value = value;
             elt->valid = 1;
-            elt->tma = tma;
             ht->ht_size += 1;
             if (ht->ht_size >= ht->ht_growth_trigger) {
                 if (PMIX_SUCCESS != (rc = pmix_hash_grow(ht))) {
@@ -664,10 +645,9 @@ pmix_hash_table_remove_value_uint64(pmix_hash_table_t *ht, uint64_t key)
         return PMIX_ERROR;
     }
     /* One key type per table; see pmix_hash_table_get_value_uint32() for
-     * why this check is not inside "#if PMIX_ENABLE_DEBUG" and why the
-     * TMA exemption is. */
-    if (PMIX_UNLIKELY(NULL == pmix_obj_get_tma(&ht->super) && NULL != ht->ht_type_methods
-                      && &pmix_hash_type_methods_uint64 != ht->ht_type_methods)) {
+     * why this check is not inside "#if PMIX_ENABLE_DEBUG". */
+    if (PMIX_UNLIKELY(PMIX_HASH_KEY_NONE != ht->ht_key_type
+                      && PMIX_HASH_KEY_UINT64 != ht->ht_key_type)) {
 #if PMIX_ENABLE_DEBUG
         pmix_output(0, "pmix_hash_table_remove_value_uint64:"
                        "hash table is for a different key type");
@@ -675,7 +655,7 @@ pmix_hash_table_remove_value_uint64(pmix_hash_table_t *ht, uint64_t key)
         return PMIX_ERROR;
     }
 
-    hash_table_set_type(ht, &pmix_hash_type_methods_uint64);
+    hash_table_set_type(ht, PMIX_HASH_KEY_UINT64);
     for (ii = key % capacity;; ii += 1) {
         pmix_hash_element_t *elt;
         if (ii == capacity) {
@@ -711,13 +691,13 @@ static uint64_t pmix_hash_hash_key_ptr(const void *key, size_t key_size)
 
 /* ptr methods */
 
-static void pmix_hash_destruct_elt_ptr(pmix_hash_element_t *elt)
+static void pmix_hash_destruct_elt_ptr(pmix_hash_element_t *elt, pmix_tma_t *tma)
 {
     elt->key.ptr.key_size = 0;
     void *key = (void *) elt->key.ptr.key; /* cast away const so we can free it */
     if (NULL != key) {
         elt->key.ptr.key = NULL;
-        pmix_tma_free(elt->tma, key);
+        pmix_tma_free(tma, key);
     }
 }
 
@@ -728,6 +708,23 @@ static uint64_t pmix_hash_hash_elt_ptr(pmix_hash_element_t *elt)
 
 static const struct pmix_hash_type_methods_t pmix_hash_type_methods_ptr
     = {pmix_hash_destruct_elt_ptr, pmix_hash_hash_elt_ptr};
+
+/* The functions for the kind of key a table holds, NULL if it has held
+ * none */
+static const struct pmix_hash_type_methods_t *hash_table_methods(const pmix_hash_table_t *ht)
+{
+    switch (ht->ht_key_type) {
+    case PMIX_HASH_KEY_UINT32:
+        return &pmix_hash_type_methods_uint32;
+    case PMIX_HASH_KEY_UINT64:
+        return &pmix_hash_type_methods_uint64;
+    case PMIX_HASH_KEY_PTR:
+        return &pmix_hash_type_methods_ptr;
+    case PMIX_HASH_KEY_NONE:
+    default:
+        return NULL;
+    }
+}
 
 int /* PMIX_ return code */
 pmix_hash_table_get_value_ptr(pmix_hash_table_t *ht, const void *key, size_t key_size, void **value)
@@ -758,10 +755,9 @@ pmix_hash_table_get_value_ptr(pmix_hash_table_t *ht, const void *key, size_t key
         return PMIX_ERR_BAD_PARAM;
     }
     /* One key type per table; see pmix_hash_table_get_value_uint32() for
-     * why this check is not inside "#if PMIX_ENABLE_DEBUG" and why the
-     * TMA exemption is. */
-    if (PMIX_UNLIKELY(NULL == pmix_obj_get_tma(&ht->super) && NULL != ht->ht_type_methods
-                      && &pmix_hash_type_methods_ptr != ht->ht_type_methods)) {
+     * why this check is not inside "#if PMIX_ENABLE_DEBUG". */
+    if (PMIX_UNLIKELY(PMIX_HASH_KEY_NONE != ht->ht_key_type
+                      && PMIX_HASH_KEY_PTR != ht->ht_key_type)) {
 #if PMIX_ENABLE_DEBUG
         pmix_output(0, "pmix_hash_table_get_value_ptr:"
                        "hash table is for a different key type");
@@ -769,7 +765,7 @@ pmix_hash_table_get_value_ptr(pmix_hash_table_t *ht, const void *key, size_t key
         return PMIX_ERROR;
     }
 
-    hash_table_note_type_for_lookup(ht, &pmix_hash_type_methods_ptr);
+    hash_table_note_type_for_lookup(ht, PMIX_HASH_KEY_PTR);
     for (ii = pmix_hash_hash_key_ptr(key, key_size) % capacity;; ii += 1) {
         if (ii == capacity) {
             ii = 0;
@@ -810,10 +806,9 @@ pmix_hash_table_set_value_ptr(pmix_hash_table_t *ht, const void *key, size_t key
         return PMIX_ERR_BAD_PARAM;
     }
     /* One key type per table; see pmix_hash_table_get_value_uint32() for
-     * why this check is not inside "#if PMIX_ENABLE_DEBUG" and why the
-     * TMA exemption is. */
-    if (PMIX_UNLIKELY(NULL == pmix_obj_get_tma(&ht->super) && NULL != ht->ht_type_methods
-                      && &pmix_hash_type_methods_ptr != ht->ht_type_methods)) {
+     * why this check is not inside "#if PMIX_ENABLE_DEBUG". */
+    if (PMIX_UNLIKELY(PMIX_HASH_KEY_NONE != ht->ht_key_type
+                      && PMIX_HASH_KEY_PTR != ht->ht_key_type)) {
 #if PMIX_ENABLE_DEBUG
         pmix_output(0, "pmix_hash_table_set_value_ptr:"
                        "hash table is for a different key type");
@@ -821,7 +816,7 @@ pmix_hash_table_set_value_ptr(pmix_hash_table_t *ht, const void *key, size_t key
         return PMIX_ERROR;
     }
 
-    hash_table_set_type(ht, &pmix_hash_type_methods_ptr);
+    hash_table_set_type(ht, PMIX_HASH_KEY_PTR);
     for (ii = pmix_hash_hash_key_ptr(key, key_size) % capacity;; ii += 1) {
         if (ii == capacity) {
             ii = 0;
@@ -838,7 +833,6 @@ pmix_hash_table_set_value_ptr(pmix_hash_table_t *ht, const void *key, size_t key
             elt->key.ptr.key_size = key_size;
             elt->value = value;
             elt->valid = 1;
-            elt->tma = tma;
             ht->ht_size += 1;
             if (ht->ht_size >= ht->ht_growth_trigger) {
                 if (PMIX_SUCCESS != (rc = pmix_hash_grow(ht))) {
@@ -877,10 +871,9 @@ pmix_hash_table_remove_value_ptr(pmix_hash_table_t *ht, const void *key, size_t 
         return PMIX_ERR_BAD_PARAM;
     }
     /* One key type per table; see pmix_hash_table_get_value_uint32() for
-     * why this check is not inside "#if PMIX_ENABLE_DEBUG" and why the
-     * TMA exemption is. */
-    if (PMIX_UNLIKELY(NULL == pmix_obj_get_tma(&ht->super) && NULL != ht->ht_type_methods
-                      && &pmix_hash_type_methods_ptr != ht->ht_type_methods)) {
+     * why this check is not inside "#if PMIX_ENABLE_DEBUG". */
+    if (PMIX_UNLIKELY(PMIX_HASH_KEY_NONE != ht->ht_key_type
+                      && PMIX_HASH_KEY_PTR != ht->ht_key_type)) {
 #if PMIX_ENABLE_DEBUG
         pmix_output(0, "pmix_hash_table_remove_value_ptr:"
                        "hash table is for a different key type");
@@ -888,7 +881,7 @@ pmix_hash_table_remove_value_ptr(pmix_hash_table_t *ht, const void *key, size_t 
         return PMIX_ERROR;
     }
 
-    hash_table_set_type(ht, &pmix_hash_type_methods_ptr);
+    hash_table_set_type(ht, PMIX_HASH_KEY_PTR);
     for (ii = pmix_hash_hash_key_ptr(key, key_size) % capacity;; ii += 1) {
         pmix_hash_element_t *elt;
         if (ii == capacity) {

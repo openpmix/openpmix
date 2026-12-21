@@ -228,6 +228,11 @@ arm64):
 | `pmix_list_t` | 248 | 232 |
 | `pmix_list_length` offset | 240 | 224 |
 
+A later change replaced the allocator each object embedded with its
+number (see "TMA" below), which moved it once more: with
+`--enable-debug`, `pmix_object_t` is now 40 bytes, `pmix_list_item_t` 72
+and `pmix_list_t` 120, with `pmix_list_length` at offset 112.
+
 **No further rename was needed, and the reason is worth understanding
 rather than copying.** The `shmem2` → `shmem3` rename in this same
 development cycle had not appeared in any release — every release branch
@@ -287,7 +292,8 @@ process. After it runs, every class is inoperable — the
 lazily re-initializes. Do not call it from library code.
 
 There is a real hazard buried in that "absolute last" requirement.
-`pmix_obj_run_destructors` reads `object->obj_class->cls_destruct_array`
+`pmix_obj_run_destructors` reads a heap object's
+`obj_class->cls_destruct_array`
 and does **not** re-check the epoch, so releasing *any* object after
 `pmix_class_finalize()` has run dereferences a freed array. The epoch
 counter protects re-*initialization*, not objects that are still alive.
@@ -296,21 +302,43 @@ must never call it.
 
 ### TMA: the touchable-memory allocator
 
-Every object embeds a `pmix_tma_t obj_tma` — a struct of
-`malloc`/`calloc`/`realloc`/`strdup`/`memmove`/`free` function pointers
-plus context. When the pointers are `NULL` (the overwhelmingly common
-case) the object uses libc `malloc`/`free`. When they are set, the object
-and everything it allocates live in a **caller-provided memory arena** —
-this is how the shared-memory datastore (`src/mca/gds/shmem3`, and
-helpers in `src/util/pmix_hash.c`, `src/mca/bfrops/base/bfrop_base_tma.h`)
-places PMIx objects into an mmap'd segment shared between processes.
+An allocator is a `pmix_tma_t`: a struct of
+`malloc`/`calloc`/`realloc`/`strdup`/`free` function pointers plus
+context. An object built with one lives, with everything it allocates, in
+a **caller-provided memory arena** - this is how the shared-memory
+datastore (`src/mca/gds/shmem3`, and helpers in `src/util/pmix_hash.c`,
+`src/mca/bfrops/base/bfrop_base_tma.h`) places PMIx objects into an
+mmap'd segment shared between processes. An object built without one uses
+libc.
+
+**An object names its allocator by number, never by address.** The
+allocator is private to the process that made it, while the object may be
+mapped by others. `pmix_tma_register()` gives an allocator a number and
+puts it in a list of this process's; the object records the number in
+`obj_tma_id`, zero being the heap. `pmix_tma_deregister()` forgets it, and
+a number is not given out again, so an object that outlives its allocator
+finds none rather than another's. For the same reason an object with an
+allocator records no class descriptor (`obj_class` is NULL) and, in a
+debug build, no file name.
 
 What this means when working in `src/class`:
 
 - `PMIX_NEW(type, tma)` and `PMIX_CONSTRUCT(&obj, type, tma)` take an
   optional trailing TMA argument (the variadic-macro machinery at the top
   of `pmix_object.h` dispatches on argument count). A child object created
-  by a container must propagate the container's TMA.
+  by a container must propagate the container's TMA. Register the
+  allocator first: an object built with one that has no number would be
+  taken for a heap object, which a debug build asserts.
+- **No destructor runs for an object with an allocator.** Constructors
+  do. What such an object holds is given back when the memory its
+  allocator manages is, all at once. Do not put into a destructor
+  anything that has to happen for such an object, and do not write one
+  for a class that only ever lives in a segment.
+- **Two questions, two calls.** `pmix_obj_has_tma()` reads the number and
+  can be asked by any process, a read-only client included.
+  `pmix_obj_get_tma()` finds the allocator, which only the process
+  building the object can do, and takes a lock to do it: ask when about
+  to allocate, not on a lookup path.
 - **Container `.c` code must allocate through the object's TMA, not raw
   libc.** The pattern is `pmix_tma_t *tma = pmix_obj_get_tma(&obj->super);`
   then `pmix_tma_malloc(tma, ...)` / `pmix_tma_free(tma, ...)` — these
@@ -319,24 +347,11 @@ What this means when working in `src/class`:
   reference examples; note that some classes here (list, ring buffer,
   value array, bitmap, hotel) predate TMA and still call libc directly,
   which is fine only because they are not stored in shared memory.
-- `pmix_obj_get_tma` detects "has a custom allocator" by testing whether
-  `tma_malloc` is non-NULL. Because of that convention, a partially
-  filled-in TMA is a bug. Copy an existing static-init block verbatim,
-  or better, call `pmix_obj_construct_tma()` — which is the *one* place
-  that clears every `pmix_tma_t` member. `pmix_obj_new_tma()` used to
-  carry its own copy of that code and cleared one member fewer, leaving a
-  stray function pointer holding whatever `malloc` returned in every heap
-  object in the library. Do not write a second copy.
-- **`pmix_tma_t` has seven members and a TMA must fill in all of them.**
-  It briefly had an eighth, `tma_memmove`, which was declared, cleared in
-  three places, asserted clear by the unit test — and never assigned or
-  called anywhere. There was no `pmix_tma_memmove()` helper beside the
-  other five, so nothing could reach it; `gds/shmem3` filled in the other
-  five and skipped it. It has been deleted (see the layout note above for
-  why that was affordable). If you ever want it back, add the
-  `pmix_tma_*` inline and wire up every TMA implementation in the same
-  change — a member nothing sets is a member that reads as garbage the
-  moment someone starts calling it.
+- `pmix_obj_set_class()` is the *one* place that records an object's
+  class and allocator, for `PMIX_NEW` and `PMIX_CONSTRUCT` alike. Do not
+  write a second copy.
+- **An allocator must fill in all five of its functions.** The
+  `pmix_tma_*` inlines call them without a check.
 
 ## The container classes
 
@@ -467,34 +482,21 @@ table is an infinite loop rather than an error.
 
 Two more things about this class that will surprise you:
 
-- **A "get" writes to the table.** Every `pmix_hash_table_get_value_*`
-  assigns `ht->ht_type_methods` before probing — that is how the table
-  learns its key type. So there is no read-only path: two threads
-  reading concurrently is a data race, and a table mapped read-only in
-  a shared segment would fault on a lookup. If you ever need a genuinely
-  const lookup, that assignment is what has to move.
-- **The "one key type per table" rule is enforced by one pointer
-  compare, and that compare used to be debug-only.** It sat inside
-  `#if PMIX_ENABLE_DEBUG`, so in every build that ships, mixing key
-  types was *silent*: the entry point simply retargeted
-  `ht_type_methods`, after which a ptr-keyed table had no
-  `elt_destructor` — every copied key leaked — while `pmix_hash_grow`
-  and `pmix_hash_table_remove_elt_at` rehashed its elements through
-  `key.u32`, i.e. the low bytes of a key *pointer*, scattering live
-  entries to slots no later lookup would probe. It is unconditional
-  now; only the `pmix_output` is still behind the switch.
-
-  **The TMA exemption in that check is load-bearing and must stay.**
-  `ht_type_methods` points at a file-scope static in whichever process
-  last touched the table, and that address means nothing to a peer that
-  has mapped the same `gds/shmem3` segment — a peer comparing it against
-  its own would refuse every lookup of a table it can read perfectly
-  well. The condition is `NULL == pmix_obj_get_tma(&ht->super) && ...`
-  for exactly that reason. Making the check unconditional is what turned
-  this from documentation into a live dependency: before, an optimized
-  build had nothing for a TMA table to be exempt *from*.
-  `test/unit/class/class_tma_shared` pins it, and deleting the exemption
-  makes that program fail to build its shared state at all.
+- **A "get" records the key type, except in a table with an
+  allocator.** Every `pmix_hash_table_get_value_*` sets `ht_key_type` on a
+  table that has none, so two threads reading one concurrently is a data
+  race. A table built with an allocator may be mapped read-only, so a
+  lookup leaves it alone: only a store sets its key type.
+- **The "one key type per table" rule is enforced by one compare.**
+  `ht_key_type` is a small number (`pmix_hash_key_type_t`), and
+  `hash_table_methods()` finds the functions for it in this process. It
+  used to be the functions' address, which means nothing to another
+  process, so a table in a segment had to be let off the check; a number
+  means the same everywhere, and there is no exemption now. The check is
+  in every build; only the `pmix_output` is debug-only. Without it, mixing
+  key types silently leaves a ptr-keyed table with no `elt_destructor` -
+  every copied key leaks - and rehashes its elements by the low bytes of
+  a key pointer. `test/unit/class/class_tma_shared` pins both points.
 - **The ptr family validates its key.** A NULL key walks straight into
   `pmix_hash_hash_key_ptr()` and is dereferenced; a zero `key_size`
   makes every key compare equal to every other (`memcmp` of 0 bytes is

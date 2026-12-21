@@ -465,7 +465,6 @@ shared data its own numbering and put it next to the data:
     | pmix_shmem_header_t   (layout id stamp)     |
     +---------------------------------------------+
     | shared modex data                           |
-    |   tma, current_addr                         |
     |   keyindex        <-- describes the table   |
     |   hashtab         (pmix_dstor_t.index ->)   |
     +---------------------------------------------+

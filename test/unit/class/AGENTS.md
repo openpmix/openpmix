@@ -162,10 +162,10 @@ whenever "the call fails" is the property under test — pick the code.
 - **The per-class programs do not test the TMA path.** They all run with
   the default (libc) allocator; TMA coverage lives in `class_tma_shared`
   and nowhere else. Do not sprinkle a TMA through the others — a
-  half-hearted one is worse than none, because `pmix_obj_get_tma()`
-  decides "this object has a custom allocator" by testing `tma_malloc`
-  alone, so a partially filled-in `pmix_tma_t` reads as valid and then
-  calls through a NULL member.
+  half-hearted one is worse than none, because the `pmix_tma_*` inlines
+  call an allocator's functions without checking them. The exception is
+  `class_object`, which checks what an object with an allocator records
+  about itself, and that allocators are numbered and found.
 
 ## Writing a good case here
 
@@ -189,7 +189,7 @@ whenever "the call fails" is the property under test — pick the code.
   guide.
 - **Keep white-box pokes rare and justified.** A couple of cases reach
   into struct members (`va.array_alloc_size`, `ring.addr`,
-  `base->obj_tma.tma_malloc`) because the state they describe is not
+  `base->obj_tma_id`) because the state they describe is not
   reachable through the API. That is fine when the alternative is not
   testing a hang or an uninitialized field at all — but reach for the
   public call first.
@@ -213,24 +213,11 @@ and the parent reads the result; and six children hammer retain/release on
 one object and drop one net reference each, after which the parent checks
 that exactly its own reference survives.
 
-It now also pins the **TMA exemption** in `pmix_hash_table.c`'s key-type
-check. That exemption only became load-bearing when the check stopped
-being debug-only: before, an optimized build had nothing for a TMA table
-to be exempt *from*. Now the `NULL == pmix_obj_get_tma(&ht->super)`
-clause is the only thing keeping `gds/shmem3`'s tables readable in the
-builds that ship, because `ht_type_methods` points at a file-scope static
-in whichever process last touched the table and that address is
-meaningless to a peer. Delete the clause and this program does not even
-get through `build_shared_state()`.
-
-That case is also why this program deliberately puts **both** `uint32`
-and `ptr` keys in one table — a thing no other test here does, and a
-thing that would be a caller bug on an ordinary heap-backed table
-(the ptr key storage would never be freed, and a later grow or removal
-would rehash those elements through `key.u32`). It is safe here only
-because the table never grows or removes after the mixing, and it is
-present on purpose, to demonstrate the exemption. Do not copy the
-pattern into the other programs.
+It also pins how `pmix_hash_table.c` treats a table with an allocator:
+the key-type check applies to it as to any other, since the table records
+its key type as a number that means the same in every process, and a
+lookup never writes to it, since a `gds/shmem3` client maps it read-only.
+The ptr-keyed entries are in a table of their own for the first reason.
 
 Two things to preserve if you extend it:
 

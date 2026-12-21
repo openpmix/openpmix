@@ -368,13 +368,6 @@ store_app_array(
     }
     // Add it to our list of apps.
     pmix_list_append(job->smdata->appinfo, &app->super);
-    // Point the app at its job.
-    if (NULL == app->job) {
-        // Do NOT retain the tracker. We will not release it in the app
-        // destructor. If we retain the tracker, then we won't release it later
-        // because the refcount is wrong.
-        app->job = job;
-    }
     // Transfer the app-level data across.
     pmix_kval_t *akv;
     while ((akv = (pmix_kval_t *)pmix_list_remove_first(app_cache))) {
