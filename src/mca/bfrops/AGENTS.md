@@ -300,7 +300,9 @@ process, so one call that falls back to the heap (`value_xfer`,
 the server. Cpusets and topologies are stored flat through an allocator
 (see `PMIX_HWLOC_FLAT_SOURCE` in `src/hwloc/AGENTS.md`); data buffers go
 through `pmix_bfrops_base_tma_copy_dbuf_payload()`, which also never
-writes its source, since a reader's segment is read-only.
+writes its source, since a reader's segment is read-only. A
+`PMIX_POINTER` value is stored without its pointer, and an array of them
+with no elements.
 `test/unit/tma_segment_copy` checks every container against a test
 allocator - add a case there when a type gains pointers.
 

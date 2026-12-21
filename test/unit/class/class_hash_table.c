@@ -473,9 +473,9 @@ static void test_next_poweroftwo(void)
 }
 
 /* Regression (all builds): "one key type per table" is enforced by a single
- * pointer compare that used to sit inside "#if PMIX_ENABLE_DEBUG". In every
+ * compare that used to sit inside "#if PMIX_ENABLE_DEBUG". In every
  * build that ships, mixing key types was therefore silent -- the entry point
- * simply retargeted ht_type_methods, and from that moment a ptr-keyed table
+ * simply changed the table's key type, and from that moment a ptr-keyed table
  * had no elt_destructor (so every copied key leaked) while pmix_hash_grow()
  * and pmix_hash_table_remove_elt_at() rehashed its elements through
  * key.u32, i.e. the low bytes of a key pointer, scattering live entries to

@@ -433,6 +433,7 @@ test/unit/session_update
 test/unit/session_job_array
 test/unit/session_segment_dir
 test/unit/shmem3_segment_access
+test/unit/shmem3_segment_words
 test/unit/shmem3_value_types
 test/unit/update_attach_fail
 test/unit/job_data_update

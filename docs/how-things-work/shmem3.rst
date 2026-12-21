@@ -190,8 +190,6 @@ A segment is a sealed memfd, mapped ``MAP_SHARED``. Its layout::
     |   ... padded out to a page boundary ...          |
     +--------------------------------------------------+  <- data_address
     | shared_{job,session,modex}_data_t                |
-    |   tma            (the allocator's state)         |
-    |   current_addr   (the bump pointer)              |
     |   <the roots: lists, hash table, key index>      |
     +--------------------------------------------------+
     | everything those roots point at, carved out      |
@@ -269,8 +267,21 @@ The allocator
 Everything in a segment is allocated by a **bump allocator**, the
 ``pmix_tma_t`` ("temporary memory allocator") wired up in
 ``gds_shmem3.c``. ``PMIX_NEW(type, tma)`` and the ``pmix_tma_*``
-routines carve from ``current_addr`` and advance it, 8-byte aligned;
-``free`` is a **no-op**.
+routines carve from the next free address and advance it, 8-byte
+aligned; ``free`` is a **no-op**.
+
+The allocator is not in the segment. It is in the server's own memory,
+and exists only while the server builds the segment: it is released when
+the segment is published or given back. An object in the segment records
+its allocator's number, which means nothing to a client, and no class
+descriptor. Its constructors run when it is built; no destructor ever
+runs, since everything in a segment goes when the segment does.
+
+So **a segment holds no address outside the job's own segments**. The
+pointers in it lead to other parts of the job's segments, and nothing in
+it refers to the server's heap, its stack or its code.
+``test/unit/shmem3_segment_words`` checks that, word by word, for a
+segment of each kind.
 
 Two properties are easy to undo by accident:
 
@@ -301,8 +312,8 @@ matter: each rebuild is another full build.
 .. warning::
 
    Never ``PMIX_CONSTRUCT`` an object destined for shared memory.
-   ``PMIX_CONSTRUCT`` records the constructing process's addresses into
-   the object; shared objects must be built through the TMA
+   An object constructed on the stack records addresses of the
+   constructing process; shared objects must be built through the TMA
    (``PMIX_NEW(type, tma)``) so their addresses live in the segment.
    This is the single easiest way to corrupt the store.
 
@@ -338,9 +349,9 @@ The four kinds of segment
        key index, which both tables share. See `Local data`_.
 
 Each is placed, created and attached by
-``shmem3_segment_create_and_attach()``, and each carries its own
-``pmix_tma_t``: an allocation is always made against the segment the
-object will live in.
+``shmem3_segment_create_and_attach()``, and each is filled through an
+allocator of its own: an allocation is always made against the segment
+the object will live in.
 
 
 Hash tables here are keyed by rank
@@ -667,6 +678,11 @@ Three types cannot be copied with that allocator as they are:
 * ``PMIX_DATA_BUFFER`` is copied byte for byte into the segment, and
   copied out by a routine that only reads it, since a reader maps the
   segment read-only.
+
+A ``PMIX_POINTER`` value is stored without its pointer, and an array of
+them with no elements: an address in the server means nothing to a
+reader. ``PMIx_Get`` returns the value with a ``NULL`` pointer, as it does
+from ``gds/hash``, whose values are packed on their way to a client.
 
 A flat cpuset or topology exists only inside a segment. Routines that
 need a live hwloc object (pack, print, compare) refuse one rather than

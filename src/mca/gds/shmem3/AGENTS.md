@@ -73,9 +73,9 @@ the very same commit disagree:
 
 | | `--enable-debug` | default |
 |---|---|---|
-| `sizeof(pmix_object_t)` | 104 | 80 |
-| `sizeof(pmix_list_t)` | 248 | 192 |
-| `offsetof(pmix_list_t, pmix_list_length)` | 240 | 184 |
+| `sizeof(pmix_object_t)` | 40 | 16 |
+| `sizeof(pmix_list_t)` | 120 | 56 |
+| `offsetof(pmix_list_t, pmix_list_length)` | 112 | 48 |
 
 A debug server sharing a segment with a default-build client corrupts it
 exactly as an old peer would. So does any struct here gaining a field
@@ -311,7 +311,41 @@ The core mechanism is a **bump allocator over shared memory**, the
   blob and calls `shmem3_attach`, mapping the segment **at the same fixed
   address** the server used (`PMIX_SHMEM_MUST_MAP_AT_RADDR`). Because the
   address matches, every in-segment pointer resolves correctly with no
-  fix-up. Clients never install the TMA function pointers — they only read.
+  fix-up. A client has no allocator — it only reads.
+
+### A segment holds no address outside the job's segments
+
+The pointers in a segment lead to other parts of the job's segments, and
+nothing else in the server's address space means anything to a client.
+So nothing else goes in:
+
+- **The allocator is the server's own.** `pmix_gds_shmem3_alloc_ctx_t` -
+  the `pmix_tma_t`, the next free address and the `exhausted` mark - is on
+  the heap, held by the tracker beside the build slot it fills (`alloc`,
+  `modex_alloc`, `local_alloc`, and a session's `alloc`). It lives from
+  `alloc_ctx_new()`, which lays down the segment's root structure, until
+  the segment is published (`alloc_ctx_finish()`) or given back
+  (`release_*_build()`). A published segment has no allocator, so nothing
+  can allocate in one; `seg->used` keeps how much of it was used, which
+  `measure_chain()` sizes later generations from.
+- **An object names its allocator by number** and records no class - see
+  "TMA" in [`src/class/AGENTS.md`](../../../class/AGENTS.md). No
+  destructor runs for it, so the classes that live only in segments (host
+  alias, nodeinfo, app) have none.
+- **A hash table names its key type by number.**
+- **A `PMIX_POINTER` value is stored without its pointer**, and an array
+  of them with no elements, as when one is packed. Whoever reads it back
+  from this component gets NULL, the server included. An update that
+  states one again, at any depth of an info, value or data array, counts
+  as unchanged (`restates_value()`).
+- **A process id is stored without what follows its namespace's
+  terminator** (`pmix_bfrops_base_tma_procs_xfer()`): the rest of the
+  fixed-size field is whatever the host's memory held.
+
+`test/unit/shmem3_segment_words` builds a segment of each kind and looks
+every word of it up in `/proc/self/maps`. A type or structure new to the
+segments belongs in it. Do not add a pointer to a tracker, a function or
+a string constant to anything that lives in a segment.
 
 ### The allocator keeps its bookkeeping in-band, and does not zero
 
@@ -994,10 +1028,9 @@ one can write it.
   why the remap goes through the read-only descriptor. After the seal
   the kernel refuses every write, writable mapping and resize, through
   any descriptor - the server's own included. So **nothing may write a
-  published segment**, not even to tidy up: the allocator context a
-  segment's `tma` points to is released through
-  `tma_release_alloc_ctx()`, which reads the pointer and leaves it in
-  place, where `PMIX_RELEASE()` on the field would clear it and fault.
+  published segment**, not even to tidy up. That includes
+  `PMIX_RETAIN()` and `PMIX_RELEASE()` of an object in one, which write
+  its reference count.
 - **A client is handed a descriptor.** `pack_shmem3_connection_info()`
   puts a copy of the server's read-only descriptor on the message the seg
   blob travels in (`pmix_buffer_t.fds`), and the ptl sends it with the
@@ -1452,8 +1485,8 @@ as success.
 ## Gotchas
 
 - **Never `PMIX_CONSTRUCT` data destined for shared memory.** As the file's
-  own developer note says, `PMIX_CONSTRUCT` records the constructing
-  process's stack address into the object; shared objects must be built
+  own developer note says, an object constructed on the stack records
+  addresses of the constructing process; shared objects must be built
   through the TMA (`PMIX_NEW(type, tma)`) so their addresses live in the
   segment. This is the single easiest way to corrupt the store.
 - **Clients are read-only, and the kernel enforces it.** The server
@@ -1538,9 +1571,7 @@ as success.
   data at all (see Sessions above; that object is the unnamed default,
   and a named session replaces it). Anything reaching `job->smdata->…` or
   `job->session->smdata->…` has to establish it is there first; a fetch
-  arriving in that window is `PMIX_ERR_NOT_FOUND`, not a fault. Note that
-  `pmix_gds_shmem3_get_session_tma()` forming `&NULL->tma` is not a fault
-  either — it just hands the bad pointer onward.
+  arriving in that window is `PMIX_ERR_NOT_FOUND`, not a fault.
 - **The modex half of this component went live in `9d9842e5`** — before
   that the three modex macros resolved `pmix_globals.mypeer` (pinned to
   `"hash"` on both server and client) instead of the peer they were

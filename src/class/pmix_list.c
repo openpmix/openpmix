@@ -77,7 +77,7 @@ static void pmix_list_construct(pmix_list_t *list)
        should never be removed from this list, added to another list,
        etc.  So set them to sentinel values. */
 
-    PMIX_CONSTRUCT(&(list->pmix_list_sentinel), pmix_list_item_t);
+    PMIX_CONSTRUCT(&(list->pmix_list_sentinel), pmix_list_item_t, pmix_obj_get_tma(&list->super));
     list->pmix_list_sentinel.pmix_list_item_refcount = 1;
     list->pmix_list_sentinel.pmix_list_item_belong_to = list;
 #endif
