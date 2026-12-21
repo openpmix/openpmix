@@ -245,3 +245,16 @@ shared-memory datastore, set
     PMIX_MCA_gds=hash
 
 in the environment of every process of the job.
+#
+[reserved-key-dropped]
+Process %s:%u called PMIx_Put with a reserved key:
+
+    Key: %s
+
+Keys that begin with "pmix" are reserved by the PMIx Standard and must
+not be passed to PMIx_Put. The value has been dropped: it was not stored
+and will not be available to any process. PMIx_Put reported success, as
+earlier releases did not check for this error.
+
+The application, or a library it uses, should be changed to use a key of
+its own.

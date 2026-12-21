@@ -1584,7 +1584,7 @@ static inline bool pmix_check_node_info(const char *key)
 }
 
 /* May a process put - and so commit - this key? The "pmix" prefix
- * belongs to the Standard and the library, and PMIx_Put(3) refuses it,
+ * belongs to the Standard and the library, and PMIx_Put drops it,
  * except for PMIX_QUALIFIED_VALUE: the documented way to post a value
  * with qualifiers, the caller's own key being the first element of the
  * array it carries. PMIx_Put asks this, and so does the server of a

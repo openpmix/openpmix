@@ -192,7 +192,7 @@ static pmix_status_t commit(pmix_peer_t *peer, pmix_buffer_t *buf)
              * here, before it reaches the store or the modex log, and the
              * rest of the commit goes ahead: the client's own keys are no
              * less valid for having arrived beside it. This client library
-             * refuses such a key at PMIx_Put, so it reaches us only from a
+             * drops such a key at PMIx_Put, so it reaches us only from a
              * peer that does not. */
             if (NULL != kp->key && !pmix_value_may_be_put(kp->key, kp->value)) {
                 pmix_output_verbose(1, pmix_server_globals.fence_output,
@@ -2219,7 +2219,7 @@ static pmix_status_t modex_entry_pack(modex_values_t *mv, pmix_modex_entry_t *e,
  *
  * PMIX_QUALIFIED_VALUE is skipped, matching what the client-side assembly
  * this replaces did with reserved keys generally. It is now the only
- * reserved key that can reach a log at all, since PMIx_Put refuses the rest.
+ * reserved key that can reach a log at all, since PMIx_Put drops the rest.
  *
  * Sets *have_data false and leaves xfer untouched when the process has
  * nothing to contribute; that is not an error. */
