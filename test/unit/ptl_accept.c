@@ -26,8 +26,8 @@
  * token and a credential a process of the rank's uid encoded is refused
  * the same: the kernel names another uid for it.
  *
- * A peer naming a rank registered as another uid is answered as one
- * naming a rank not registered. On the local socket - as for a namespace
+ * A peer naming a rank of a namespace registered as another uid is
+ * answered as one naming a rank not registered. On the local socket - as for a namespace
  * not registered - the server's choice of wire format and buffer type is
  * the peer's, not the namespace's, and the client is refused
  * PMIX_ERR_INVALID_CRED; over TCP an unavailable security module is
@@ -1963,26 +1963,39 @@ static int case_offer_namespace_wire(void)
 }
 
 /* A namespace whose first client - rank 0, this process's uid - has
- * connected, and whose rank 1 is registered as another uid. Returns the
- * first client's socket, or -1 */
+ * connected, and a second namespace, AC_USERNS, whose ranks are
+ * registered as another uid and which holds the same wire format, as if
+ * a client of its own had connected. Returns the first client's socket,
+ * or -1 */
 #define AC_OTHER_UID ((uid_t) (getuid() + 4242))
+#define AC_USERNS    "accept.user"
 static int named_rank_server(void)
 {
+    pmix_namespace_t *ns, *uns;
     pmix_proc_t proc;
+    pmix_nspace_t name;
     char *msg;
     size_t sz;
     int sd = -1;
     uint32_t index;
+    pmix_rank_t r;
     pmix_status_t reply;
 
     ac_nprocs = 2;
     if (PMIX_SUCCESS != start_server(&mymodule, true, getuid())) {
         return -1;
     }
-    PMIX_LOAD_PROCID(&proc, AC_NSPACE, 1);
-    reply = PMIx_server_register_client(&proc, AC_OTHER_UID, getgid(), NULL, NULL, NULL);
+    PMIX_LOAD_NSPACE(name, AC_USERNS);
+    reply = PMIx_server_register_nspace(name, 2, js_info(2), 1, NULL, NULL);
     if (PMIX_SUCCESS != reply && PMIX_OPERATION_SUCCEEDED != reply) {
         return -1;
+    }
+    for (r = 0; r < 2; r++) {
+        PMIX_LOAD_PROCID(&proc, AC_USERNS, r);
+        reply = PMIx_server_register_client(&proc, AC_OTHER_UID, getgid(), NULL, NULL, NULL);
+        if (PMIX_SUCCESS != reply && PMIX_OPERATION_SUCCEEDED != reply) {
+            return -1;
+        }
     }
     msg = build_ack(PMIX_SIMPLE_CLIENT, AC_NSPACE, 0, "native", NULL, false, &sz);
     reply = send_ack(msg, sz, &sd);
@@ -1992,15 +2005,24 @@ static int named_rank_server(void)
                 PMIx_Error_string(reply));
         return -1;
     }
+    usleep(100000);
+    if (NULL == (ns = find_ns(AC_NSPACE)) || NULL == (uns = find_ns(AC_USERNS)) ||
+        NULL == ns->compat.bfrops) {
+        fprintf(stdout, "    the namespaces are not both held, with a wire format\n");
+        close(sd);
+        return -1;
+    }
+    uns->compat.bfrops = ns->compat.bfrops;
+    uns->compat.type = ns->compat.type;
     return sd;
 }
 
-/* The same offer naming rank 1, registered as another uid; rank 7, which
- * is not registered; and a namespace that is not registered: the three
- * answers must be the same */
+/* The same offer naming rank 1 of AC_USERNS, registered as another uid;
+ * its rank 7, which is not registered; and a namespace that is not
+ * registered: the three answers must be the same */
 static int offer_all(const char *what, const char *const bfrops[], int nbf, uint8_t bt)
 {
-    static const char *const nss[3] = {AC_NSPACE, AC_NSPACE, AC_OTHERNS};
+    static const char *const nss[3] = {AC_USERNS, AC_USERNS, AC_OTHERNS};
     static const pmix_rank_t rks[3] = {1, 7, 0};
     char p[3][65], b[3][65], g[3][65];
     uint8_t t[3] = {0, 0, 0};
@@ -2029,8 +2051,9 @@ static int offer_all(const char *what, const char *const bfrops[], int nbf, uint
     return CHILD_PASS;
 }
 
-/* On the local socket, a peer naming a rank registered as another uid
- * is answered as one naming a rank, or a namespace, not registered: the
+/* On the local socket, a peer naming a rank of a namespace registered as
+ * another uid is answered as one naming a rank, or a namespace, not
+ * registered: the
  * server's choice is made from what the peer offered, not from the
  * namespace's wire format - and the client is then refused
  * PMIX_ERR_INVALID_CRED */
@@ -2053,7 +2076,7 @@ static int case_offer_other_rank(void)
                                 PMIX_BFROP_BUFFER_FULLY_DESC)) {
         return CHILD_FAIL;
     }
-    msg = build_ack(PMIX_SIMPLE_CLIENT, AC_NSPACE, 1, "native", NULL, false, &sz);
+    msg = build_ack(PMIX_SIMPLE_CLIENT, AC_USERNS, 1, "native", NULL, false, &sz);
     reply = send_ack(msg, sz, &sd);
     free(msg);
     if (1 != nclient_connected) {
@@ -2102,8 +2125,8 @@ static int case_tcp_buffer_type(void)
     return CHILD_PASS;
 }
 
-/* Over TCP, a client naming a rank registered as another uid is answered
- * as one naming a rank not registered: for a security module the server
+/* Over TCP, a client naming a rank of a namespace registered as another
+ * uid is answered as one naming a rank not registered: for a security module the server
  * does not have, PMIX_ERR_NOT_SUPPORTED; for a wire format other than its
  * namespace's, PMIX_ERR_INVALID_CRED - the wire format is compared once
  * the client has been validated. The host is not asked about either */
@@ -2125,7 +2148,7 @@ static int case_tcp_other_rank(void)
         ack_bfrops = (0 == n) ? AC_BFROPS : "v41";
         for (r = 0; r < 2; r++) {
             sd = -1;
-            msg = build_ack(PMIX_SIMPLE_CLIENT, AC_NSPACE, ranks[r],
+            msg = build_ack(PMIX_SIMPLE_CLIENT, AC_USERNS, ranks[r],
                             (0 == n) ? "nosuchsec" : "native", NULL, false, &sz);
             reply = send_ack(msg, sz, &sd);
             free(msg);
@@ -3012,8 +3035,8 @@ static int run_new_rank_other(void)
 
 /* A tool-client named a rank the host had not registered, and was refused.
  * Nothing was left behind for it: the host registering that rank
- * afterwards - as the tool's uid, or another - adds a fresh entry with the
- * identity the host gives */
+ * afterwards adds a fresh entry with the identity the host gives - the
+ * tool's uid, or, in a namespace of another user, that user's */
 static int case_register_held(bool other)
 {
     pmix_namespace_t *ns;
@@ -3025,7 +3048,7 @@ static int case_register_held(bool other)
     uid_t want = other ? getuid() + 4242 : getuid();
     pmix_status_t reply, rc;
 
-    if (PMIX_SUCCESS != start_server(&mymodule, true, getuid())) {
+    if (PMIX_SUCCESS != start_server(&mymodule, true, want)) {
         return CHILD_SETUP;
     }
     msg = build_ack(PMIX_TOOL_CLIENT, AC_NSPACE, 7, "native", NULL, false, &sz);
@@ -4414,7 +4437,7 @@ static int case_tool_joins_other_user(void)
 
 /* The host registers a job of the name a tool is deciding on, during the
  * up-call: with no ranks yet, or - with reg_other_rank - with rank 0 as
- * another uid */
+ * another uid, the job's user */
 #define AC_JOBNS "accept.job"
 static bool reg_other_rank = false;
 static void register_job_ns(void)
@@ -4474,9 +4497,10 @@ static int case_self_named_host_registers(bool other)
                 (NULL == ns) ? "gone" : "marked as a self-started tool's");
         return CHILD_FAIL;
     }
-    /* the host goes on to register the job's processes */
+    /* the host goes on to register the job's processes, as the job's user */
     PMIX_LOAD_PROCID(&proc, AC_JOBNS, 1);
-    reply = PMIx_server_register_client(&proc, getuid(), getgid(), NULL, NULL, NULL);
+    reply = PMIx_server_register_client(&proc, other ? getuid() + 1 : getuid(), getgid(), NULL,
+                                        NULL, NULL);
     if (PMIX_OPERATION_SUCCEEDED == reply) {
         reply = PMIX_SUCCESS;
     }
@@ -6886,11 +6910,12 @@ int main(int argc, char **argv)
              "has, with its buffer type", case_offer_first_preference);
     run_case("a later peer of a namespace gets its wire format and buffer type, or is refused",
              case_offer_namespace_wire);
-    run_case("a peer on the local transport naming a rank registered as another uid is "
-             "answered as one naming a rank or namespace not registered",
+    run_case("a peer on the local transport naming a rank of a namespace registered as another "
+             "uid is answered as one naming a rank or namespace not registered",
              case_offer_other_rank);
-    run_case("a client over TCP naming a rank registered as another uid is answered as one "
-             "naming a rank not registered", case_tcp_other_rank);
+    run_case("a client over TCP naming a rank of a namespace registered as another uid is "
+             "answered as one naming a rank not registered",
+             case_tcp_other_rank);
     run_case("a peer on the local transport offering gds/shmem3 is given it",
              case_local_gets_shmem3);
     run_case("a local client told shmem3 whose namespace switches to hash is still taken",

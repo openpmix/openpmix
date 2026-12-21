@@ -13,6 +13,10 @@
  * environment is not passed on to it. Nor is any other variable that says
  * who the launcher is or how it reaches its own server: the child is given
  * its own. The rest of the launcher's environment is.
+ *
+ * The child's job is the launcher's user's and group's - its processes
+ * run as the launcher does - so a host could register no client of
+ * another user into it.
  */
 
 #include "src/include/pmix_config.h"
@@ -21,6 +25,7 @@
 #include "include/pmix_tool.h"
 #include "src/include/pmix_globals.h"
 #include "src/mca/ptl/base/base.h"
+#include "src/server/pmix_server_ops.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -168,6 +173,32 @@ int main(int argc, char **argv)
     } else {
         fprintf(stdout, "  FAIL: the child has the rest of the launcher's environment\n");
         ++nfail;
+    }
+    /* the child's job has the launcher as its owner. Read once the child
+     * has reported, with nothing changing the namespace list */
+    {
+        pmix_namespace_t *nptr, *found = NULL;
+        bool owned;
+
+        PMIX_LIST_FOREACH (nptr, &pmix_globals.nspaces, pmix_namespace_t) {
+            if (NULL != nptr->nspace && PMIX_CHECK_NSPACE(nptr->nspace, child)) {
+                found = nptr;
+                break;
+            }
+        }
+        owned = (NULL != found && PMIX_OWNER_UNKNOWN != found->access.source &&
+                 geteuid() == found->access.uid && found->owner_gid_known &&
+                 getegid() == found->access.gid &&
+                 !pmix_server_access_owner_fits(found, geteuid() + 1, getegid()) &&
+                 !pmix_server_access_owner_fits(found, geteuid(), getegid() + 1));
+        if (owned) {
+            fprintf(stdout, "  PASS: the child's job is the launcher's user's and group's\n");
+            ++npass;
+        } else {
+            fprintf(stdout, "  FAIL: the child's job is the launcher's user's and group's "
+                    "(%s)\n", (NULL == found) ? "no namespace" : "no such owner");
+            ++nfail;
+        }
     }
     PMIx_tool_finalize();
     fprintf(stdout, "\n%d passed, %d failed\n", npass, nfail);

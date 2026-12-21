@@ -79,6 +79,7 @@ extern char **environ;
 #define NSM_GONE  "nsm.gone"   // a self-started tool's job, deregistered during an upcall
 #define NSM_DEREG "nsm.dereg"  // a job the host deregisters with a process still on it
 #define NSM_TAKEN "nsm.taken"  // a name a self-started tool takes before the host's job
+#define NSM_OTHER "nsm.other"  // a job of another user
 
 /* child exit statuses */
 #define CHILD_CONNECTED 0
@@ -875,7 +876,8 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    /* the host's job: rank 0 is us, rank 2 another user, rank 1 nobody */
+    /* the host's job: rank 0 is us, rank 1 nobody. A job is one user's,
+     * so the rank of another user is in a job of its own */
     st = PMIX_ERR_NOT_AVAILABLE + 1000;
     PMIX_LOAD_NSPACE(job, NSM_JOB);
     rc = PMIx_server_register_nspace(job, 3, js_info(3), 1, opcb, (void *) &st);
@@ -884,8 +886,18 @@ int main(int argc, char **argv)
     }
     report("the host registers its job",
            PMIX_SUCCESS == rc && PMIX_SUCCESS == st &&
-           PMIX_SUCCESS == register_client(NSM_JOB, 0, getuid(), getgid()) &&
-           PMIX_SUCCESS == register_client(NSM_JOB, 2, getuid() + 1, getgid()));
+           PMIX_SUCCESS == register_client(NSM_JOB, 0, getuid(), getgid()));
+    st = PMIX_ERR_NOT_AVAILABLE + 1000;
+    PMIX_LOAD_NSPACE(job, NSM_OTHER);
+    rc = PMIx_server_register_nspace(job, 1, js_info(1), 1, opcb, (void *) &st);
+    for (n = 0; PMIX_SUCCESS == rc && n < 1000 && PMIX_ERR_NOT_AVAILABLE + 1000 == st; n++) {
+        usleep(10000);
+    }
+    report("the host registers a job of another user",
+           PMIX_SUCCESS == rc && PMIX_SUCCESS == st &&
+           PMIX_SUCCESS == register_client(NSM_OTHER, 0, getuid() + 1, getgid()));
+    report("a client of another user is not taken into our job",
+           PMIX_ERR_BAD_PARAM == register_client(NSM_JOB, 2, getuid() + 1, getgid()));
 
     /* tool-clients */
     report("a tool-client of an unregistered namespace is refused",
@@ -893,7 +905,7 @@ int main(int argc, char **argv)
     report("a tool-client of an unregistered rank is refused",
            CHILD_REFUSED == tool(NSM_JOB, "1", true));
     report("a tool-client that is not its rank's user is refused",
-           CHILD_REFUSED == tool(NSM_JOB, "2", true));
+           CHILD_REFUSED == tool(NSM_OTHER, "0", true));
     report("a tool-client of its own registered rank connects",
            CHILD_CONNECTED == tool(NSM_JOB, "0", true));
 
@@ -919,13 +931,18 @@ int main(int argc, char **argv)
     dereg_cases();
     takeback_cases();
 
-    /* registering a rank again updates it, and says so */
+    /* registering a rank again updates it, and says so - as the job's
+     * user: one of another user is refused, and changes nothing */
     report("registering a rank again reports PMIX_UPDATED",
-           PMIX_UPDATED == register_client(NSM_JOB, 0, getuid() + 7, getgid()));
+           PMIX_UPDATED == register_client(NSM_JOB, 0, getuid(), getgid()));
     ns = find_nspace(NSM_JOB);
     report("and updates the one entry for it",
            NULL != ns && 1 == count_rank(ns, 0, &info) && NULL != info &&
-           getuid() + 7 == info->uid);
+           getuid() == info->uid);
+    report("registering a rank again as another user is refused, and changes nothing",
+           PMIX_ERR_BAD_PARAM == register_client(NSM_JOB, 0, getuid() + 7, getgid()) &&
+           NULL != (ns = find_nspace(NSM_JOB)) && 1 == count_rank(ns, 0, &info) &&
+           NULL != info && getuid() == info->uid);
     /* one held by a connection of another identity is left alone */
     {
         held_t hr;
@@ -936,7 +953,7 @@ int main(int argc, char **argv)
         held = hold_as(NSM_JOB, "0", true, &hr);
         report("a tool-client holds the rank", held);
         report("re-registering a held rank as another user changes nothing",
-               held && PMIX_ERR_EXISTS == register_client(NSM_JOB, 0, getuid() + 7, getgid()) &&
+               held && PMIX_ERR_BAD_PARAM == register_client(NSM_JOB, 0, getuid() + 7, getgid()) &&
                NULL != (ns = find_nspace(NSM_JOB)) && 1 == count_rank(ns, 0, &info) &&
                getuid() == info->uid);
         report("re-registering it as its own user updates it",

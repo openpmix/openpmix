@@ -1008,7 +1008,7 @@ static void replace_ids(uint32_t **dst, size_t *ndst, uint32_t *ids, size_t nids
  * keys are read, and an array nested in it is not followed */
 static pmix_status_t set_from(pmix_access_t *acc, const pmix_info_t *info, size_t ninfo,
                               bool in_jobinfo, bool in_perms, bool *uids_given,
-                              bool *gids_given)
+                              bool *gids_given, bool *gid_given)
 {
     pmix_data_array_t *da;
     pmix_status_t rc;
@@ -1028,6 +1028,7 @@ static pmix_status_t set_from(pmix_access_t *acc, const pmix_info_t *info, size_
         } else if (!in_perms && PMIx_Check_key(info[n].key, PMIX_GRPID)) {
             if (PMIX_SUCCESS == get_one_id(&info[n].value, &id)) {
                 acc->gid = (gid_t) id;
+                *gid_given = true;
             }
         } else if (PMIx_Check_key(info[n].key, PMIX_ACCESS_USERIDS)) {
             rc = get_ids(&info[n].value, &ids, &nids);
@@ -1064,7 +1065,7 @@ static pmix_status_t set_from(pmix_access_t *acc, const pmix_info_t *info, size_
                 continue;
             }
             rc = set_from(acc, (pmix_info_t *) da->array, da->size, in_jobinfo || jobinfo,
-                          perms, uids_given, gids_given);
+                          perms, uids_given, gids_given, gid_given);
             if (PMIX_SUCCESS != rc) {
                 return rc;
             }
@@ -1091,13 +1092,20 @@ void pmix_server_access_destruct(pmix_access_t *acc)
     pmix_server_access_construct(acc);
 }
 
-pmix_status_t pmix_server_access_load(pmix_access_t *acc, const pmix_info_t *info, size_t ninfo)
+/* Load acc from info. With nptr, acc is nptr's own, and the owner the
+ * info names must be that of every process nptr already holds - else
+ * nothing changes, PMIX_ERR_BAD_PARAM is returned, *misfit names the
+ * first process that is not the owner's, and *named the owner named */
+static pmix_status_t load(pmix_access_t *acc, const pmix_info_t *info, size_t ninfo,
+                          pmix_namespace_t *nptr, pmix_rank_info_t **misfit,
+                          pmix_access_t *named)
 {
     pmix_access_t tmp;
     pmix_info_t *resolved = NULL;
+    pmix_rank_info_t *rinfo;
     size_t nresolved = 0;
     pmix_status_t rc;
-    bool uids_given = false, gids_given = false;
+    bool uids_given = false, gids_given = false, gid_given = false;
 
     if (NULL == acc) {
         return PMIX_ERR_BAD_PARAM;
@@ -1121,9 +1129,29 @@ pmix_status_t pmix_server_access_load(pmix_access_t *acc, const pmix_info_t *inf
     tmp.nuids = 0;
     tmp.gids = NULL;
     tmp.ngids = 0;
-    rc = set_from(&tmp, info, ninfo, false, false, &uids_given, &gids_given);
+    rc = set_from(&tmp, info, ninfo, false, false, &uids_given, &gids_given, &gid_given);
     if (NULL != resolved) {
         PMIx_Info_free(resolved, nresolved);
+    }
+    /* A job's processes are all of one user and one group, which is its
+     * owner's - see _register_client. A host may register the processes
+     * before the job, so an owner named now must be theirs */
+    if (PMIX_SUCCESS == rc && NULL != nptr) {
+        PMIX_LIST_FOREACH (rinfo, &nptr->ranks, pmix_rank_info_t) {
+            if ((PMIX_OWNER_UNKNOWN != tmp.source && rinfo->uid != tmp.uid) ||
+                ((gid_given || nptr->owner_gid_known) && rinfo->gid != tmp.gid)) {
+                if (NULL != misfit) {
+                    *misfit = rinfo;
+                }
+                if (NULL != named) {
+                    /* (gid_t) -1 for a group not given - see owner_mismatch */
+                    named->uid = tmp.uid;
+                    named->gid = (gid_given || nptr->owner_gid_known) ? tmp.gid : (gid_t) -1;
+                }
+                rc = PMIX_ERR_BAD_PARAM;
+                break;
+            }
+        }
     }
     if (PMIX_SUCCESS != rc) {
         free(tmp.uids);
@@ -1134,6 +1162,9 @@ pmix_status_t pmix_server_access_load(pmix_access_t *acc, const pmix_info_t *inf
     acc->source = tmp.source;
     acc->uid = tmp.uid;
     acc->gid = tmp.gid;
+    if (NULL != nptr && gid_given) {
+        nptr->owner_gid_known = true;
+    }
     /* a list the registration did not mention is kept as it was */
     if (uids_given) {
         replace_ids(&acc->uids, &acc->nuids, tmp.uids, tmp.nuids);
@@ -1144,13 +1175,19 @@ pmix_status_t pmix_server_access_load(pmix_access_t *acc, const pmix_info_t *inf
     return PMIX_SUCCESS;
 }
 
+pmix_status_t pmix_server_access_load(pmix_access_t *acc, const pmix_info_t *info, size_t ninfo)
+{
+    return load(acc, info, ninfo, NULL, NULL, NULL);
+}
+
 pmix_status_t pmix_server_access_set(pmix_namespace_t *nptr, const pmix_info_t *info,
-                                     size_t ninfo)
+                                     size_t ninfo, pmix_rank_info_t **misfit,
+                                     pmix_access_t *named)
 {
     if (NULL == nptr) {
         return PMIX_ERR_BAD_PARAM;
     }
-    return pmix_server_access_load(&nptr->access, info, ninfo);
+    return load(&nptr->access, info, ninfo, nptr, misfit, named);
 }
 
 void pmix_server_access_set_owner(pmix_namespace_t *nptr, uid_t uid, gid_t gid,
@@ -1160,11 +1197,28 @@ void pmix_server_access_set_owner(pmix_namespace_t *nptr, uid_t uid, gid_t gid,
         return;
     }
     nptr->access.registered = true;
-    /* a weaker source never overrides a stronger one */
-    if (source < nptr->access.source) {
-        return;
+    /* A stronger source replaces a weaker one, and an equal one does not:
+     * the first client registered names the owner, and the others must
+     * be the same user (pmix_server_access_owner_fits) */
+    if (source > nptr->access.source) {
+        nptr->access.uid = uid;
+        nptr->access.source = source;
     }
-    nptr->access.uid = uid;
-    nptr->access.gid = gid;
-    nptr->access.source = source;
+    /* The group is given apart from the user - a host may name the user
+     * alone - so it is taken from the first source that gives one */
+    if (!nptr->owner_gid_known) {
+        nptr->access.gid = gid;
+        nptr->owner_gid_known = true;
+    }
+}
+
+bool pmix_server_access_owner_fits(const pmix_namespace_t *nptr, uid_t uid, gid_t gid)
+{
+    if (PMIX_OWNER_UNKNOWN != nptr->access.source && uid != nptr->access.uid) {
+        return false;
+    }
+    if (nptr->owner_gid_known && gid != nptr->access.gid) {
+        return false;
+    }
+    return true;
 }

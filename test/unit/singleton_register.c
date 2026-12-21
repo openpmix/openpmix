@@ -47,6 +47,12 @@
  * that - once for a rejection that lands before pmix_rte_init and once
  * for one that lands after it, which is the side that has to unwind.
  *
+ * The job the server was started for is the singleton's - every process
+ * of a job is one user and one group - so a host registering another
+ * rank of it, or the singleton's own again, as a different user or group
+ * is refused with PMIX_ERR_BAD_PARAM, and as the singleton's user is
+ * taken.
+ *
  * Each case runs in a forked child because one PMIx_server_init per
  * process is all these cases need, and a child's exit status is also how
  * a fault (death by signal) is detected and reported as a failure rather
@@ -73,6 +79,7 @@
 #define CHILD_NOTFOUND  3 /* init succeeded but the singleton is not registered */
 #define CHILD_ACCEPTED  4 /* init accepted a value it should have rejected */
 #define CHILD_RETRY     5 /* the retry after a rejected init did not succeed */
+#define CHILD_OTHERUSER 6 /* a rank of the singleton's job was taken as another user */
 
 static int npass = 0;
 static int nfail = 0;
@@ -144,6 +151,80 @@ static void child(const char *value, bool badtype, const char *nspace, pmix_rank
     found = singleton_registered(nspace, rank);
     PMIx_server_finalize();
     exit(found ? CHILD_OK : CHILD_NOTFOUND);
+}
+
+static bool registered(pmix_status_t rc)
+{
+    return PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc;
+}
+
+/* start for the singleton singleton.0, then register ranks of its job */
+static void owner_child(void)
+{
+    pmix_info_t info;
+    pmix_proc_t proc;
+    pmix_status_t rc;
+
+    PMIX_INFO_LOAD(&info, PMIX_SINGLETON, "singleton.0", PMIX_STRING);
+    rc = PMIx_server_init(&mymodule, &info, 1);
+    PMIX_INFO_DESTRUCT(&info);
+    if (PMIX_SUCCESS != rc) {
+        fprintf(stderr, "     init returned %s\n", PMIx_Error_string(rc));
+        exit(CHILD_OTHERERR);
+    }
+    PMIX_LOAD_PROCID(&proc, "singleton", 1);
+    rc = PMIx_server_register_client(&proc, geteuid() + 1, getegid(), NULL, NULL, NULL);
+    if (PMIX_ERR_BAD_PARAM != rc) {
+        fprintf(stderr, "     rank 1 as another user: %s\n", PMIx_Error_string(rc));
+        PMIx_server_finalize();
+        exit(CHILD_OTHERUSER);
+    }
+    rc = PMIx_server_register_client(&proc, geteuid(), getegid() + 1, NULL, NULL, NULL);
+    if (PMIX_ERR_BAD_PARAM != rc) {
+        fprintf(stderr, "     rank 1 as another group: %s\n", PMIx_Error_string(rc));
+        PMIx_server_finalize();
+        exit(CHILD_OTHERUSER);
+    }
+    PMIX_LOAD_PROCID(&proc, "singleton", 0);
+    rc = PMIx_server_register_client(&proc, geteuid() + 1, getegid(), NULL, NULL, NULL);
+    if (PMIX_ERR_BAD_PARAM != rc) {
+        fprintf(stderr, "     rank 0 again as another user: %s\n", PMIx_Error_string(rc));
+        PMIx_server_finalize();
+        exit(CHILD_OTHERUSER);
+    }
+    PMIX_LOAD_PROCID(&proc, "singleton", 1);
+    rc = PMIx_server_register_client(&proc, geteuid(), getegid(), NULL, NULL, NULL);
+    PMIx_server_finalize();
+    if (!registered(rc)) {
+        fprintf(stderr, "     rank 1 as the singleton's user: %s\n", PMIx_Error_string(rc));
+        exit(CHILD_OTHERERR);
+    }
+    exit(CHILD_OK);
+}
+
+static void check_owner(const char *name)
+{
+    pid_t pid;
+    int status;
+    char detail[256];
+
+    fflush(stdout);
+    fflush(stderr);
+    pid = fork();
+    if (0 > pid) {
+        report(name, 0, "fork failed");
+        return;
+    }
+    if (0 == pid) {
+        owner_child();
+        exit(CHILD_OTHERERR);
+    }
+    if (pid != waitpid(pid, &status, 0) || !WIFEXITED(status)) {
+        report(name, 0, "child did not exit normally");
+        return;
+    }
+    snprintf(detail, sizeof(detail), "expected exit %d, got %d", CHILD_OK, WEXITSTATUS(status));
+    report(name, CHILD_OK == WEXITSTATUS(status), detail);
 }
 
 /* fork a child to attempt the init, then check its exit status */
@@ -488,6 +569,9 @@ int main(int argc, char **argv)
 
     /* the directive must carry a string */
     check("wrong data type", NULL, true, NULL, 0, CHILD_BADPARAM);
+
+    /* the job is the singleton's user's and group's */
+    check_owner("another rank of the singleton's job must be its user and group");
 
     fprintf(stdout, "\nPMIX_ALLOC_MAU handling\n");
 

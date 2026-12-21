@@ -245,3 +245,16 @@ job without the shared-memory datastore, set
     PMIX_MCA_gds=hash
 
 in the environment of every process of the job.
+#
+[job-owner-mismatch]
+%s was refused on host %s: every process of a job must run as
+one user and one group, and this registration would make job %s
+hold processes of two:
+
+  Process:       rank %u, uid %lu gid %lu
+  Job's owner:   uid %lu gid %s
+
+The job's owner is the user and group the host names with PMIX_USERID
+and PMIX_GRPID when it registers the job, or else those of the first
+of the job's processes it registers. The registration has failed with
+PMIX_ERR_BAD_PARAM and changed nothing.

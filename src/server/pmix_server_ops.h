@@ -636,14 +636,24 @@ PMIX_EXPORT pmix_status_t pmix_server_event_raiser_groups(const pmix_peer_t *rai
  * PMIX_ACCESS_USERIDS / PMIX_ACCESS_GRPIDS), at the top level or inside a
  * PMIX_JOB_INFO_ARRAY. Names must already be resolved. An owner id that is
  * not a number is ignored, as it always has been; a malformed access list
- * returns PMIX_ERR_BAD_PARAM and changes nothing. */
+ * returns PMIX_ERR_BAD_PARAM and changes nothing. So does an owner that is
+ * not the user and group of every process nptr already holds, with
+ * *misfit (if given) the first such process and named->uid / named->gid
+ * (if given) the owner named. */
 PMIX_EXPORT pmix_status_t pmix_server_access_set(pmix_namespace_t *nptr, const pmix_info_t *info,
-                                                 size_t ninfo);
+                                                 size_t ninfo, pmix_rank_info_t **misfit,
+                                                 pmix_access_t *named);
 
-/* Set nptr's owner from a source of the given strength - a weaker source
- * never replaces a stronger one (see pmix_owner_source_t) */
+/* Set nptr's owner from a source of the given strength - only a stronger
+ * source replaces the user (see pmix_owner_source_t), and the group is
+ * taken from the first source that gives one (owner_gid_known) */
 PMIX_EXPORT void pmix_server_access_set_owner(pmix_namespace_t *nptr, uid_t uid, gid_t gid,
                                               pmix_owner_source_t source);
+
+/* May a process of this uid and gid be one of nptr's? Every process of a
+ * job is its owner's user and group, as far as the owner is known yet */
+PMIX_EXPORT bool pmix_server_access_owner_fits(const pmix_namespace_t *nptr, uid_t uid,
+                                               gid_t gid);
 
 /* Data held on another node - see docs/hosts/access-control.rst. A job not
  * registered here whose data we fetched from the server holding it records
