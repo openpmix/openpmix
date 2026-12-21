@@ -79,6 +79,30 @@ static pmix_value_cmp_t cmp_string(char *s1, char *s2)
     }
 }
 
+/* A namespace is what precedes its terminator: the rest of the field is
+ * whatever the memory held */
+static pmix_value_cmp_t cmp_nspace(const char *n1, const char *n2)
+{
+    int ret;
+
+    ret = strncmp(n1, n2, PMIX_MAX_NSLEN);
+    PMIX_CHECK_SIMPLE(ret);
+}
+
+static pmix_value_cmp_t cmp_proc(const pmix_proc_t *p1, const pmix_proc_t *p2)
+{
+    pmix_value_cmp_t rc;
+
+    rc = cmp_nspace(p1->nspace, p2->nspace);
+    if (PMIX_EQUAL != rc) {
+        return rc;
+    }
+    if (p1->rank == p2->rank) {
+        return PMIX_EQUAL;
+    }
+    return (p1->rank > p2->rank) ? PMIX_VALUE1_GREATER : PMIX_VALUE2_GREATER;
+}
+
 static pmix_value_cmp_t cmp_byte_object(pmix_byte_object_t *bo1,
                                         pmix_byte_object_t *bo2)
 {
@@ -101,12 +125,11 @@ static pmix_value_cmp_t cmp_proc_info(pmix_proc_info_t *pi1,
                                       pmix_proc_info_t *pi2)
 {
     int ret;
+    pmix_value_cmp_t rc;
 
-    ret = memcmp(&pi1->proc, &pi2->proc, sizeof(pmix_proc_t));
-    if (ret < 0) {
-        return PMIX_VALUE2_GREATER;
-    } else if (ret > 0) {
-        return PMIX_VALUE1_GREATER;
+    rc = cmp_proc(&pi1->proc, &pi2->proc);
+    if (PMIX_EQUAL != rc) {
+        return rc;
     }
     /* proc fields are the same - check further */
     if (NULL == pi1->hostname && NULL != pi2->hostname) {
@@ -694,7 +717,10 @@ static pmix_value_cmp_t cmp_darray(pmix_data_array_t *d1,
     size_t n;
     int ret;
     pmix_value_cmp_t rc;
-    char *st1, *st2;
+    char **st1, **st2;
+    pmix_data_array_t *da1, *da2;
+    pmix_nspace_t *ns1, *ns2;
+    pmix_proc_t *p1, *p2;
     pmix_byte_object_t *bo1, *bo2;
     pmix_proc_info_t *pi1, *pi2;
     pmix_coord_t *c1, *c2;
@@ -757,10 +783,10 @@ static pmix_value_cmp_t cmp_darray(pmix_data_array_t *d1,
             PMIX_CHECK_SIMPLE(ret);
             break;
         case PMIX_STRING:
-            st1 = (char*)d1->array;
-            st2 = (char*)d2->array;
+            st1 = (char**)d1->array;
+            st2 = (char**)d2->array;
             for (n=0; n < d1->size; n++) {
-                rc = cmp_string(&st1[n], &st2[n]);
+                rc = cmp_string(st1[n], st2[n]);
                 if (PMIX_EQUAL != rc) {
                     return rc;
                 }
@@ -833,12 +859,26 @@ static pmix_value_cmp_t cmp_darray(pmix_data_array_t *d1,
             PMIX_CHECK_SIMPLE(ret);
             break;
         case PMIX_PROC_NSPACE:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_nspace_t));
-            PMIX_CHECK_SIMPLE(ret);
+            ns1 = (pmix_nspace_t*)d1->array;
+            ns2 = (pmix_nspace_t*)d2->array;
+            for (n=0; n < d1->size; n++) {
+                rc = cmp_nspace(ns1[n], ns2[n]);
+                if (PMIX_EQUAL != rc) {
+                    return rc;
+                }
+            }
+            return PMIX_EQUAL;
             break;
         case PMIX_PROC:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_proc_t));
-            PMIX_CHECK_SIMPLE(ret);
+            p1 = (pmix_proc_t*)d1->array;
+            p2 = (pmix_proc_t*)d2->array;
+            for (n=0; n < d1->size; n++) {
+                rc = cmp_proc(&p1[n], &p2[n]);
+                if (PMIX_EQUAL != rc) {
+                    return rc;
+                }
+            }
+            return PMIX_EQUAL;
             break;
         case PMIX_INFO:
             i1 = (pmix_info_t*)d1->array;
@@ -893,7 +933,15 @@ static pmix_value_cmp_t cmp_darray(pmix_data_array_t *d1,
             return PMIX_EQUAL;
             break;
         case PMIX_DATA_ARRAY:
-            return cmp_darray(d1->array, d2->array);
+            da1 = (pmix_data_array_t*)d1->array;
+            da2 = (pmix_data_array_t*)d2->array;
+            for (n=0; n < d1->size; n++) {
+                rc = cmp_darray(&da1[n], &da2[n]);
+                if (PMIX_EQUAL != rc) {
+                    return rc;
+                }
+            }
+            return PMIX_EQUAL;
             break;
         case PMIX_POINTER:
             ret = memcmp(d1->array, d2->array, d1->size * sizeof(char*));
@@ -1205,12 +1253,10 @@ pmix_value_cmp_t pmix_bfrops_base_value_cmp(pmix_value_t *p1,
         PMIX_CHECK_SIMPLE(ret);
         break;
     case PMIX_PROC_NSPACE:
-        ret = memcmp(p1->data.nspace, p2->data.nspace, sizeof(pmix_nspace_t));
-        PMIX_CHECK_SIMPLE(ret);
+        return cmp_nspace(*p1->data.nspace, *p2->data.nspace);
         break;
     case PMIX_PROC:
-        ret = memcmp(p1->data.proc, p2->data.proc, sizeof(pmix_proc_t));
-        PMIX_CHECK_SIMPLE(ret);
+        return cmp_proc(p1->data.proc, p2->data.proc);
         break;
     case PMIX_BYTE_OBJECT:
     case PMIX_COMPRESSED_STRING:
