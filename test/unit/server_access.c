@@ -35,9 +35,16 @@
  *                                                         refused, and no
  *                                                         namespace left
  *   no owner registered, a client registered           -> the client's
- *                                                         user owns it; a
- *                                                         registered owner
- *                                                         replaces that
+ *                                                         user and group
+ *                                                         own it; a later
+ *                                                         client or owner of
+ *                                                         another user or
+ *                                                         group is refused
+ *   an owner registered, then clients                  -> each must be its
+ *                                                         user (and group,
+ *                                                         where named or
+ *                                                         given by the
+ *                                                         first)
  *   no owner and no client                             -> only root and
  *                                                         the server's user
  *   an update naming a new list                        -> replaces it; one
@@ -440,36 +447,127 @@ static void test_malformed(void)
     PMIX_INFO_DESTRUCT(&info);
 }
 
-static void test_owner_fallback(void)
+static pmix_status_t reg_client(const char *name, pmix_rank_t rank, uid_t uid, gid_t gid)
 {
     pmix_proc_t proc;
-    pmix_info_t info;
-    uint32_t uid = ACC_CLIENT + 100;
+    pmix_status_t rc;
+
+    PMIX_LOAD_PROCID(&proc, name, rank);
+    rc = PMIx_server_register_client(&proc, uid, gid, NULL, NULL, NULL);
+    progress_barrier();
+    return rc;
+}
+
+static bool holds_rank(pmix_namespace_t *ns, pmix_rank_t rank)
+{
+    pmix_rank_info_t *info;
+
+    if (NULL == ns) {
+        return false;
+    }
+    PMIX_LIST_FOREACH (info, &ns->ranks, pmix_rank_info_t) {
+        if (info->pname.rank == rank) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A blocking registration that succeeds answers
+ * PMIX_OPERATION_SUCCEEDED (see registered()).
+ *
+ * A job is one user's and one group's: the owner the host names, or the
+ * first client registered. A client or an owner that says otherwise is
+ * refused, and changes nothing */
+static void test_owner_fallback(void)
+{
+    pmix_info_t info[2];
+    uint32_t uid = ACC_CLIENT + 100, cuid = ACC_CLIENT, cgid = ACC_CLIENT + 1;
     pmix_namespace_t *ns;
     pmix_status_t rc;
 
     /* a client registered before its job: the job belongs to its user */
-    PMIX_LOAD_PROCID(&proc, "acc-c", 0);
-    rc = PMIx_server_register_client(&proc, ACC_CLIENT, ACC_CLIENT + 1, NULL, NULL, NULL);
-    progress_barrier();
+    rc = reg_client("acc-c", 0, ACC_CLIENT, ACC_CLIENT + 1);
     ns = find_ns("acc-c");
     report("with no owner registered, the client's user owns the job",
-           NULL != ns && PMIX_OWNER_FROM_CLIENT == ns->access.source &&
-           ACC_CLIENT == ns->access.uid && pmix_server_access_permitted(ACC_CLIENT, (gid_t) -1, ns));
-    (void) rc;
+           registered(rc) && NULL != ns && PMIX_OWNER_FROM_CLIENT == ns->access.source &&
+           ACC_CLIENT == ns->access.uid && ACC_CLIENT + 1 == ns->access.gid &&
+           pmix_server_access_permitted(ACC_CLIENT, (gid_t) -1, ns));
 
-    PMIX_INFO_LOAD(&info, PMIX_USERID, &uid, PMIX_UINT32);
-    rc = reg("acc-c", 2, &info, 1);
-    PMIX_INFO_DESTRUCT(&info);
-    report("a registered owner replaces the client's",
+    rc = reg_client("acc-c", 1, ACC_CLIENT + 5, ACC_CLIENT + 1);
+    report("a second client of another user is refused, and not listed",
+           PMIX_ERR_BAD_PARAM == rc && !holds_rank(ns, 1) && ACC_CLIENT == ns->access.uid);
+    rc = reg_client("acc-c", 1, ACC_CLIENT, ACC_CLIENT + 6);
+    report("a second client of another group is refused, and not listed",
+           PMIX_ERR_BAD_PARAM == rc && !holds_rank(ns, 1) && ACC_CLIENT + 1 == ns->access.gid);
+    rc = reg_client("acc-c", 0, ACC_CLIENT + 5, ACC_CLIENT + 6);
+    report("the first client registered again as another user is refused",
+           PMIX_ERR_BAD_PARAM == rc && ACC_CLIENT == ns->access.uid &&
+           ACC_CLIENT + 1 == ns->access.gid);
+    rc = reg_client("acc-c", 1, ACC_CLIENT, ACC_CLIENT + 1);
+    report("a second client of the job's user and group is taken",
+           registered(rc) && holds_rank(ns, 1));
+
+    PMIX_INFO_LOAD(&info[0], PMIX_USERID, &uid, PMIX_UINT32);
+    rc = reg("acc-c", 2, info, 1);
+    PMIX_INFO_DESTRUCT(&info[0]);
+    report("an owner that is not its clients' user is refused, and changes nothing",
+           PMIX_ERR_BAD_PARAM == rc && NULL != find_ns("acc-c") &&
+           PMIX_OWNER_FROM_CLIENT == ns->access.source && ACC_CLIENT == ns->access.uid);
+    uid = ACC_CLIENT + 6;
+    PMIX_INFO_LOAD(&info[0], PMIX_USERID, &cuid, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_GRPID, &uid, PMIX_UINT32);
+    rc = reg("acc-c", 2, info, 2);
+    PMIX_INFO_DESTRUCT(&info[0]);
+    PMIX_INFO_DESTRUCT(&info[1]);
+    report("an owner of its clients' user but not their group is refused",
+           PMIX_ERR_BAD_PARAM == rc && ACC_CLIENT + 1 == ns->access.gid &&
+           PMIX_OWNER_FROM_CLIENT == ns->access.source);
+    PMIX_INFO_LOAD(&info[0], PMIX_USERID, &cuid, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_GRPID, &cgid, PMIX_UINT32);
+    rc = reg("acc-c", 2, info, 2);
+    PMIX_INFO_DESTRUCT(&info[0]);
+    PMIX_INFO_DESTRUCT(&info[1]);
+    report("an owner that is its clients' user and group is registered",
+           registered(rc) && PMIX_OWNER_REGISTERED == ns->access.source &&
+           ACC_CLIENT == ns->access.uid && ACC_CLIENT + 1 == ns->access.gid);
+
+    /* a job registered first, naming only its user: its clients must be
+     * that user, and the first of them gives the group */
+    uid = ACC_CLIENT + 100;
+    PMIX_INFO_LOAD(&info[0], PMIX_USERID, &uid, PMIX_UINT32);
+    rc = reg("acc-e", 3, info, 1);
+    PMIX_INFO_DESTRUCT(&info[0]);
+    ns = find_ns("acc-e");
+    report("a job registered with its user alone",
            registered(rc) && NULL != ns && PMIX_OWNER_REGISTERED == ns->access.source &&
-           ACC_CLIENT + 100 == ns->access.uid && !pmix_server_access_permitted(ACC_CLIENT, (gid_t) -1, ns));
+           ACC_CLIENT + 100 == ns->access.uid);
+    rc = reg_client("acc-e", 0, ACC_CLIENT, ACC_CLIENT + 1);
+    report("a client that is not the registered owner is refused",
+           PMIX_ERR_BAD_PARAM == rc && !holds_rank(ns, 0));
+    rc = reg_client("acc-e", 0, ACC_CLIENT + 100, ACC_CLIENT + 101);
+    report("a client of the registered owner is taken, and gives the group",
+           registered(rc) && holds_rank(ns, 0) && ACC_CLIENT + 101 == ns->access.gid &&
+           ACC_CLIENT + 100 == ns->access.uid);
+    rc = reg_client("acc-e", 1, ACC_CLIENT + 100, ACC_CLIENT + 102);
+    report("a later client of another group is refused",
+           PMIX_ERR_BAD_PARAM == rc && !holds_rank(ns, 1));
 
-    PMIX_LOAD_PROCID(&proc, "acc-c", 1);
-    rc = PMIx_server_register_client(&proc, ACC_CLIENT + 5, ACC_CLIENT + 6, NULL, NULL, NULL);
-    progress_barrier();
-    report("a later client does not replace a registered owner",
-           NULL != ns && ACC_CLIENT + 100 == ns->access.uid);
+    /* a job naming its user and group */
+    uid = ACC_CLIENT + 200;
+    cgid = ACC_CLIENT + 201;
+    PMIX_INFO_LOAD(&info[0], PMIX_USERID, &uid, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_GRPID, &cgid, PMIX_UINT32);
+    rc = reg("acc-f", 2, info, 2);
+    PMIX_INFO_DESTRUCT(&info[0]);
+    PMIX_INFO_DESTRUCT(&info[1]);
+    ns = find_ns("acc-f");
+    rc = reg_client("acc-f", 0, ACC_CLIENT + 200, ACC_CLIENT + 202);
+    report("a client of the registered user but not its registered group is refused",
+           PMIX_ERR_BAD_PARAM == rc && !holds_rank(ns, 0));
+    rc = reg_client("acc-f", 0, ACC_CLIENT + 200, ACC_CLIENT + 201);
+    report("a client of the registered user and group is taken",
+           registered(rc) && holds_rank(ns, 0));
 
     /* no owner and no client */
     rc = reg("acc-d", 1, NULL, 0);

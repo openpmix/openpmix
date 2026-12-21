@@ -49,6 +49,7 @@
 #include "src/runtime/pmix_progress_threads.h"
 #include "src/util/pmix_error.h"
 #include "src/util/pmix_output.h"
+#include "src/util/pmix_printf.h"
 #include "src/util/pmix_show_help.h"
 
 #include "pmix_server_ops.h"
@@ -811,6 +812,24 @@ done:
     return rc;
 }
 
+/* A job is one user's and one group's - see _register_client - and a
+ * registration said otherwise. Tell the host which process, and whose */
+/* ogid is (gid_t) -1 when the job's group has not been given yet */
+static void owner_mismatch(const char *api, const char *nspace, pmix_rank_t rank, uid_t puid,
+                           gid_t pgid, uid_t ouid, gid_t ogid)
+{
+    char group[64];
+
+    if ((gid_t) -1 == ogid) {
+        pmix_snprintf(group, sizeof(group), "not yet given");
+    } else {
+        pmix_snprintf(group, sizeof(group), "%lu", (unsigned long) ogid);
+    }
+    pmix_show_help("help-pmix-server.txt", "job-owner-mismatch", true, api,
+                   pmix_globals.hostname, nspace, (unsigned) rank, (unsigned long) puid,
+                   (unsigned long) pgid, (unsigned long) ouid, group);
+}
+
 static void _register_nspace(int sd, short args, void *cbdata)
 {
     pmix_setup_caddy_t *cd = (pmix_setup_caddy_t *) cbdata;
@@ -824,6 +843,8 @@ static void _register_nspace(int sd, short args, void *cbdata)
     pmix_proc_t proc;
     size_t prev_nlocal;
     pmix_grow_room_t *grown = NULL;
+    pmix_rank_info_t *misfit;
+    pmix_access_t named;
     bool nodata, reregistered;
     bool prev_all_reg;
     pmix_info_t *hostinfo, *resolved = NULL, *filtered = NULL;
@@ -964,10 +985,18 @@ static void _register_nspace(int sd, short args, void *cbdata)
     }
     /* who owns the job and who else may access it - see
      * docs/hosts/access-control.rst. A malformed entry fails the registration,
-     * and a namespace this call created goes back off the list */
-    rc = pmix_server_access_set(nptr, cd->info, cd->ninfo);
+     * and a namespace this call created goes back off the list. So does an
+     * owner that is not the user and group of the processes already
+     * registered for the job: a job is one user's */
+    misfit = NULL;
+    rc = pmix_server_access_set(nptr, cd->info, cd->ninfo, &misfit, &named);
     if (PMIX_SUCCESS != rc) {
-        PMIX_ERROR_LOG(rc);
+        if (NULL != misfit) {
+            owner_mismatch("PMIx_server_register_nspace", nptr->nspace, misfit->pname.rank,
+                           misfit->uid, misfit->gid, named.uid, named.gid);
+        } else {
+            PMIX_ERROR_LOG(rc);
+        }
         if (created) {
             pmix_list_remove_item(&pmix_globals.nspaces, &nptr->super);
             PMIX_RELEASE(nptr);
@@ -2664,6 +2693,17 @@ static void _register_client(int sd, short args, void *cbdata)
         rc = PMIX_ERR_NOT_SUPPORTED;
         goto cleanup;
     }
+    /* Every process of a job is one user and one group: the owner the host
+     * named, or else the first client registered. A namespace of processes
+     * of several users is not supported - the job's data is shared among
+     * them, and its datastore and access rule are each one user's */
+    if (!pmix_server_access_owner_fits(nptr, cd->uid, cd->gid)) {
+        owner_mismatch("PMIx_server_register_client", nptr->nspace, cd->proc.rank,
+                       cd->uid, cd->gid, nptr->access.uid,
+                       nptr->owner_gid_known ? nptr->access.gid : (gid_t) -1);
+        rc = PMIX_ERR_BAD_PARAM;
+        goto cleanup;
+    }
     /* Set up a rank entry for this client.
      *
      * At most one entry per rank may exist: the "have we got everyone"
@@ -2695,7 +2735,8 @@ static void _register_client(int sd, short args, void *cbdata)
      * being accepted on it - the entry is shared with that connection, so
      * a new uid would re-label a running process. One whose uid or gid is
      * not the host's for the rank keeps it: nothing is changed, and the
-     * host is told */
+     * host is told. A guard: every job that holds a rank has an owner,
+     * and the owner check above refuses a uid or gid that is not its */
     if (NULL != adopted && (0 < adopted->proc_cnt || 0 < adopted->connecting) &&
         (adopted->uid != cd->uid || adopted->gid != cd->gid)) {
         pmix_output_verbose(2, pmix_server_globals.base_output,

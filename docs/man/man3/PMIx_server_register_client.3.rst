@@ -130,15 +130,14 @@ result directly:
 * ``PMIX_ERR_NOMEM`` |mdash| the library was unable to allocate memory for the
   registration.
 * ``PMIX_ERR_BAD_PARAM`` |mdash| ``proc`` is ``NULL`` or names an empty
-  namespace.
+  namespace; or ``uid`` or ``gid`` is not the job's (see `NOTES`_), and a
+  message says so. Nothing is changed.
 * ``PMIX_UPDATED`` |mdash| the host had already registered the rank, and it
-  has been updated: the ``uid``, ``gid`` and ``server_object`` given here
-  replace the ones it had. This is a success, not an error. The first
-  registration of a rank the library made an entry for itself - the singleton
-  named by ``PMIX_SINGLETON`` - returns ``PMIX_SUCCESS``.
-* ``PMIX_ERR_EXISTS`` |mdash| the rank is already registered, a process is
-  connected as it (or is being accepted on it), and that process's uid or gid
-  is not the one given here. Nothing is changed.
+  has been updated: the ``server_object`` given here replaces the one it had.
+  Its ``uid`` and ``gid`` are the job's, as they were. This is a success, not
+  an error. The first registration of a rank the library made an entry for
+  itself - the singleton named by ``PMIX_SINGLETON`` - returns
+  ``PMIX_SUCCESS``.
 * ``PMIX_ERR_NOT_SUPPORTED`` |mdash| the namespace belongs to a self-started
   tool. A namespace holds either processes the host started (clients and
   tool-clients) or self-started tools, never both. Registering the namespace in
@@ -148,9 +147,10 @@ result directly:
 * ``PMIX_ERR_WOULD_BLOCK`` |mdash| the blocking form was called from the
   library's own progress thread. See `PROGRESS THREAD RESTRICTION`_.
 
-``PMIX_ERR_INIT``, ``PMIX_ERR_NOT_AVAILABLE``, ``PMIX_ERR_BAD_PARAM`` and
-``PMIX_ERR_NOMEM`` are returned directly by both forms, since they are detected
-before the request is accepted.
+``PMIX_ERR_INIT``, ``PMIX_ERR_NOT_AVAILABLE``, ``PMIX_ERR_NOMEM``, and
+``PMIX_ERR_BAD_PARAM`` for ``proc``, are returned directly by both forms, since
+they are detected before the request is accepted. A ``uid`` or ``gid`` that is
+not the job's is reported to ``cbfunc`` by the non-blocking form.
 
 Any other negative value indicates an appropriate error condition. PMIx error
 constants are defined in ``pmix_common.h``.
@@ -158,6 +158,19 @@ constants are defined in ``pmix_common.h``.
 
 NOTES
 -----
+
+**Every client of a job runs as one user and one group**, which are the
+job's owner's: the ``PMIX_USERID`` and ``PMIX_GRPID`` the host gave
+:ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`,
+or, where it gave none, the ``uid`` and ``gid`` of the first client
+registered for the job. A host may give the user alone, and the first
+client's ``gid`` is then the job's group. A client registered with
+another ``uid`` or ``gid`` is refused with ``PMIX_ERR_BAD_PARAM`` and a
+message naming the process, its ``uid`` and ``gid`` and the job's.
+Namespaces whose processes run as more than one user or group are not
+supported: a job's data is shared among its processes, and the library
+keeps one owner for each job. This holds for a rank registered again as
+well.
 
 There is no requirement that the namespace be registered before its clients.
 If the namespace named in ``proc`` has not yet been registered, the library
@@ -176,13 +189,13 @@ is refused with ``PMIX_ERR_INVALID_CRED`` until then: registration keeps
 a token for the rank that nobody is handed. A host may also call the two
 functions in the other order. The exception is the singleton named by
 ``PMIX_SINGLETON`` when the server was initialized, which this server
-registered itself: it was not prepared, so no token is asked of it. The
-registration takes its rank over only for the uid and gid of the
-connection that holds it: for any other it returns ``PMIX_ERR_EXISTS``.
+registered itself: it was not prepared, so no token is asked of it. Its
+job is that process's user's and group's.
 
 Registering a rank the host has already registered updates it: the new
-``uid``, ``gid`` and ``server_object`` replace the old ones, and the call
-returns ``PMIX_UPDATED``. A host uses this to re-register a process it restarts. The
+``server_object`` replaces the old one, and the call returns
+``PMIX_UPDATED``. The ``uid`` and ``gid`` must be the job's, as for any
+registration. A host uses this to re-register a process it restarts. The
 rank keeps the connection token already handed out for it. An update never adds
 a second entry for the rank, so the namespace's count of local processes is not
 disturbed. Per-process data such as binding, locality and ``PMIX_REINCARNATION`` is

@@ -276,7 +276,13 @@ The core mechanism is a **bump allocator over shared memory**, the
   (`get_shmem3_backing_path()`, held in `shmem->backing_path`) is only a
   label: the memfd's, and what a client tells one generation from the
   next by.
-- **A session is copied per user.** A session segment is handed only to
+- **A session is copied per user.** A job's user is the server's record
+  of its owner (`nptr->access.uid`: the host's `PMIX_USERID`, else the
+  user its clients were registered as, all of whom must be that one -
+  `_register_client`). `server_register_new_job_info()` takes it into
+  `job->uid` when it first builds the job's data, which a client's
+  connection asks for, so it is known by then; nothing before that
+  chooses a session copy on the server. A session segment is handed only to
   the jobs of one user, but a session
   holds the jobs of any number of users - on a DVM serving several, all of
   them are in its default session. So `pmix_gds_shmem3_session_t` is keyed

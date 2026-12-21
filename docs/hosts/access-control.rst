@@ -113,6 +113,15 @@ does not give them:
   with (``PMIx_server_register_client``);
 * failing that, the owner is the server's own user.
 
+**A job is one user's and one group's.** Every client of a job must be
+registered with the owner's user and group - the ones the host named,
+or else the first client's. A client registered with another, or an
+owner named that is not the user and group of clients already
+registered, is refused with ``PMIX_ERR_BAD_PARAM`` and a message, and
+nothing changes. A host that names the user alone gets the first
+client's group. Jobs whose processes run as more than one user or
+group are not supported.
+
 A tool's owner is the user and group it presented when it connected.
 
 **The access list.** A user widens access when starting a job, by

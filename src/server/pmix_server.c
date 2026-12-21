@@ -359,6 +359,10 @@ static pmix_status_t register_singleton(char *name)
     rinfo->realgid = getgid();
     rinfo->gid = getegid();
     pmix_list_append(&nptr->ranks, &rinfo->super);
+    /* the job is that process's, and every process of a job is one user
+     * and one group - a host registering another rank of it must register
+     * it as this user (pmix_server_access_owner_fits) */
+    pmix_server_access_set_owner(nptr, rinfo->uid, rinfo->gid, PMIX_OWNER_FROM_CLIENT);
     nptr->all_registered = true;
     free(tmp);
 
