@@ -1092,26 +1092,21 @@ void pmix_server_access_destruct(pmix_access_t *acc)
     pmix_server_access_construct(acc);
 }
 
-/* Load acc from info. With nptr, acc is nptr's own, and the owner the
- * info names must be that of every process nptr already holds - else
- * nothing changes, PMIX_ERR_BAD_PARAM is returned, *misfit names the
- * first process that is not the owner's, and *named the owner named */
-static pmix_status_t load(pmix_access_t *acc, const pmix_info_t *info, size_t ninfo,
-                          pmix_namespace_t *nptr, pmix_rank_info_t **misfit,
-                          pmix_access_t *named)
+/* Read what a registration says about a job's owner and access lists
+ * into chg, starting from base, and check it against the processes nptr
+ * (if given) already holds. Nothing but chg is changed */
+static pmix_status_t check(const pmix_access_t *base, const pmix_namespace_t *nptr,
+                           const pmix_info_t *info, size_t ninfo, pmix_access_change_t *chg,
+                           pmix_rank_info_t **misfit, pmix_access_t *named)
 {
-    pmix_access_t tmp;
     pmix_info_t *resolved = NULL;
     pmix_rank_info_t *rinfo;
     size_t nresolved = 0;
     pmix_status_t rc;
-    bool uids_given = false, gids_given = false, gid_given = false;
 
-    if (NULL == acc) {
-        return PMIX_ERR_BAD_PARAM;
-    }
+    memset(chg, 0, sizeof(*chg));
     if (NULL == info || 0 == ninfo) {
-        acc->registered = true;
+        chg->empty = true;
         return PMIX_SUCCESS;
     }
     /* a host may name users and groups; only their numbers are kept */
@@ -1124,12 +1119,13 @@ static pmix_status_t load(pmix_access_t *acc, const pmix_info_t *info, size_t ni
         ninfo = nresolved;
     }
     /* work on a copy, so a malformed entry changes nothing */
-    tmp = *acc;
-    tmp.uids = NULL;
-    tmp.nuids = 0;
-    tmp.gids = NULL;
-    tmp.ngids = 0;
-    rc = set_from(&tmp, info, ninfo, false, false, &uids_given, &gids_given, &gid_given);
+    chg->acc = *base;
+    chg->acc.uids = NULL;
+    chg->acc.nuids = 0;
+    chg->acc.gids = NULL;
+    chg->acc.ngids = 0;
+    rc = set_from(&chg->acc, info, ninfo, false, false, &chg->uids_given, &chg->gids_given,
+                  &chg->gid_given);
     if (NULL != resolved) {
         PMIx_Info_free(resolved, nresolved);
     }
@@ -1138,15 +1134,16 @@ static pmix_status_t load(pmix_access_t *acc, const pmix_info_t *info, size_t ni
      * before the job, so an owner named now must be theirs */
     if (PMIX_SUCCESS == rc && NULL != nptr) {
         PMIX_LIST_FOREACH (rinfo, &nptr->ranks, pmix_rank_info_t) {
-            if ((PMIX_OWNER_UNKNOWN != tmp.source && rinfo->uid != tmp.uid) ||
-                ((gid_given || nptr->owner_gid_known) && rinfo->gid != tmp.gid)) {
+            if ((PMIX_OWNER_UNKNOWN != chg->acc.source && rinfo->uid != chg->acc.uid) ||
+                ((chg->gid_given || nptr->owner_gid_known) && rinfo->gid != chg->acc.gid)) {
                 if (NULL != misfit) {
                     *misfit = rinfo;
                 }
                 if (NULL != named) {
                     /* (gid_t) -1 for a group not given - see owner_mismatch */
-                    named->uid = tmp.uid;
-                    named->gid = (gid_given || nptr->owner_gid_known) ? tmp.gid : (gid_t) -1;
+                    named->uid = chg->acc.uid;
+                    named->gid = (chg->gid_given || nptr->owner_gid_known) ? chg->acc.gid
+                                                                            : (gid_t) -1;
                 }
                 rc = PMIX_ERR_BAD_PARAM;
                 break;
@@ -1154,40 +1151,85 @@ static pmix_status_t load(pmix_access_t *acc, const pmix_info_t *info, size_t ni
         }
     }
     if (PMIX_SUCCESS != rc) {
-        free(tmp.uids);
-        free(tmp.gids);
-        return rc;
+        pmix_server_access_change_free(chg);
     }
+    return rc;
+}
+
+/* Put a checked change into acc - and nptr, if given. Takes chg's lists */
+static void apply(pmix_access_t *acc, pmix_namespace_t *nptr, pmix_access_change_t *chg)
+{
     acc->registered = true;
-    acc->source = tmp.source;
-    acc->uid = tmp.uid;
-    acc->gid = tmp.gid;
-    if (NULL != nptr && gid_given) {
+    if (chg->empty) {
+        return;
+    }
+    acc->source = chg->acc.source;
+    acc->uid = chg->acc.uid;
+    acc->gid = chg->acc.gid;
+    if (NULL != nptr && chg->gid_given) {
         nptr->owner_gid_known = true;
     }
     /* a list the registration did not mention is kept as it was */
-    if (uids_given) {
-        replace_ids(&acc->uids, &acc->nuids, tmp.uids, tmp.nuids);
+    if (chg->uids_given) {
+        replace_ids(&acc->uids, &acc->nuids, chg->acc.uids, chg->acc.nuids);
+        chg->acc.uids = NULL;
+        chg->acc.nuids = 0;
     }
-    if (gids_given) {
-        replace_ids(&acc->gids, &acc->ngids, tmp.gids, tmp.ngids);
+    if (chg->gids_given) {
+        replace_ids(&acc->gids, &acc->ngids, chg->acc.gids, chg->acc.ngids);
+        chg->acc.gids = NULL;
+        chg->acc.ngids = 0;
     }
-    return PMIX_SUCCESS;
+    pmix_server_access_change_free(chg);
+}
+
+static pmix_status_t load(pmix_access_t *acc, const pmix_info_t *info, size_t ninfo)
+{
+    pmix_access_change_t chg;
+    pmix_status_t rc;
+
+    if (NULL == acc) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    rc = check(acc, NULL, info, ninfo, &chg, NULL, NULL);
+    if (PMIX_SUCCESS == rc) {
+        apply(acc, NULL, &chg);
+    }
+    return rc;
+}
+
+void pmix_server_access_change_free(pmix_access_change_t *chg)
+{
+    /* only the lists are chg's own - the approval lists are base's */
+    free(chg->acc.uids);
+    free(chg->acc.gids);
+    chg->acc.uids = NULL;
+    chg->acc.nuids = 0;
+    chg->acc.gids = NULL;
+    chg->acc.ngids = 0;
 }
 
 pmix_status_t pmix_server_access_load(pmix_access_t *acc, const pmix_info_t *info, size_t ninfo)
 {
-    return load(acc, info, ninfo, NULL, NULL, NULL);
+    return load(acc, info, ninfo);
 }
 
-pmix_status_t pmix_server_access_set(pmix_namespace_t *nptr, const pmix_info_t *info,
-                                     size_t ninfo, pmix_rank_info_t **misfit,
-                                     pmix_access_t *named)
+pmix_status_t pmix_server_access_prepare(const pmix_namespace_t *nptr, const pmix_info_t *info,
+                                         size_t ninfo, pmix_access_change_t *chg,
+                                         pmix_rank_info_t **misfit, pmix_access_t *named)
 {
-    if (NULL == nptr) {
-        return PMIX_ERR_BAD_PARAM;
+    pmix_access_t fresh;
+
+    if (NULL != nptr) {
+        return check(&nptr->access, nptr, info, ninfo, chg, misfit, named);
     }
-    return load(&nptr->access, info, ninfo, nptr, misfit, named);
+    pmix_server_access_construct(&fresh);
+    return check(&fresh, NULL, info, ninfo, chg, misfit, named);
+}
+
+void pmix_server_access_apply(pmix_namespace_t *nptr, pmix_access_change_t *chg)
+{
+    apply(&nptr->access, nptr, chg);
 }
 
 void pmix_server_access_set_owner(pmix_namespace_t *nptr, uid_t uid, gid_t gid,

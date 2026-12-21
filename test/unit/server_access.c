@@ -50,6 +50,15 @@
  *   an update naming a new list                        -> replaces it; one
  *                                                         not naming a list
  *                                                         keeps it
+ *   a re-registration naming a new owner, group and
+ *   list, with a malformed PMIX_USER_GRPIDS            -> refused; the job's
+ *                                                         owner and lists as
+ *                                                         they were
+ *   an update with job data but no job size, naming
+ *   a new owner                                        -> refused; the owner
+ *                                                         as it was
+ *   an update for a job never registered               -> refused, no
+ *                                                         namespace left
  *   the rule                                           -> each branch
  *   a user's groups                                    -> only what the host
  *                                                         gives: never looked
@@ -267,6 +276,84 @@ static void test_registered_policy(void)
            1 == ns->access.ngids && ACC_GROUP == ns->access.gids[0]);
     report("and so is the owner",
            PMIX_OWNER_REGISTERED == ns->access.source && ACC_OWNER == ns->access.uid);
+
+    /* a registration that names another owner, group and user list
+     * along with a malformed group list for the owner is refused before
+     * anything changes */
+    {
+        uint32_t other = ACC_OWNER + 50, ogroup = ACC_OGROUP + 50, stranger = ACC_STRANGER;
+        pmix_info_t bad[4];
+        bool flag = true;
+
+        PMIX_INFO_LOAD(&bad[0], PMIX_USERID, &other, PMIX_UINT32);
+        PMIX_INFO_LOAD(&bad[1], PMIX_GRPID, &ogroup, PMIX_UINT32);
+        load_ids(&perms[0], PMIX_ACCESS_USERIDS, &stranger, 1);
+        load_perms(&bad[2], perms, 1);
+        PMIX_INFO_LOAD(&bad[3], PMIX_USER_GRPIDS, &flag, PMIX_BOOL);
+        rc = reg("acc-a", 1, bad, 4);
+        PMIX_INFO_DESTRUCT(&bad[0]);
+        PMIX_INFO_DESTRUCT(&bad[1]);
+        PMIX_INFO_DESTRUCT(&bad[2]);
+        PMIX_INFO_DESTRUCT(&bad[3]);
+        PMIX_INFO_DESTRUCT(&perms[0]);
+        report("a registration with a malformed owner's group list is refused",
+               PMIX_ERR_BAD_PARAM == rc);
+        report("...and leaves the job's owner and lists as they were",
+               PMIX_OWNER_REGISTERED == ns->access.source && ACC_OWNER == ns->access.uid &&
+               ACC_OGROUP == ns->access.gid && 1 == ns->access.nuids &&
+               ACC_USER + 1 == ns->access.uids[0] && 1 == ns->access.ngids &&
+               ACC_GROUP == ns->access.gids[0]);
+    }
+
+    /* an update that brings job data without the job's size to a job
+     * registered without it is refused - and refused before the owner
+     * it names is recorded */
+    {
+        uint32_t owner = ACC_OWNER, other = ACC_OWNER + 60;
+        pmix_info_t first[2], upd[2], *iptr;
+        pmix_data_array_t *da;
+        pmix_namespace_t *nd;
+        pmix_nspace_t nsname;
+
+        PMIX_INFO_LOAD(&first[0], PMIX_REGISTER_NODATA, NULL, PMIX_BOOL);
+        PMIX_INFO_LOAD(&first[1], PMIX_USERID, &owner, PMIX_UINT32);
+        PMIX_LOAD_NSPACE(nsname, "acc-nodata");
+        rc = PMIx_server_register_nspace(nsname, 1, first, 2, NULL, NULL);
+        progress_barrier();
+        PMIX_INFO_DESTRUCT(&first[0]);
+        PMIX_INFO_DESTRUCT(&first[1]);
+        report("a job registered without its data is accepted", registered(rc));
+        nd = find_ns("acc-nodata");
+
+        PMIX_INFO_LOAD(&upd[0], PMIX_USERID, &other, PMIX_UINT32);
+        da = PMIx_Data_array_create(1, PMIX_INFO);
+        iptr = (pmix_info_t *) da->array;
+        PMIX_INFO_LOAD(&iptr[0], PMIX_HOSTNAME, "acc-host", PMIX_STRING);
+        PMIX_INFO_CONSTRUCT(&upd[1]);
+        PMIX_LOAD_KEY(upd[1].key, PMIX_JOB_INFO_ARRAY);
+        upd[1].value.type = PMIX_DATA_ARRAY;
+        upd[1].value.data.darray = da;
+        rc = reg("acc-nodata", -1, upd, 2);
+        PMIX_INFO_DESTRUCT(&upd[0]);
+        PMIX_INFO_DESTRUCT(&upd[1]);
+        report("an update with job data but no job size is refused", PMIX_ERR_BAD_PARAM == rc);
+        report("...and leaves the job's owner as it was",
+               NULL != nd && PMIX_OWNER_REGISTERED == nd->access.source &&
+               ACC_OWNER == nd->access.uid);
+    }
+
+    /* an update for a job this server does not hold is refused, and
+     * leaves no record of the owner it named */
+    {
+        uint32_t other = ACC_OWNER + 70;
+        pmix_info_t upd;
+
+        PMIX_INFO_LOAD(&upd, PMIX_USERID, &other, PMIX_UINT32);
+        rc = reg("acc-never", -1, &upd, 1);
+        PMIX_INFO_DESTRUCT(&upd);
+        report("an update for a job never registered is refused", PMIX_ERR_NOT_FOUND == rc);
+        report("...and leaves no namespace behind", NULL == find_ns("acc-never"));
+    }
 }
 
 static void test_job_info_array(void)

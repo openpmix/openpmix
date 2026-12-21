@@ -150,6 +150,13 @@ ignored. The client's identity is the one the credential establishes.
   accepting the tool takes the name back: the tool's namespace and data
   go, its connections are closed, and the host's job is built fresh. A
   tool the host names may join the namespace the host registers for it.
+* **Refuse a self-started tool whose name you could give a job of your
+  own.** The server knows only the jobs you have registered so far, so it
+  cannot tell which names are yours. A tool naming a namespace of your
+  own naming scheme that you have not handed out must be refused with
+  ``PMIX_ERR_EXISTS`` in ``tool_connected2``. Otherwise the tool holds a
+  name you may later give a job, and registering that job takes the name
+  back from a tool that is running.
 * **A tool that names a namespace but no valid rank keeps the namespace,
   and the server gives it a rank.** Such a tool sends
   ``PMIX_RANK_WILDCARD``, ``PMIX_RANK_UNDEF`` or ``PMIX_RANK_INVALID``

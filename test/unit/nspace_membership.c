@@ -769,6 +769,39 @@ static void takeback_cases(void)
     report("an update of the tool's namespace leaves the tool in it",
            ok && p.listed && p.self_started && 1 == p.nranks && 1 == p.nconnected);
 
+    /* a full registration that is refused changes nothing - the tool's
+     * namespace is not taken back for it */
+    {
+        pmix_info_t bad[2], grp[3];
+        bool flag = true;
+        uint32_t me = (uint32_t) getuid(), one = 1;
+
+        PMIX_INFO_LOAD(&bad[0], PMIX_ACCESS_PERMISSIONS, &flag, PMIX_BOOL);
+        PMIX_INFO_LOAD(&bad[1], PMIX_JOB_SIZE, &one, PMIX_UINT32);
+        st = PMIX_ERR_NOT_AVAILABLE + 1000;
+        ok = PMIX_ERR_BAD_PARAM ==
+             await(PMIx_server_register_nspace(job, 1, bad, 2, opcb, (void *) &st), &st);
+        probe(NSM_TAKEN, 0, &p);
+        report("a full registration with a malformed access list is refused, and the tool "
+               "keeps the name",
+               ok && p.listed && p.self_started && 1 == p.nranks && 1 == p.nconnected);
+        PMIX_INFO_DESTRUCT(&bad[0]);
+        PMIX_INFO_DESTRUCT(&bad[1]);
+        PMIX_INFO_LOAD(&grp[0], PMIX_USERID, &me, PMIX_UINT32);
+        PMIX_INFO_LOAD(&grp[1], PMIX_USER_GRPIDS, &flag, PMIX_BOOL);
+        PMIX_INFO_LOAD(&grp[2], PMIX_JOB_SIZE, &one, PMIX_UINT32);
+        st = PMIX_ERR_NOT_AVAILABLE + 1000;
+        ok = PMIX_ERR_BAD_PARAM ==
+             await(PMIx_server_register_nspace(job, 1, grp, 3, opcb, (void *) &st), &st);
+        probe(NSM_TAKEN, 0, &p);
+        report("a full registration with a malformed owner's group list is refused, and the "
+               "tool keeps the name",
+               ok && p.listed && p.self_started && 1 == p.nranks && 1 == p.nconnected);
+        PMIX_INFO_DESTRUCT(&grp[0]);
+        PMIX_INFO_DESTRUCT(&grp[1]);
+        PMIX_INFO_DESTRUCT(&grp[2]);
+    }
+
     st = PMIX_ERR_NOT_AVAILABLE + 1000;
     ok = PMIX_SUCCESS ==
          await(PMIx_server_register_nspace(job, 1, js_info(1), 1, opcb, (void *) &st), &st);
