@@ -1056,7 +1056,10 @@ that covers it, as for a container whose processes run as ``nobody`` -
 that number is the id of a user of the namespace, and a peer reported
 with it is taken as that user, as is any other. The kernel shows a peer
 from outside the namespace with the same number, and nothing in the
-connection tells the two apart.
+connection tells the two apart. A client of an earlier release is the
+exception. It connects over TCP, and the server has to find its process
+and read that process's environment, which the kernel allows only for a
+process in the server's own user namespace: one outside it is refused.
 
 Settling the identity is a single step: no component runs an exchange
 with the peer.

@@ -6,7 +6,7 @@
  *
  * $HEADER$
  *
- * A server in a user namespace of its own, and peers outside it. The
+ * A server in a user namespace of its own, and its peers. The
  * kernel reports to the server a peer's ids as its namespace numbers
  * them, and an id the namespace does not map as the overflow id (65534).
  *
@@ -20,7 +20,10 @@
  *
  * Where the namespace maps the overflow id itself - the server runs as
  * it, as an image that runs as "nobody" does in a container of its own -
- * a peer of that user is taken.
+ * a peer of that user is taken. Over TCP the server has to find the
+ * process holding the connection and read the token in its environment,
+ * and the kernel lets it look only at processes of its own user namespace:
+ * a peer in it is taken, and one outside it refused.
  *
  * Run as root on Linux. Anywhere else, or where user namespaces cannot be
  * made (a seccomp policy, say), the cases are skipped.
@@ -68,6 +71,7 @@ typedef struct {
     int status;        // 0 up, SKIP no namespace here, else failed
     char local[256];   // the local socket's path
     int tcp_port;      // the TCP listener's port, or 0
+    char token[512];   // NSPACE:0's connection token, as "NAME=value"
 } server_info_t;
 
 static int npass = 0;
@@ -187,6 +191,24 @@ static int run_server(uid_t uid, gid_t gid, uid_t inside, const char *dir, int i
         NULL != strstr(pmix_ptl_base.listener.uri, "tcp4://") &&
         NULL != (p = strrchr(pmix_ptl_base.listener.uri, ':'))) {
         si.tcp_port = atoi(p + 1);
+    }
+    /* what the host would put in the environment it starts the rank with */
+    {
+        char **env = NULL;
+
+        rc = PMIx_server_setup_fork(&proc, &env);
+        for (int n = 0; PMIX_SUCCESS == rc && NULL != env && NULL != env[n]; n++) {
+            if (0 == strncmp(env[n], PMIX_PTL_TOKEN_ENV "=", strlen(PMIX_PTL_TOKEN_ENV "="))) {
+                snprintf(si.token, sizeof(si.token), "%s", env[n]);
+            }
+        }
+        PMIx_Argv_free(env);
+        if ('\0' == si.token[0]) {
+            fprintf(stdout, "    no connection token: %s\n", PMIx_Error_string(rc));
+            (void) !write(infofd, &si, sizeof(si));
+            PMIx_server_finalize();
+            return 1;
+        }
     }
     si.status = 0;
     (void) !write(infofd, &si, sizeof(si));
@@ -330,31 +352,76 @@ static pmix_status_t tcp_ack(int port)
 }
 #endif
 
-/* A peer, in a child of its own as `uid`:`gid`: what the server first
- * answers it, on the local socket or (port > 0) over TCP */
-static pmix_status_t peer_status(uid_t uid, gid_t gid, const server_info_t *si, int port)
+/* Become `uid`:`gid`, in the user namespace of process `join` if there is
+ * one, and return what the server first answers: on the local socket, or
+ * (port > 0) over TCP */
+static pmix_status_t run_peer(uid_t uid, gid_t gid, const char *local, int port, long join)
+{
+    if (0 != setgroups(0, NULL) || 0 != setgid(gid) || 0 != setuid(uid)) {
+        return PMIX_ERROR;
+    }
+#if defined(__linux__) && defined(CLONE_NEWUSER)
+    if (0 < join) {
+        char path[64];
+        int nsfd;
+
+        snprintf(path, sizeof(path), "/proc/%ld/ns/user", join);
+        nsfd = open(path, O_RDONLY | O_CLOEXEC);
+        if (0 > nsfd || 0 != setns(nsfd, CLONE_NEWUSER)) {
+            return PMIX_ERROR;
+        }
+        close(nsfd);
+    }
+    /* A process that changed its ids or namespace is not dumpable, and the
+     * server may not look at one that is not. A launcher changes them and
+     * then execs the peer, which makes it dumpable again; this one changed
+     * them after the exec, since `uid` may not be able to reach the
+     * program */
+    if (0 != prctl(PR_SET_DUMPABLE, 1, 0, 0, 0)) {
+        return PMIX_ERROR;
+    }
+#else
+    (void) join;
+#endif
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    return (0 < port) ? tcp_ack(port) : offer(local);
+#else
+    (void) port;
+    return offer(local);
+#endif
+}
+
+/* A peer, in a process of its own as `uid`:`gid`: see run_peer(). It is
+ * this program, exec'd with the rank's connection token in its
+ * environment, which is where the server looks for the token of a peer
+ * that connected over TCP */
+static pmix_status_t peer_status(uid_t uid, gid_t gid, const server_info_t *si, int port,
+                                 pid_t join)
 {
     pmix_status_t rc = PMIX_ERROR;
+    char args[5][32], token[sizeof(si->token)], *value;
     int fds[2], status;
     pid_t pid;
 
     if (0 != pipe(fds)) {
         return PMIX_ERROR;
     }
+    snprintf(args[0], sizeof(args[0]), "%lu", (unsigned long) uid);
+    snprintf(args[1], sizeof(args[1]), "%lu", (unsigned long) gid);
+    snprintf(args[2], sizeof(args[2]), "%d", port);
+    snprintf(args[3], sizeof(args[3]), "%ld", (long) join);
+    snprintf(args[4], sizeof(args[4]), "%d", fds[1]);
     pid = fork();
     if (0 == pid) {
         close(fds[0]);
-        if (0 != setgroups(0, NULL) || 0 != setgid(gid) || 0 != setuid(uid)) {
-            _exit(1);
+        snprintf(token, sizeof(token), "%s", si->token);
+        if (NULL != (value = strchr(token, '='))) {
+            *value++ = '\0';
+            setenv(token, value, 1);
         }
-#if PMIX_ENABLE_LEGACY_CLIENTS
-        rc = (0 < port) ? tcp_ack(port) : offer(si->local);
-#else
-        (void) port;
-        rc = offer(si->local);
-#endif
-        (void) !write(fds[1], &rc, sizeof(rc));
-        _exit(0);
+        execl("/proc/self/exe", "ptl_userns_peer", "peer", args[0], args[1], args[2], args[3],
+              args[4], si->local, (char *) NULL);
+        _exit(1);
     }
     close(fds[1]);
     if ((ssize_t) sizeof(rc) != read(fds[0], &rc, sizeof(rc))) {
@@ -430,7 +497,7 @@ static bool expect(const char *what, pmix_status_t got, pmix_status_t want)
 #define NOBODY_UID ((uid_t) 70000)
 #define NOBODY_GID ((gid_t) 70000)
 
-int main(void)
+int main(int argc, char **argv)
 {
     server_info_t si;
     char dir[256];
@@ -438,6 +505,13 @@ int main(void)
     int done;
 
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (8 == argc && 0 == strcmp(argv[1], "peer")) {
+        pmix_status_t rc = run_peer((uid_t) strtoul(argv[2], NULL, 10),
+                                    (gid_t) strtoul(argv[3], NULL, 10), argv[7],
+                                    atoi(argv[4]), atol(argv[5]));
+        (void) !write(atoi(argv[6]), &rc, sizeof(rc));
+        return 0;
+    }
     fprintf(stdout, "\n=== a server in a user namespace, its peers outside it ===\n\n");
 #if !defined(__linux__) || !defined(CLONE_NEWUSER)
     fprintf(stdout, "no user namespaces on this platform - skipping\n");
@@ -465,16 +539,16 @@ int main(void)
         return 1;
     }
     expect("a peer of the server's own user and group is answered",
-           peer_status(SRV_UID, SRV_GID, &si, 0), PMIX_SUCCESS);
+           peer_status(SRV_UID, SRV_GID, &si, 0, 0), PMIX_SUCCESS);
     expect("a peer the namespace does not map - root, outside - is refused",
-           peer_status(0, 0, &si, 0), PMIX_ERR_INVALID_CRED);
+           peer_status(0, 0, &si, 0, 0), PMIX_ERR_INVALID_CRED);
     expect("a peer of the server's user with a group the namespace does not map is refused",
-           peer_status(SRV_UID, 0, &si, 0), PMIX_ERR_INVALID_CRED);
+           peer_status(SRV_UID, 0, &si, 0, 0), PMIX_ERR_INVALID_CRED);
 #if PMIX_ENABLE_LEGACY_CLIENTS
     if (0 < si.tcp_port) {
         expect("over TCP, a peer the namespace does not map, claiming the overflow ids the "
                "host registered its rank as, is refused",
-               peer_status(0, 0, &si, si.tcp_port), PMIX_ERR_INVALID_CRED);
+               peer_status(0, 0, &si, si.tcp_port, 0), PMIX_ERR_INVALID_CRED);
     } else {
         report("the server has a TCP listener", 0, "none");
     }
@@ -492,11 +566,18 @@ int main(void)
                "did not start");
     } else {
         expect("where the namespace maps the overflow id, a peer of that user is answered",
-               peer_status(NOBODY_UID, NOBODY_GID, &si, 0), PMIX_SUCCESS);
+               peer_status(NOBODY_UID, NOBODY_GID, &si, 0, 0), PMIX_SUCCESS);
 #if PMIX_ENABLE_LEGACY_CLIENTS
         if (0 < si.tcp_port) {
-            expect("...and over TCP is taken as the rank the host registered as it",
-                   peer_status(NOBODY_UID, NOBODY_GID, &si, si.tcp_port), PMIX_SUCCESS);
+            expect("...and over TCP, one in the server's namespace is taken as the rank the "
+                   "host registered as it",
+                   peer_status(NOBODY_UID, NOBODY_GID, &si, si.tcp_port, pid), PMIX_SUCCESS);
+            expect("...and one outside it, whose descriptors the server may not look at, is "
+                   "refused",
+                   peer_status(NOBODY_UID, NOBODY_GID, &si, si.tcp_port, 0),
+                   PMIX_ERR_INVALID_CRED);
+        } else {
+            report("the server has a TCP listener", 0, "none");
         }
 #endif
         stop_server(pid, done, dir);
