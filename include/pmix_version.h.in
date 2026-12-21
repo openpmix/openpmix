@@ -165,10 +165,7 @@
  * array naming the requester */
 #define PMIX_CAP_ABORT2          26
 
-/* PMIX_USERID and PMIX_GRPID in an up-call are always the connected
- * peer's. A relaying host's claim about who first asked travels
- * separately, as PMIX_ORIGIN_*, for the host to judge. */
-#define PMIX_CAP_ORIGIN_ID       27
+/* 27 was PMIX_CAP_ORIGIN_ID, withdrawn - see PMIX_CAP_RELAYED_ID */
 
 /* A self-started tool's namespace is released when its last process
  * departs, and taken back when the host registers a job of that name */
@@ -372,6 +369,16 @@
  * is taken only if it is listed. A library without this flag takes only a
  * number, and a server only of a uid it would otherwise take */
 #define PMIX_CAP_SERVER_UID_LIST 64
+
+/* A request a server passes to its host carries, as PMIX_USERID,
+ * PMIX_GRPID, PMIX_REQUESTOR_PID and PMIX_REQUESTOR_IS_TOOL/_IS_CLIENT,
+ * the identity of the process that made it - stamped by the server that
+ * process connected to, and passed on unchanged by any server relaying
+ * it. The library keeps a relayed identity only from a peer running as
+ * root or as the server's own user, whatever kind of process it is; from
+ * any other peer it stamps the peer's own. PMIX_GRPID is identity only:
+ * a group asked for is PMIX_REQUESTED_GRPID. */
+#define PMIX_CAP_RELAYED_ID      65
 
 /* Defined when PMIx was configured with --enable-legacy-clients (or
  * --enable-legacy-peers): a server can take clients and tools of

@@ -591,7 +591,7 @@ process*):
    **A tool's info carries only the identity its connection
    established.** `read_tool_info` drops what `server_sets` names and
    what `tool_drops` names - every `pmix_server_is_identity_key` key
-   (`PMIX_REQUESTOR_PID`, `PMIX_REQUESTED_GRPID`, `PMIX_ORIGIN_*`) and
+   (`PMIX_REQUESTOR_PID`, `PMIX_REQUESTED_GRPID`) and
    `PMIX_REQUESTOR` - and `ask_about_tool` adds `PMIX_USERID`,
    `PMIX_GRPID` and, where the kernel reports a pid, `PMIX_REQUESTOR_PID`
    beside `PMIX_PROC_PID`. The role keys are `server_sets` keys too:

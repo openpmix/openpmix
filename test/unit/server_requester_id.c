@@ -15,11 +15,12 @@
  * PMIX_USERID and one PMIX_GRPID - always the ones recorded for the peer
  * when it connected, in place of any the requester put in the request -
  * and the pid the kernel reported for the connection, where it reported
- * one. A group the requester asks to have the work charged to goes up
- * beside them, as PMIX_REQUESTED_GRPID, for the host to judge. A relaying
- * host's claim about who first made the request (PMIX_ORIGIN_*) goes up
- * as it was given: only the host can judge whether the relay may speak
- * for another, and nothing it claims replaces the relay's own identity.
+ * one. A group the requester asks to have the work charged to, named with
+ * PMIX_REQUESTED_GRPID, goes up beside them for the host to judge; a
+ * PMIX_GRPID is identity, never a request. A peer running as root or as
+ * the server's own user, of whatever kind, may relay the identity of the
+ * process it asks for, stamped where that process connected: that goes up
+ * as it carries it.
  *
  * The requesting peer here is a stand-in with a namespace, rank, uid, gid
  * and pid of its own, so nothing the server says about itself can be
@@ -30,10 +31,9 @@
  *   pmix_server_add_requester_id
  *      on an empty array        -> the connection's pair alone
  *      on an array that carries
- *         a uid and gid of its own -> both replaced by the connection's;
- *                                    the gid it gave goes up as the
- *                                    requested group, and everything
- *                                    else is kept in order
+ *         a uid and gid of its own -> both replaced by the connection's,
+ *                                    and everything else kept in order
+ *      a gid alone               -> replaced, not taken as a request
  *      a requested group given
  *         as a group name          -> resolved to its number
  *      one that cannot be
@@ -45,14 +45,21 @@
  *                                     the process holding a TCP
  *                                     connection - never the one the
  *                                     requester gave
- *      PMIX_ORIGIN_* claims        -> passed up untouched, beside the
- *                                     connection's own identity
- *      a second copy of one        -> refused
+ *      from a peer of our own
+ *         user or root, of any
+ *         kind, a relayed identity -> passed up as it is carried; a uid
+ *                                     without a gid, or a gid without a
+ *                                     uid, is not relayed; a relayed id
+ *                                     that is not a number, or a pid
+ *                                     that is not above zero, is refused
+ *      two of any identity key     -> refused, from any peer
+ *      from any other user's peer  -> stamped as itself, whatever it
+ *                                     relays
  *   query the server cannot
  *      answer itself            -> the host is given the requester's proc
  *                                  and, in the qualifiers, one uid and
- *                                  one gid - the connection's - and the
- *                                  requester's group choice beside them
+ *                                  one gid - the connection's - and no
+ *                                  requested group made of the gid it gave
  *      and no host query        -> refused: a peer's query is not passed
  *                                  on to any server of our own
  *   resolve_peers               -> the same, for the query the server
@@ -64,9 +71,12 @@
  *      a launcher that took a
  *         job's identity        -> both: it is a tool, though its name is
  *                                  a client's
- *      a relay's claim about
- *         the origin's type     -> passed up as PMIX_ORIGIN_IS_*, beside
- *                                  the relay's own type
+ *      a relay of our own user  -> the pair it carries, given both with
+ *                                  a relayed identity; its own type,
+ *                                  given one, or given no identity;
+ *                                  refused, given two of either or a
+ *                                  pair that is not booleans
+ *      another user's launcher  -> its own type, whatever it relays
  */
 
 #include "src/include/pmix_config.h"
@@ -430,17 +440,24 @@ static void test_helper(void)
     PMIX_INFO_LOAD(&info[2], "reqid-ut.second", "two", PMIX_STRING);
     PMIX_INFO_LOAD(&info[3], PMIX_GRPID, &claimed, PMIX_UINT32);
     rc = pmix_server_add_requester_id(requester, &info, &ninfo);
-    ok = (PMIX_SUCCESS == rc && 5 == ninfo && NULL != info &&
+    ok = (PMIX_SUCCESS == rc && 4 == ninfo && NULL != info &&
           PMIx_Check_key(info[0].key, "reqid-ut.first") &&
           0 == strcmp("one", info[0].value.data.string) &&
           PMIx_Check_key(info[1].key, "reqid-ut.second") &&
           0 == strcmp("two", info[1].value.data.string) &&
           PMIx_Check_key(info[2].key, PMIX_USERID) && RID_UID == info[2].value.data.uint32 &&
-          PMIx_Check_key(info[3].key, PMIX_GRPID) && RID_GID == info[3].value.data.uint32 &&
-          PMIx_Check_key(info[4].key, PMIX_REQUESTED_GRPID) &&
-          RID_CLAIMED == info[4].value.data.uint32);
-    report("a supplied uid and gid are replaced, the gid goes up as the requested group, "
-           "and the rest is kept in order", ok);
+          PMIx_Check_key(info[3].key, PMIX_GRPID) && RID_GID == info[3].value.data.uint32);
+    report("a supplied uid and gid are replaced, and the rest is kept in order", ok);
+    PMIX_INFO_FREE(info, ninfo);
+
+    /* PMIX_GRPID is identity: a gid alone is not a group asked for */
+    ninfo = 1;
+    PMIX_INFO_CREATE(info, ninfo);
+    PMIX_INFO_LOAD(&info[0], PMIX_GRPID, &claimed, PMIX_UINT32);
+    rc = pmix_server_add_requester_id(requester, &info, &ninfo);
+    ok = (PMIX_SUCCESS == rc && 2 == ninfo && 1 == count_key(info, ninfo, PMIX_GRPID, &v) &&
+          RID_GID == v && 0 == count_key(info, ninfo, PMIX_REQUESTED_GRPID, NULL));
+    report("a supplied gid is replaced, and not taken as a requested group", ok);
     PMIX_INFO_FREE(info, ninfo);
 
     ninfo = 1;
@@ -456,7 +473,7 @@ static void test_helper(void)
     if (NULL != gr && NULL != gr->gr_name) {
         ninfo = 1;
         PMIX_INFO_CREATE(info, ninfo);
-        PMIX_INFO_LOAD(&info[0], PMIX_GRPID, gr->gr_name, PMIX_STRING);
+        PMIX_INFO_LOAD(&info[0], PMIX_REQUESTED_GRPID, gr->gr_name, PMIX_STRING);
         rc = pmix_server_add_requester_id(requester, &info, &ninfo);
         ok = (PMIX_SUCCESS == rc && 3 == ninfo && NULL != info &&
               PMIx_Check_key(info[2].key, PMIX_REQUESTED_GRPID) &&
@@ -470,16 +487,17 @@ static void test_helper(void)
 
     ninfo = 1;
     PMIX_INFO_CREATE(info, ninfo);
-    PMIX_INFO_LOAD(&info[0], PMIX_GRPID, "reqid-ut-no-such-group", PMIX_STRING);
+    PMIX_INFO_LOAD(&info[0], PMIX_REQUESTED_GRPID, "reqid-ut-no-such-group", PMIX_STRING);
     rc = pmix_server_add_requester_id(requester, &info, &ninfo);
     ok = (PMIX_ERR_NOT_FOUND == rc && 1 == ninfo && NULL != info &&
-          PMIx_Check_key(info[0].key, PMIX_GRPID) && PMIX_STRING == info[0].value.type);
+          PMIx_Check_key(info[0].key, PMIX_REQUESTED_GRPID) &&
+          PMIX_STRING == info[0].value.type);
     report("a requested group naming no group is refused, and the array left as it was", ok);
     PMIX_INFO_FREE(info, ninfo);
 
     ninfo = 1;
     PMIX_INFO_CREATE(info, ninfo);
-    PMIX_INFO_LOAD(&info[0], PMIX_GRPID, &flag, PMIX_BOOL);
+    PMIX_INFO_LOAD(&info[0], PMIX_REQUESTED_GRPID, &flag, PMIX_BOOL);
     rc = pmix_server_add_requester_id(requester, &info, &ninfo);
     report("a requested group of the wrong type is refused",
            PMIX_ERR_BAD_PARAM == rc && 1 == ninfo);
@@ -487,10 +505,21 @@ static void test_helper(void)
 
     ninfo = 2;
     PMIX_INFO_CREATE(info, ninfo);
-    PMIX_INFO_LOAD(&info[0], PMIX_GRPID, &claimed, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[0], PMIX_REQUESTED_GRPID, &claimed, PMIX_UINT32);
     PMIX_INFO_LOAD(&info[1], PMIX_REQUESTED_GRPID, &other, PMIX_UINT32);
     rc = pmix_server_add_requester_id(requester, &info, &ninfo);
     report("two requested groups are refused", PMIX_ERR_BAD_PARAM == rc && 2 == ninfo);
+    PMIX_INFO_FREE(info, ninfo);
+
+    /* a gid and a requested group: the gid is replaced, the request kept */
+    ninfo = 2;
+    PMIX_INFO_CREATE(info, ninfo);
+    PMIX_INFO_LOAD(&info[0], PMIX_GRPID, &claimed, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_REQUESTED_GRPID, &other, PMIX_UINT32);
+    rc = pmix_server_add_requester_id(requester, &info, &ninfo);
+    ok = (PMIX_SUCCESS == rc && 1 == count_key(info, ninfo, PMIX_GRPID, &v) && RID_GID == v &&
+          1 == count_key(info, ninfo, PMIX_REQUESTED_GRPID, &v) && RID_CLAIMED + 1 == v);
+    report("a gid beside a requested group is replaced, and the request goes up", ok);
     PMIX_INFO_FREE(info, ninfo);
 
     /* the pid: never one the requester gave, and never over TCP */
@@ -552,33 +581,154 @@ static void test_helper(void)
     PMIX_INFO_FREE(info, ninfo);
     requester->info->pid_from_kernel = false;
 
-    /* a relaying host's claim about who first asked goes up as given,
-     * and does not displace the relay's own identity */
+    /* a server relaying for a process that connected to it: running as
+     * our own user, its relayed identity goes up as it carries it */
+    requester->info->uid = geteuid();
     ninfo = 5;
     PMIX_INFO_CREATE(info, ninfo);
-    PMIX_INFO_LOAD(&info[0], PMIX_ORIGIN_USERID, &claimed, PMIX_UINT32);
-    PMIX_INFO_LOAD(&info[1], PMIX_ORIGIN_GRPID, &other, PMIX_UINT32);
-    PMIX_INFO_LOAD(&info[2], PMIX_ORIGIN_PID, &fakepid, PMIX_PID);
-    PMIX_INFO_LOAD(&info[3], PMIX_ORIGIN_IS_TOOL, &flag, PMIX_BOOL);
-    PMIX_INFO_LOAD(&info[4], PMIX_USERID, &claimed, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[0], "reqid-ut.first", "one", PMIX_STRING);
+    PMIX_INFO_LOAD(&info[1], PMIX_USERID, &claimed, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[2], PMIX_GRPID, &other, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[3], PMIX_REQUESTOR_PID, &fakepid, PMIX_PID);
+    PMIX_INFO_LOAD(&info[4], PMIX_REQUESTED_GRPID, &claimed, PMIX_UINT32);
     rc = pmix_server_add_requester_id(requester, &info, &ninfo);
-    ok = (PMIX_SUCCESS == rc && 6 == ninfo &&
-          1 == count_key(info, ninfo, PMIX_ORIGIN_USERID, &v) && RID_CLAIMED == v &&
-          1 == count_key(info, ninfo, PMIX_ORIGIN_GRPID, &v) && RID_CLAIMED + 1 == v &&
-          1 == count_key(info, ninfo, PMIX_ORIGIN_PID, &v) && (uint64_t) fakepid == v &&
-          1 == count_key(info, ninfo, PMIX_ORIGIN_IS_TOOL, &v) && 1 == v &&
-          1 == count_key(info, ninfo, PMIX_USERID, &v) && RID_UID == v &&
-          1 == count_key(info, ninfo, PMIX_GRPID, &v) && RID_GID == v);
-    report("a relay's origin claims go up untouched, beside its own identity", ok);
+    ok = (PMIX_SUCCESS == rc && 5 == ninfo && PMIx_Check_key(info[0].key, "reqid-ut.first") &&
+          1 == count_key(info, ninfo, PMIX_USERID, &v) && RID_CLAIMED == v &&
+          1 == count_key(info, ninfo, PMIX_GRPID, &v) && RID_CLAIMED + 1 == v &&
+          1 == count_key(info, ninfo, PMIX_REQUESTOR_PID, &v) && (uint64_t) fakepid == v &&
+          1 == count_key(info, ninfo, PMIX_REQUESTED_GRPID, &v) && RID_CLAIMED == v);
+    report("a peer of our own user relays the identity it carries", ok);
+    PMIX_INFO_FREE(info, ninfo);
+
+    /* a publish takes the relayed uid and gid, and nothing more */
+    ninfo = 3;
+    PMIX_INFO_CREATE(info, ninfo);
+    PMIX_INFO_LOAD(&info[0], PMIX_USERID, &claimed, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_GRPID, &other, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[2], PMIX_REQUESTED_GRPID, &claimed, PMIX_UINT32);
+    rc = pmix_server_add_requester_publisher(requester, &info, &ninfo);
+    ok = (PMIX_SUCCESS == rc && 2 == ninfo &&
+          1 == count_key(info, ninfo, PMIX_USERID, &v) && RID_CLAIMED == v &&
+          1 == count_key(info, ninfo, PMIX_GRPID, &v) && RID_CLAIMED + 1 == v);
+    report("a relayed publish carries only the relayed uid and gid", ok);
+    PMIX_INFO_FREE(info, ninfo);
+
+    /* a relayed uid comes with its gid, or is not relayed */
+    ninfo = 1;
+    PMIX_INFO_CREATE(info, ninfo);
+    PMIX_INFO_LOAD(&info[0], PMIX_USERID, &claimed, PMIX_UINT32);
+    rc = pmix_server_add_requester_id(requester, &info, &ninfo);
+    ok = (PMIX_SUCCESS == rc && 2 == ninfo && 1 == count_key(info, ninfo, PMIX_USERID, &v) &&
+          (uint64_t) geteuid() == v && 1 == count_key(info, ninfo, PMIX_GRPID, &v) &&
+          RID_GID == v);
+    report("a uid without a gid is not relayed: the peer is stamped as itself", ok);
     PMIX_INFO_FREE(info, ninfo);
 
     ninfo = 2;
     PMIX_INFO_CREATE(info, ninfo);
-    PMIX_INFO_LOAD(&info[0], PMIX_ORIGIN_USERID, &claimed, PMIX_UINT32);
-    PMIX_INFO_LOAD(&info[1], PMIX_ORIGIN_USERID, &other, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[0], PMIX_USERID, "reqid-ut-no-such-user", PMIX_STRING);
+    PMIX_INFO_LOAD(&info[1], PMIX_GRPID, &other, PMIX_UINT32);
     rc = pmix_server_add_requester_id(requester, &info, &ninfo);
-    report("two copies of an origin claim are refused", PMIX_ERR_BAD_PARAM == rc && 2 == ninfo);
+    report("a relayed uid that is not one is refused, and the array left as it was",
+           PMIX_ERR_BAD_PARAM == rc && 2 == ninfo && PMIx_Check_key(info[0].key, PMIX_USERID));
     PMIX_INFO_FREE(info, ninfo);
+
+    ninfo = 3;
+    PMIX_INFO_CREATE(info, ninfo);
+    PMIX_INFO_LOAD(&info[0], PMIX_USERID, &claimed, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_GRPID, &other, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[2], PMIX_USERID, &other, PMIX_UINT32);
+    rc = pmix_server_add_requester_id(requester, &info, &ninfo);
+    report("two uids are refused", PMIX_ERR_BAD_PARAM == rc && 3 == ninfo);
+    PMIX_INFO_FREE(info, ninfo);
+
+    /* a relayed id is a number, as a server stamps it */
+    ninfo = 2;
+    PMIX_INFO_CREATE(info, ninfo);
+    PMIX_INFO_LOAD(&info[0], PMIX_USERID, &claimed, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_GRPID, "reqid-ut-no-such-group", PMIX_STRING);
+    rc = pmix_server_add_requester_id(requester, &info, &ninfo);
+    report("a relayed gid given as a name is refused, and the array left as it was",
+           PMIX_ERR_BAD_PARAM == rc && 2 == ninfo && PMIx_Check_key(info[1].key, PMIX_GRPID));
+    PMIX_INFO_FREE(info, ninfo);
+
+    ninfo = 3;
+    PMIX_INFO_CREATE(info, ninfo);
+    PMIX_INFO_LOAD(&info[0], PMIX_USERID, &claimed, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_GRPID, &other, PMIX_UINT32);
+    fakepid = 0;
+    PMIX_INFO_LOAD(&info[2], PMIX_REQUESTOR_PID, &fakepid, PMIX_PID);
+    fakepid = RID_PID + 1;
+    rc = pmix_server_add_requester_id(requester, &info, &ninfo);
+    report("a relayed pid that is not above zero is refused", PMIX_ERR_BAD_PARAM == rc && 3 == ninfo);
+    PMIX_INFO_FREE(info, ninfo);
+
+    ninfo = 3;
+    PMIX_INFO_CREATE(info, ninfo);
+    PMIX_INFO_LOAD(&info[0], PMIX_USERID, &claimed, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_GRPID, &other, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[2], PMIX_REQUESTOR_PID, "5152", PMIX_STRING);
+    rc = pmix_server_add_requester_id(requester, &info, &ninfo);
+    report("a relayed pid given as a string is refused", PMIX_ERR_BAD_PARAM == rc && 3 == ninfo);
+    PMIX_INFO_FREE(info, ninfo);
+
+    /* a gid without a uid is not relayed either */
+    ninfo = 1;
+    PMIX_INFO_CREATE(info, ninfo);
+    PMIX_INFO_LOAD(&info[0], PMIX_GRPID, &claimed, PMIX_UINT32);
+    rc = pmix_server_add_requester_id(requester, &info, &ninfo);
+    ok = (PMIX_SUCCESS == rc && 1 == count_key(info, ninfo, PMIX_USERID, &v) &&
+          (uint64_t) geteuid() == v && 1 == count_key(info, ninfo, PMIX_GRPID, &v) &&
+          RID_GID == v && 0 == count_key(info, ninfo, PMIX_REQUESTED_GRPID, NULL));
+    report("a gid without a uid is not relayed: the peer is stamped as itself", ok);
+    PMIX_INFO_FREE(info, ninfo);
+
+    /* what kind of process the peer is makes no difference */
+    requester->proc_type.type = PMIX_PROC_CLIENT;
+    ninfo = 2;
+    PMIX_INFO_CREATE(info, ninfo);
+    PMIX_INFO_LOAD(&info[0], PMIX_USERID, &claimed, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_GRPID, &other, PMIX_UINT32);
+    rc = pmix_server_add_requester_id(requester, &info, &ninfo);
+    ok = (PMIX_SUCCESS == rc && 1 == count_key(info, ninfo, PMIX_USERID, &v) &&
+          RID_CLAIMED == v && 1 == count_key(info, ninfo, PMIX_GRPID, &v) &&
+          RID_CLAIMED + 1 == v);
+    report("a client of our own user relays as any peer of our own user does", ok);
+    PMIX_INFO_FREE(info, ninfo);
+    requester->proc_type = pmix_globals.mypeer->proc_type;
+
+    /* root may relay too */
+    requester->info->uid = 0;
+    ninfo = 2;
+    PMIX_INFO_CREATE(info, ninfo);
+    PMIX_INFO_LOAD(&info[0], PMIX_USERID, &claimed, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_GRPID, &other, PMIX_UINT32);
+    rc = pmix_server_add_requester_id(requester, &info, &ninfo);
+    ok = (PMIX_SUCCESS == rc && 1 == count_key(info, ninfo, PMIX_USERID, &v) &&
+          RID_CLAIMED == v && 1 == count_key(info, ninfo, PMIX_GRPID, &v) &&
+          RID_CLAIMED + 1 == v);
+    report("a peer running as root relays the identity it carries", ok);
+    PMIX_INFO_FREE(info, ninfo);
+
+    /* any other user's peer is who its connection says, whatever it
+     * carries - and a pid it gives does not go up */
+    requester->info->uid = RID_UID;
+    if (RID_UID != geteuid()) {
+        ninfo = 3;
+        PMIX_INFO_CREATE(info, ninfo);
+        PMIX_INFO_LOAD(&info[0], PMIX_USERID, &claimed, PMIX_UINT32);
+        PMIX_INFO_LOAD(&info[1], PMIX_GRPID, &other, PMIX_UINT32);
+        PMIX_INFO_LOAD(&info[2], PMIX_REQUESTOR_PID, &fakepid, PMIX_PID);
+        rc = pmix_server_add_requester_id(requester, &info, &ninfo);
+        ok = (PMIX_SUCCESS == rc && 1 == count_key(info, ninfo, PMIX_USERID, &v) &&
+              RID_UID == v && 1 == count_key(info, ninfo, PMIX_GRPID, &v) && RID_GID == v &&
+              0 == count_key(info, ninfo, PMIX_REQUESTOR_PID, NULL) &&
+              0 == count_key(info, ninfo, PMIX_REQUESTED_GRPID, NULL));
+        report("another user's peer is stamped as itself, whatever it relays", ok);
+        PMIX_INFO_FREE(info, ninfo);
+    } else {
+        fprintf(stdout, "  SKIP: running as the stand-in's uid, so no other user to test\n");
+    }
 }
 
 /* the pair the type helper appended, read off the end of the array */
@@ -604,7 +754,8 @@ static void test_type(void)
     pmix_info_t *info = NULL;
     size_t ninfo = 0;
     uint32_t saved = requester->proc_type.type;
-    bool yes = true;
+    uint32_t uid = RID_CLAIMED;
+    bool yes = true, no = false;
     pmix_status_t rc;
     int ok;
 
@@ -613,7 +764,8 @@ static void test_type(void)
     PMIx_Info_load(&info[0], RID_UNKNOWN_KEY, &yes, PMIX_BOOL);
     PMIx_Info_load(&info[1], PMIX_REQUESTOR_IS_TOOL, &yes, PMIX_BOOL);
     ninfo = 2;
-    rc = pmix_server_add_requester_type(requester, &info, &ninfo);
+    rc = pmix_server_add_requester_type(requester, &info, &ninfo,
+                                        pmix_server_request_relayed(requester, info, ninfo));
     ok = (PMIX_SUCCESS == rc && 3 == ninfo && PMIx_Check_key(info[0].key, RID_UNKNOWN_KEY) &&
           saw_type(info, ninfo, false, true));
     report("a client is a client, whatever it claims, and the rest is kept", ok);
@@ -622,7 +774,8 @@ static void test_type(void)
     requester->proc_type.type = PMIX_PROC_LAUNCHER;
     info = NULL;
     ninfo = 0;
-    rc = pmix_server_add_requester_type(requester, &info, &ninfo);
+    rc = pmix_server_add_requester_type(requester, &info, &ninfo,
+                                        pmix_server_request_relayed(requester, info, ninfo));
     report("a launcher is a tool", PMIX_SUCCESS == rc && saw_type(info, ninfo, true, false));
     PMIx_Info_free(info, ninfo);
 
@@ -631,22 +784,91 @@ static void test_type(void)
     requester->proc_type.type = PMIX_PROC_CLIENT_LAUNCHER;
     info = NULL;
     ninfo = 0;
-    rc = pmix_server_add_requester_type(requester, &info, &ninfo);
+    rc = pmix_server_add_requester_type(requester, &info, &ninfo,
+                                        pmix_server_request_relayed(requester, info, ninfo));
     report("a launcher holding a job's identity is a tool as well as a client",
            PMIX_SUCCESS == rc && saw_type(info, ninfo, true, true));
     PMIx_Info_free(info, ninfo);
 
-    /* a relay said what the process that made the request is - that
-     * goes up as its claim, and the relay is still what it is */
+    /* a relay passes on what the process that made the request is,
+     * beside its identity, running as our own user */
     requester->proc_type.type = PMIX_PROC_LAUNCHER;
-    info = PMIx_Info_create(1);
-    PMIx_Info_load(&info[0], PMIX_ORIGIN_IS_CLIENT, &yes, PMIX_BOOL);
-    ninfo = 1;
-    rc = pmix_server_add_requester_type(requester, &info, &ninfo);
-    ok = (PMIX_SUCCESS == rc && saw_type(info, ninfo, true, false) && 3 == ninfo &&
-          PMIx_Check_key(info[0].key, PMIX_ORIGIN_IS_CLIENT) && PMIX_INFO_TRUE(&info[0]));
-    report("a relay's claim about the origin's type goes up beside its own", ok);
+    requester->info->uid = geteuid();
+    info = PMIx_Info_create(4);
+    PMIx_Info_load(&info[0], PMIX_USERID, &uid, PMIX_UINT32);
+    PMIx_Info_load(&info[1], PMIX_GRPID, &uid, PMIX_UINT32);
+    PMIx_Info_load(&info[2], PMIX_REQUESTOR_IS_TOOL, &no, PMIX_BOOL);
+    PMIx_Info_load(&info[3], PMIX_REQUESTOR_IS_CLIENT, &yes, PMIX_BOOL);
+    ninfo = 4;
+    rc = pmix_server_add_requester_type(requester, &info, &ninfo,
+                                        pmix_server_request_relayed(requester, info, ninfo));
+    report("a relay's account of the requester's type goes up",
+           PMIX_SUCCESS == rc && 4 == ninfo && saw_type(info, ninfo, false, true));
     PMIx_Info_free(info, ninfo);
+
+    /* the type travels with a relayed identity, never without one */
+    info = PMIx_Info_create(2);
+    PMIx_Info_load(&info[0], PMIX_REQUESTOR_IS_TOOL, &no, PMIX_BOOL);
+    PMIx_Info_load(&info[1], PMIX_REQUESTOR_IS_CLIENT, &yes, PMIX_BOOL);
+    ninfo = 2;
+    rc = pmix_server_add_requester_type(requester, &info, &ninfo,
+                                        pmix_server_request_relayed(requester, info, ninfo));
+    report("a type given with no relayed identity is replaced by the peer's own",
+           PMIX_SUCCESS == rc && 2 == ninfo && saw_type(info, ninfo, true, false));
+    PMIx_Info_free(info, ninfo);
+
+    /* half an account is not one */
+    info = PMIx_Info_create(3);
+    PMIx_Info_load(&info[0], PMIX_USERID, &uid, PMIX_UINT32);
+    PMIx_Info_load(&info[1], PMIX_GRPID, &uid, PMIX_UINT32);
+    PMIx_Info_load(&info[2], PMIX_REQUESTOR_IS_CLIENT, &yes, PMIX_BOOL);
+    ninfo = 3;
+    rc = pmix_server_add_requester_type(requester, &info, &ninfo,
+                                        pmix_server_request_relayed(requester, info, ninfo));
+    report("a relay giving only one of the pair is stamped as itself",
+           PMIX_SUCCESS == rc && 4 == ninfo && saw_type(info, ninfo, true, false));
+    PMIx_Info_free(info, ninfo);
+
+    info = PMIx_Info_create(5);
+    PMIx_Info_load(&info[0], PMIX_USERID, &uid, PMIX_UINT32);
+    PMIx_Info_load(&info[1], PMIX_GRPID, &uid, PMIX_UINT32);
+    PMIx_Info_load(&info[2], PMIX_REQUESTOR_IS_TOOL, &no, PMIX_BOOL);
+    PMIx_Info_load(&info[3], PMIX_REQUESTOR_IS_CLIENT, &yes, PMIX_BOOL);
+    PMIx_Info_load(&info[4], PMIX_REQUESTOR_IS_CLIENT, &no, PMIX_BOOL);
+    ninfo = 5;
+    rc = pmix_server_add_requester_type(requester, &info, &ninfo,
+                                        pmix_server_request_relayed(requester, info, ninfo));
+    report("a relay giving two of either is refused", PMIX_ERR_BAD_PARAM == rc && 5 == ninfo);
+    PMIx_Info_free(info, ninfo);
+
+    info = PMIx_Info_create(4);
+    PMIx_Info_load(&info[0], PMIX_USERID, &uid, PMIX_UINT32);
+    PMIx_Info_load(&info[1], PMIX_GRPID, &uid, PMIX_UINT32);
+    PMIx_Info_load(&info[2], PMIX_REQUESTOR_IS_TOOL, &uid, PMIX_UINT32);
+    PMIx_Info_load(&info[3], PMIX_REQUESTOR_IS_CLIENT, &yes, PMIX_BOOL);
+    ninfo = 4;
+    rc = pmix_server_add_requester_type(requester, &info, &ninfo,
+                                        pmix_server_request_relayed(requester, info, ninfo));
+    report("a relay's pair that is not booleans is refused", PMIX_ERR_BAD_PARAM == rc && 4 == ninfo);
+    PMIx_Info_free(info, ninfo);
+
+    /* another user's launcher is what its connection says */
+    requester->info->uid = RID_UID;
+    if (RID_UID != geteuid()) {
+        info = PMIx_Info_create(4);
+        PMIx_Info_load(&info[0], PMIX_USERID, &uid, PMIX_UINT32);
+        PMIx_Info_load(&info[1], PMIX_GRPID, &uid, PMIX_UINT32);
+        PMIx_Info_load(&info[2], PMIX_REQUESTOR_IS_TOOL, &no, PMIX_BOOL);
+        PMIx_Info_load(&info[3], PMIX_REQUESTOR_IS_CLIENT, &yes, PMIX_BOOL);
+        ninfo = 4;
+        rc = pmix_server_add_requester_type(requester, &info, &ninfo,
+                                            pmix_server_request_relayed(requester, info, ninfo));
+        report("another user's launcher is a tool, whatever it relays",
+               PMIX_SUCCESS == rc && 4 == ninfo && saw_type(info, ninfo, true, false));
+        PMIx_Info_free(info, ninfo);
+    } else {
+        fprintf(stdout, "  SKIP: running as the stand-in's uid, so no other user to test\n");
+    }
 
     requester->proc_type.type = saved;
 }
@@ -667,8 +889,7 @@ static void test_query(void)
     report("a query carrying its own uid and gid is accepted", PMIX_SUCCESS == rc);
     report("the host is given the connection's uid and gid, not the ones claimed",
            saw_identity_once());
-    report("the gid the requester gave goes up as its requested group",
-           1 == seen.nreq && RID_CLAIMED == seen.reqgid);
+    report("the gid the requester gave is not taken as a requested group", 0 == seen.nreq);
 
     /* with no host to ask, a peer's query goes no further - it is not
      * passed to any server of ours under our own identity */

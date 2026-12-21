@@ -55,18 +55,18 @@ privileged service account that is **not** root.
 
 The requester's identity is the one established when it connected to
 the server (the connection handshake verifies it against the host's
-registration). It is not something the request itself can claim.
+registration). It is not something the request itself can claim, unless
+the request comes from a peer running as root or as the server's own
+user, relaying it for a process connected elsewhere.
 
 A request can pass through more than one server: a host relays what one
 of its clients or tools asked for to another server - a workflow
-manager to the resource manager, a launcher to a scheduler. The next
-server is told who is connected to it - the relaying host - and, beside
-that, what the relay claims about who first asked
-(``PMIX_ORIGIN_USERID`` and the other ``PMIX_ORIGIN_*`` attributes).
-Whether to believe that claim is the receiving host's decision, made
-from the relay's own verified identity; the library never substitutes
-the claim for it. See "Requests that pass through more than one
-server" in :doc:`/hosts/authorization`.
+manager to the resource manager, a launcher to a scheduler. The identity
+the next server is given is the one the server the requester connected
+to established, passed on unchanged at each hop - kept only from a peer
+running as root or as the receiving server's own user, whatever kind of
+process it is. From any other peer the library stamps the peer's own. See "Requests that pass through more than one server" in
+:doc:`/hosts/authorization`.
 
 Terms
 -----
@@ -133,8 +133,8 @@ there is not the job's owner, and an access list nested inside another
 is not read. ``PMIx_Spawn`` is refused with ``PMIX_ERR_BAD_PARAM`` when
 its access list - or a ``PMIX_JOB_INFO_ARRAY`` among its job-level
 directives - carries an identity attribute (``PMIX_USERID``,
-``PMIX_GRPID``, ``PMIX_REQUESTOR_PID``, ``PMIX_REQUESTED_GRPID`` or one
-of the ``PMIX_ORIGIN_*`` attributes), or when one access list is nested
+``PMIX_GRPID``, ``PMIX_REQUESTOR_PID`` or ``PMIX_REQUESTED_GRPID``), or
+when one access list is nested
 inside another. The owner is the host's to name, at the top level of its
 registration.
 
@@ -455,10 +455,10 @@ Compatibility
   connection, so nothing changes for them.
 * **Hosts** can detect the library's support through capability flags
   in ``pmix_version.h``: ``PMIX_CAP_REQUESTER_ID`` (the requester's
-  identity on up-calls), ``PMIX_CAP_ORIGIN_ID`` (an up-call's
-  identity is always the connected peer's, with ``PMIX_REQUESTOR_PID``,
-  ``PMIX_REQUESTED_GRPID`` and a relay's ``PMIX_ORIGIN_*`` claims
-  beside it), ``PMIX_CAP_DMODEX_REQUEST2``
+  identity on up-calls), ``PMIX_CAP_RELAYED_ID`` (an up-call's
+  identity is the requester's, relayed unchanged through each server,
+  and kept only from a peer of root or the server's own user),
+  ``PMIX_CAP_DMODEX_REQUEST2``
   (``PMIx_server_dmodex_request2``) and ``PMIX_CAP_ACCESS_CHECK``
   (``pmix_server_access_check()``).
 

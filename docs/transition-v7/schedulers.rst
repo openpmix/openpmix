@@ -152,52 +152,41 @@ Who is asking
 
 **What changed.**
 
-* ``PMIX_USERID`` and ``PMIX_GRPID`` in an up-call always describe the
-  process connected to the scheduler - the runtime - as the kernel
-  reported them when it connected. ``PMIX_REQUESTOR_PID`` comes with
-  them, on the local socket. Nothing the runtime sends replaces them.
-  ``PMIX_REQUESTOR_IS_TOOL`` and ``PMIX_REQUESTOR_IS_CLIENT`` likewise
-  describe the runtime.
-* The process that first made the request, as the runtime states it,
-  arrives beside them: ``PMIX_ORIGIN_USERID``, ``PMIX_ORIGIN_GRPID``,
-  ``PMIX_ORIGIN_PID``, ``PMIX_ORIGIN_IS_TOOL`` and
-  ``PMIX_ORIGIN_IS_CLIENT``, with ``PMIX_REQUESTOR`` for its process
-  ID. PMIx passes these through untouched, and refuses a request that
-  carries any of them more than once.
+* ``PMIX_USERID`` and ``PMIX_GRPID`` in an up-call describe the process
+  that made the request, as the server it connected to established them.
+  A runtime relaying a request for one of its users passes them on
+  unchanged, with ``PMIX_REQUESTOR_PID`` and, for a spawn,
+  ``PMIX_REQUESTOR_IS_TOOL`` and ``PMIX_REQUESTOR_IS_CLIENT``.
+* PMIx keeps what a runtime relays only when the runtime runs as root
+  or as the scheduler's own user, by the uid its connection
+  established. From a runtime of any other user, PMIx stamps the
+  runtime's own ids in place of what it sent, and a request carrying
+  any of them more than once is refused.
 * A group the requester asks the work to be charged to arrives as
-  ``PMIX_REQUESTED_GRPID``. A requester's own ``PMIX_GRPID`` is turned
-  into one; a group name is resolved to a number; two are refused. PMIx
-  does not check whether the requester belongs to the group.
+  ``PMIX_REQUESTED_GRPID``, when the requester names one with that
+  attribute; a group name is resolved to a number; two are refused. PMIx
+  does not check whether the requester belongs to the group. A
+  requester's own ``PMIX_GRPID`` is identity, and is no longer turned
+  into a requested group.
 * ``PMIX_INFO_RELAYED`` and ``PMIx_Info_relayed()`` are gone.
-* ``PMIX_CAP_ORIGIN_ID`` in ``pmix_version.h`` says the library behaves
+* ``PMIX_CAP_RELAYED_ID`` in ``pmix_version.h`` says the library behaves
   this way.
 
-**What it means.** A scheduler that has not been changed judges every
-relayed request as the runtime's own. It never acts as a user a runtime
-merely names - but it may refuse, or charge to the runtime's account,
-work its users asked for.
+**What it means.** A scheduler authorizes on ``PMIX_USERID`` and
+``PMIX_GRPID`` as they arrive: they are the user who asked, when a
+runtime of root or of the scheduler's user relayed the request, and the
+runtime itself otherwise. A runtime of another user can only ask as
+itself.
 
 **What to do.**
 
-#. **Authorize on** ``PMIX_USERID`` **and** ``PMIX_GRPID``. They are the
-   runtime you are talking to.
-#. **Decide which runtimes may speak for others**, from those verified
-   ids, and from the pid if you want to be exact. Which accounts qualify
-   is the scheduler's policy - in a three-level setup of user DVM,
-   backbone DVM and scheduler, typically the backbone's account. PRRTE's
-   rule, as an example: it believes a claim when the claimed user is the
-   relay's own, when the relay runs as root or as the DVM's user, or when
-   the relay's uid is listed in its ``prte_pmix_relay_uids`` parameter.
-#. **For a runtime you trust, attribute the work to the**
-   ``PMIX_ORIGIN_*`` **identity.** For any other, treat the request as
-   the runtime's own.
-#. **Check** ``PMIX_REQUESTED_GRPID`` against the user you attributed
-   the work to.
-#. **If the scheduler passes a request on** to another server, copy the
-   identity it attributed the work to into ``PMIX_ORIGIN_*`` - at the
-   first hop, the up-call's own ``PMIX_USERID``, ``PMIX_GRPID`` and
-   ``PMIX_REQUESTOR_PID`` - and carry a requested group on as
-   ``PMIX_REQUESTED_GRPID``.
+#. **Authorize on** ``PMIX_USERID`` **and** ``PMIX_GRPID``.
+#. **Run the runtime that relays your users' requests as root or as the
+   scheduler's own user.** A multi-user runtime runs as root already.
+#. **Check** ``PMIX_REQUESTED_GRPID`` against that user.
+#. **If the scheduler passes a request on** to another server, pass on
+   the ``PMIX_USERID``, ``PMIX_GRPID``, ``PMIX_REQUESTOR_PID`` and
+   ``PMIX_REQUESTED_GRPID`` its up-call carried, unchanged.
 
 See "Requests that pass through more than one server" in
 :doc:`/hosts/authorization`.
@@ -225,8 +214,8 @@ The up-calls
 ------------
 
 * **Every up-call made for a runtime** carries ``PMIX_USERID``,
-  ``PMIX_GRPID`` and ``PMIX_REQUESTOR_PID``, and the
-  ``PMIX_ORIGIN_*`` claim when the runtime sends one.
+  ``PMIX_GRPID`` and ``PMIX_REQUESTOR_PID`` - the runtime's, or those
+  it relays.
 * ``allocate``, ``session_control`` **and** ``resource_block``: PMIx
   passes the request up with that identity. The
   scheduler decides whether the requester may obtain, change or release
@@ -251,6 +240,6 @@ Building
   release's headers does not tell the library how large its module is
   (see :ref:`pmix_server_module_t(5) <man5-pmix_server_module_t-abi>`).
 * **Test the capability flags** in ``pmix_version.h`` from
-  ``configure`` - ``PMIX_CAP_ORIGIN_ID`` and ``PMIX_CAP_REQUESTER_ID``
+  ``configure`` - ``PMIX_CAP_RELAYED_ID`` and ``PMIX_CAP_REQUESTER_ID``
   in particular - if the scheduler must also build against earlier
   releases.

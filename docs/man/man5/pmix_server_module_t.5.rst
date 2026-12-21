@@ -149,35 +149,43 @@ what that process may see or do:
   and one ``PMIX_GRPID``, and at most one ``PMIX_REQUESTOR_PID`` and one
   ``PMIX_REQUESTED_GRPID``. For ``query`` they are in the qualifiers of every
   query.
-* ``PMIX_USERID`` and ``PMIX_GRPID`` are always the user and group IDs
-  established when the process connected. Any the requester put in its own
-  request are removed. These describe the process connected to this server
-  |mdash| a relay, if the request was relayed |mdash| and are what the host
-  authorizes on.
+* ``PMIX_USERID`` and ``PMIX_GRPID`` are the user and group IDs established
+  when the process that made the request connected to its server, and are what
+  the host authorizes on. For a process connected to this server, they are the
+  ones established at its connection, and any it put in its own request are
+  removed. A peer running as root or as this server's own user |mdash| by the
+  uid its connection established, whatever kind of process it is |mdash| may
+  relay a request for a process connected to another server: the
+  ``PMIX_USERID`` and ``PMIX_GRPID`` it carries, given both and as numbers,
+  are passed on as they are, with the ``PMIX_REQUESTOR_PID`` it carries. See
+  "Requests that pass through more than one server" in
+  :doc:`/hosts/authorization`. ``PMIX_GRPID`` is always identity: it is never
+  taken as a group the request asks for.
 * ``PMIX_REQUESTOR_PID`` is the process ID the kernel reported for the
   requester's connection. It is included only where the kernel reports one
   (the local transport, on platforms that do), never for a peer connected
-  over TCP. Any the requester supplied is removed.
+  over TCP. Any the requester supplied is removed |mdash| unless it relays the
+  request, when the one it carries is passed on. That one is what the first
+  server recorded, and was the kernel's only where that server's was.
 * ``PMIX_REQUESTED_GRPID`` is the group the requester asked to have the work
   charged to, if its request names one |mdash| typically the group, or
-  account, the work is to be charged to. The requester may name it with
-  ``PMIX_REQUESTED_GRPID``, or with ``PMIX_GRPID`` as earlier releases
-  expected, and as a number or a group name; the library resolves a name and
-  always passes a ``uint32_t`` to the host. A group that cannot be resolved
+  account, the work is to be charged to. The requester names it with
+  ``PMIX_REQUESTED_GRPID``, as a number or a group name; the library resolves a
+  name and always passes a ``uint32_t`` to the host. A ``PMIX_GRPID`` is not a
+  request: earlier releases took one a requester supplied as the group it
+  asked for, and a requester that still sends one has it replaced like any
+  other identity. A group that cannot be resolved
   fails the request (``PMIX_ERR_NOT_FOUND`` for an unknown name) rather than
   charging the work elsewhere, and a request that names more than one is
   refused (``PMIX_ERR_BAD_PARAM``). The library does not check that the
   requester belongs to a group it names: the host decides whether the
   requester may use it, and refuses the request (for example with
   ``PMIX_ERR_NO_PERMISSIONS``) if not.
-* A host relaying a request names the process that first made it with
-  ``PMIX_ORIGIN_USERID``, ``PMIX_ORIGIN_GRPID``, ``PMIX_ORIGIN_PID``,
-  ``PMIX_ORIGIN_IS_TOOL`` and ``PMIX_ORIGIN_IS_CLIENT``. The library passes
-  these on untouched |mdash| only the host can decide whether the relay may
-  speak for another |mdash| and refuses a request that carries any of them
-  more than once (``PMIX_ERR_BAD_PARAM``). They never replace the relay's own
-  identity. See "Requests that pass through more than one server" in
-  :doc:`/hosts/authorization`.
+* A host relaying a request passes on the ``PMIX_USERID``, ``PMIX_GRPID``,
+  ``PMIX_REQUESTOR_PID`` and ``PMIX_REQUESTED_GRPID`` its own up-call carried,
+  unchanged, and for a spawn its ``PMIX_REQUESTOR_IS_TOOL`` and
+  ``PMIX_REQUESTOR_IS_CLIENT``. A request carrying any of them more than once
+  is refused (``PMIX_ERR_BAD_PARAM``).
 
 The library itself relays no peer's request. A request it cannot serve goes
 to the host's up-call, and is refused (``PMIX_ERR_NOT_SUPPORTED``) when the
@@ -206,7 +214,7 @@ requester identity beyond its process argument.
 ``tool_connected`` and ``tool_connected2`` carry only the identity the tool's
 connection established: exactly one ``PMIX_USERID`` and one ``PMIX_GRPID``,
 and ``PMIX_REQUESTOR_PID`` where the kernel reports a pid. Any
-``PMIX_REQUESTOR_PID``, ``PMIX_REQUESTED_GRPID``, ``PMIX_ORIGIN_*`` or
+``PMIX_REQUESTOR_PID``, ``PMIX_REQUESTED_GRPID`` or
 ``PMIX_REQUESTOR`` the tool put in its own info is removed before the
 up-call. There is no process argument: a tool that brought
 an identity of its own is named by ``PMIX_NSPACE`` and ``PMIX_RANK`` - with
@@ -216,15 +224,14 @@ a tool the host is to name carries neither.
 ``fence_nb``, ``connect``, ``disconnect`` and ``group`` are made for all of
 their participants rather than for one requester, so they carry no
 requester identity: any ``PMIX_USERID`` or ``PMIX_GRPID`` a participant put in
-its directives |mdash| or any ``PMIX_REQUESTOR_PID``,
-``PMIX_REQUESTED_GRPID`` or ``PMIX_ORIGIN_*`` |mdash| is removed before the
-up-call.
+its directives |mdash| or any ``PMIX_REQUESTOR_PID`` or
+``PMIX_REQUESTED_GRPID`` |mdash| is removed before the up-call.
 
 ``publish`` carries ``PMIX_USERID`` and ``PMIX_GRPID`` but neither
 ``PMIX_REQUESTOR_PID`` nor ``PMIX_REQUESTED_GRPID``: its info array is the data
 being published, and the library adds nothing to it a host might take for a
-published key. A host must still skip ``PMIX_USERID``, ``PMIX_GRPID`` and any
-``PMIX_ORIGIN_*`` entries when it stores the data.
+published key. A host must still skip ``PMIX_USERID`` and ``PMIX_GRPID`` when
+it stores the data.
 
 ``direct_modex`` is made for the target process, and may stand for several
 local requesters that share one identity; its info array names that
@@ -906,8 +913,8 @@ The info array is what the tool sent, with ``PMIX_USERID``, ``PMIX_GRPID``,
 replaced by the values the server established for the connection, as for
 ``client_connected2``, and ``PMIX_TIMEOUT`` set as for ``client_connected2``.
 ``PMIX_REQUESTOR_PID`` is the same kernel pid, present only where the kernel
-reports one; any ``PMIX_REQUESTOR_PID``, ``PMIX_REQUESTED_GRPID``,
-``PMIX_ORIGIN_*`` or ``PMIX_REQUESTOR`` the tool sent is removed (see *The
+reports one; any ``PMIX_REQUESTOR_PID``, ``PMIX_REQUESTED_GRPID`` or
+``PMIX_REQUESTOR`` the tool sent is removed (see *The
 requester's identity* above). The tool's role is the server's too:
 ``PMIX_LAUNCHER`` for a launcher and ``PMIX_SERVER_SCHEDULER`` for a scheduler,
 true, once, from the kind of connection the tool made, and neither for a plain

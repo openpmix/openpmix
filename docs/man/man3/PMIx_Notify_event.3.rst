@@ -143,7 +143,8 @@ The server learns who raised an event from where it came from:
 
 * from one of its own clients or tools, the user of that connection. The
   server adds ``PMIX_USERID`` and ``PMIX_GRPID`` for it, replacing any
-  the caller supplied;
+  the caller supplied |mdash| unless the caller runs as root or as the
+  server's own user and relays an event with both, which are kept;
 * from its host, the ``PMIX_USERID`` (and ``PMIX_GRPID``) the event
   carries. A host relaying an event from another node passes these along
   unchanged;
