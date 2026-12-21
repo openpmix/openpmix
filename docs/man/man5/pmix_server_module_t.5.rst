@@ -664,7 +664,10 @@ tool_connected
 use ``tool_connected2``. Invoked when a tool connects and needs a namespace/rank
 assignment. The host returns the assigned identifier through a
 ``pmix_tool_connection_cbfunc_t``. This original form returns ``void`` and so
-cannot synchronously reject the connection.
+cannot synchronously reject the connection; it refuses one by passing an error
+to the callback. The rules for a self-started tool's name are those of
+``tool_connected2``: the host must refuse one that names a namespace of its own
+naming scheme that it has not handed out.
 
 .. _man5-pmix_server_module_t-log:
 
@@ -967,6 +970,18 @@ namespace of its own, which holds self-started tools only:
   in it is closed, and the host's job is built fresh.
 
 A library that does this defines ``PMIX_CAP_TOOL_NSPACE_RELEASE``.
+
+**The host must refuse a self-started tool whose name it could give to a job of
+its own.** The library cannot tell which names are the host's: it knows only the
+jobs the host has registered so far. A self-started tool that names a namespace
+of the host's own naming scheme - one the host assigns to its jobs - that the
+host has not handed out must be refused, by returning ``PMIX_ERR_EXISTS``, or by
+passing it to the callback. Otherwise the tool holds a name the host may later
+give a job, and that registration then takes the name back from a tool that is
+running: its connection is closed, and work it had already sent can still be
+handled after its namespace is gone. A tool naming a namespace of the host's
+that the host *has* handed out is one the library already refuses (above),
+unless it is a process the host registered under that name.
 
 .. _man5-pmix_server_module_t-log2:
 

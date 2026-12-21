@@ -148,14 +148,17 @@ static bool add_job_update(pmix_info_t **array, size_t *n,
 /* The PMIX_USER_GRPIDS a job's registration gives for its owner - at the
  * top level, or in a PMIX_JOB_INFO_ARRAY - registered as that user's
  * groups */
-static pmix_status_t register_owner_groups(uid_t owner, const pmix_info_t *info, size_t ninfo)
+static pmix_status_t owner_groups(uid_t owner, const pmix_info_t *info, size_t ninfo,
+                                   gid_t **gids, size_t *ngids, bool *given)
 {
     const pmix_info_t *iptr;
     pmix_data_array_t *da;
-    gid_t *gids = NULL;
-    size_t n, m, ngids = 0;
+    size_t n, m;
     pmix_status_t rc;
 
+    *gids = NULL;
+    *ngids = 0;
+    *given = false;
     for (n = 0; NULL != info && n < ninfo; n++) {
         iptr = NULL;
         if (PMIX_CHECK_KEY(&info[n], PMIX_USER_GRPIDS)) {
@@ -174,13 +177,20 @@ static pmix_status_t register_owner_groups(uid_t owner, const pmix_info_t *info,
         if (NULL == iptr) {
             continue;
         }
-        rc = pmix_server_gids_from_value(&iptr->value, &gids, &ngids);
+        rc = pmix_server_gids_from_value(&iptr->value, gids, ngids);
         if (PMIX_SUCCESS != rc) {
             return rc;
         }
-        rc = pmix_server_user_register(owner, gids, ngids);
-        free(gids);
-        return rc;
+        /* the most pmix_server_user_register keeps - for a user whose
+         * groups it keeps at all: root's and our own are never needed */
+        if (0 != owner && geteuid() != owner && UINT16_MAX < *ngids) {
+            free(*gids);
+            *gids = NULL;
+            *ngids = 0;
+            return PMIX_ERR_BAD_PARAM;
+        }
+        *given = true;
+        return PMIX_SUCCESS;
     }
     return PMIX_SUCCESS;
 }
@@ -845,6 +855,10 @@ static void _register_nspace(int sd, short args, void *cbdata)
     pmix_grow_room_t *grown = NULL;
     pmix_rank_info_t *misfit;
     pmix_access_t named;
+    pmix_access_change_t change;
+    gid_t *ogids = NULL;
+    size_t nogids = 0;
+    bool change_held = false, ogids_given = false, takeback;
     bool nodata, reregistered;
     bool prev_all_reg;
     pmix_info_t *hostinfo, *resolved = NULL, *filtered = NULL;
@@ -956,7 +970,76 @@ static void _register_nspace(int sd, short args, void *cbdata)
      * the job's processes, and a stale namespace left by a tool that has
      * gone is simply replaced. An update revises what the tool's
      * namespace holds, as for any other */
-    if (NULL != nptr && nptr->self_started && !update) {
+    takeback = (NULL != nptr && nptr->self_started && !update);
+    if (update) {
+        /* An update revises what we already hold. If we hold nothing
+         * for this namespace, there is nothing to revise - and a
+         * namespace made for it would be one this server was never told
+         * about, left on pmix_globals.nspaces for the life of the
+         * process, describing nothing, while the host is told its update
+         * succeeded. A typo'd namespace is then indistinguishable from a
+         * namespace that was actually updated. Say what is true: not
+         * registered is exactly what PMIX_ERR_NOT_FOUND says. A
+         * placeholder that only clients made is taken off the list, as
+         * it always was.
+         *
+         * Not so a self-started tool's namespace, which the host never
+         * registered but which is there all the same - its tools are in
+         * it, and an update for them (the endpoints of a connect they are
+         * part of, say) is one it holds */
+        if (NULL == nptr ||
+            (!nptr->job_info_recvd && SIZE_MAX == nptr->nlocalprocs && !nptr->self_started)) {
+            if (NULL != nptr) {
+                pmix_list_remove_item(&pmix_globals.nspaces, &nptr->super);
+                PMIX_RELEASE(nptr);
+            }
+            rc = PMIX_ERR_NOT_FOUND;
+            goto release;
+        }
+        /* An update that brings the job data of a namespace registered
+         * without it (PMIX_REGISTER_NODATA) must include the job's size,
+         * as a full registration must */
+        if (!nptr->job_info_recvd && carries_job_array(cd->info, cd->ninfo) &&
+            !carries_job_size(cd->info, cd->ninfo)) {
+            no_job_size(cd->proc.nspace);
+            rc = PMIX_ERR_BAD_PARAM;
+            goto release;
+        }
+    }
+    /* Everything the registration says about who owns the job, who else
+     * may access it, and the owner's groups is read and checked before
+     * anything is changed - the tool's namespace taken back included - so
+     * a refused registration leaves what the server held as it was. An
+     * owner that is not the user and group of the processes already
+     * registered for the job is refused too: a job is one user's - see
+     * docs/hosts/access-control.rst. Checked against a job being taken
+     * back as against a new one, since none of its processes stay */
+    misfit = NULL;
+    rc = pmix_server_access_prepare(takeback ? NULL : nptr, cd->info, cd->ninfo, &change,
+                                    &misfit, &named);
+    if (PMIX_SUCCESS != rc) {
+        if (NULL != misfit) {
+            owner_mismatch("PMIx_server_register_nspace", cd->proc.nspace, misfit->pname.rank,
+                           misfit->uid, misfit->gid, named.uid, named.gid);
+        } else {
+            PMIX_ERROR_LOG(rc);
+        }
+        goto release;
+    }
+    change_held = true;
+    /* the groups the job's owner belongs to, if the host says - the
+     * library never looks them up. Without them, the owner's access to
+     * other jobs is judged by the one group its requests are made under.
+     * Read only for a job that will have an owner, as they always were.
+     * (A registration that gives nothing has no groups to read.) */
+    if (!change.empty && PMIX_OWNER_UNKNOWN != change.acc.source) {
+        rc = owner_groups(change.acc.uid, cd->info, cd->ninfo, &ogids, &nogids, &ogids_given);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_ERROR_LOG(rc);
+            goto release;
+        }
+    }
+    if (takeback) {
         PMIX_LOAD_PROCID(&proc, cd->proc.nspace, PMIX_RANK_WILDCARD);
         pmix_output_verbose(2, pmix_server_globals.base_output,
                             "pmix:server _register_nspace %s - taking the name back from "
@@ -983,32 +1066,10 @@ static void _register_nspace(int sd, short args, void *cbdata)
         pmix_list_append(&pmix_globals.nspaces, &nptr->super);
         created = true;
     }
-    /* who owns the job and who else may access it - see
-     * docs/hosts/access-control.rst. A malformed entry fails the registration,
-     * and a namespace this call created goes back off the list. So does an
-     * owner that is not the user and group of the processes already
-     * registered for the job: a job is one user's */
-    misfit = NULL;
-    rc = pmix_server_access_set(nptr, cd->info, cd->ninfo, &misfit, &named);
-    if (PMIX_SUCCESS != rc) {
-        if (NULL != misfit) {
-            owner_mismatch("PMIx_server_register_nspace", nptr->nspace, misfit->pname.rank,
-                           misfit->uid, misfit->gid, named.uid, named.gid);
-        } else {
-            PMIX_ERROR_LOG(rc);
-        }
-        if (created) {
-            pmix_list_remove_item(&pmix_globals.nspaces, &nptr->super);
-            PMIX_RELEASE(nptr);
-        }
-        goto release;
-    }
-    /* the groups the job's owner belongs to, if the host says - the
-     * library never looks them up. Without them, the owner's access
-     * to other jobs is judged by the one group its requests are made
-     * under */
-    if (PMIX_OWNER_UNKNOWN != nptr->access.source) {
-        rc = register_owner_groups(nptr->access.uid, cd->info, cd->ninfo);
+    pmix_server_access_apply(nptr, &change);
+    change_held = false;
+    if (ogids_given) {
+        rc = pmix_server_user_register(nptr->access.uid, ogids, nogids);
         if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
             if (created) {
@@ -1019,36 +1080,6 @@ static void _register_nspace(int sd, short args, void *cbdata)
         }
     }
     if (update) {
-        /* An update revises what we already hold. If we hold nothing
-         * for this namespace, there is nothing to revise, and the
-         * nptr created above is a namespace this server was never told
-         * about - left on pmix_globals.nspaces for the life of the
-         * process, describing nothing, while the host is told its
-         * update succeeded. A typo'd namespace is then indistinguishable
-         * from a namespace that was actually updated.
-         *
-         * Take it back off the list and say what is true. Not registered
-         * is exactly what PMIX_ERR_NOT_FOUND says.
-         *
-         * Not so a self-started tool's namespace, which the host never
-         * registered but which is there all the same - its tools are in
-         * it, and an update for them (the endpoints of a connect they are
-         * part of, say) is one it holds */
-        if (!nptr->job_info_recvd && SIZE_MAX == nptr->nlocalprocs && !nptr->self_started) {
-            pmix_list_remove_item(&pmix_globals.nspaces, &nptr->super);
-            PMIX_RELEASE(nptr);
-            rc = PMIX_ERR_NOT_FOUND;
-            goto release;
-        }
-        /* An update that brings the job data of a namespace registered
-         * without it (PMIX_REGISTER_NODATA) must include the job's size,
-         * as a full registration must */
-        if (!nptr->job_info_recvd && carries_job_array(cd->info, cd->ninfo) &&
-            !carries_job_size(cd->info, cd->ninfo)) {
-            no_job_size(cd->proc.nspace);
-            rc = PMIX_ERR_BAD_PARAM;
-            goto release;
-        }
         /* A count with the update is the job's number of processes on
          * this node from now on; a negative one leaves it as it is. A
          * self-started tool's namespace has no count to set */
@@ -1285,6 +1316,10 @@ restore:
     }
 
 release:
+    if (change_held) {
+        pmix_server_access_change_free(&change);
+    }
+    free(ogids);
     if (NULL != filtered) {
         /* shallow: the entries belong to the array it was made from */
         free(filtered);
