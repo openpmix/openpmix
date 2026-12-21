@@ -1274,16 +1274,19 @@ Attributes
        connection. Set by the server library on
        the requests it passes to its host, and
        only where the kernel reported one (never
-       over TCP)
+       over TCP) - or, on a request relayed by a
+       peer running as root or as the server's
+       own user, the one it carries
 
    * - ``PMIX_REQUESTED_GRPID`` ``"pmix.req.grp"``
      - ``(uint32_t)``
      - Group the requester asks to have the
        operation charged to - also accepted as a
-       group name. A ``PMIX_GRPID`` a requester
-       supplies is passed to the host as this.
-       Not checked by the library: the host
-       decides whether the requester may use it
+       group name. Passed to the host from any
+       requester; a ``PMIX_GRPID`` is identity,
+       never taken as this. Not checked by the
+       library: the host decides whether the
+       requester may use it
 
    * - ``PMIX_USER_GRPIDS`` ``"pmix.ugids"``
      - ``(pmix_data_array_t*)``
@@ -1294,38 +1297,6 @@ Attributes
        with PMIX_USERID to
        PMIx_server_register_resources. The
        library never looks a user's groups up
-
-   * - ``PMIX_ORIGIN_USERID`` ``"pmix.orig.euid"``
-     - ``(uint32_t)``
-     - Effective uid of the process that first
-       made a request, as claimed by a host
-       relaying it. Passed to the receiving host
-       as given, beside the relay's own
-       ``PMIX_USERID``, for that host to judge
-
-   * - ``PMIX_ORIGIN_GRPID`` ``"pmix.orig.egid"``
-     - ``(uint32_t)``
-     - Effective gid of the process that first
-       made a request, claimed as
-       ``PMIX_ORIGIN_USERID`` is
-
-   * - ``PMIX_ORIGIN_PID`` ``"pmix.orig.pid"``
-     - ``(pid_t)``
-     - Pid of the process that first made a
-       request, claimed as ``PMIX_ORIGIN_USERID``
-       is
-
-   * - ``PMIX_ORIGIN_IS_TOOL`` ``"pmix.orig.tool"``
-     - ``(bool)``
-     - The process that first made a request is
-       a tool, claimed as ``PMIX_ORIGIN_USERID``
-       is
-
-   * - ``PMIX_ORIGIN_IS_CLIENT`` ``"pmix.orig.client"``
-     - ``(bool)``
-     - The process that first made a request is
-       a client, claimed as ``PMIX_ORIGIN_USERID``
-       is
 
 .. note:: The attribute ``PMIX_DEBUG_STOP_IN_APP`` has been modified
           to only support a ``PMIX_BOOL`` value instead of an optional
@@ -1429,8 +1400,8 @@ Schedulers calling to create a session are required to provide:
 
 * the user and group the session belongs to, as ``PMIX_ALLOC_UID``
   and ``PMIX_ALLOC_GID``. ``PMIX_USERID`` and ``PMIX_GRPID`` cannot
-  carry them: the library sets those to the calling process's own,
-  which is the scheduler's.
+  carry them: they say who made the request, not whom the session is
+  for.
 
 * description of the resources that are to be included in the session
 

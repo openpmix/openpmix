@@ -104,10 +104,12 @@ and obtain fresh values.
 A query that names no namespace (through ``PMIX_NSPACE`` or ``PMIX_PROCID``) is
 about the caller's own job. When the server passes a query to its host, it
 identifies the caller: the host is given the caller's process identifier, and
-each query's qualifiers carry the caller's ``PMIX_USERID`` as established when
-it connected (in place of any the caller supplied) and a ``PMIX_GRPID`` |mdash|
-the caller's own if a query names one, otherwise the one established when it
-connected. The host decides what the caller may see - a query about another
+each query's qualifiers carry the caller's ``PMIX_USERID`` and ``PMIX_GRPID``
+as established when it connected, in place of any the caller supplied, and a
+``PMIX_REQUESTED_GRPID`` if a query names one. A query a host relays for a
+caller connected elsewhere carries that caller's, as the host passes them on
+(see :ref:`pmix_server_module_t(5) <man5-pmix_server_module_t>`). The host
+decides what the caller may see - a query about another
 job's data is legitimate (a debugger asking about the job it is attached to,
 for example).
 

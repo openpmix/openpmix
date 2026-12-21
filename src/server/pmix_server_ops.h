@@ -411,8 +411,7 @@ PMIX_EXPORT void pmix_server_deregister_events(pmix_peer_t *peer, pmix_buffer_t 
 PMIX_EXPORT bool pmix_server_verified_pid(const pmix_peer_t *peer, pid_t *pid);
 
 /* True for the keys that say who made a request - PMIX_USERID,
- * PMIX_GRPID, PMIX_REQUESTOR_PID, PMIX_REQUESTED_GRPID - and for a
- * relaying host's PMIX_ORIGIN_* claims */
+ * PMIX_GRPID, PMIX_REQUESTOR_PID, PMIX_REQUESTED_GRPID */
 PMIX_EXPORT bool pmix_server_is_identity_key(const char *key);
 
 /* True for the four keys pmix_server_add_requester_id stamps: PMIX_USERID,
@@ -420,31 +419,44 @@ PMIX_EXPORT bool pmix_server_is_identity_key(const char *key);
  * run, every entry carrying one of them is one it added */
 PMIX_EXPORT bool pmix_server_is_stamped_key(const char *key);
 
+/* True if a request from this peer may carry the identity of the process
+ * that first made it, relayed by the peer: the peer runs as root or as
+ * this server's own user, by the uid its connection established, whatever
+ * kind of process it is. Such a peer can already act as this server can.
+ * See pmix_server_add_requester_id. */
+PMIX_EXPORT bool pmix_server_peer_may_relay(const pmix_peer_t *peer);
+
+/* True if a request carrying this array from this peer carries the
+ * identity of the process that made it, relayed: the peer may relay
+ * (pmix_server_peer_may_relay) and the array holds both a PMIX_USERID and a
+ * PMIX_GRPID. Judge it before the array is stamped. */
+PMIX_EXPORT bool pmix_server_request_relayed(const pmix_peer_t *peer, const pmix_info_t *info,
+                                             size_t ninfo);
+
 /* Mark an array about to be passed up to the host with the identity of
- * the peer the request came from, as its connection established it. The
- * host authorizes on these; see docs/hosts/authorization.rst.
- *  - PMIX_USERID and PMIX_GRPID are the uid and gid recorded for the peer
- *    at connection, always. Any the requester supplied about itself is
- *    dropped.
- *  - PMIX_REQUESTOR_PID is the pid the kernel reported for the peer's
- *    connection - added only when there is one (the local transport, on
- *    a platform that reports it), never over TCP, where the pid on record
- *    is only what the peer's library sent. Any the requester supplied is
- *    dropped.
- *  - PMIX_REQUESTED_GRPID is the group the requester asked to have the
- *    work charged to, if it named one - as PMIX_GRPID (what earlier
- *    releases passed up for it) or PMIX_REQUESTED_GRPID, by number or by
- *    name - always passed on as a uint32. The host decides whether to
- *    accept it.
- *  - The PMIX_ORIGIN_* keys, a relaying host's claim about the process
- *    that first made the request, are passed on untouched: only the host
- *    can judge them.
- * The array is refused (PMIX_ERR_BAD_PARAM) if it names a requested group
- * more than once, or carries any PMIX_ORIGIN_* key more than once, so the
- * host and any check can never read different copies. A requested group
- * that cannot be resolved is refused too (PMIX_ERR_NOT_FOUND for an
- * unknown name, PMIX_ERR_BAD_PARAM for a value of the wrong type). On a
- * refusal the array is left as it was.
+ * the process that made the request. The host authorizes on these; see
+ * docs/hosts/authorization.rst.
+ *  - PMIX_USERID and PMIX_GRPID are identity, never anything else. For a
+ *    relayed request (pmix_server_request_relayed) they are the ones it
+ *    carries - numbers, stamped by the server the requesting process
+ *    connected to and passed on unchanged by every server since - and so
+ *    is a PMIX_REQUESTOR_PID it carries, which must be a pid above zero.
+ *    For any other, they are the uid and gid recorded for the peer at
+ *    connection, and PMIX_REQUESTOR_PID the pid the kernel reported for
+ *    its connection - added only when there is one (the local transport,
+ *    on a platform that reports it), never over TCP, where the pid on
+ *    record is only what the peer's library sent. Anything the requester
+ *    supplied for them is dropped.
+ *  - PMIX_REQUESTED_GRPID is the group the request asks to have the work
+ *    charged to, if it names one, by number or by name - always passed on
+ *    as a uint32, from any requester. The host decides whether to accept
+ *    it.
+ * The array is refused (PMIX_ERR_BAD_PARAM) if it carries any of these
+ * keys more than once, so the host and any check can never read
+ * different copies, or a relayed identity that is not numbers. A
+ * requested group that cannot be resolved is refused too
+ * (PMIX_ERR_NOT_FOUND for an unknown name, PMIX_ERR_BAD_PARAM for a value
+ * of the wrong type). On a refusal the array is left as it was.
  * The stamped entries are appended at the end of the array. The array is
  * replaced by a new one - *info and *ninfo are updated, and the old array
  * is released - so the caller must own it. A NULL/zero array is fine and
@@ -465,15 +477,15 @@ PMIX_EXPORT pmix_status_t pmix_server_add_requester_publisher(pmix_peer_t *peer,
  * process made it: exactly one PMIX_REQUESTOR_IS_TOOL and one
  * PMIX_REQUESTOR_IS_CLIENT, both booleans, as the Standard requires of the
  * spawn upcall. They come from the peer's type recorded at connection; a
- * tool that took a job's identity from its environment is both. Any the
- * requester supplied about itself are dropped. A relaying host's claim
- * about the process that first made the request travels separately, as
- * PMIX_ORIGIN_IS_TOOL/_IS_CLIENT, and pmix_server_add_requester_id - which
- * every caller of this one calls first - refuses duplicates of those. The
- * pair is appended and the array replaced, exactly as
+ * tool that took a job's identity from its environment is both. For a
+ * relayed request - "relayed", as pmix_server_request_relayed said before
+ * the identity was stamped - they are the pair it carries, given both,
+ * which must be booleans; two of either is refused (PMIX_ERR_BAD_PARAM).
+ * Otherwise any the requester supplied about itself are dropped. The pair
+ * is appended and the array replaced, exactly as
  * pmix_server_add_requester_id does. */
 PMIX_EXPORT pmix_status_t pmix_server_add_requester_type(pmix_peer_t *peer, pmix_info_t **info,
-                                                         size_t *ninfo);
+                                                         size_t *ninfo, bool relayed);
 
 /* Access to a namespace by user and group - see
  * docs/hosts/access-control.rst and pmix_server_access.c.
@@ -711,8 +723,8 @@ PMIX_EXPORT pmix_status_t pmix_server_add_requester_proc(pmix_peer_t *peer, pmix
 
 /* A collective (fence, connect, disconnect) is made for all of its
  * participants, so its up-call names no requester: remove any
- * PMIX_USERID, PMIX_GRPID, PMIX_REQUESTOR_PID, PMIX_REQUESTED_GRPID or
- * PMIX_ORIGIN_* among the first nfrom entries of info - the
+ * PMIX_USERID, PMIX_GRPID, PMIX_REQUESTOR_PID or PMIX_REQUESTED_GRPID
+ * among the first nfrom entries of info - the
  * ones a participant sent - and move the entries after them, through
  * ninfo, down to close the gap. The slots freed at the end are left
  * empty. Returns how many were removed, which the caller takes off both

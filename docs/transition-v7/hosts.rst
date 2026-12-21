@@ -54,7 +54,7 @@ Building
   ``NULL``. See :ref:`pmix_server_module_t(5) <man5-pmix_server_module_t>`.
 * **Capability flags** in ``pmix_version.h`` say what this library
   does, for a host's ``configure`` to test: for example
-  ``PMIX_CAP_REQUESTER_ID``, ``PMIX_CAP_ORIGIN_ID``,
+  ``PMIX_CAP_REQUESTER_ID``, ``PMIX_CAP_RELAYED_ID``,
   ``PMIX_CAP_DMODEX_REQUEST2``, ``PMIX_CAP_ACCESS_CHECK``,
   ``PMIX_CAP_DEREG_DEPARTS``, ``PMIX_CAP_NSPACE_UPDATE``, and
   ``PMIX_CAP_SERVER_MODULE_SIZE``.
@@ -184,12 +184,15 @@ Authorizing operations
 ----------------------
 
 * **Every up-call for a client or tool carries** ``PMIX_USERID`` and
-  ``PMIX_GRPID`` - always the connected peer's verified ids - and
-  ``PMIX_REQUESTOR_PID``.
-* **A relayed request** carries the original requester's claimed
-  identity in separate attributes (``PMIX_ORIGIN_*``), and a group the
-  requester asks to be charged to as ``PMIX_REQUESTED_GRPID``. The host
-  decides whether to believe them.
+  ``PMIX_GRPID`` - the ids the requester's connection established - and
+  ``PMIX_REQUESTOR_PID``, and a group the requester asks to be charged
+  to as ``PMIX_REQUESTED_GRPID``. A requester's own ``PMIX_GRPID`` is
+  identity, and is replaced; it is no longer taken as a requested group.
+* **A relayed request** carries those of the process that made it,
+  passed on unchanged by each server on the way. The library keeps them
+  only from a peer running as root or as the server's own user, whatever
+  kind of process it is; from any other peer it stamps the peer's own. A host relaying a request passes on what its up-call
+  carried, unchanged.
 * **The library no longer relays on its own.** A spawn or query that
   a peer sends to a server embedded in a launcher goes to the host's
   up-call. With no up-call, a query is refused; a spawn is started by a

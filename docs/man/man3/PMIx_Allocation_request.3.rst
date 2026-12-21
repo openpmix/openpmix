@@ -156,11 +156,16 @@ PMIx libraries are not required to directly support any attributes for this
 operation. However, any provided attributes must be passed to the host
 environment for processing, and the PMIx library is required to add the
 ``PMIX_USERID`` and ``PMIX_GRPID`` attributes of the client process making the
-request. A request may name a ``PMIX_GRPID`` of its own |mdash| the group, or
-account, the allocation is to be charged to, given as a number or a group
-name; the library passes it (as a number) in place of the process's group, and
-the host environment decides whether the requester may use it. A group name
-that does not resolve fails the request with ``PMIX_ERR_NOT_FOUND``. ``PMIX_USERID`` is always the requesting process's own.
+request, in place of any the request carries. A request may name, with
+``PMIX_REQUESTED_GRPID``, the group or account the allocation is to be charged
+to, given as a number or a group name; the library passes it (as a number)
+beside the process's group, and the host environment decides whether the
+requester may use it. A group name that does not resolve fails the request
+with ``PMIX_ERR_NOT_FOUND``. A ``PMIX_GRPID`` the request carries is not taken
+as such a group: it is replaced like the ``PMIX_USERID``. A host relaying a
+user's request passes on the ``PMIX_USERID`` and ``PMIX_GRPID`` its own up-call
+carried; the server it relays to keeps them when the host runs as root or as
+that server's own user (see :doc:`/hosts/authorization`).
 
 Host environments that implement support for this operation are required to
 support the following attributes:
@@ -312,8 +317,7 @@ Controlling ownership, sharing, and inheritance:
   Which values a requester may give is the host's decision; a host would
   typically accept its own user from any requester, and a group the
   requester belongs to. ``PMIX_USERID`` and ``PMIX_GRPID`` cannot say whom an
-  allocation is for when a host passes a request on: the library sets them
-  to the calling process's own, which is the host's.
+  allocation is for: they say who made the request.
 
 Naming the resources to be activated (for the ``PMIX_ALLOC_ACTIVATE``
 directive):

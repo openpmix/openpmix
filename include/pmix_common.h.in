@@ -318,14 +318,23 @@ typedef uint32_t pmix_rank_t;
 #define PMIX_USERID                         "pmix.euid"             // (uint32_t) effective user id. May also be given as
                                                                     //        a user name (char*), which the PMIx library
                                                                     //        resolves where it is given: the value stored,
-                                                                    //        returned, and passed to a host is the number
+                                                                    //        returned, and passed to a host is the number.
+                                                                    //        On a request passed to a host, the uid of the
+                                                                    //        process that made it, as its connection
+                                                                    //        established - or, from a peer running as root
+                                                                    //        or as the server's own user, the one that peer
+                                                                    //        relayed with PMIX_GRPID for the process it
+                                                                    //        relays for
 #define PMIX_REALGID                        "pmix.rgid"             // (uint32_t) real group id
 #define PMIX_GRPID                          "pmix.egid"             // (uint32_t) effective group id. May also be given as
                                                                     //        a group name (char*), which the PMIx library
                                                                     //        resolves where it is given: the value stored,
                                                                     //        returned, and passed to a host is the number.
                                                                     //        Always one group: the groups a user belongs to
-                                                                    //        are PMIX_USER_GRPIDS
+                                                                    //        are PMIX_USER_GRPIDS. On a request passed to a
+                                                                    //        host, the gid of the process that made it, as
+                                                                    //        PMIX_USERID is its uid - identity, never a group
+                                                                    //        asked for: that is PMIX_REQUESTED_GRPID
 #define PMIX_USER_GRPIDS                    "pmix.ugids"            // (pmix_data_array_t*) the groups a user belongs to - primary
                                                                     //        and supplementary - as an array of group ids
                                                                     //        (uint32_t) or names (char*). Given by the host:
@@ -347,28 +356,14 @@ typedef uint32_t pmix_rank_t;
                                                                     //        reported it for the requester's connection. Set by
                                                                     //        the server library on the requests it passes to its
                                                                     //        host, and only when the kernel reported one - never
-                                                                    //        over TCP. Any value the requester supplied is dropped
+                                                                    //        over TCP. Any value the requester supplied is dropped,
+                                                                    //        unless it relays the request - see PMIX_USERID
 #define PMIX_REQUESTED_GRPID                "pmix.req.grp"          // (uint32_t) group the requester asks to have the
                                                                     //        operation charged to. May also be given as a group
                                                                     //        name (char*), which the server library resolves to
-                                                                    //        the number. A PMIX_GRPID a requester supplies is
-                                                                    //        passed to the host as this attribute. Not checked by
-                                                                    //        the library: the host decides whether the requester
-                                                                    //        may use the group
-#define PMIX_ORIGIN_USERID                  "pmix.orig.euid"        // (uint32_t) effective user id of the process that first
-                                                                    //        made a request, as claimed by a host relaying the
-                                                                    //        request for it. The server library passes it to its
-                                                                    //        host as given: only the host can decide whether the
-                                                                    //        relay - whose own identity is in PMIX_USERID - may
-                                                                    //        speak for another
-#define PMIX_ORIGIN_GRPID                   "pmix.orig.egid"        // (uint32_t) effective group id of the process that first
-                                                                    //        made a request, claimed as PMIX_ORIGIN_USERID is
-#define PMIX_ORIGIN_PID                     "pmix.orig.pid"         // (pid_t) pid of the process that first made a request,
-                                                                    //        claimed as PMIX_ORIGIN_USERID is
-#define PMIX_ORIGIN_IS_TOOL                 "pmix.orig.tool"        // (bool) the process that first made a request is a tool,
-                                                                    //        claimed as PMIX_ORIGIN_USERID is
-#define PMIX_ORIGIN_IS_CLIENT               "pmix.orig.client"      // (bool) the process that first made a request is a client
-                                                                    //        process, claimed as PMIX_ORIGIN_USERID is
+                                                                    //        the number. Passed to the host from any requester,
+                                                                    //        and not checked by the library: the host decides
+                                                                    //        whether the requester may use the group
 #define PMIX_PSET_NAME                      "pmix.pset.nm"          // (char*) The name of the newly defined process set.
 #define PMIX_PSET_NAMES                     "pmix.pset.nms"         // (pmix_data_array_t*) Returns an array of string names of the
                                                                     //          process sets in which the given process is a member.
@@ -1105,9 +1100,8 @@ typedef uint32_t pmix_rank_t;
                                                                     //         that instantiates a session on a user's behalf, so the host
                                                                     //         can record who the session belongs to; and in an allocation
                                                                     //         request, saying whom it is for, and in its answer, saying
-                                                                    //         whom it was granted for. PMIX_USERID cannot say this: the
-                                                                    //         library sets it to the calling process's own user, which is
-                                                                    //         the scheduler's, or the host's when it passes a request on.
+                                                                    //         whom it was granted for. PMIX_USERID cannot say this: it says
+                                                                    //         who made the request, not whom the request is for.
 #define PMIX_ALLOC_GID                      "pmix.alloc.gid"        // (uint32_t) group id the allocation belongs to - see PMIX_ALLOC_UID
 #define PMIX_ALLOC_NUM_CPUS                 "pmix.alloc.ncpus"      // (uint64_t) number of cpus
 #define PMIX_ALLOC_NUM_CPU_LIST             "pmix.alloc.ncpulist"   // (char*) regex of #cpus for each node

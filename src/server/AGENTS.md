@@ -3734,8 +3734,9 @@ misbehave by design).
   requester's `pmix_proc_t` as the up-call's process argument, and the
   requester's identity in the up-call's info or directives array.
   `pmix_server_add_requester_id()` (in `pmix_server_ops.c`) does the
-  second half: exactly one `PMIX_USERID` and one `PMIX_GRPID`, always the
-  ones in `peer->info`, and `PMIX_REQUESTOR_PID` when
+  second half: exactly one `PMIX_USERID` and one `PMIX_GRPID` - the ones
+  in `peer->info`, unless the request is relayed (below) - and
+  `PMIX_REQUESTOR_PID` when
   `pmix_server_verified_pid()` says the pid on record is the kernel's
   (`pmix_rank_info_t::pid_from_kernel`: on the local transport where the
   kernel reports one, and over TCP for a peer of an earlier release whose
@@ -3744,17 +3745,30 @@ misbehave by design).
   Whatever the requester said about itself is dropped, except the group it
   asks to have the work charged to - many sites charge work to a group,
   and a user may ask for a request to be charged to one other than the one
-  it started with. That goes up as `PMIX_REQUESTED_GRPID` (named as that,
-  or as `PMIX_GRPID`, as earlier releases did), for the host to judge.
-  **Relays are the host's business.** A relaying host names the process
-  that first asked with `PMIX_ORIGIN_*`; they pass through untouched and
-  never replace the relay's own identity - the receiving host decides
-  whether that relay may speak for another. There is no flag that makes
-  the library believe a claim, and must not be one: a check made on the
-  sending side enforces nothing, since a user can link their own build
-  or write the bytes themselves. A request carrying a requested group, or
-  any `PMIX_ORIGIN_*` key, more than once is refused, so the host and any
-  check cannot read different copies. It replaces the array, so
+  it started with. That goes up as `PMIX_REQUESTED_GRPID`, named as that
+  and only as that, for the host to judge. `PMIX_GRPID` is identity and
+  never a request: earlier releases turned a supplied one into a requested
+  group, and that read is gone.
+  **A relayed identity is kept by uid, nothing else.** A relaying host
+  passes on the `PMIX_USERID`/`PMIX_GRPID` (and pid, requested group,
+  requestor type) its own up-call carried, unchanged.
+  `pmix_server_peer_may_relay` keeps them only from a peer whose
+  connection-established uid is root or this server's own, whatever its
+  type; from any other peer the connection's ids are stamped in their
+  place. `pmix_server_request_relayed` says whether a given array is
+  relayed (that peer, and both ids present); judge it before stamping,
+  since stamping replaces the array - the spawn handler does, and passes
+  the answer to `pmix_server_add_requester_type`, so the requester type is
+  relayed only with the identity. Relayed ids must be numbers (a name
+  would be an NSS lookup on the progress thread) and a relayed pid above
+  zero. No mark, flag or peer type the peer sends
+  makes the library believe it: a check made on the sending side enforces
+  nothing, since a user can link their own build or write the bytes
+  themselves, and any tool can make itself a server. A relayed uid
+  is kept only with its gid; given either alone, the peer is stamped as
+  itself rather than paired with a guess. A request
+  carrying any identity key more than once is refused, so the host and
+  any check cannot read different copies. It replaces the array, so
   call it on an array the caddy owns, and make sure the caddy's "owns it"
   flag is set afterwards even when the requester sent no array at all.
   An up-call with no array to carry them cannot tell the host, which is

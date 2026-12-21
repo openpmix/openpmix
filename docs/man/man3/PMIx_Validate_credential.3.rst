@@ -134,7 +134,7 @@ Implementations that support the operation but cannot directly process the
 request pass the caller's attributes to the host environment. The library then
 adds the ``PMIX_USERID`` and ``PMIX_GRPID`` of the *caller* |mdash| the process
 asking for the validation |mdash| as the Standard requires, in place of any the
-caller supplied (see :ref:`pmix_server_module_t(5) <man5-pmix_server_module_t>`).
+caller supplied, unless the caller relays the request for another process (see :ref:`pmix_server_module_t(5) <man5-pmix_server_module_t>`).
 They identify who is asking, not who holds the credential; the credential
 holder's user and group IDs are among the results.
 

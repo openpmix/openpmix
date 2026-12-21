@@ -17,23 +17,29 @@ Who is asking
 -------------
 
 Every up-call made for a client or tool identifies the requester - the
-process connected to this server - as its connection established it:
+process connected to this server - as its connection established it, or,
+for a request a peer relays for a process connected elsewhere, as that
+process's server established it (see "Requests that pass through more than
+one server" below):
 
 * **The requester's process ID** is the up-call's ``proc`` argument.
   Where an up-call has no such argument (``iof_pull``,
   ``register_events``), it is ``PMIX_REQUESTOR`` in the info array.
 * **PMIX_USERID** and **PMIX_GRPID** are the uid and gid PMIx
   established when the requester connected. Any the requester put in
-  its request are removed. This is the identity to authorize.
+  its request are removed, unless it relays the request as below. This
+  is the identity to authorize. ``PMIX_GRPID`` is always identity, never
+  a group the request asks for.
 * **PMIX_REQUESTOR_PID** is the pid the kernel reported for the
   requester's connection. It is present only where the kernel reports
   one: on the local transport, on platforms that do. It is never
   present for a peer connected over TCP, where the only pid on record
   is the one the peer's library sent. Any ``PMIX_REQUESTOR_PID`` the
-  requester put in its request is removed.
+  requester put in its request is removed, unless it relays the request.
 * **PMIX_REQUESTED_GRPID** is the group the requester asked to have the
-  work charged to, if it named one - as ``PMIX_REQUESTED_GRPID``, or as
-  ``PMIX_GRPID``, which earlier releases passed up for it. PMIx
+  work charged to, if it named one with ``PMIX_REQUESTED_GRPID``. A
+  ``PMIX_GRPID`` is not taken for one: earlier releases did, and a
+  requester that still sends one has it replaced. PMIx
   resolves a group name to a number but **does not check that the
   requester belongs to the group it names**. If the group matters to
   your decision, check membership yourself, and refuse the request
@@ -48,12 +54,11 @@ Each appears at most once. A few up-calls differ:
   PMIx has already checked that each local caller is a participant.
 * ``publish`` carries only ``PMIX_USERID`` and ``PMIX_GRPID``: its info array
   is the data being published, so nothing more is added that a host might
-  store as a published key. Skip those, and any ``PMIX_ORIGIN_*``, when you
-  store the data.
+  store as a published key. Skip those when you store the data.
 * ``tool_connected2`` carries only what the tool's connection established:
   ``PMIX_USERID``, ``PMIX_GRPID`` and, where there is one,
-  ``PMIX_REQUESTOR_PID``. Any requester pid, requested group,
-  ``PMIX_ORIGIN_*`` or ``PMIX_REQUESTOR`` the tool sent is removed. A tool
+  ``PMIX_REQUESTOR_PID``. Any requester pid, requested group or
+  ``PMIX_REQUESTOR`` the tool sent is removed. A tool
   that asked for an identity of its own is named by ``PMIX_NSPACE`` and
   ``PMIX_RANK``.
 * ``direct_modex`` carries ``PMIX_REQUESTOR``, ``PMIX_USERID``,
@@ -91,34 +96,39 @@ Requests that pass through more than one server
 
 A request can travel through several servers. For example, a workflow
 manager relays a request from its own client to the resource manager,
-or a launcher relays one to a scheduler. Whether to pass a request on,
-and whether to believe what a relay says about who first asked for it,
-is policy - and it belongs to the host at each level. PMIx does not
-make that decision, and does not relay a peer's request on its own: a
-request it cannot serve goes to your up-call, and is refused if you
-have none.
+or a launcher relays one to a scheduler. Whether to pass a request on is
+policy - and it belongs to the host at each level. PMIx does not relay
+a peer's request on its own: a request it cannot serve goes to your
+up-call, and is refused if you have none.
 
-* **What you are told is always the relay.** ``PMIX_USERID``,
-  ``PMIX_GRPID`` and ``PMIX_REQUESTOR_PID`` in an up-call describe the
-  process connected to you, as its connection established it. Nothing
-  a relay sends replaces them. A host that knows nothing of relays
-  therefore judges the request as the relay's own - it fails safe.
-* **What the relay claims comes beside it.** A relay names the process
-  that first made the request with ``PMIX_ORIGIN_USERID``,
-  ``PMIX_ORIGIN_GRPID``, ``PMIX_ORIGIN_PID``, ``PMIX_ORIGIN_IS_TOOL``
-  and ``PMIX_ORIGIN_IS_CLIENT``, and with ``PMIX_REQUESTOR`` for its
-  process ID. PMIx passes these to you untouched - only you can judge
-  them - and refuses a request that carries any of them more than once.
-* **When you accept relays,** decide from the verified identity (and
-  pid) whether this peer may speak for others. If it may, attribute the
-  work to the ``PMIX_ORIGIN_*`` claim, and check any
-  ``PMIX_REQUESTED_GRPID`` against whoever you attribute the work to. If
-  it may not, judge the request as the relay's own, or refuse it.
-* **When you relay a request,** copy the identity you attributed the
-  work to into the ``PMIX_ORIGIN_*`` attributes. At the first hop that
-  is the up-call's own ``PMIX_USERID``, ``PMIX_GRPID`` and
-  ``PMIX_REQUESTOR_PID``. Carry a requested group on as
-  ``PMIX_REQUESTED_GRPID``.
+The identity that travels with a request is the one the server the
+requesting process connected to established for it: that server stamps
+``PMIX_USERID``, ``PMIX_GRPID`` and, where there is one,
+``PMIX_REQUESTOR_PID`` from the connection, and every server after it
+passes them on unchanged.
+
+* **When you relay a request,** pass on the ``PMIX_USERID``,
+  ``PMIX_GRPID``, ``PMIX_REQUESTOR_PID`` and ``PMIX_REQUESTED_GRPID``
+  your up-call gave you, as they are, and for a spawn its
+  ``PMIX_REQUESTOR_IS_TOOL`` and ``PMIX_REQUESTOR_IS_CLIENT``. Never
+  replace them with your own.
+* **What the next server keeps.** A server keeps the identity a peer
+  relays only when that peer runs as root or as the server's own user -
+  by the uid its connection established, whatever kind of process it
+  is. Such a peer can already act as the server can. A host that runs
+  several users' work - a multi-user runtime - runs as root, so what it
+  relays is kept. From any other peer, PMIx stamps the peer's own
+  identity in place of whatever it sent, so a request relayed by another
+  user's process is judged as that process's own: it fails safe. A
+  relayed identity is kept only whole - ``PMIX_USERID`` with its
+  ``PMIX_GRPID``, both numbers - and a request carrying any of these
+  more than once is refused.
+* **A peer of that kind speaks for whoever it names.** Its own request,
+  carrying a ``PMIX_USERID`` and ``PMIX_GRPID``, is taken as made by
+  that user. This is how resource managers already work - SLURM takes a
+  job submitted on another user's behalf only from root or its own
+  user - and it grants nothing such a peer could not do anyway. A
+  request that carries neither is the peer's own.
 * **Carry the identity between your own daemons** when you forward a
   request from one node to another.
 
@@ -229,9 +239,9 @@ Summary for host developers
   ``PMIX_REQUESTED_GRPID``.
 * Before relaying or delivering a ``PMIX_DEBUGGER_RELEASE``, check that
   its raiser may access every job it can reach.
-* Accept a ``PMIX_ORIGIN_*`` claim only from a relay you trust to make
-  it. Carry the identity you attributed the work to in
-  ``PMIX_ORIGIN_*`` when you pass a request to another server.
+* When you pass a request to another server, carry the up-call's
+  ``PMIX_USERID``, ``PMIX_GRPID`` and ``PMIX_REQUESTOR_PID`` on
+  unchanged.
 * Carry the requester's ``PMIX_USERID``, ``PMIX_GRPID`` and
   ``PMIX_REQUESTOR`` with
   :ref:`PMIx_server_dmodex_request2(3) <man3-PMIx_server_dmodex_request2>`
