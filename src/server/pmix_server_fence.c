@@ -101,7 +101,23 @@ static pmix_modex_mark_t *modex_mark_get(pmix_rank_info_t *info, uint64_t sig);
 static pmix_modex_mark_t *modex_mark_find(pmix_rank_info_t *info, uint64_t sig);
 static void modex_log_reclaim(pmix_rank_info_t *info);
 
+static pmix_status_t commit(pmix_peer_t *peer, pmix_buffer_t *buf);
+
+/* The deletions a commit makes - the client's own, and the published
+ * values a re-put withdraws - are sent as one notice to each peer, after
+ * the commit has done what it can: a deletion made before a later part of
+ * the commit failed has still been made */
 pmix_status_t pmix_server_commit(pmix_peer_t *peer, pmix_buffer_t *buf)
+{
+    pmix_status_t rc;
+
+    pmix_server_deleted_begin();
+    rc = commit(peer, buf);
+    pmix_server_deleted_end();
+    return rc;
+}
+
+static pmix_status_t commit(pmix_peer_t *peer, pmix_buffer_t *buf)
 {
     int32_t cnt;
     pmix_status_t rc;
@@ -1349,16 +1365,25 @@ pmix_status_t PMIx_server_collect_job_info(pmix_proc_t *procs, size_t nprocs,
  * server's store is only half of it - every local client that ever
  * looked the key up still has it. This is the other half.
  *
- * Sent to every local client except the one that asked for the deletion,
- * which has already applied it to its own store. It is deliberately not
- * restricted to clients of the affected namespace: a process may have
- * cached data belonging to any namespace it has asked about, and a
- * client that never held the key simply removes nothing.
+ * Sent to every local client and tool that may be answered from what
+ * this server holds of the job the key belongs to
+ * (pmix_server_peer_may_use_copy), except the one that asked for the
+ * deletion, which has already applied it to its own store. For a job the
+ * host registered with us that is its access rule; for one we only hold
+ * a copy of, the job's own processes, root, our own user and the
+ * identities its holder approved. A process may have cached data of any
+ * namespace it was allowed to read, so it is not restricted to the job's
+ * own processes; one that never held the key simply removes nothing. A
+ * process that may not read the job's data here now is not told. A job
+ * we hold no namespace for is told to everyone, as
+ * pmix_server_peer_may_use_copy_nspace allows a name we hold nothing
+ * for.
  *
- * One message per key. Deletions are rare - this is not a path that
- * needs batching, and one message per key keeps the wire format a
- * single-key statement rather than a list whose length has to be
- * screened on receipt.
+ * The notice names one process and lists its deleted keys, each with
+ * its scope. A commit, and each process's part of a modex, gathers its
+ * deletions between pmix_server_deleted_begin() and
+ * pmix_server_deleted_end() and sends one notice to each peer, however
+ * many keys it removed.
  *
  * A peer too old to know the tag never posted a receive for it, so it
  * cannot be reached this way; PMIx_Put refuses a delete against such a
@@ -1374,18 +1399,24 @@ pmix_status_t PMIx_server_collect_job_info(pmix_proc_t *procs, size_t nprocs,
  * own switchyard. Adding a role here would not have fixed that; posting
  * the receive did. The backstop for the next role that forgets is the
  * reserved-tag screen in pmix_server_message_handler(). */
-void pmix_server_notify_deleted(const pmix_proc_t *proc,
-                                pmix_scope_t scope,
-                                const char *key,
-                                pmix_peer_t *skip)
+static void send_deleted(const pmix_proc_t *proc, pmix_peer_t *skip,
+                         const pmix_scope_t *scopes, char *const *keys, size_t nkeys)
 {
+    pmix_namespace_t *ns, *nptr = NULL;
     pmix_peer_t *peer;
     pmix_buffer_t *msg;
     pmix_status_t rc;
+    size_t k;
     int n;
 
-    if (NULL == proc || NULL == key) {
+    if (0 == nkeys) {
         return;
+    }
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (NULL != ns->nspace && PMIX_CHECK_NSPACE_STRICT(ns->nspace, proc->nspace)) {
+            nptr = ns;
+            break;
+        }
     }
     for (n = 0; n < pmix_server_globals.clients.size; n++) {
         peer = (pmix_peer_t *) pmix_pointer_array_get_item(&pmix_server_globals.clients, n);
@@ -1397,28 +1428,164 @@ void pmix_server_notify_deleted(const pmix_proc_t *proc,
         if (PMIX_PEER_IS_EARLIER(peer, 7, 0, 0)) {
             continue;
         }
+        /* the rule a read of the job's data here is held to */
+        if (NULL != nptr && !pmix_server_peer_may_use_copy(peer, nptr)) {
+            continue;
+        }
         msg = PMIX_NEW(pmix_buffer_t);
         if (PMIX_UNLIKELY(NULL == msg)) {
             return;
         }
         PMIX_BFROPS_PACK(rc, peer, msg, proc, 1, PMIX_PROC);
         if (PMIX_SUCCESS == rc) {
-            PMIX_BFROPS_PACK(rc, peer, msg, &scope, 1, PMIX_SCOPE);
+            PMIX_BFROPS_PACK(rc, peer, msg, &nkeys, 1, PMIX_SIZE);
         }
-        if (PMIX_SUCCESS == rc) {
-            PMIX_BFROPS_PACK(rc, peer, msg, &key, 1, PMIX_STRING);
+        for (k = 0; PMIX_SUCCESS == rc && k < nkeys; k++) {
+            PMIX_BFROPS_PACK(rc, peer, msg, &scopes[k], 1, PMIX_SCOPE);
+            if (PMIX_SUCCESS == rc) {
+                PMIX_BFROPS_PACK(rc, peer, msg, &keys[k], 1, PMIX_STRING);
+            }
         }
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
             PMIX_ERROR_LOG(rc);
             PMIX_RELEASE(msg);
             continue;
         }
-        PMIX_PTL_SEND_ONEWAY(rc, peer, msg, PMIX_PTL_TAG_DATA_DELETE);
+        /* Queued at once, not through PMIX_PTL_SEND_ONEWAY's extra hop: we
+         * are on the progress thread, and a reply queued by what called us
+         * - the fence reply after a modex - must not overtake the notice,
+         * or a process told the fence is done reads the deleted key from
+         * its cache */
+        PMIX_PTL_SEND_ONEWAY_INLINE(rc, peer, msg, PMIX_PTL_TAG_DATA_DELETE);
         if (PMIX_SUCCESS != rc) {
             /* the peer is finalized - it has no copy left to correct */
             PMIX_RELEASE(msg);
         }
     }
+}
+
+/* The deletions gathered between pmix_server_deleted_begin() and
+ * pmix_server_deleted_end(): the keys of one process, with one skip.
+ * Progress thread only.
+ *
+ * What is gathered is sent once its keys reach PMIX_DELETED_NOTICE_BYTES,
+ * and gathering starts again. One notice of a commit's every key would
+ * be as large as the commit, and a message to a peer with nothing queued
+ * is always taken (pmix_ptl_base_queue_full) - so a commit of very many
+ * deletes would be held whole for each peer, past the bound on what a
+ * peer may have queued. Notices of this size are each held to it. */
+#define PMIX_DELETED_NOTICE_BYTES (1024 * 1024)
+
+static struct {
+    unsigned depth;
+    pmix_proc_t proc;
+    pmix_peer_t *skip;
+    pmix_scope_t *scopes;
+    char **keys;
+    size_t nkeys;
+    size_t size;
+    size_t bytes;
+} delbatch = {0};
+
+static void deleted_flush(void)
+{
+    size_t k;
+
+    send_deleted(&delbatch.proc, delbatch.skip, delbatch.scopes, delbatch.keys, delbatch.nkeys);
+    for (k = 0; k < delbatch.nkeys; k++) {
+        free(delbatch.keys[k]);
+    }
+    delbatch.nkeys = 0;
+    delbatch.bytes = 0;
+    delbatch.skip = NULL;
+}
+
+/* Add one key to what is gathered. False if there was no room, with
+ * nothing added */
+static bool deleted_add(const pmix_proc_t *proc, pmix_scope_t scope, const char *key,
+                        pmix_peer_t *skip)
+{
+    pmix_scope_t *scopes;
+    char **keys, *k;
+    size_t size;
+
+    if (0 < delbatch.nkeys &&
+        (delbatch.skip != skip || !PMIX_CHECK_NSPACE_STRICT(delbatch.proc.nspace, proc->nspace) ||
+         delbatch.proc.rank != proc->rank)) {
+        deleted_flush();
+    }
+    if (delbatch.nkeys == delbatch.size) {
+        size = (0 == delbatch.size) ? 8 : 2 * delbatch.size;
+        scopes = (pmix_scope_t *) realloc(delbatch.scopes, size * sizeof(pmix_scope_t));
+        if (NULL == scopes) {
+            return false;
+        }
+        delbatch.scopes = scopes;
+        keys = (char **) realloc(delbatch.keys, size * sizeof(char *));
+        if (NULL == keys) {
+            return false;
+        }
+        delbatch.keys = keys;
+        delbatch.size = size;
+    }
+    k = strdup(key);
+    if (NULL == k) {
+        return false;
+    }
+    if (0 == delbatch.nkeys) {
+        PMIX_LOAD_PROCID(&delbatch.proc, proc->nspace, proc->rank);
+        delbatch.skip = skip;
+    }
+    delbatch.scopes[delbatch.nkeys] = scope;
+    delbatch.keys[delbatch.nkeys] = k;
+    delbatch.nkeys++;
+    delbatch.bytes += strlen(k) + 1;
+    if (PMIX_DELETED_NOTICE_BYTES <= delbatch.bytes) {
+        deleted_flush();
+    }
+    return true;
+}
+
+void pmix_server_deleted_begin(void)
+{
+    delbatch.depth++;
+}
+
+void pmix_server_deleted_end(void)
+{
+    if (0 == delbatch.depth) {
+        return;
+    }
+    delbatch.depth--;
+    if (0 == delbatch.depth) {
+        deleted_flush();
+        free(delbatch.scopes);
+        free(delbatch.keys);
+        delbatch.scopes = NULL;
+        delbatch.keys = NULL;
+        delbatch.size = 0;
+    }
+}
+
+void pmix_server_notify_deleted(const pmix_proc_t *proc,
+                                pmix_scope_t scope,
+                                const char *key,
+                                pmix_peer_t *skip)
+{
+    char *k;
+
+    if (NULL == proc || NULL == key) {
+        return;
+    }
+    if (0 < delbatch.depth) {
+        if (deleted_add(proc, scope, key, skip)) {
+            return;
+        }
+        /* no room to gather it: send what was gathered, then this alone */
+        deleted_flush();
+    }
+    k = (char *) key;
+    send_deleted(proc, skip, &scope, &k, 1);
 }
 
 /* Tell our local clients that a datastore segment has been added to, so

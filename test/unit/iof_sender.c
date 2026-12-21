@@ -303,9 +303,15 @@ static pmix_buffer_t *delete_msg(pmix_peer_t *server, const pmix_proc_t *proc)
     pmix_buffer_t *msg = PMIX_NEW(pmix_buffer_t);
     pmix_scope_t scope = PMIX_DEL_INTERNAL;
     char *key = DELKEY;
+    size_t nkeys = 1;
     pmix_status_t rc;
 
+    /* as pmix_server_notify_deleted packs one: the process, the count,
+     * then each key's scope and name */
     PMIX_BFROPS_PACK(rc, server, msg, proc, 1, PMIX_PROC);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, server, msg, &nkeys, 1, PMIX_SIZE);
+    }
     if (PMIX_SUCCESS == rc) {
         PMIX_BFROPS_PACK(rc, server, msg, &scope, 1, PMIX_SCOPE);
     }
