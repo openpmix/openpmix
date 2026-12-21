@@ -510,12 +510,41 @@ static void test_fabric(void)
     check(PMIX_SUCCESS == rc, "second PMIx_Fabric_deregister is a safe no-op");
 }
 
+/* Does a get of our own data return this string for the key? */
+static bool was_stored(const pmix_proc_t *me, const char *key, pmix_info_t *qualifier,
+                       const char *expected)
+{
+    pmix_info_t info[2];
+    pmix_value_t *got = NULL;
+    pmix_status_t rc;
+    size_t n = 1;
+    bool found;
+
+    PMIX_INFO_LOAD(&info[0], PMIX_OPTIONAL, NULL, PMIX_BOOL);
+    if (NULL != qualifier) {
+        PMIX_INFO_XFER(&info[1], qualifier);
+        PMIX_INFO_SET_QUALIFIER(&info[1]);
+        n = 2;
+    }
+    rc = PMIx_Get(me, key, info, n, &got);
+    found = (PMIX_SUCCESS == rc && NULL != got && PMIX_STRING == got->type &&
+             NULL != got->data.string && 0 == strcmp(got->data.string, expected));
+    if (NULL != got) {
+        PMIX_VALUE_RELEASE(got);
+    }
+    PMIX_INFO_DESTRUCT(&info[0]);
+    if (NULL != qualifier) {
+        PMIX_INFO_DESTRUCT(&info[1]);
+    }
+    return found;
+}
+
 /* PMIx_Put screened its key only after a verbose call had already printed
  * it and dereferenced the value's type - and never screened the value at
  * all. pmix_output_verbose() is an ordinary function, so its arguments are
  * evaluated whether or not the channel is enabled: both NULLs crashed
  * before any check could reject them. */
-static void test_put_bad_params(void)
+static void test_put_bad_params(const pmix_proc_t *me)
 {
     pmix_value_t val;
     pmix_status_t rc;
@@ -536,12 +565,16 @@ static void test_put_bad_params(void)
     rc = PMIx_Put(PMIX_GLOBAL, longkey, &val);
     check(PMIX_ERR_BAD_PARAM == rc, "PMIx_Put(oversized key) rejected");
 
-    /* the "pmix" prefix belongs to the Standard and the library, which
-     * PMIx_Put(3) has always said - it just was not enforced */
+    /* the "pmix" prefix belongs to the Standard and the library. Putting
+     * such a key is a violation that earlier releases ignored, so the
+     * value is dropped and success is reported */
     rc = PMIx_Put(PMIX_GLOBAL, PMIX_HOSTNAME, &val);
-    check(PMIX_ERR_BAD_PARAM == rc, "PMIx_Put(reserved key) rejected");
+    check(PMIX_SUCCESS == rc, "PMIx_Put(reserved key) reports success");
+    check(!was_stored(me, PMIX_HOSTNAME, NULL, "somevalue"), "PMIx_Put(reserved key) dropped");
     rc = PMIx_Put(PMIX_GLOBAL, "pmix.made.up", &val);
-    check(PMIX_ERR_BAD_PARAM == rc, "PMIx_Put(any pmix-prefixed key) rejected");
+    check(PMIX_SUCCESS == rc, "PMIx_Put(any pmix-prefixed key) reports success");
+    check(!was_stored(me, "pmix.made.up", NULL, "somevalue"),
+          "PMIx_Put(any pmix-prefixed key) dropped");
 
     /* a qualified value is stored under its first element's key, so that
      * key is held to the same rule; a qualifier may use any key */
@@ -550,7 +583,7 @@ static void test_put_bad_params(void)
         pmix_data_array_t qarr;
         pmix_value_t qv;
 
-        PMIX_INFO_LOAD(&qual[0], PMIX_HOSTNAME, "planted", PMIX_STRING);
+        PMIX_INFO_LOAD(&qual[0], "pmix.made.up", "planted", PMIX_STRING);
         PMIX_INFO_LOAD(&qual[1], "client.api.qualifier", "q", PMIX_STRING);
         PMIX_INFO_SET_QUALIFIER(&qual[1]);
         qarr.type = PMIX_INFO;
@@ -560,8 +593,10 @@ static void test_put_bad_params(void)
         qv.type = PMIX_DATA_ARRAY;
         qv.data.darray = &qarr;
         rc = PMIx_Put(PMIX_GLOBAL, PMIX_QUALIFIED_VALUE, &qv);
-        check(PMIX_ERR_BAD_PARAM == rc,
-              "PMIx_Put(qualified value of a reserved key) rejected");
+        check(PMIX_SUCCESS == rc,
+              "PMIx_Put(qualified value of a reserved key) reports success");
+        check(!was_stored(me, "pmix.made.up", &qual[1], "planted"),
+              "PMIx_Put(qualified value of a reserved key) dropped");
         PMIX_INFO_DESTRUCT(&qual[0]);
         PMIX_INFO_DESTRUCT(&qual[1]);
 
@@ -578,6 +613,8 @@ static void test_put_bad_params(void)
     /* and the well-formed call still works */
     rc = PMIx_Put(PMIX_GLOBAL, "client.api.putkey", &val);
     check(PMIX_SUCCESS == rc, "PMIx_Put with valid arguments succeeds");
+    check(was_stored(me, "client.api.putkey", NULL, "somevalue"),
+          "PMIx_Put with valid arguments stores the value");
 
     PMIX_VALUE_DESTRUCT(&val);
 }
@@ -948,7 +985,7 @@ int main(int argc, char **argv)
     test_get_pointer_and_static();
     test_get_hostname_qualifier();
     test_get_scope_qualifier();
-    test_put_bad_params();
+    test_put_bad_params(&myproc);
     test_out_parameter_checks();
     test_compute_distances();
     test_spawn_bad_params();

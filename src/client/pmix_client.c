@@ -2569,21 +2569,41 @@ PMIX_EXPORT pmix_status_t PMIx_Put(pmix_scope_t scope,
     if (PMIX_UNLIKELY(NULL == key || PMIX_MAX_KEYLEN < pmix_keylen(key))) {
         return PMIX_ERR_BAD_PARAM;
     }
-    /* The "pmix" prefix belongs to the Standard and the library, and
-     * PMIx_Put(3) has always said so - a key using it is PMIX_ERR_BAD_PARAM.
-     * Nothing enforced it, so such a key was accepted silently, stored,
-     * and carried into a modex alongside the reserved keys the library
-     * puts there itself.
+    /* ***** ACCOMMODATION OF A STANDARD VIOLATION *****
      *
-     * PMIX_QUALIFIED_VALUE is the one exception, and it is not a hole:
-     * the same man page documents it as *the* way to post a value with
-     * qualifiers, the caller's own key being the first element of the
-     * data array it carries. So the prefix is refused except for that
-     * one carrier - and for the carrier, the first element's key is held
-     * to the same rule, since that is the key the value is stored under.
-     * Its qualifiers may carry any key. */
+     * The PMIx Standard reserves the "pmix" prefix: a caller must not put
+     * a key that begins with it. Doing so is an error in the caller, and
+     * nothing here makes it legal.
+     *
+     * Earlier releases never checked for it, so the violation was ignored
+     * and callers that commit it have gone unnoticed. Some are in released
+     * libraries that treat an error from PMIx_Put as fatal, and we cannot
+     * know who they all are or which keys they use. So we do not return an
+     * error: ANY reserved key is silently dropped - neither stored nor sent
+     * to the server - and the call reports success. Set the
+     * pmix_client_base_verbose MCA parameter to 1 or more to be told.
+     *
+     * The value must be dropped, not accepted: reserved keys carry what
+     * the host and the library say about a job, and the datastore acts on
+     * some of them. The server drops them from a commit for the same
+     * reason - see pmix_server_commit.
+     *
+     * PMIX_QUALIFIED_VALUE is not a violation: it is the documented way to
+     * post a value with qualifiers, the caller's own key being the first
+     * element of the data array it carries. That key is the one the value
+     * is stored under, so it is held to the same rule. The qualifiers
+     * after it may carry any key. */
     if (PMIX_UNLIKELY(!pmix_value_may_be_put(key, val))) {
-        return PMIX_ERR_BAD_PARAM;
+        if (0 < pmix_output_get_verbosity(pmix_client_globals.base_output)) {
+            /* for a qualified value, name the key inside the carrier */
+            const char *rkey = key;
+            if (PMIx_Check_key(key, PMIX_QUALIFIED_VALUE)) {
+                rkey = ((const pmix_info_t *) val->data.darray->array)[0].key;
+            }
+            pmix_show_help("help-pmix-runtime.txt", "reserved-key-dropped", true,
+                           pmix_globals.myid.nspace, pmix_globals.myid.rank, rkey);
+        }
+        return PMIX_SUCCESS;
     }
     /* A delete names a key to remove and carries no value; anything else
      * must have one, since _putfn dereferences it. */

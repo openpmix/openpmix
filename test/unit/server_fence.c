@@ -1187,7 +1187,7 @@ static bool kept_bucket_has(const char *key)
 /* --------------------------------------------------------------------
  * A commit carries only keys a process may put.
  *
- * PMIx_Put refuses the "pmix" prefix except for PMIX_QUALIFIED_VALUE
+ * PMIx_Put drops the "pmix" prefix except for PMIX_QUALIFIED_VALUE
  * (pmix_key_may_be_put), and pmix_server_commit drops any other such key
  * a commit carries - from the store and from the modex log - while
  * storing the ordinary keys around it, in its own scope block and in
