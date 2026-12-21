@@ -2829,7 +2829,7 @@ static bool server_sets(const char *key)
 }
 
 /* The keys that say who is asking, or for whom - PMIX_REQUESTOR_PID,
- * PMIX_REQUESTED_GRPID, PMIX_ORIGIN_* and PMIX_REQUESTOR - which a
+ * PMIX_REQUESTED_GRPID and PMIX_REQUESTOR - which a
  * connecting tool does not pass to the host: its connection is the only
  * identity the host is given for it */
 static bool tool_drops(const char *key)

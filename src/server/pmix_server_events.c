@@ -1467,8 +1467,10 @@ pmix_status_t pmix_server_event_recvd_from_client(pmix_peer_t *peer, pmix_buffer
 
     /* Say who raised it - the host decides by that whether to pass the
      * event on (a debugger release reaching another user's job, say), so
-     * it is the identity the connection established, not one the client
-     * wrote into the event. The array's last slot is the spare kept for
+     * it is the identity pmix_server_add_requester_id gives - the one the
+     * connection established, or the one a peer running as root or as our
+     * own user relays - never one an ordinary client wrote into the
+     * event. The array's last slot is the spare kept for
      * the marker below: stamp the entries before it, then give the marker
      * a slot again */
     {

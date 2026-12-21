@@ -278,22 +278,28 @@ static bool is_stamped_key(const char *key)
             PMIx_Check_key(key, PMIX_REQUESTED_GRPID));
 }
 
-/* A relaying host's claim about the process that first made a request */
-static bool is_origin_key(const char *key)
-{
-    return (PMIx_Check_key(key, PMIX_ORIGIN_USERID) || PMIx_Check_key(key, PMIX_ORIGIN_GRPID) ||
-            PMIx_Check_key(key, PMIX_ORIGIN_PID) || PMIx_Check_key(key, PMIX_ORIGIN_IS_TOOL) ||
-            PMIx_Check_key(key, PMIX_ORIGIN_IS_CLIENT));
-}
-
 bool pmix_server_is_identity_key(const char *key)
 {
-    return is_stamped_key(key) || is_origin_key(key);
+    return is_stamped_key(key);
 }
 
 bool pmix_server_is_stamped_key(const char *key)
 {
     return is_stamped_key(key);
+}
+
+/* May this peer hand us a request with the identity of the process that
+ * first made it already stamped - a server relaying what one of its own
+ * clients asked? Only a process running as root or as our own user, which
+ * we take at its word as we take our own: it can already act as we can.
+ * What kind of process it is makes no difference. The uid is the one the
+ * connection established, never one the peer stated. */
+bool pmix_server_peer_may_relay(const pmix_peer_t *peer)
+{
+    if (NULL == peer || NULL == peer->info) {
+        return false;
+    }
+    return (0 == peer->info->uid || geteuid() == peer->info->uid);
 }
 
 /* The pid the kernel reported for the peer's connection: on the local
@@ -310,70 +316,109 @@ bool pmix_server_verified_pid(const pmix_peer_t *peer, pid_t *pid)
     return true;
 }
 
-/* Stamp the requester's identity - with the pid the kernel reported and
- * the group it asked for when "all", and only its uid and gid when not */
+bool pmix_server_request_relayed(const pmix_peer_t *peer, const pmix_info_t *info,
+                                 size_t ninfo)
+{
+    bool uid = false, gid = false;
+    size_t n;
+
+    if (!pmix_server_peer_may_relay(peer)) {
+        return false;
+    }
+    for (n = 0; NULL != info && n < ninfo; n++) {
+        if (PMIx_Check_key(info[n].key, PMIX_USERID)) {
+            uid = true;
+        } else if (PMIx_Check_key(info[n].key, PMIX_GRPID)) {
+            gid = true;
+        }
+    }
+    return uid && gid;
+}
+
+/* Stamp the requester's identity - with its pid and the group it asked
+ * for when "all", and only its uid and gid when not */
 static pmix_status_t stamp_requester(pmix_peer_t *peer, pmix_info_t **info, size_t *ninfo,
                                      bool all)
 {
     pmix_info_t *old = *info, *new;
-    size_t n, k, m, nold = *ninfo, norigin[5] = {0, 0, 0, 0, 0};
-    const char *origins[5] = {PMIX_ORIGIN_USERID, PMIX_ORIGIN_GRPID, PMIX_ORIGIN_PID,
-                              PMIX_ORIGIN_IS_TOOL, PMIX_ORIGIN_IS_CLIENT};
+    size_t n, m, nold = *ninfo;
+    size_t nuid = 0, ngid = 0, npid = 0, nreq = 0;
+    const pmix_info_t *cuid = NULL, *cgid = NULL, *cpid = NULL, *creq = NULL;
     uint32_t id, gid, reqgid = 0;
-    bool have_req = false, have_pid;
+    bool have_req = false, have_pid = false, relayed;
     pid_t pid = 0;
     pmix_status_t rc;
 
     if (NULL == peer || NULL == peer->info) {
         return PMIX_ERR_BAD_PARAM;
     }
-    /* The requester is who its connection says it is. What it says about
-     * itself is dropped - except the group it asks to be charged to,
-     * which goes to the host as a request (PMIX_REQUESTED_GRPID), for the
-     * host to judge. Asked for as PMIX_GRPID or PMIX_REQUESTED_GRPID, by
-     * number or by name - but once: two would let the host and a check
-     * read different ones. A name that cannot be resolved refuses the
-     * request rather than quietly charging it to another group */
+    /* each identity key at most once: two would let the host and a check
+     * read different ones */
     for (n = 0; n < nold; n++) {
-        if (PMIx_Check_key(old[n].key, PMIX_GRPID) ||
-            PMIx_Check_key(old[n].key, PMIX_REQUESTED_GRPID)) {
-            if (have_req) {
-                return PMIX_ERR_BAD_PARAM;
-            }
-            rc = pmix_util_gid_from_value(&old[n].value, &reqgid);
-            if (PMIX_SUCCESS != rc) {
-                return rc;
-            }
-            have_req = true;
-            continue;
-        }
-        /* A relaying host's claim about who first made the request is
-         * passed up untouched - only the host can judge it - but once
-         * each, for the same reason */
-        for (k = 0; k < 5; k++) {
-            if (PMIx_Check_key(old[n].key, origins[k])) {
-                if (0 < norigin[k]) {
-                    return PMIX_ERR_BAD_PARAM;
-                }
-                ++norigin[k];
-                break;
-            }
+        if (PMIx_Check_key(old[n].key, PMIX_USERID)) {
+            cuid = &old[n];
+            ++nuid;
+        } else if (PMIx_Check_key(old[n].key, PMIX_GRPID)) {
+            cgid = &old[n];
+            ++ngid;
+        } else if (PMIx_Check_key(old[n].key, PMIX_REQUESTOR_PID)) {
+            cpid = &old[n];
+            ++npid;
+        } else if (PMIx_Check_key(old[n].key, PMIX_REQUESTED_GRPID)) {
+            creq = &old[n];
+            ++nreq;
         }
     }
-    id = (uint32_t) peer->info->uid;
-    gid = (uint32_t) peer->info->gid;
-    have_pid = all && pmix_server_verified_pid(peer, &pid);
-    if (!all) {
-        have_req = false;
+    if (1 < nuid || 1 < ngid || 1 < npid || 1 < nreq) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+
+    /* PMIX_USERID and PMIX_GRPID are the identity of the process that made
+     * the request, stamped by the server it connected to and passed on
+     * unchanged by every server since. We keep them only from a peer
+     * running as root or as our own user (pmix_server_peer_may_relay), and
+     * only together; from any other peer, or given one alone, the
+     * connection's identity replaces them */
+    relayed = pmix_server_request_relayed(peer, old, nold);
+    if (relayed) {
+        /* relayed ids are numbers, as the first server stamped them:
+         * PMIx_Value_get_number takes no name, so none is looked up here */
+        if (PMIX_SUCCESS != PMIx_Value_get_number(&cuid->value, &id, PMIX_UINT32) ||
+            PMIX_SUCCESS != PMIx_Value_get_number(&cgid->value, &gid, PMIX_UINT32)) {
+            return PMIX_ERR_BAD_PARAM;
+        }
+        if (all && NULL != cpid) {
+            if (PMIX_SUCCESS != PMIx_Value_get_number(&cpid->value, &pid, PMIX_PID) ||
+                0 >= pid) {
+                return PMIX_ERR_BAD_PARAM;
+            }
+            have_pid = true;
+        }
+    } else {
+        id = (uint32_t) peer->info->uid;
+        gid = (uint32_t) peer->info->gid;
+        have_pid = all && pmix_server_verified_pid(peer, &pid);
+    }
+    /* A group the request asks to have the work charged to - by number or
+     * by name - goes to the host as a request, for the host to judge,
+     * whoever sent it. A name that cannot be resolved refuses the request
+     * rather than quietly charging it to another group. PMIX_GRPID is
+     * always identity, never a request */
+    if (all && NULL != creq) {
+        rc = pmix_util_gid_from_value(&creq->value, &reqgid);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+        have_req = true;
     }
 
     new = PMIx_Info_create(nold + 4);
     if (NULL == new) {
         return PMIX_ERR_NOMEM;
     }
-    /* move every entry except the identity the requester supplied - the
-     * entries are moved, not copied, so the old block is released below
-     * without destructing them */
+    /* move every entry except the identity keys - the entries are moved,
+     * not copied, so the old block is released below without destructing
+     * them */
     m = 0;
     for (n = 0; n < nold; n++) {
         if (is_stamped_key(old[n].key)) {
@@ -417,20 +462,43 @@ pmix_status_t pmix_server_add_requester_publisher(pmix_peer_t *peer, pmix_info_t
 }
 
 pmix_status_t pmix_server_add_requester_type(pmix_peer_t *peer, pmix_info_t **info,
-                                             size_t *ninfo)
+                                             size_t *ninfo, bool relayed)
 {
     pmix_info_t *old = *info, *new;
     size_t n, m, nold = *ninfo;
     bool tool, client;
+    const pmix_info_t *rtool = NULL, *rclient = NULL;
+    size_t ntool = 0, nclient = 0;
 
     if (NULL == peer || NULL == peer->info) {
         return PMIX_ERR_BAD_PARAM;
     }
-    /* what the connection says the requester is. What it says about
-     * itself is dropped; a relaying host's claim about who first made the
-     * request travels separately, as PMIX_ORIGIN_IS_TOOL/_IS_CLIENT */
+    for (n = 0; n < nold; n++) {
+        if (PMIx_Check_key(old[n].key, PMIX_REQUESTOR_IS_TOOL)) {
+            rtool = &old[n];
+            ++ntool;
+        } else if (PMIx_Check_key(old[n].key, PMIX_REQUESTOR_IS_CLIENT)) {
+            rclient = &old[n];
+            ++nclient;
+        }
+    }
+    if (relayed && (1 < ntool || 1 < nclient)) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    /* what the connection says the requester is - or, for a request whose
+     * identity was relayed (pmix_server_request_relayed, judged before the
+     * identity was stamped), the pair the relay passes on with it, given
+     * both, as booleans. What any other requester says about itself is
+     * dropped */
     tool = PMIX_PEER_IS_TOOL(peer) ? true : false;
     client = PMIX_PEER_IS_CLIENT(peer) ? true : false;
+    if (relayed && NULL != rtool && NULL != rclient) {
+        if (PMIX_BOOL != rtool->value.type || PMIX_BOOL != rclient->value.type) {
+            return PMIX_ERR_BAD_PARAM;
+        }
+        tool = rtool->value.data.flag;
+        client = rclient->value.data.flag;
+    }
     new = PMIx_Info_create(nold + 2);
     if (NULL == new) {
         return PMIX_ERR_NOMEM;
@@ -1540,6 +1608,10 @@ pmix_status_t pmix_server_spawn(pmix_peer_t *peer, pmix_buffer_t *buf,
     cd->copied = true;
 
     if (NULL != pmix_host_server.spawn) {
+        /* whether the identity is one a relay passes on - judged before it
+         * is stamped */
+        bool relayed = pmix_server_request_relayed(peer, cd->info, cd->ninfo);
+
         /* pass the requester's identity to the host */
         rc = pmix_server_add_requester_id(peer, &cd->info, &cd->ninfo);
         if (PMIX_SUCCESS != rc) {
@@ -1549,7 +1621,7 @@ pmix_status_t pmix_server_spawn(pmix_peer_t *peer, pmix_buffer_t *buf,
         /* ...and whether it is a tool or a client. The name alone cannot
          * say: a tool started by one of a job's processes inherits that
          * process's identity, and its launch is not that process's spawn */
-        rc = pmix_server_add_requester_type(peer, &cd->info, &cd->ninfo);
+        rc = pmix_server_add_requester_type(peer, &cd->info, &cd->ninfo, relayed);
         if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
             goto cleanup;

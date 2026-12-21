@@ -42,8 +42,7 @@
  *
  * What the host is given for a tool: the uid, gid and pid its connection
  * established, once each, whatever the tool's own info says - and none of
- * the requester pid, requester, requested groups or origin uids the tool
- * named. The tool still connects.
+ * the requester pid, requester or requested groups the tool named. The tool still connects.
  *
  * Each case runs in a server of its own, which execs this program as its
  * clients. They signal the server over pipes whose descriptors are in
@@ -431,14 +430,14 @@ static int run_holder(void)
 #define RI_NO_GROUP "ptl-exec-no-such-group"
 
 /* a tool whose own info names a requester pid, a requester, two groups to
- * be charged to (one no system has) and two origin uids: it connects, and
- * none of them reaches the host */
+ * be charged to (one no system has): it connects, and none of them reaches
+ * the host */
 static int run_id_tool(void)
 {
-    pmix_info_t info[6];
+    pmix_info_t info[4];
     pmix_proc_t me, other;
     pid_t toolpid = 1;
-    uint32_t origin = 4242, gid = (uint32_t) getegid();
+    uint32_t gid = (uint32_t) getegid();
     pmix_status_t rc;
     size_t n;
 
@@ -447,11 +446,8 @@ static int run_id_tool(void)
     PMIX_INFO_LOAD(&info[1], PMIX_REQUESTOR, &other, PMIX_PROC);
     PMIX_INFO_LOAD(&info[2], PMIX_REQUESTED_GRPID, &gid, PMIX_UINT32);
     PMIX_INFO_LOAD(&info[3], PMIX_REQUESTED_GRPID, RI_NO_GROUP, PMIX_STRING);
-    PMIX_INFO_LOAD(&info[4], PMIX_ORIGIN_USERID, &origin, PMIX_UINT32);
-    ++origin;
-    PMIX_INFO_LOAD(&info[5], PMIX_ORIGIN_USERID, &origin, PMIX_UINT32);
-    rc = PMIx_tool_init(&me, info, 6);
-    for (n = 0; n < 6; n++) {
+    rc = PMIx_tool_init(&me, info, 4);
+    for (n = 0; n < 4; n++) {
         PMIX_INFO_DESTRUCT(&info[n]);
     }
     if (PMIX_SUCCESS != rc) {
@@ -508,7 +504,7 @@ static bool refuse_new_tools = false;
 /* what the host was given for the last tool: how many of each identity key,
  * and the value of the last uid, gid and requester pid */
 static struct {
-    int nuid, ngid, npid, nrequestor, nreqgrp, norigin;
+    int nuid, ngid, npid, nrequestor, nreqgrp;
     uint32_t uid, gid;
     pid_t pid;
 } toolid;
@@ -528,8 +524,6 @@ static void record_tool_id(const pmix_info_t *info)
         ++toolid.nrequestor;
     } else if (PMIx_Check_key(info->key, PMIX_REQUESTED_GRPID)) {
         ++toolid.nreqgrp;
-    } else if (PMIx_Check_key(info->key, PMIX_ORIGIN_USERID)) {
-        ++toolid.norigin;
     }
 }
 
@@ -975,8 +969,8 @@ static int run_died(char *self)
     return CHILD_PASS;
 }
 
-/* a tool naming its own requester pid, requester, requested groups and
- * origin uids: the host is given the uid, gid and pid of its connection
+/* a tool naming its own requester pid, requester and requested groups:
+ * the host is given the uid, gid and pid of its connection
  * once each, and none of what the tool named */
 static int run_tool_identity(char *self)
 {
@@ -995,12 +989,12 @@ static int run_tool_identity(char *self)
     }
     if (1 != toolid.nuid || (uint32_t) geteuid() != toolid.uid || 1 != toolid.ngid ||
         (uint32_t) getegid() != toolid.gid || 1 != toolid.npid || cl.pid != toolid.pid ||
-        0 != toolid.nrequestor || 0 != toolid.nreqgrp || 0 != toolid.norigin) {
+        0 != toolid.nrequestor || 0 != toolid.nreqgrp) {
         fprintf(stdout,
                 "    the host was given %d uid (%u), %d gid (%u), %d requester pid (%ld, the "
-                "tool is %ld), %d requester, %d requested group, %d origin uid\n",
+                "tool is %ld), %d requester, %d requested group\n",
                 toolid.nuid, toolid.uid, toolid.ngid, toolid.gid, toolid.npid, (long) toolid.pid,
-                (long) cl.pid, toolid.nrequestor, toolid.nreqgrp, toolid.norigin);
+                (long) cl.pid, toolid.nrequestor, toolid.nreqgrp);
         return CHILD_FAIL;
     }
     return CHILD_PASS;
