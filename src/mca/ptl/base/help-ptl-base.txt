@@ -706,7 +706,8 @@ process's environment. The server could not do so:
 The connection has been refused, and every later one the server cannot
 identify will be too. A server can identify a process of this host
 that runs as the server's own user, or any process when the server
-runs as root, on Linux and macOS.
+runs as root, on Linux and macOS. On Linux, a server in a user
+namespace can identify only the processes in that namespace.
 
 The remedy is to rebuild the application against PMIx v7.0 or later,
 which connects on the local socket and presents its token itself.
