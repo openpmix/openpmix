@@ -3766,7 +3766,8 @@ misbehave by design).
   see `docs/hosts/access-control.rst`. Each `pmix_namespace_t` carries a
   `pmix_access_t`: the owner uid/gid, where the owner came from
   (`pmix_owner_source_t`), and the extra users and groups allowed.
-  - Recorded by `pmix_server_access_set()` from the host's
+  - Recorded by `pmix_server_access_prepare()` and
+    `pmix_server_access_apply()` from the host's
     `register_nspace` info (`PMIX_USERID`, `PMIX_GRPID`,
     `PMIX_ACCESS_PERMISSIONS` or its `PMIX_ACCESS_USERIDS` /
     `PMIX_ACCESS_GRPIDS`, top level or in a `PMIX_JOB_INFO_ARRAY`). A
@@ -3795,11 +3796,25 @@ misbehave by design).
     (`pmix_server_access_owner_fits()`), before anything about the rank
     changes. `_register_nspace` refuses the same way an owner
     (`PMIX_USERID`, `PMIX_GRPID`) that is not the uid and gid of every
-    rank the namespace already holds - a host may register clients first
-    - through `pmix_server_access_set()`'s `misfit`. Nothing changes on
-    either refusal. gds/shmem3 shares a session copy among the jobs of
-    one user by this owner, and a job's data is shared among its
-    processes. `test/unit/server_access.c` covers both.
+    rank the namespace already holds (a host may register clients
+    first), through `pmix_server_access_prepare()`'s `misfit`. Nothing
+    changes on either refusal. gds/shmem3 shares a session copy among the
+    jobs of one user by this owner, and a job's data is shared among its
+    processes. `test/unit/server_access.c` covers both refusals.
+  - **`_register_nspace` checks the owner and access attributes before
+    it changes anything.** The update checks (a namespace not
+    registered, `PMIX_ERR_NOT_FOUND`; job data without the job's size)
+    come first. Then `pmix_server_access_prepare()` reads and checks the
+    owner and access lists into a `pmix_access_change_t`, changing
+    nothing, and `owner_groups()` parses `PMIX_USER_GRPIDS` for a job
+    that will have an owner. Only then is a self-started tool's
+    namespace taken back or a new one created, and
+    `pmix_server_access_apply()`, which cannot fail, records the change.
+    A registration refused for any of these leaves an existing job's
+    owner, and a tool holding the name, as they were. What is checked
+    later - the job data itself, by `update_job_data` and the gds
+    modules - can still fail after the change is applied, and is not
+    undone.
   - The one rule is `pmix_server_access_check(user, access)`: root, the
     server's own user, the owner, a listed user, or a member of a listed
     group. `pmix_server_access_permitted(uid, gid, nptr)` applies it to a
@@ -3816,7 +3831,7 @@ misbehave by design).
     lists, which also judge TCP peers and relayed requests.
   - A user's groups (`pmix_user_t`) are **only what the host gives**:
     `PMIX_USER_GRPIDS` for a job's owner in `register_nspace`
-    (`register_owner_groups`), or with `PMIX_USERID` in
+    (`owner_groups()`, then `pmix_server_user_register()`), or with `PMIX_USERID` in
     `register_resources` (a single `PMIX_GRPID` there is that group
     alone; an array is refused). `pmix_server_user_register()` keeps them.
     **The library never looks a user's groups up** - no NSS call for

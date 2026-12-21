@@ -619,18 +619,33 @@ PMIX_EXPORT bool pmix_server_event_may_reach(const pmix_notify_caddy_t *cd,
 PMIX_EXPORT pmix_status_t pmix_server_event_raiser_groups(const pmix_peer_t *raiser,
                                                           gid_t **gids, size_t *ngids);
 
-/* Record the owner and access list a host registration gives for nptr -
+/* What a host registration gives for a job's owner and access list -
  * PMIX_USERID, PMIX_GRPID and PMIX_ACCESS_PERMISSIONS (or its
  * PMIX_ACCESS_USERIDS / PMIX_ACCESS_GRPIDS), at the top level or inside a
- * PMIX_JOB_INFO_ARRAY. Names must already be resolved. An owner id that is
- * not a number is ignored, as it always has been; a malformed access list
- * returns PMIX_ERR_BAD_PARAM and changes nothing. So does an owner that is
- * not the user and group of every process nptr already holds, with
- * *misfit (if given) the first such process and named->uid / named->gid
- * (if given) the owner named. */
-PMIX_EXPORT pmix_status_t pmix_server_access_set(pmix_namespace_t *nptr, const pmix_info_t *info,
-                                                 size_t ninfo, pmix_rank_info_t **misfit,
-                                                 pmix_access_t *named);
+ * PMIX_JOB_INFO_ARRAY - read and checked, not yet applied */
+typedef struct {
+    pmix_access_t acc;  // the owner, and the lists given (held here)
+    bool empty;         // the registration gave nothing
+    bool uids_given, gids_given, gid_given;
+} pmix_access_change_t;
+
+/* Read and check what a registration gives for nptr - NULL for a job not
+ * yet created - changing nothing but chg. An owner id that is not a number
+ * is ignored, as it always has been; a malformed access list returns
+ * PMIX_ERR_BAD_PARAM. So does an owner that is not the user and group of
+ * every process nptr already holds, with *misfit (if given) the first such
+ * process and named->uid / named->gid (if given) the owner named,
+ * named->gid (gid_t) -1 for a group not given. On success chg holds the
+ * change: apply it, or free it */
+PMIX_EXPORT pmix_status_t pmix_server_access_prepare(const pmix_namespace_t *nptr,
+                                                     const pmix_info_t *info, size_t ninfo,
+                                                     pmix_access_change_t *chg,
+                                                     pmix_rank_info_t **misfit,
+                                                     pmix_access_t *named);
+/* Apply a checked change to nptr. It cannot fail, and frees chg */
+PMIX_EXPORT void pmix_server_access_apply(pmix_namespace_t *nptr, pmix_access_change_t *chg);
+/* Free a checked change that is not applied */
+PMIX_EXPORT void pmix_server_access_change_free(pmix_access_change_t *chg);
 
 /* Set nptr's owner from a source of the given strength - only a stronger
  * source replaces the user (see pmix_owner_source_t), and the group is
