@@ -1345,6 +1345,15 @@ static pmix_status_t register_info(pmix_peer_t *peer,
     return PMIX_SUCCESS;
 }
 
+/* What this delivery will add to ns->ndelivered once the switchyard has
+ * queued it: one, unless the peer's rank was counted already - it is a
+ * process that connected again (see the PMIX_REQ_CMD arm of
+ * pmix_server_switchyard) */
+static size_t delivery_counts(const pmix_peer_t *peer)
+{
+    return peer->info->jobdata_counted ? 0 : 1;
+}
+
 /* the purpose of this function is to pack the job-level
  * info stored in the pmix_namespace_t into a buffer and send
  * it to the given client */
@@ -1388,9 +1397,12 @@ static pmix_status_t hash_register_job_info(struct pmix_peer_t *pr, pmix_buffer_
          * nlocalprocs deliveries that actually happen, and the cached
          * copy was held until the namespace itself went away. A job the
          * host has grown can have had more deliveries than its count
-         * held at the time, so "at least" rather than "exactly". */
+         * held at the time, so "at least" rather than "exactly". A rank
+         * already counted - a process that connected again - is not
+         * counted again (jobdata_counted), so it does not bring the
+         * count closer either. */
         if (!PMIX_PEER_IS_LAUNCHER(pmix_globals.mypeer) &&
-            ns->ndelivered + 1 >= ns->nlocalprocs) {
+            ns->ndelivered + delivery_counts(peer) >= ns->nlocalprocs) {
             /* we have, so let's get rid of the packed
              * copy of the data */
             PMIX_RELEASE(ns->jobbkt);
@@ -1427,7 +1439,8 @@ static pmix_status_t hash_register_job_info(struct pmix_peer_t *pr, pmix_buffer_
          * from the deliveries made, not from the job's start: a rank
          * the host adds to a running job may be the only one left */
         if (PMIX_PEER_IS_LAUNCHER(pmix_globals.mypeer) ||
-            (SIZE_MAX != ns->nlocalprocs && ns->ndelivered + 1 < ns->nlocalprocs)) {
+            (SIZE_MAX != ns->nlocalprocs &&
+             ns->ndelivered + delivery_counts(peer) < ns->nlocalprocs)) {
             PMIX_RETAIN(reply);
             ns->jobbkt = reply;
         }

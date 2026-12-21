@@ -780,8 +780,29 @@ connection requests still arriving; each request's buffer starts at 4 KB
 and doubles as its bytes arrive, up to the length it names; when one
 cannot grow within the limit the oldest requests are dropped until it
 can, and one too large for the limit alone is dropped itself; default
-16 MiB, 0 for no limit), and
-``report_uri``. Inspect the current values
-for a build with::
+16 MiB, 0 for no limit), ``max_queued_bytes`` (the most memory kept
+queued to send to any one client or tool it serves, behind the message
+being sent; a message that would pass it is not queued, and the peer's
+connection is closed; a message to a peer with nothing queued is always
+taken; default 64 MiB, 0 for no limit), and ``report_uri``.
+
+A few points about the send queue's bounds:
+
+- The memory counted for a message is its buffer's allocation plus the
+  send and buffer objects, so many small messages reach the bound with
+  fewer bytes of payload than it names.
+- The queue to one client or tool also holds at most 16 messages carrying
+  file descriptors (such as shared-memory segments). Past that, the peer's
+  connection is closed in the same way. That limit is fixed.
+- Output forwarded to a tool or client is held to the same bound as
+  everything else, so one that stops reading the output it pulled is
+  closed too. Applications should not write large amounts of output.
+- Descriptors already written to a socket and not yet read are not
+  counted against the 16. On Linux the kernel counts every descriptor in
+  flight from the server's user against the server's open-file limit; a
+  server running as root is not held to it. Below root, a process that
+  does not read can hold the server's descriptor sends to everyone.
+
+Inspect the current values for a build with::
 
     pmix_info --param ptl base

@@ -56,6 +56,18 @@
  *    last, since against the unfixed library it can take the process down
  *    rather than fail.
  *
+ *  - nothing bounded what was queued to a peer that does not read, so a
+ *    peer that kept asking and never read the answers had every one
+ *    queued for as long as its connection lasted. The queue to a peer is
+ *    now held to ptl_base_max_queued_bytes, and a peer that would pass it
+ *    loses its connection - except that a message to a peer with nothing
+ *    queued is always taken, and a server of ours is never held to it.
+ *
+ *  - pmix_ptl_base_flush_sends waited on each queued message in turn, so a
+ *    peer reading slowly held the progress thread for as long as it took
+ *    to read them all. The flush now has one deadline for the whole
+ *    queue.
+ *
  * Each case fails against the library without its fix.
  */
 
@@ -65,11 +77,13 @@
 #include "include/pmix_tool.h"
 #include "src/client/pmix_client_ops.h"
 #include "src/include/pmix_globals.h"
+#include "src/mca/bfrops/base/base.h"
 #include "src/mca/ptl/base/base.h"
 #include "src/threads/pmix_threads.h"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -628,6 +642,389 @@ static void test_flush_high_fd(void)
     close(sv[1]);
 }
 
+/* a buffer holding n zero bytes */
+static pmix_buffer_t *zero_buf(size_t n)
+{
+    pmix_buffer_t *buf = PMIX_NEW(pmix_buffer_t);
+
+    buf->base_ptr = (char *) calloc(1, n);
+    buf->bytes_allocated = n;
+    buf->bytes_used = n;
+    return buf;
+}
+
+typedef struct {
+    pmix_peer_t *peer;
+    size_t msgs;     // messages queued, on deck included
+    size_t bytes;    // what the peer's count says they hold
+    bool closed;
+} qview_t;
+
+static void view_queue(void *arg)
+{
+    qview_t *v = (qview_t *) arg;
+
+    v->msgs = pmix_list_get_size(&v->peer->send_queue) + ((NULL == v->peer->send_msg) ? 0 : 1);
+    v->bytes = v->peer->queued_bytes;
+    v->closed = v->peer->closed;
+}
+
+static void set_bound(void *arg)
+{
+    pmix_ptl_base.max_queued_bytes = *(size_t *) arg;
+}
+
+static void set_upstream(void *arg)
+{
+    ((pmix_peer_t *) arg)->upstream = true;
+}
+
+/* send n messages of size bytes to a peer nobody reads - each carrying
+ * a duplicate of fd, unless fd is -1; the most queued at any point, and
+ * whether its connection was closed (waiting up to a second for it to
+ * be) */
+static void flood_fds(pmix_peer_t *peer, int n, size_t size, int fd, size_t *most, bool *closed)
+{
+    oneway_t o;
+    qview_t v = {peer, 0, 0, false};
+    size_t idx;
+    int i;
+
+    *most = 0;
+    for (i = 0; i < n; i++) {
+        o.peer = peer;
+        o.buf = zero_buf(size);
+        if (0 <= fd && PMIX_SUCCESS != pmix_bfrops_base_buffer_add_fd(o.buf, fd, &idx)) {
+            fprintf(stderr, "add_fd failed\n");
+            exit(1);
+        }
+        o.tag = PMIX_PTL_TAG_DYNAMIC + 9;
+        o.cap = INT_MAX;
+        on_progress_thread(do_oneway, &o);
+        if (PMIX_SUCCESS != o.rc) {
+            PMIX_RELEASE(o.buf);
+        }
+        /* the send was posted from the progress thread, so it has run by
+         * the time this does */
+        on_progress_thread(view_queue, &v);
+        if (v.msgs > *most) {
+            *most = v.msgs;
+        }
+    }
+    for (i = 0; i < 100 && !v.closed; i++) {
+        pause_ms(10);
+        on_progress_thread(view_queue, &v);
+    }
+    *closed = v.closed;
+}
+
+static void flood(pmix_peer_t *peer, int n, size_t size, size_t *most, bool *closed)
+{
+    flood_fds(peer, n, size, -1, most, closed);
+}
+
+static void test_queue_bound(void)
+{
+    fake_t q = {NULL, -1, "client.q"}, u = {NULL, -1, "server.u"}, big = {NULL, -1, "client.big"},
+           behind = {NULL, -1, "client.behind"}, tiny = {NULL, -1, "client.tiny"};
+    const size_t msg = 16 * 1024, bound = 64 * 1024, dflt = PMIX_PTL_MAX_QUEUED_BYTES;
+    size_t most, got, ignored;
+    bool closed;
+    qview_t v;
+    char detail[128], *data;
+
+    on_progress_thread(set_bound, (void *) &bound);
+
+    /* a peer nobody reads: what fits in the socket goes, and the rest
+     * waits on the queue */
+    on_progress_thread(make_peer, &q);
+    on_progress_thread(arm_send, q.peer);
+    flood(q.peer, 200, msg, &most, &closed);
+    v.peer = q.peer;
+    on_progress_thread(view_queue, &v);
+    snprintf(detail, sizeof(detail), "at most %lu messages queued, %lu now, %s",
+             (unsigned long) most, (unsigned long) v.msgs, closed ? "closed" : "open");
+    report("the queue to a peer that does not read is held to the bound",
+           most <= bound / msg + 1, detail);
+    report("...and the peer's connection is closed", closed, detail);
+    report("...and nothing is left queued to it", 0 == v.msgs, detail);
+    on_progress_thread(release_peer, &q);
+    close(q.far);
+
+    /* a server of ours is never held to it */
+    on_progress_thread(make_peer, &u);
+    on_progress_thread(arm_send, u.peer);
+    on_progress_thread(set_upstream, u.peer);
+    flood(u.peer, 40, msg, &most, &closed);
+    snprintf(detail, sizeof(detail), "at most %lu messages queued, %s", (unsigned long) most,
+             closed ? "closed" : "open");
+    report("a server of ours is not held to the bound", !closed && most > bound / msg + 1,
+           detail);
+    on_progress_thread(release_peer, &u);
+    close(u.far);
+
+    /* a message to a peer with nothing queued is taken whatever its size */
+    on_progress_thread(make_peer, &big);
+    on_progress_thread(arm_send, big.peer);
+    flood(big.peer, 1, 4 * bound, &most, &closed);
+    data = (char *) malloc(sizeof(pmix_ptl_hdr_t) + 4 * bound);
+    {
+        struct timeval tv = {2, 0};
+        setsockopt(big.far, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    }
+    got = read_all(big.far, data, sizeof(pmix_ptl_hdr_t) + 4 * bound);
+    free(data);
+    snprintf(detail, sizeof(detail), "%s, %lu bytes arrived", closed ? "closed" : "open",
+             (unsigned long) got);
+    report("a message larger than the bound is sent to a peer with nothing queued",
+           !closed && sizeof(pmix_ptl_hdr_t) + 4 * bound == got, detail);
+    on_progress_thread(release_peer, &big);
+    close(big.far);
+
+    /* while one larger than the bound is being written, a small one is
+     * queued behind it: the message being written is not counted, and a
+     * peer reading it is not closed by the next */
+    on_progress_thread(make_peer, &behind);
+    on_progress_thread(arm_send, behind.peer);
+    flood(behind.peer, 1, 16 * bound, &most, &closed);
+    flood(behind.peer, 1, msg, &most, &closed);
+    v.peer = behind.peer;
+    on_progress_thread(view_queue, &v);
+    data = (char *) malloc(2 * sizeof(pmix_ptl_hdr_t) + 16 * bound + msg);
+    {
+        struct timeval tv = {2, 0};
+        setsockopt(behind.far, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    }
+    got = read_all(behind.far, data, 2 * sizeof(pmix_ptl_hdr_t) + 16 * bound + msg);
+    free(data);
+    snprintf(detail, sizeof(detail), "%lu queued, %s, %lu bytes arrived", (unsigned long) v.msgs,
+             closed ? "closed" : "open", (unsigned long) got);
+    report("a small message is queued behind one larger than the bound being written",
+           !closed && 2 == v.msgs && 2 * sizeof(pmix_ptl_hdr_t) + 16 * bound + msg == got,
+           detail);
+    on_progress_thread(view_queue, &v);
+    snprintf(detail, sizeof(detail), "%lu queued, %lu bytes counted", (unsigned long) v.msgs,
+             (unsigned long) v.bytes);
+    report("...and once both are read, the peer's count is back to nothing",
+           0 == v.msgs && 0 == v.bytes, detail);
+    on_progress_thread(release_peer, &behind);
+    close(behind.far);
+
+    /* each queued message is charged the memory it holds, not its wire
+     * length: short messages behind one the socket cannot take are held
+     * to the bound by what their objects cost */
+    on_progress_thread(make_peer, &tiny);
+    on_progress_thread(arm_send, tiny.peer);
+    flood(tiny.peer, 1, 16 * bound, &ignored, &closed);
+    flood(tiny.peer, 4000, 8, &most, &closed);
+    snprintf(detail, sizeof(detail), "at most %lu messages queued, %s", (unsigned long) most,
+             closed ? "closed" : "open");
+    report("short messages are held to the bound by the memory they hold",
+           closed && most <= bound / (sizeof(pmix_ptl_send_t) + sizeof(pmix_buffer_t)) + 1,
+           detail);
+    on_progress_thread(release_peer, &tiny);
+    close(tiny.far);
+
+    on_progress_thread(set_bound, (void *) &dflt);
+}
+
+/* Messages carrying descriptors are held to PMIX_PTL_MAX_QUEUED_FD_MSGS
+ * per peer however small they are. A large message first fills the
+ * socket, so that what follows waits on the queue */
+static void test_queue_fd_bound(void)
+{
+    fake_t q = {NULL, -1, "client.qfd"}, n = {NULL, -1, "client.nofd"},
+           u = {NULL, -1, "server.ufd"};
+    const size_t fill = 8 * 1024 * 1024, msg = 128;
+    const int max = PMIX_PTL_MAX_QUEUED_FD_MSGS;
+    size_t most, ignored;
+    bool closed;
+    qview_t v;
+    char detail[128];
+    int pfd[2];
+
+    if (0 != pipe(pfd)) {
+        perror("pipe");
+        exit(1);
+    }
+
+    on_progress_thread(make_peer, &q);
+    on_progress_thread(arm_send, q.peer);
+    flood(q.peer, 1, fill, &ignored, &closed);
+    flood_fds(q.peer, 3 * max, msg, pfd[0], &most, &closed);
+    v.peer = q.peer;
+    on_progress_thread(view_queue, &v);
+    snprintf(detail, sizeof(detail), "at most %lu messages queued, %lu now, %s",
+             (unsigned long) most, (unsigned long) v.msgs, closed ? "closed" : "open");
+    report("messages carrying descriptors to a peer that does not read are held to the limit",
+           most <= (size_t) max + 1, detail);
+    report("...and the peer's connection is closed", closed, detail);
+    report("...and nothing is left queued to it", 0 == v.msgs, detail);
+    on_progress_thread(release_peer, &q);
+    close(q.far);
+
+    /* as many messages without descriptors are not held to it */
+    on_progress_thread(make_peer, &n);
+    on_progress_thread(arm_send, n.peer);
+    flood(n.peer, 1, fill, &ignored, &closed);
+    flood(n.peer, 3 * max, msg, &most, &closed);
+    snprintf(detail, sizeof(detail), "at most %lu messages queued, %s", (unsigned long) most,
+             closed ? "closed" : "open");
+    report("messages without descriptors are not held to that limit",
+           !closed && most > (size_t) max + 1, detail);
+    on_progress_thread(release_peer, &n);
+    close(n.far);
+
+    /* nor is a server of ours */
+    on_progress_thread(make_peer, &u);
+    on_progress_thread(arm_send, u.peer);
+    on_progress_thread(set_upstream, u.peer);
+    flood(u.peer, 1, fill, &ignored, &closed);
+    flood_fds(u.peer, 3 * max, msg, pfd[0], &most, &closed);
+    snprintf(detail, sizeof(detail), "at most %lu messages queued, %s", (unsigned long) most,
+             closed ? "closed" : "open");
+    report("a server of ours is not held to the descriptor limit",
+           !closed && most > (size_t) max + 1, detail);
+    on_progress_thread(release_peer, &u);
+    close(u.far);
+
+    close(pfd[0]);
+    close(pfd[1]);
+}
+
+typedef struct {
+    int fd;
+    volatile bool stop;
+    size_t got;
+} reader_t;
+
+/* read a little at a time: 4 KB every 2 ms */
+static void *slow_reader(void *arg)
+{
+    reader_t *r = (reader_t *) arg;
+    char chunk[4096];
+    ssize_t n;
+
+    while (!r->stop) {
+        n = read(r->fd, chunk, sizeof(chunk));
+        if (0 >= n) {
+            break;
+        }
+        r->got += (size_t) n;
+        pause_ms(2);
+    }
+    return NULL;
+}
+
+typedef struct {
+    pmix_peer_t *peer;
+    double elapsed;
+    bool drained;
+    size_t queued_bytes, queued_fd_msgs;
+} timed_flush_t;
+
+static void do_timed_flush(void *arg)
+{
+    timed_flush_t *f = (timed_flush_t *) arg;
+    struct timespec t0, t1;
+
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    pmix_ptl_base_flush_sends(f->peer);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    f->elapsed = (double) (t1.tv_sec - t0.tv_sec) + (double) (t1.tv_nsec - t0.tv_nsec) / 1e9;
+    f->drained = (NULL == f->peer->send_msg && 0 == pmix_list_get_size(&f->peer->send_queue));
+    f->queued_bytes = f->peer->queued_bytes;
+    f->queued_fd_msgs = f->peer->queued_fd_msgs;
+}
+
+typedef struct {
+    pmix_peer_t *peer;
+    int n;
+    size_t size;
+    int fd;
+} fill_t;
+
+/* queue n messages to a peer the way the send paths do - every other one
+ * carrying a duplicate of fd - without starting its send event */
+static void fill_queue(void *arg)
+{
+    fill_t *q = (fill_t *) arg;
+    pmix_ptl_send_t *snd;
+    size_t idx;
+    int i;
+
+    for (i = 0; i < q->n; i++) {
+        snd = PMIX_NEW(pmix_ptl_send_t);
+        snd->hdr.tag = htonl(PMIX_PTL_TAG_DYNAMIC);
+        snd->hdr.nbytes = htonl((uint32_t) q->size);
+        snd->data = zero_buf(q->size);
+        if (0 == i % 2 && PMIX_SUCCESS != pmix_bfrops_base_buffer_add_fd(snd->data, q->fd, &idx)) {
+            fprintf(stderr, "add_fd failed\n");
+            exit(1);
+        }
+        snd->sdptr = (char *) &snd->hdr;
+        snd->sdbytes = sizeof(pmix_ptl_hdr_t);
+        pmix_ptl_base_enqueue(q->peer, snd);
+    }
+}
+
+static void test_flush_deadline(void)
+{
+    int sv[2];
+    pthread_t tid;
+    reader_t r;
+    timed_flush_t f;
+    fill_t q;
+    const size_t msg = 4096, all = 256 * (4096 + sizeof(pmix_ptl_hdr_t));
+    const int nmsg = 256, sndbuf = 8192;
+    char detail[160];
+    int pfd[2];
+
+    if (0 != socketpair(AF_UNIX, SOCK_STREAM, 0, sv) || 0 != pipe(pfd)) {
+        perror("socketpair");
+        ++nfail;
+        return;
+    }
+    fcntl(sv[0], F_SETFL, fcntl(sv[0], F_GETFL) | O_NONBLOCK);
+    /* a small send buffer, so the queue cannot all fit in the socket
+     * whatever the host's defaults */
+    setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+    f.peer = PMIX_NEW(pmix_peer_t);
+    f.peer->sd = sv[0];
+    q.peer = f.peer;
+    q.n = nmsg;
+    q.size = msg;
+    q.fd = pfd[0];
+    on_progress_thread(fill_queue, &q);
+    r.fd = sv[1];
+    r.stop = false;
+    r.got = 0;
+    pthread_create(&tid, NULL, slow_reader, &r);
+
+    f.elapsed = 0;
+    f.drained = false;
+    on_progress_thread(do_timed_flush, &f);
+    r.stop = true;
+    shutdown(sv[1], SHUT_RD);
+    pthread_join(tid, NULL);
+
+    /* 1 MiB at 2 MB/s is half a second; the deadline is 10 ms */
+    snprintf(detail, sizeof(detail), "%.3f s, %s, %lu of %lu bytes read, %lu bytes and %lu "
+             "with descriptors still counted", f.elapsed, f.drained ? "drained" : "queued",
+             (unsigned long) r.got, (unsigned long) all, (unsigned long) f.queued_bytes,
+             (unsigned long) f.queued_fd_msgs);
+    report("flush_sends to a slow reader keeps one deadline for the whole queue",
+           f.elapsed < 0.1, detail);
+    report("...and drops what it could not send", f.drained && r.got < all, detail);
+    report("...and takes what it dropped out of the peer's counts",
+           0 == f.queued_bytes && 0 == f.queued_fd_msgs, detail);
+
+    PMIX_RELEASE(f.peer);   // closes sv[0]
+    close(sv[1]);
+    close(pfd[0]);
+    close(pfd[1]);
+}
+
 int main(int argc, char **argv)
 {
     pmix_proc_t myproc;
@@ -721,6 +1118,9 @@ int main(int argc, char **argv)
 
     test_chunked_write();
     test_grow_as_received();
+    test_queue_bound();
+    test_queue_fd_bound();
+    test_flush_deadline();
 #if SIZEOF_SIZE_T > 4
     test_too_big();
 #endif

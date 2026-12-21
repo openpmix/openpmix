@@ -345,6 +345,11 @@ struct pmix_ptl_base_t {
      * see read_connect_ack */
     size_t max_pending_bytes;
     size_t pending_bytes;
+    /* the most bytes a process keeps queued to send to any one peer it
+     * serves, as the max_queued_bytes parameter gives it (0 = no limit).
+     * Each peer's own count is pmix_peer_t's queued_bytes - see
+     * pmix_ptl_base_queue_full */
+    size_t max_queued_bytes;
     /* the tools waiting on the host (tool_queue and tool_asking) of each
      * uid other than the server's and root's, keyed by uid - see
      * tool_settled */
@@ -365,6 +370,15 @@ typedef struct pmix_ptl_base_t pmix_ptl_base_t;
 
 /* the default of ptl_base_max_pending_bytes: 16 MiB */
 #define PMIX_PTL_MAX_PENDING_BYTES ((size_t) 16 * 1024 * 1024)
+
+/* the default of ptl_base_max_queued_bytes: 64 MiB */
+#define PMIX_PTL_MAX_QUEUED_BYTES ((size_t) 64 * 1024 * 1024)
+
+/* Most messages carrying descriptors that may be queued to one peer - see
+ * pmix_ptl_base_queue_full(). Not a parameter: a descriptor sent by
+ * reference keeps what it names until the message is sent, and nobody
+ * could know what value to choose */
+#define PMIX_PTL_MAX_QUEUED_FD_MSGS 16
 
 /* The token PMIx_server_setup_fork gives a rank: this many random bytes,
  * in hex in the process's environment under PMIX_PTL_TOKEN_ENV - after the

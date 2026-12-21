@@ -126,6 +126,19 @@ depends on whether another client of the namespace is using `shmem3`:
   the first time it sends a command other than `PMIX_REQ_CMD`,
   `PMIX_GDS_FALLBACK_CMD` or `PMIX_ABORT_CMD`, holding job data in that
   datastore.
+- **Each is answered once per peer.** The answer is the whole of the
+  job data, packed afresh, so a second `PMIX_REQ_CMD` from a peer is
+  refused (`PMIX_ERR_EXISTS`). `ndelivered`, which gds/hash compares
+  with `nlocalprocs` to drop its packed copy, counts each rank once
+  (`pmix_rank_info_t.jobdata_counted`): a process that connects again is
+  answered as a new peer, but not counted again. gds/hash's own test of
+  whether to keep or drop the copy (`delivery_counts()` in
+  `hash_register_job_info`) counts the same way, so such a process does
+  not drop it before the last rank has it. A
+  `PMIX_GDS_FALLBACK_CMD` is taken only after job data was sent and
+  only once (`peer->jobdata_fallback`); a client falls back to hash
+  once. A process that initializes again connects again, as a new peer.
+  `test/unit/gds_fallback.c` covers all three refusals.
 - **A report of the namespace's datastore** is answered with the job
   data.
 - **A report of another, while the datastore is not in use**, switches

@@ -348,6 +348,18 @@ static pmix_status_t server_switchyard(pmix_peer_t *peer, uint32_t tag, pmix_buf
      * function for processing */
 
     if (PMIX_REQ_CMD == cmd) {
+        /* A client asks for its job data once, at init; a later change
+         * reaches it as an update. Each answer is the whole of the job
+         * data, packed afresh and queued, so a second request is refused
+         * rather than answered again. A process that initializes again
+         * connects again, as a new peer, and is answered - but its rank
+         * is counted in ndelivered once (jobdata_counted). */
+        if (NULL != peer->jobdata_gds) {
+            pmix_output_verbose(2, pmix_server_globals.base_output,
+                                "%s:%u asked for its job data again",
+                                peer->info->pname.nspace, peer->info->pname.rank);
+            return PMIX_ERR_EXISTS;
+        }
         reply = PMIX_NEW(pmix_buffer_t);
         if (NULL == reply) {
             PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
@@ -373,8 +385,13 @@ static pmix_status_t server_switchyard(pmix_peer_t *peer, uint32_t tag, pmix_buf
         /* count the delivery only once it is really queued: gds/hash
          * drops its cached copy of the packed job data when ndelivered
          * reaches nlocalprocs, so a delivery counted but not made costs
-         * the next client a re-pack */
-        peer->nptr->ndelivered++;
+         * the next client a re-pack. And count each rank once: a process
+         * that connects again is a rank already counted, and counting it
+         * again drops the copy before every rank has had it */
+        if (!peer->info->jobdata_counted) {
+            peer->nptr->ndelivered++;
+            peer->info->jobdata_counted = true;
+        }
         return PMIX_SUCCESS;
     }
 
@@ -394,6 +411,19 @@ static pmix_status_t server_switchyard(pmix_peer_t *peer, uint32_t tag, pmix_buf
         pmix_gds_base_module_t *mod;
         pmix_info_t ginfo;
 
+        /* A client reports this once, after it was sent its job data and
+         * could not use it (fallback_to_hash() in src/client), and is sent
+         * its job data once more. Anything else - a report with no job data
+         * sent, or a second one - is refused: each answer is the whole of
+         * the job data again. */
+        if (NULL == peer->jobdata_gds || peer->jobdata_fallback) {
+            pmix_output_verbose(2, pmix_server_globals.base_output,
+                                "%s:%u reported a datastore %s",
+                                peer->info->pname.nspace, peer->info->pname.rank,
+                                (NULL == peer->jobdata_gds) ? "before it was sent job data"
+                                                            : "a second time");
+            return PMIX_ERR_EXISTS;
+        }
         cnt = 1;
         PMIX_BFROPS_UNPACK(rc, peer, buf, &modname, &cnt, PMIX_STRING);
         if (PMIX_SUCCESS != rc) {
@@ -444,6 +474,7 @@ static pmix_status_t server_switchyard(pmix_peer_t *peer, uint32_t tag, pmix_buf
             return rc;
         }
         peer->jobdata_gds = peer->nptr->compat.gds;
+        peer->jobdata_fallback = true;
         PMIX_SERVER_QUEUE_REPLY(rc, peer, tag, reply);
         if (PMIX_SUCCESS != rc) {
             /* return the error so the switchyard caller sends a failure

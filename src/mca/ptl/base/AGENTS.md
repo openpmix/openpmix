@@ -1818,6 +1818,46 @@ that bite:
   was lost and every later header was read from the wrong offset. A
   sender splits a header whenever its kernel buffer fills part-way
   through one — `send_msg` has a branch for exactly that.
+- **The queue to a peer is bounded.** Nothing makes a peer read what it
+  is sent, so a peer that asks and never reads the answers has them all
+  queued for as long as its connection lasts. Every send to a peer is
+  queued by `pmix_ptl_base_enqueue`, which adds its header and payload
+  to `peer->queued_bytes` - the memory it holds (`buffer_charge`: the
+  buffer's allocation plus the send and buffer objects, so a queue of
+  short replies is charged what it holds, not its wire length) - and counts it in `peer->queued_fd_msgs` if
+  its buffer carries descriptors (`nfds`, which does not change while it
+  is queued); every one that leaves - sent, dropped by a flush, or
+  dropped by `lost_connection` (`drop_queue`) - is taken out by
+  `send_done`. Before any of the three send paths queues a message it
+  asks `pmix_ptl_base_queue_full(peer, buf)`. Two bounds:
+  - bytes: a message that would take what waits behind the message on
+    deck past `pmix_ptl_base.max_queued_bytes`
+    (`ptl_base_max_queued_bytes`, default 64 MiB, 0 for no limit). The
+    message on deck is being written, so it is not counted: a peer
+    reading a message larger than the bound is not closed by the next
+    one;
+  - descriptors: a message carrying descriptors when
+    `PMIX_PTL_MAX_QUEUED_FD_MSGS` (16) such messages are queued. A
+    descriptor sent by reference costs a reference, not bytes, but keeps
+    what it names - a retired gds/shmem3 segment stays in memory while a
+    queued reply holds it (see "Descriptors travel with a message").
+    Hardcoded, not a parameter.
+  A message past either is refused, `peer->queue_overflowed` is set,
+  the `queue-bound` or `queue-bound-fds` help is shown once per process
+  each, and the peer's socket is `shutdown`: its receive handler sees
+  the close and handles it as the loss of the peer, and every message
+  after is refused too. Two exceptions, for both bounds:
+  - a message to a peer with nothing queued is always taken, whatever
+    its size - job data for a large job can pass the bound alone;
+  - a server of ours (`pmix_client_globals.myserver`, or a peer marked
+    `upstream`) is never held to them: a client or tool has one server,
+    and closing that connection ends the process's own session.
+- **`flush_sends` has one deadline for the whole queue**,
+  `PMIX_PTL_FLUSH_DEADLINE_USEC` (10 ms), in waits of at most
+  `PMIX_PTL_FLUSH_RETRY_USEC`. It used to wait up to ten of those per
+  message, so a peer reading just fast enough to finish each message in
+  time held the progress thread for as long as it took to read them all.
+  Whatever is still queued at the deadline is dropped.
 - **`flush_sends` must not `FD_SET` a descriptor at or past
   `FD_SETSIZE`.** `FD_SET` does not check, and a server hosting a few
   hundred local procs has descriptors well past 1024. Such a socket just
@@ -2120,8 +2160,8 @@ Two regimes, described in the framework doc. What matters *here*:
 | `test/unit/ptl_uri.c` | URI/version parsing and version comparison, including every malformed input; a version component past 254, 255 itself, and one that is not a number are refused, and `PMIX_SET_PEER_VERSION` reads them as no release; a `PMIX_SERVER_LOCAL_URI` value with and without the server's user namespace, and a malformed one refused |
 | `test/unit/ptl_handshake.c` | the `PUT_*`/`GET_*` pair as a round trip, plus truncated-field rejection |
 | `test/unit/ptl_frame.c` | a released message frees its payload, an oversized `max_msg_size` means no limit of its own, the message limit follows `bfrops_base_max_unpack_size`, port-list fallback, and role flags reset across an init/finalize cycle |
-| `test/unit/ptl_sendrecv.c` | lost-connection completion per peer, a split header, a sendrecv to a closed peer or to a tool itself, a message too large to frame, writes split by the cap, a message allocated as it arrives rather than from its header, and `flush_sends` past `FD_SETSIZE` |
-| `test/unit/ptl_fds.c` | descriptors that travel with a message: they arrive with it, in order, also with no payload and across more than one `sendmsg`'s worth (300); one the callback takes stays open and every other is closed, the sender's and the receiver's; one sent by reference arrives after its holder lets go of it, and fifty queued to a peer that is not reading hold no descriptors of their own; on Linux, more than the open-file limit sent to a slow reader all arrive, with no lost connection; from a peer that is not the process's server they are not delivered, and on Linux a record lock the receiver holds on the file survives (a descriptor taken in and closed would drop it) |
+| `test/unit/ptl_sendrecv.c` | lost-connection completion per peer, a split header, a sendrecv to a closed peer or to a tool itself, a message too large to frame, writes split by the cap, a message allocated as it arrives rather than from its header, the queue to a peer that does not read held to `ptl_base_max_queued_bytes` and the peer's connection closed (a server of ours not held to it, a message larger than the bound sent to a peer with nothing queued, and a small one behind it while it is written), its messages carrying descriptors held to `PMIX_PTL_MAX_QUEUED_FD_MSGS` the same way (messages without descriptors, and a server of ours, not held to it), `flush_sends` to a slow reader done within its one deadline, and `flush_sends` past `FD_SETSIZE` |
+| `test/unit/ptl_fds.c` | descriptors that travel with a message: they arrive with it, in order, also with no payload and across more than one `sendmsg`'s worth (300); one the callback takes stays open and every other is closed, the sender's and the receiver's; one sent by reference arrives after its holder lets go of it, and `PMIX_PTL_MAX_QUEUED_FD_MSGS` queued to a peer that is not reading hold no descriptors of their own; on Linux, more than the open-file limit sent to a slow reader in that many messages, with no lost connection; from a peer that is not the process's server they are not delivered, and on Linux a record lock the receiver holds on the file survives (a descriptor taken in and closed would drop it) |
 | `test/unit/ptl_legacy_ack.c` | a v4.1-shaped connect-ack, pad byte and all, sent by a separate process with its rank's token in its environment, connects as a client and as a tool, and the host is given that process's pid (and, for the client, its release); with no token in its environment, or another rank's, it is refused `PMIX_ERR_INVALID_CRED`; declaring 4.1 and naming `v70` is refused `PMIX_ERR_NOT_SUPPORTED`, client and tool; a second process started with the token the first was accepted with is refused `PMIX_ERR_INVALID_CRED`, the token being bound to the first's pid; the first process connects again, but is refused `PMIX_ERR_INVALID_CRED` while it looks as if it took its pid later (`pmix_util_proc_start_test_shift`); with `pmix_util_getpid_test_denied` (the server may not look at the owner's processes) a tool naming no rank is taken and the host given no pid, and a client is refused; with `ptl_base_legacy_search_max_fds` 1 a client is refused and the server's message names the parameter; with `ptl_base_max_pending_connections` 1 a client connecting while another waits to be looked for is refused `PMIX_ERR_OUT_OF_RESOURCE`, the one waiting is taken, and one connecting after it has gone is taken; a scheduler of an earlier release given no name (`PMIX_SCHEDULER_WITH_ID`, empty) is named by the host and sent no name |
 | `test/unit/ptl_loopback.c` | a server's request to itself reaches its switchyard and is answered once; a loopback reply nobody waits for is not read as a command |
 | `test/unit/ptl_listener.c` | accept out of descriptors pauses the listener and it accepts again; finalize while paused; the retry policy for each kind of accept error; mistyped, out-of-range and empty directives; a directive-named report file is removed; the report file has no group or other write bit |

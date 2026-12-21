@@ -412,6 +412,7 @@ static void info_con(pmix_rank_info_t *info)
     info->server_object = NULL;
     info->host_registered = false;
     info->registered_by_host = false;
+    info->jobdata_counted = false;
     PMIX_CONSTRUCT(&info->modex_log, pmix_list_t);
     PMIX_CONSTRUCT(&info->modex_keys, pmix_hash_table_t);
     info->modex_next_id = 0;
@@ -466,6 +467,7 @@ static void pcon(pmix_peer_t *p)
 {
     p->nptr = NULL;
     p->jobdata_gds = NULL;
+    p->jobdata_fallback = false;
     p->proc_type.type = PMIX_PROC_UNDEF;
     p->proc_type.major = PMIX_MAJOR_WILDCARD;
     p->proc_type.minor = PMIX_MINOR_WILDCARD;
@@ -492,6 +494,9 @@ static void pcon(pmix_peer_t *p)
     p->recv_ev_active = false;
     PMIX_CONSTRUCT(&p->send_queue, pmix_list_t);
     p->send_msg = NULL;
+    p->queued_bytes = 0;
+    p->queued_fd_msgs = 0;
+    p->queue_overflowed = false;
     p->recv_msg = NULL;
     p->commit_cnt = 0;
     PMIX_CONSTRUCT(&p->epilog.cleanup_dirs, pmix_list_t);

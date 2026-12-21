@@ -32,13 +32,15 @@
  *
  *   - PMIX_GDS_PEER_MODULE() is the peer's namespace's module.
  *   - PMIX_REQ_CMD records the datastore the client's job data went out
- *     in.
+ *     in. A client is answered once: a second request is refused, and is
+ *     not counted as a delivery.
  *   - PMIX_GDS_FALLBACK_CMD: a client that could not use the datastore
  *     its job data went out in reports hash. The server switches the
  *     namespace to hash while no client is using the namespace's
  *     datastore, and answers with the job data in the new format; once a
  *     client is, it refuses, and the namespace keeps its module. A
- *     module the server does not have is refused too.
+ *     module the server does not have is refused too, and so is a report
+ *     from a client not yet sent its job data, or a second report.
  *   - Any other command from a client whose job data is in the
  *     namespace's datastore puts it in use. One from a client whose job
  *     data went out before the namespace switched closes the client's
@@ -201,6 +203,9 @@ static answer_t send_cmd(pmix_peer_t *peer, pmix_cmd_t cmd, const char *modname)
 
     snd = (pmix_ptl_send_t *) peer->send_msg;
     peer->send_msg = NULL;
+    /* taken off the queue by hand, so out of its counts too */
+    peer->queued_bytes = 0;
+    peer->queued_fd_msgs = 0;
     if (NULL == snd || NULL == snd->data) {
         return NO_ANSWER;
     }
@@ -223,7 +228,7 @@ static answer_t send_cmd(pmix_peer_t *peer, pmix_cmd_t cmd, const char *modname)
 }
 
 /* The namespace on "mod", with no client using it yet, and both
- * clients sent their job data in it */
+ * clients sent their job data in it and neither yet reporting another */
 static void reset(pmix_namespace_t *nptr, pmix_gds_base_module_t *mod,
                   pmix_peer_t *a, pmix_peer_t *b)
 {
@@ -231,6 +236,8 @@ static void reset(pmix_namespace_t *nptr, pmix_gds_base_module_t *mod,
     nptr->gds_in_use = false;
     a->jobdata_gds = mod;
     b->jobdata_gds = mod;
+    a->jobdata_fallback = false;
+    b->jobdata_fallback = false;
 }
 
 int main(int argc, char **argv)
@@ -238,7 +245,8 @@ int main(int argc, char **argv)
     pmix_status_t rc;
     pmix_namespace_t *nptr;
     pmix_gds_base_module_t *hash;
-    pmix_peer_t *a = NULL, *b = NULL;
+    pmix_peer_t *a = NULL, *b = NULL, *third = NULL, *again = NULL;
+    size_t ndelivered;
     pmix_info_t ginfo;
     int sv[2];
     char c;
@@ -289,8 +297,81 @@ int main(int argc, char **argv)
     check("...and the namespace keeps hash", hash == nptr->compat.gds);
     check("a client with hash job data is answered", OTHER_ANSWER == send_cmd(a, PMIX_QUERY_CMD, NULL));
     check("...and puts hash in use", nptr->gds_in_use);
+    /* another client, sent its job data before the switch */
+    third = client_of(nptr, 1);
+    if (NULL == third) {
+        check("a third client peer", false);
+        goto done;
+    }
+    third->jobdata_gds = &other;
     check("a client reporting the namespace's datastore once it is in use gets its job data",
-          JOB_DATA == send_cmd(b, PMIX_GDS_FALLBACK_CMD, "hash"));
+          JOB_DATA == send_cmd(third, PMIX_GDS_FALLBACK_CMD, "hash"));
+
+    /* each is answered with the whole of the job data, so each comes once */
+    check("a client reporting a datastore a second time is refused",
+          OTHER_ANSWER == send_cmd(third, PMIX_GDS_FALLBACK_CMD, "hash"));
+    third->jobdata_gds = NULL;
+    third->jobdata_fallback = false;
+    check("a client reporting a datastore before it was sent job data is refused",
+          OTHER_ANSWER == send_cmd(third, PMIX_GDS_FALLBACK_CMD, "hash"));
+    ndelivered = nptr->ndelivered;
+    check("a client's job-data request gets the job data",
+          JOB_DATA == send_cmd(third, PMIX_REQ_CMD, NULL));
+    check("...and is counted as one delivery", ndelivered + 1 == nptr->ndelivered);
+    check("a second job-data request from it is refused",
+          OTHER_ANSWER == send_cmd(third, PMIX_REQ_CMD, NULL));
+    check("...and is not counted", ndelivered + 1 == nptr->ndelivered);
+    /* rank 0 again, as a process that connects again - a new peer for a
+     * rank already counted */
+    again = client_of(nptr, 0);
+    if (NULL == again) {
+        check("a peer connecting again", false);
+        goto done;
+    }
+    check("a rank connecting again gets the job data",
+          JOB_DATA == send_cmd(again, PMIX_REQ_CMD, NULL));
+    check("...and is not counted again", ndelivered + 1 == nptr->ndelivered);
+
+    /* gds/hash keeps the packed job data until every local rank has had
+     * it, counted the same way: a rank connecting again does not bring
+     * that closer. From the start - no rank delivered, nothing packed */
+    {
+        pmix_rank_info_t *rinfo;
+        pmix_peer_t *p[3] = {NULL, NULL, NULL};
+        pmix_rank_t ranks[3] = {0, 0, 1};
+
+        PMIX_LIST_FOREACH (rinfo, &nptr->ranks, pmix_rank_info_t) {
+            rinfo->jobdata_counted = false;
+        }
+        nptr->ndelivered = 0;
+        if (NULL != nptr->jobbkt) {
+            PMIX_RELEASE(nptr->jobbkt);
+            nptr->jobbkt = NULL;
+        }
+        nptr->compat.gds = hash;
+        for (int i = 0; i < 3; i++) {
+            p[i] = client_of(nptr, ranks[i]);
+        }
+        if (NULL == p[0] || NULL == p[1] || NULL == p[2]) {
+            check("three peers for the packed-copy case", false);
+        } else {
+            check("the first rank's job data is packed",
+                  JOB_DATA == send_cmd(p[0], PMIX_REQ_CMD, NULL));
+            check("...and kept for the rank still to come", NULL != nptr->jobbkt);
+            check("that rank connecting again gets the job data",
+                  JOB_DATA == send_cmd(p[1], PMIX_REQ_CMD, NULL));
+            check("...and the packed copy is still kept", NULL != nptr->jobbkt);
+            check("the last rank gets the job data",
+                  JOB_DATA == send_cmd(p[2], PMIX_REQ_CMD, NULL));
+            check("...and the packed copy is dropped",
+                  NULL == nptr->jobbkt && 2 == nptr->ndelivered);
+        }
+        for (int i = 0; i < 3; i++) {
+            if (NULL != p[i]) {
+                PMIX_RELEASE(p[i]);
+            }
+        }
+    }
 
     /* a client is using the namespace's datastore: a switch is refused */
     reset(nptr, &other, a, b);
@@ -353,6 +434,12 @@ done:
     }
     if (NULL != b) {
         PMIX_RELEASE(b);
+    }
+    if (NULL != third) {
+        PMIX_RELEASE(third);
+    }
+    if (NULL != again) {
+        PMIX_RELEASE(again);
     }
     fprintf(stdout, "\nResults: %d failed\n", failures);
     if (PMIX_SUCCESS != (rc = PMIx_server_finalize())) {
