@@ -635,6 +635,12 @@ typedef struct pmix_rank_info_t {
      * this server made itself, a singleton's or a pfexec child's - is a
      * registration like any other */
     bool registered_by_host;
+    /* the rank's job data has been counted in its namespace's ndelivered.
+     * Counted once: a process that connects again - after finalizing, or
+     * as a clone - is answered, but is the same rank. A rank the host
+     * registers again after deregistering it is a new entry, counted
+     * again */
+    bool jobdata_counted;
     /* Modex bookkeeping, server side - see pmix_server_collect_data.
      *
      * modex_log holds every PMIX_REMOTE/GLOBAL key this rank has
@@ -791,6 +797,11 @@ typedef struct pmix_peer_t {
      * hash after the client was sent job data in another datastore. See
      * "One datastore per namespace" in src/mca/gds/AGENTS.md */
     pmix_gds_base_module_t *jobdata_gds;
+    /* A server's: the client has had its job data again after reporting
+     * that it could not use the datastore it was first sent - which it
+     * does at most once. See the PMIX_GDS_FALLBACK_CMD arm of
+     * pmix_server_switchyard */
+    bool jobdata_fallback;
     pmix_rank_info_t *info;
     pmix_proc_type_t proc_type;
     pmix_listener_protocol_t protocol;
@@ -820,6 +831,15 @@ typedef struct pmix_peer_t {
     bool recv_ev_active;
     pmix_list_t send_queue;    /**< list of messages to send */
     pmix_ptl_send_t *send_msg; /**< current send in progress */
+    /* the memory send_msg and send_queue hold, the send and buffer
+     * objects included; what waits behind send_msg is held to
+     * ptl_base_max_queued_bytes - see pmix_ptl_base_queue_full */
+    size_t queued_bytes;
+    /* how many of those messages carry descriptors, held to
+     * PMIX_PTL_MAX_QUEUED_FD_MSGS */
+    size_t queued_fd_msgs;
+    bool queue_overflowed;     // a message to it was refused for a bound,
+                               // and its connection closed
     pmix_ptl_recv_t *recv_msg; /**< current recv in progress */
     int commit_cnt;
     pmix_epilog_t epilog; /**< things to be performed upon

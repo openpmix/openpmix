@@ -1913,7 +1913,13 @@ pmix_status_t pmix_iof_process_iof(pmix_iof_channel_t channels, const pmix_proc_
      * walk in pmix_server_iof.c). A send that failed delivered nothing,
      * so saying it succeeded discards the output and reports success to
      * the host - report the failure instead, and let the caller cache
-     * the chunk for a registrant that can still be reached */
+     * the chunk for a registrant that can still be reached.
+     *
+     * That covers only what fails here, before the send is handed to the
+     * progress thread. A send refused there, because the peer's send
+     * queue is full (pmix_ptl_base_queue_full), is refused after this
+     * returns: the chunk is dropped with the connection, and is not
+     * cached. */
     PMIX_PTL_SEND_ONEWAY(rc, req->requestor, msg, PMIX_PTL_TAG_IOF);
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);

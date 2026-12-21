@@ -328,11 +328,13 @@ static pmix_status_t send_fds(pair_t *p, probe_t *probe, size_t nfds, bool empty
 
 /* Send one message from p->snd to p->rcv carrying holder's descriptor by
  * reference, with a payload of len bytes. Does not wait for delivery */
-static pmix_status_t send_ref(pair_t *p, pmix_fd_holder_t *holder, size_t len,
-                              pmix_ptl_tag_t tag)
+/* send a message of len bytes carrying nrefs references to holder */
+static pmix_status_t send_refs(pair_t *p, pmix_fd_holder_t *holder, int nrefs, size_t len,
+                               pmix_ptl_tag_t tag)
 {
     oneway_t o;
     pmix_status_t rc;
+    int n;
 
     o.peer = p->snd;
     o.tag = tag;
@@ -340,13 +342,21 @@ static pmix_status_t send_ref(pair_t *p, pmix_fd_holder_t *holder, size_t len,
     o.buf->base_ptr = calloc(1, len);
     o.buf->bytes_allocated = len;
     o.buf->bytes_used = len;
-    rc = pmix_bfrops_base_buffer_add_fd_ref(o.buf, holder, NULL);
-    if (PMIX_SUCCESS != rc) {
-        PMIX_RELEASE(o.buf);
-        return rc;
+    for (n = 0; n < nrefs; n++) {
+        rc = pmix_bfrops_base_buffer_add_fd_ref(o.buf, holder, NULL);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_RELEASE(o.buf);
+            return rc;
+        }
     }
     on_progress_thread(do_oneway, &o);
     return o.rc;
+}
+
+static pmix_status_t send_ref(pair_t *p, pmix_fd_holder_t *holder, size_t len,
+                              pmix_ptl_tag_t tag)
+{
+    return send_refs(p, holder, 1, len, tag);
 }
 
 static void stop_reading(void *arg)
@@ -619,7 +629,8 @@ int main(int argc, char **argv)
     {
         /* A peer that is not reading: what cannot be written waits in the
          * send queue, and every message there shares the holder's one
-         * descriptor rather than holding one of its own */
+         * descriptor rather than holding one of its own. As many as the
+         * queue keeps for one peer (PMIX_PTL_MAX_QUEUED_FD_MSGS) */
         pmix_fd_holder_t *holder = PMIX_NEW(pmix_fd_holder_t);
         pair_t stuck;
         int queued_base, nok = 0;
@@ -628,7 +639,7 @@ int main(int argc, char **argv)
         on_progress_thread(stop_reading, stuck.rcv);
         holder->fd = dup(files[0]);
         queued_base = nopen();
-        for (i = 0; i < 50; i++) {
+        for (i = 0; i < PMIX_PTL_MAX_QUEUED_FD_MSGS; i++) {
             if (PMIX_SUCCESS == send_ref(&stuck, holder, 256 * 1024, PMIX_PTL_TAG_DYNAMIC + 6)) {
                 ++nok;
             }
@@ -636,8 +647,8 @@ int main(int argc, char **argv)
         pause_ms(100);
         now = nopen();
         snprintf(detail, sizeof(detail), "%d sent, %d open, %d before", nok, now, queued_base);
-        report("50 messages queued to a peer that is not reading hold no descriptors of their own",
-               50 == nok && queued_base == now, detail);
+        report("messages queued to a peer that is not reading hold no descriptors of their own",
+               PMIX_PTL_MAX_QUEUED_FD_MSGS == nok && queued_base == now, detail);
         PMIX_RELEASE(holder);
         on_progress_thread(drop_pair, &stuck);
         pause_ms(100);
@@ -651,12 +662,14 @@ int main(int argc, char **argv)
         /* Linux counts a descriptor sent and not yet read against the
          * sender's open-file limit, and refuses a send past it. Messages
          * to a peer that is slow to read wait for it, and go once it does:
-         * the peer is not dropped */
+         * the peer is not dropped. They are as many as the queue keeps for
+         * one peer (PMIX_PTL_MAX_QUEUED_FD_MSGS), carrying between them
+         * more descriptors than the limit */
         pmix_fd_holder_t *holder = PMIX_NEW(pmix_fd_holder_t);
         struct rlimit saved, low;
         pair_t slow;
         post_t post;
-        int fd, top = 0, nmsg, nok = 0;
+        int fd, top = 0, nmsg = PMIX_PTL_MAX_QUEUED_FD_MSGS, nfds, per, nok = 0;
 
         on_progress_thread(make_pair, &slow);
         on_progress_thread(stop_reading, slow.rcv);
@@ -675,12 +688,13 @@ int main(int argc, char **argv)
         getrlimit(RLIMIT_NOFILE, &saved);
         low = saved;
         low.rlim_cur = (rlim_t) top + 32;
-        nmsg = (int) low.rlim_cur + 40;
+        per = ((int) low.rlim_cur + 40 + nmsg - 1) / nmsg;
+        nfds = per * nmsg;
         if (0 != setrlimit(RLIMIT_NOFILE, &low)) {
             fprintf(stdout, "  SKIP: cannot lower the open-file limit\n");
         } else {
             for (i = 0; i < nmsg; i++) {
-                if (PMIX_SUCCESS == send_ref(&slow, holder, 16, FDS_FIXED_TAG)) {
+                if (PMIX_SUCCESS == send_refs(&slow, holder, per, 16, FDS_FIXED_TAG)) {
                     ++nok;
                 }
             }
@@ -690,8 +704,11 @@ int main(int argc, char **argv)
                 pause_ms(10);
             }
             setrlimit(RLIMIT_NOFILE, &saved);
-            snprintf(detail, sizeof(detail), "%d of %d delivered, %d queued, socket %s", probe.calls,
-                     nmsg, nok, (0 <= slow.snd->sd) ? "open" : "closed");
+            /* the receiver is not this process's server, so it does not
+             * keep what it is sent: the limit counted is the sender's */
+            snprintf(detail, sizeof(detail),
+                     "%d of %d delivered, carrying %d descriptors, %d queued, socket %s",
+                     probe.calls, nmsg, nfds, nok, (0 <= slow.snd->sd) ? "open" : "closed");
             report("more descriptors than the open-file limit, sent to a slow reader, all arrive",
                    nmsg == nok && nmsg == probe.calls && 0 <= slow.snd->sd, detail);
         }

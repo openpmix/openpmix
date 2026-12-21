@@ -262,6 +262,14 @@ Back-end code never calls `send()`/`recv()`. It uses these macros from
   arms the send event. (This one runs inline in the progress thread — it
   is only ever called from there.)
 
+All three queue through `pmix_ptl_base_enqueue`, after
+`pmix_ptl_base_queue_full` - the per-peer bounds, `max_queued_bytes`
+and `PMIX_PTL_MAX_QUEUED_FD_MSGS` messages carrying descriptors (see
+[`base/AGENTS.md`](base/AGENTS.md), "Steady state").
+`PMIX_SERVER_QUEUE_REPLY` answers `PMIX_ERR_OUT_OF_RESOURCE` at the
+bound; a one-way send is dropped; a sendrecv is answered with the empty
+buffer.
+
 All three short-circuit to `PMIX_ERR_UNREACH` if the peer is already
 `finalized`; `PMIX_SERVER_QUEUE_REPLY` also does for a peer whose
 connection has closed (`peer->closed`). A peer that never had a socket -
@@ -590,6 +598,7 @@ names are already those synonyms.
 | `handshake_wait_time` / `handshake_max_retries` | how long a client or tool waits on a server while connecting - each `connect()` attempt, each handshake send and each handshake reply, or the whole event-driven attach (default 60s, 0 = unbounded) - and how often it retries a handshake the server asks it to retry |
 | `connect_ack_timeout` | seconds a server gives an inbound connection to deliver its whole connect-ack before dropping it (default 5; 0 = no limit). It ends when the connect-ack is complete: the replies the server writes after it have no time limit |
 | `max_pending_connections` | most inbound connections held while their connect-ack is still arriving, and separately most tools held while the host decides; at the first limit the oldest still arriving is dropped, at the second a further tool is refused - as is a tool of a uid other than the server's, root's and the host's `PMIX_USERID` that has a quarter of it waiting, or when such uids together have three quarters of it waiting (default 0 = an eighth of the descriptor limit, for each; -1 = no limit) |
+| `max_queued_bytes` | most memory a process keeps queued to send to any one peer it serves, behind the message being written: a message that would take a peer past it is refused and the peer's connection shut down; a message to a peer with nothing queued is always taken, and a server of ours (`myserver`, `upstream`) is never held to it (`size_t`, default 64 MiB; 0 = no limit) |
 | `max_pending_bytes` | most bytes allocated, between them, for the payloads of connect-acks still arriving; a payload buffer starts at 4 KB and doubles as it fills; when one cannot grow within the limit the oldest connections holding payload are dropped until it can, and one that could not fit the limit alone is dropped itself (`size_t`, default 16777216; 0 = no limit) |
 | `report_uri` | where to print the listener URI |
 | `server_access` | servers a client or tool will talk to on the local socket besides its own user's and root's, when no server it was started by named itself: `users=<list>,groups=<list>`, names or numbers separated by `:` |
