@@ -550,9 +550,11 @@ result directly:
   the library's progress engine has been stopped.
 * ``PMIX_ERR_BAD_PARAM`` |mdash| ``nspace`` is ``NULL`` or empty, the
   registration carries the job's data without ``PMIX_JOB_SIZE``,
-  ``PMIX_NSPACE_UPDATE`` is given a value that is not a ``bool``, or
+  ``PMIX_NSPACE_UPDATE`` is given a value that is not a ``bool``,
   ``PMIX_NSPACE_UPDATE`` is ``false`` and ``nlocalprocs`` is negative (see
-  `Backward compatibility`_).
+  `Backward compatibility`_), or the ``PMIX_USERID`` or ``PMIX_GRPID``
+  given is not the user or group of a client already registered for the
+  job (a message says which). Nothing is changed.
 * ``PMIX_ERR_NOT_FOUND`` |mdash| the call is an update and the library holds
   nothing for ``nspace``.
 * ``PMIX_ERR_NOT_FOUND`` |mdash| also returned when a ``PMIX_USERID`` or ``PMIX_GRPID`` was given
@@ -618,7 +620,17 @@ These identify the job's *owner*, and ``PMIX_ACCESS_PERMISSIONS`` (holding
 names) names further users and groups allowed to access the job. The library
 records both when the namespace is registered; a later registration that names a
 list replaces it, and one that does not keeps it. If no owner is given, the job
-belongs to the user its clients are registered with. A malformed
+belongs to the user and group its clients are registered with.
+
+**Every process of a job runs as one user and one group, which are the
+job's owner's.** Jobs whose processes run as more than one user or group
+are not supported. A ``PMIX_USERID`` or ``PMIX_GRPID`` that is not the
+user or group of a client already registered for the job (with
+:ref:`PMIx_server_register_client(3) <man3-PMIx_server_register_client>`,
+which a host may call first) fails the registration with
+``PMIX_ERR_BAD_PARAM``, and a client registered afterwards must be the
+owner's user and group. A host may name the user alone: the group is
+then the first client's. A malformed
 ``PMIX_ACCESS_PERMISSIONS`` fails the registration with ``PMIX_ERR_BAD_PARAM``.
 See :doc:`/hosts/access-control` for how the library uses them.
 

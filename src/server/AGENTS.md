@@ -3797,10 +3797,23 @@ misbehave by design).
     the top level only, so code that reads a nested array of a
     requester's directives checks it itself. Covered by
     `test/unit/server_access.c` and `test/unit/server_ops.c`.
-  - With no owner registered, `_register_client` makes the client's user
-    the owner, and a tool's namespace belongs to the user it connected as
-    (`pmix_server_access_set_owner()`; a weaker source never replaces a
-    stronger one). With no owner at all, the server's own user stands in.
+  - With no owner registered, `_register_client` makes the first
+    client's user the owner, and a tool's namespace belongs to the user
+    it connected as (`pmix_server_access_set_owner()`: only a stronger
+    source replaces the user, and the group is taken from the first
+    source that gives one - `nptr->owner_gid_known`). With no owner at
+    all, the server's own user stands in.
+  - **A job is one user's and one group's.** `_register_client` refuses,
+    `PMIX_ERR_BAD_PARAM` with the `job-owner-mismatch` help, a client
+    whose uid or gid is not the owner's as far as it is known
+    (`pmix_server_access_owner_fits()`), before anything about the rank
+    changes. `_register_nspace` refuses the same way an owner
+    (`PMIX_USERID`, `PMIX_GRPID`) that is not the uid and gid of every
+    rank the namespace already holds - a host may register clients first
+    - through `pmix_server_access_set()`'s `misfit`. Nothing changes on
+    either refusal. gds/shmem3 shares a session copy among the jobs of
+    one user by this owner, and a job's data is shared among its
+    processes. `test/unit/server_access.c` covers both.
   - The one rule is `pmix_server_access_check(user, access)`: root, the
     server's own user, the owner, a listed user, or a member of a listed
     group. `pmix_server_access_permitted(uid, gid, nptr)` applies it to a
@@ -4024,11 +4037,15 @@ misbehave by design).
   the length of `nptr->ranks`, so a second entry for a rank pushes that
   list permanently past `nlocalprocs`, `all_registered` is never set, and
   every collective involving the namespace hangs with nothing reporting
-  why. A rank registered again is now updated in place - its uid, gid and
+  why. A rank registered again is now updated in place - its
   `server_object` replaced - and `PMIX_UPDATED` returned; a host
-  re-registers a process it restarts. The one exception is a rank held by
-  a live connection of another uid or gid: the entry is shared with that
-  connection, so it is left alone and `PMIX_ERR_EXISTS` returned.
+  re-registers a process it restarts. Its uid and gid must be the job's
+  owner's (`pmix_server_access_owner_fits`), so they do not change. The
+  `PMIX_ERR_EXISTS` refusal of a rank held by a live connection of another
+  uid or gid is kept as a guard - the entry is shared with that connection
+  - but the owner check refuses such a registration first: every job a
+  rank can be registered in has an owner once it holds a rank (the host's,
+  the first client's, the singleton's or a pfexec child's).
 - **An update is said by `PMIX_NSPACE_UPDATE`, and a negative
   `nlocalprocs` still says it too.** The attribute set `true` makes the
   call an update whatever the count; a negative count with no attribute is

@@ -4006,6 +4006,16 @@ server_register_new_job_info(
     pmix_gds_shmem3_packed_local_job_info_t pji;
     PMIX_CONSTRUCT(&pji, pmix_gds_shmem3_packed_local_job_info_t);
 
+    /* The job's user, which says whose copy of a session it shares: the
+     * server's record of the job's owner (pmix_access_t). The host named
+     * it, or it is the user the job's clients were registered with, all
+     * of which must be the same one (_register_client); a client of the
+     * job has connected by now, so it is known. The session copy is
+     * chosen below, and the job keeps it. */
+    if (NULL != job->nspace && PMIX_OWNER_UNKNOWN != job->nspace->access.source) {
+        job->uid = job->nspace->access.uid;
+    }
+
     rc = fetch_local_job_data(job->nspace_id, &job_cb);
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
         PMIX_ERROR_LOG(rc);
@@ -6244,7 +6254,7 @@ server_add_nspace(
     pmix_info_t info[],
     size_t ninfo
 ) {
-    PMIX_HIDE_UNUSED_PARAMS(nlocalprocs);
+    PMIX_HIDE_UNUSED_PARAMS(nlocalprocs, info, ninfo);
     PMIX_GDS_SHMEM3_VVOUT_HERE();
 
     // Create a job tracker for this nspace.
@@ -6255,28 +6265,10 @@ server_add_nspace(
         return rc;
     }
 
-    /* The job's user, which says whose copy of a session the job reads.
-     * It comes from the host environment, which is not this project, so
-     * the key does not guarantee the type: ask for a number and let the
-     * conversion fail. */
-    for (size_t i = 0; i < ninfo; ++i) {
-        if (PMIX_CHECK_KEY(&info[i], PMIX_USERID)) {
-            uint32_t nuid;
-            if (PMIX_SUCCESS != PMIx_Value_get_number(&info[i].value, &nuid,
-                                                      PMIX_UINT32)) {
-                PMIX_GDS_SHMEM3_VOUT(
-                    "%s: ignoring nspace=%s " PMIX_USERID " of type %s",
-                    __func__, nspace, PMIx_Data_type_string(info[i].value.type)
-                );
-                continue;
-            }
-            PMIX_GDS_SHMEM3_VOUT(
-                "%s: updating nspace=%s UID from %zd to %zd",
-                __func__, nspace, (size_t)job->uid, (size_t)nuid
-            );
-            job->uid = (uid_t)nuid;
-        }
-    }
+    /* The job's user, which says whose copy of a session it shares, is
+     * not read here: it is the server's record of the job's owner, taken
+     * when the job data is first built - see
+     * server_register_new_job_info() */
     return rc;
 }
 

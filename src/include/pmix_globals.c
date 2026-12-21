@@ -199,6 +199,7 @@ static void nscon(pmix_namespace_t *p)
     p->access.source = PMIX_OWNER_UNKNOWN;
     p->access.uid = geteuid();
     p->access.gid = getegid();
+    p->owner_gid_known = false;
     p->access.uids = NULL;
     p->access.nuids = 0;
     p->access.gids = NULL;

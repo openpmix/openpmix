@@ -2680,10 +2680,13 @@ out:
  *     one, so PMIX_CHECK_KEY walked up to PMIX_MAX_KEYLEN bytes past an
  *     eight-byte allocation.
  *   - PMIX_USERID as a value that is neither a number nor a name (a byte
- *     object). add_nspace read the union directly, so the low half of a
- *     pointer became the job's uid - which says whose copy of a session
- *     the job reads. (A string is a user name, which registration
- *     resolves - or refuses, if it names nobody.)
+ *     object). The job's uid says whose copy of a session the job reads;
+ *     add_nspace once took it from the union directly, so the low half of
+ *     a pointer became it. The component now takes the job's owner from
+ *     registration (get_one_id in src/server/pmix_server_access.c, which
+ *     refuses this shape - and resolves a string, a user name, or refuses
+ *     it if it names nobody), so this case checks only that the shape
+ *     reaches the component harmlessly.
  *   - a session array, so the session segment is built too.
  */
 static void test_shmem3_job_segment(void)
@@ -3085,11 +3088,31 @@ static bool buffer_mentions(pmix_buffer_t *b, const char *needle)
  * and then released again when the namespace is torn down - which asserts on
  * the object magic in a debug build and is silent corruption in an optimized
  * one. Do not "simplify" this back to a stack buffer. */
+/* With owner non-NULL, the job's two clients are registered as owner[0]
+ * (uid) and owner[1] (gid), naming its owner, before its segments are
+ * built */
+static pmix_peer_t *register_owned_session_job(const char *nsname, uint32_t sid,
+                                               pmix_gds_base_module_t *mod,
+                                               const uint32_t *owner, bool host_names,
+                                               pmix_buffer_t **reply,
+                                               pmix_status_t *rc);
+
 static pmix_peer_t *register_session_job(const char *nsname, uint32_t sid,
                                          pmix_gds_base_module_t *mod,
                                          pmix_buffer_t **reply,
                                          pmix_status_t *rc)
 {
+    return register_owned_session_job(nsname, sid, mod, NULL, false, reply, rc);
+}
+
+static pmix_peer_t *register_owned_session_job(const char *nsname, uint32_t sid,
+                                               pmix_gds_base_module_t *mod,
+                                               const uint32_t *owner, bool host_names,
+                                               pmix_buffer_t **reply,
+                                               pmix_status_t *rc)
+{
+    pmix_proc_t cproc;
+    pmix_rank_t r;
     pmix_info_t *info, *iptr;
     pmix_data_array_t *array;
     pmix_nspace_t ns;
@@ -3097,8 +3120,9 @@ static pmix_peer_t *register_session_job(const char *nsname, uint32_t sid,
     uint32_t nprocs = 2;
     char *nodemap = strdup(pmix_globals.hostname);
     char *procmap = strdup("0-1");
+    size_t ninfo = (NULL != owner && host_names) ? 6 : 4;
 
-    PMIX_INFO_CREATE(info, 4);
+    PMIX_INFO_CREATE(info, ninfo);
     PMIX_INFO_LOAD(&info[0], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
     PMIX_INFO_LOAD(&info[1], PMIX_NODE_MAP, nodemap, PMIX_STRING);
     PMIX_INFO_LOAD(&info[2], PMIX_PROC_MAP, procmap, PMIX_STRING);
@@ -3110,14 +3134,27 @@ static pmix_peer_t *register_session_job(const char *nsname, uint32_t sid,
     PMIX_LOAD_KEY(info[3].key, PMIX_SESSION_INFO_ARRAY);
     info[3].value.type = PMIX_DATA_ARRAY;
     info[3].value.data.darray = array;
+    if (6 == ninfo) {
+        /* the host names the job's owner */
+        PMIX_INFO_LOAD(&info[4], PMIX_USERID, &owner[0], PMIX_UINT32);
+        PMIX_INFO_LOAD(&info[5], PMIX_GRPID, &owner[1], PMIX_UINT32);
+    }
 
     PMIX_LOAD_NSPACE(ns, nsname);
-    *rc = PMIx_server_register_nspace(ns, nprocs, info, 4, NULL, NULL);
-    PMIX_INFO_FREE(info, 4);
+    *rc = PMIx_server_register_nspace(ns, nprocs, info, ninfo, NULL, NULL);
+    PMIX_INFO_FREE(info, ninfo);
     free(nodemap);
     free(procmap);
     if (!registered(*rc)) {
         return NULL;
+    }
+    for (r = 0; NULL != owner && r < nprocs; r++) {
+        PMIX_LOAD_PROCID(&cproc, nsname, r);
+        *rc = PMIx_server_register_client(&cproc, (uid_t) owner[0], (gid_t) owner[1], NULL,
+                                          NULL, NULL);
+        if (!registered(*rc)) {
+            return NULL;
+        }
     }
 
     peer = mkgdspeer(nsname, nprocs, mod);
@@ -3230,6 +3267,99 @@ static void test_shmem3_shared_session(void)
 
     PMIX_RELEASE(peer_a);
     PMIX_RELEASE(peer_b);
+}
+
+/* A session's copy is shared by the jobs of one user: the owner the host
+ * named, or else the user the job's clients were registered as. Jobs of
+ * two users in one session are each given a copy of their own, a third
+ * job of the first user shares the first's, and a fourth, whose owner the
+ * host names as the second user, shares the second's.
+ *
+ * The observable is the one test_shmem3_shared_session uses: a session
+ * segment's path names the job that built it. */
+static void test_shmem3_session_owner(void)
+{
+    pmix_gds_base_module_t *mod;
+    pmix_info_t dir;
+    pmix_peer_t *pa, *pb, *pc, *pd;
+    pmix_buffer_t *ra = NULL, *rb = NULL, *rcb = NULL, *rd = NULL;
+    pmix_status_t rc;
+    const uint32_t sid = 78;
+    const uint32_t first[2] = {7100, 7101}, second[2] = {7200, 7201};
+    pmix_namespace_t *ns;
+    bool ok;
+
+    fprintf(stdout, "\n-- shmem3 session copy by owner --\n");
+
+    PMIX_INFO_LOAD(&dir, PMIX_GDS_MODULE, "shmem3", PMIX_STRING);
+    mod = pmix_gds_base_assign_module(&dir, 1);
+    PMIX_INFO_DESTRUCT(&dir);
+    if (NULL == mod || 0 != strcmp(mod->name, "shmem3")) {
+        fprintf(stdout, "    SKIP  shmem3 is not available in this build\n");
+        return;
+    }
+
+    pa = register_owned_session_job("gds-own-a", sid, mod, first, false, &ra, &rc);
+    ok = (NULL != pa && PMIX_SUCCESS == rc);
+    pb = ok ? register_owned_session_job("gds-own-b", sid, mod, second, false, &rb, &rc) : NULL;
+    ok = ok && NULL != pb && PMIX_SUCCESS == rc;
+    pc = ok ? register_owned_session_job("gds-own-c", sid, mod, first, false, &rcb, &rc) : NULL;
+    ok = ok && NULL != pc && PMIX_SUCCESS == rc;
+    pd = ok ? register_owned_session_job("gds-own-d", sid, mod, second, true, &rd, &rc) : NULL;
+    ok = ok && NULL != pd && PMIX_SUCCESS == rc;
+    report("four jobs of two users in one session register", ok);
+    if (ok) {
+        /* the server's record, not the peer's own namespace object
+         * (mkgdspeer makes one of its own) */
+        PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+            if (0 == strcmp(ns->nspace, "gds-own-a")) {
+                break;
+            }
+        }
+        if (&ns->super == pmix_list_get_end(&pmix_globals.nspaces)) {
+            ns = NULL;
+        }
+        report("the job's owner is its clients' user",
+               NULL != ns && PMIX_OWNER_FROM_CLIENT == ns->access.source &&
+               first[0] == ns->access.uid);
+        report("a job of another user is not given the first job's session segment",
+               !buffer_mentions(rb, "gds-own-a"));
+        report("...but a session segment of its own",
+               buffer_mentions(rb, "gds-own-b"));
+        report("a job of the first job's user is given its session segment",
+               buffer_mentions(rcb, "gds-own-a"));
+        report("a job the host names the second user owner of is given the second's",
+               buffer_mentions(rd, "gds-own-b") && !buffer_mentions(rd, "gds-own-a"));
+    }
+
+    if (NULL != ra) {
+        PMIX_RELEASE(ra);
+    }
+    if (NULL != rb) {
+        PMIX_RELEASE(rb);
+    }
+    if (NULL != rcb) {
+        PMIX_RELEASE(rcb);
+    }
+    if (NULL != rd) {
+        PMIX_RELEASE(rd);
+    }
+    PMIX_GDS_DEL_NSPACE(rc, "gds-own-a");
+    PMIX_GDS_DEL_NSPACE(rc, "gds-own-b");
+    PMIX_GDS_DEL_NSPACE(rc, "gds-own-c");
+    if (NULL != pa) {
+        PMIX_RELEASE(pa);
+    }
+    if (NULL != pb) {
+        PMIX_RELEASE(pb);
+    }
+    if (NULL != pc) {
+        PMIX_RELEASE(pc);
+    }
+    PMIX_GDS_DEL_NSPACE(rc, "gds-own-d");
+    if (NULL != pd) {
+        PMIX_RELEASE(pd);
+    }
 }
 
 /* Sessions are registered and deregistered, not inferred.
@@ -7588,6 +7718,7 @@ int main(int argc, char **argv)
     test_shmem3_job_data_without_segments();
     test_shmem3_reply_refresh_keeps_job_segment();
     test_shmem3_shared_session();
+    test_shmem3_session_owner();
     test_shmem3_modex_generations();
     test_shmem3_modex_outgrows_estimate();
     test_shmem3_job_outgrows_estimate();

@@ -508,6 +508,12 @@ typedef struct {
      * hold the progress thread that long again. See output_as_owner() */
     bool files_stalled;
     pmix_access_t access; // who may access this namespace - see pmix_access_t
+    /* access.gid has been given: by the host (PMIX_GRPID), by the first
+     * client registered, by a tool's connection, or by this server for
+     * the singleton or a pfexec child it started. Until then it holds
+     * our own, which no client is held to. Kept here and not in
+     * pmix_access_t, which a host allocates itself */
+    bool owner_gid_known;
     bool jobdata_hash_valid; // jobdata_hash describes the job-level data we hold
     uint64_t jobdata_hash;   // PMIX_JOB_DATA_HASH of that data, computed when needed
     /* A server's: local procs an update or a registration of this

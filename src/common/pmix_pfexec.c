@@ -407,6 +407,11 @@ void pmix_pfexec_base_spawn_proc(int sd, short args, void *cbdata)
         goto complete;
     }
     pmix_list_append(&pmix_globals.nspaces, &nptr->super);
+    /* its processes run as we do, and every process of a job is one user
+     * and one group - so a host registering a client into it must be
+     * registering one of ours (pmix_server_access_owner_fits) */
+    pmix_server_access_set_owner(nptr, pmix_globals.uid, pmix_globals.gid,
+                                 PMIX_OWNER_FROM_CLIENT);
 
     /* locally cache any job info that will later need to
      * be communicated to the spawned job */
