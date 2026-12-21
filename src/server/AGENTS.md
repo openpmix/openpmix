@@ -1862,17 +1862,47 @@ server has already handed out. A client caches what it reads about other
 processes and holds the job-level data it was given at init, so removing
 a key here corrects only our own store.
 
-Four things about it are deliberate:
+These things about it are deliberate:
 
 - **Its own PTL tag** (`PMIX_PTL_TAG_DATA_DELETE`). A peer too old to
   know the tag never posted a receive for it, so it simply never gets
   one - the same reasoning IOF flow control uses for its tag. `PMIx_Put`
   refuses a delete against such a server up front, which is where the
   caller learns about it.
-- **Every local client except the requester**, which applied the removal
-  to its own store before sending. Not restricted to the affected
-  namespace: a process may have cached data belonging to any namespace it
-  asked about, and one that never held the key removes nothing.
+- **Every local client and tool that may read the key's job from this
+  server, except the requester**, which applied the removal to its own
+  store before sending. The rule is `pmix_server_peer_may_use_copy()` on
+  the job's namespace - the one a read of what we hold is held to. For a
+  job the host registered with us: the job's own processes, root, the
+  server's user, the owner, and the users and groups the job's access
+  lists name. For one we only hold a copy of (`access.registered`
+  false): the job's own processes, root, the server's user, and the
+  identities its holder approved. Not `pmix_server_peer_may_access()`,
+  which admits everyone to a job not registered here: for a request that
+  means "ask the holder, who checks", but a notice has no later check. A
+  job we hold no namespace for is told to everyone, as
+  `pmix_server_peer_may_use_copy_nspace()` allows such a name. Not
+  restricted to the job's own processes: a process may have cached data
+  of any job it was allowed to read, and one that never held the key
+  removes nothing. A process that may not read the job here now is not
+  told, and keeps any copy it read before the job's access changed.
+- **One notice per peer per process, listing the keys.** The notice is
+  the process, a count, then each key's scope and name. A commit
+  (`pmix_server_commit()`, the client's own deletes and the published
+  values a re-put withdraws) and a modex (`pmix_gds_base_store_modex()`)
+  gather their deletions between `pmix_server_deleted_begin()` and
+  `pmix_server_deleted_end()`, so one commit of many deletes sends one
+  message to each peer rather than one per key. A key of another process
+  sends what was gathered first, and so does reaching 1 MiB of key names
+  (`PMIX_DELETED_NOTICE_BYTES`): one notice as large as the commit would
+  be held whole for every peer, past the bound on a peer's send queue,
+  since a message to a peer with nothing queued is always taken. The
+  client's
+  `client_data_delete_handler()` refuses a count larger than the bytes
+  left in the message. The notice is queued inline
+  (`PMIX_PTL_SEND_ONEWAY_INLINE`), so a reply queued after it - the fence
+  reply after a modex - cannot overtake it. `test/unit/delete_notice.c`
+  covers who is told and how many notices it takes.
 - **"Client" here means every peer in the array, tools included.** The
   version test is a proxy for "this peer posted the receive", and it is
   sound only because every role that can appear in
@@ -1889,9 +1919,6 @@ Four things about it are deliberate:
   regression test. The same reasoning covers
   `pmix_server_notify_gds_update()`, whose namespace filter does not help
   - both callers that matter pass `NULL`.
-- **One message per key.** Deletions are rare; this keeps the wire format
-  a single-key statement rather than a list whose length has to be
-  screened on receipt.
 - **`_deregister_resources` calls it too**, through
   `retract_from_namespaces()`, which is what finally makes that call take
   information back from a running job. Note what that helper deliberately

@@ -151,10 +151,12 @@ by itself invalidate it. Such a peer must ask for the update with
 :ref:`PMIx_Get(3) <man3-PMIx_Get>`.
 
 **Deleting a key.** The removal requested by a ``PMIX_DEL_*`` scope is applied
-to the calling process at once. The local PMIx server, and every other client
-of that server that had already been handed the key, are corrected when the
-removal is committed with :ref:`PMIx_Commit(3) <man3-PMIx_Commit>`; the server
-tells them with a one-way notification that carries no acknowledgement, so
+to the calling process at once. The local PMIx server, and the other clients
+and tools of that server that may access the calling process's job (its own
+processes, root, the server's user, the job's owner, and any user or group the
+job's access rules admit), are corrected when the removal is committed with
+:ref:`PMIx_Commit(3) <man3-PMIx_Commit>`. The server tells each of them with a
+single one-way notification per commit that carries no acknowledgement, so
 that correction arrives promptly rather than synchronously and a peer that
 races it can see the old value once more. Processes on *other* nodes stop
 seeing the key at the next collecting

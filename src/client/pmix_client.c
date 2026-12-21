@@ -324,8 +324,6 @@ static PMIX_CLASS_INSTANCE(pmix_held_delete_t, pmix_list_item_t, hdcon, hddes);
 
 static pmix_list_t pmix_client_held_deletes = PMIX_LIST_STATIC_INIT(pmix_client_held_deletes);
 
-/* A server telling us that a key has been deleted, so our own copy of it
- * goes too. See pmix_server_notify_deleted(). */
 /* A server telling us that a datastore segment we may be reading has
  * been added to - a session whose description changed, say.
  *
@@ -369,6 +367,10 @@ static void client_gds_update_handler(struct pmix_peer_t *pr,
      * it left alone still matches. */
 }
 
+/* A server telling us that keys of one process have been deleted, so our
+ * own copies of them go too. See pmix_server_notify_deleted(): the notice
+ * names the process, then how many keys follow, then each key's scope and
+ * name. */
 static void client_data_delete_handler(struct pmix_peer_t *pr,
                                        pmix_ptl_hdr_t *hdr,
                                        pmix_buffer_t *buf, void *cbdata)
@@ -376,9 +378,10 @@ static void client_data_delete_handler(struct pmix_peer_t *pr,
     pmix_peer_t *sender = (pmix_peer_t *) pr;
     pmix_proc_t proc;
     pmix_scope_t scope;
-    char *key = NULL;
+    char *key;
     pmix_status_t rc;
     int32_t cnt;
+    size_t nkeys, k, left;
     pmix_held_delete_t *hd;
 
     PMIX_HIDE_UNUSED_PARAMS(hdr, cbdata);
@@ -406,52 +409,67 @@ static void client_data_delete_handler(struct pmix_peer_t *pr,
         return;
     }
     cnt = 1;
-    PMIX_BFROPS_UNPACK(rc, sender, buf, &scope, &cnt, PMIX_SCOPE);
+    PMIX_BFROPS_UNPACK(rc, sender, buf, &nkeys, &cnt, PMIX_SIZE);
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
         return;
     }
-    cnt = 1;
-    PMIX_BFROPS_UNPACK(rc, sender, buf, &key, &cnt, PMIX_STRING);
-    if (PMIX_SUCCESS != rc) {
-        PMIX_ERROR_LOG(rc);
-        return;
-    }
-    /* the scope arrived off the wire, so it is the sender's word rather
-     * than ours - act only on one that really asks for a removal */
-    if (NULL == key || !is_delete_scope(scope)) {
+    /* every key takes at least a byte of what is left: a count larger
+     * than that is not one this message can hold */
+    left = buf->bytes_used - (size_t) (buf->unpack_ptr - buf->base_ptr);
+    if (0 == nkeys || left < nkeys) {
         PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
-        if (NULL != key) {
-            free(key);
-        }
         return;
     }
-    /* The connection comes up partway through PMIx_Init, and the rest of
-     * that function stores into - and reads from - these same
-     * per-namespace hash tables on the APPLICATION's thread: the
-     * server-ID keys, everything pmix_hwloc_setup_topology() records,
-     * and the debugger-directive fetch. Applying a deletion here while
-     * that is running has two threads mutating one hash table, which is
-     * corruption rather than a stale read.
-     *
-     * Nothing can read a deleted key before PMIx_Init returns, so hold
-     * it instead. _init_complete() drains this list on this thread and
-     * only then declares us initialized, so a deletion is either held
-     * here or applied inline - there is no gap between the two. */
-    if (!pmix_atomic_check_bool(&pmix_globals.initialized)) {
-        hd = PMIX_NEW(pmix_held_delete_t);
-        if (PMIX_UNLIKELY(NULL == hd)) {
-            free(key);
+    for (k = 0; k < nkeys; k++) {
+        key = NULL;
+        cnt = 1;
+        PMIX_BFROPS_UNPACK(rc, sender, buf, &scope, &cnt, PMIX_SCOPE);
+        if (PMIX_SUCCESS == rc) {
+            cnt = 1;
+            PMIX_BFROPS_UNPACK(rc, sender, buf, &key, &cnt, PMIX_STRING);
+        }
+        if (PMIX_SUCCESS != rc) {
+            PMIX_ERROR_LOG(rc);
             return;
         }
-        PMIX_LOAD_PROCID(&hd->proc, proc.nspace, proc.rank);
-        hd->scope = scope;
-        hd->key = key; // the item owns it now
-        pmix_list_append(&pmix_client_held_deletes, &hd->super);
-        return;
+        /* the scope arrived off the wire, so it is the sender's word
+         * rather than ours - act only on one that really asks for a
+         * removal */
+        if (NULL == key || !is_delete_scope(scope)) {
+            PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
+            if (NULL != key) {
+                free(key);
+            }
+            return;
+        }
+        /* The connection comes up partway through PMIx_Init, and the
+         * rest of that function stores into - and reads from - these same
+         * per-namespace hash tables on the APPLICATION's thread: the
+         * server-ID keys, everything pmix_hwloc_setup_topology() records,
+         * and the debugger-directive fetch. Applying a deletion here
+         * while that is running has two threads mutating one hash table,
+         * which is corruption rather than a stale read.
+         *
+         * Nothing can read a deleted key before PMIx_Init returns, so
+         * hold it instead. _init_complete() drains this list on this
+         * thread and only then declares us initialized, so a deletion is
+         * either held here or applied inline - there is no gap between
+         * the two. */
+        if (!pmix_atomic_check_bool(&pmix_globals.initialized)) {
+            hd = PMIX_NEW(pmix_held_delete_t);
+            if (PMIX_UNLIKELY(NULL == hd)) {
+                free(key);
+                return;
+            }
+            PMIX_LOAD_PROCID(&hd->proc, proc.nspace, proc.rank);
+            hd->scope = scope;
+            hd->key = key; // the item owns it now
+            pmix_list_append(&pmix_client_held_deletes, &hd->super);
+            continue;
+        }
+        apply_delete(&proc, scope, key);
     }
-
-    apply_delete(&proc, scope, key);
 }
 
 /* Apply what was held while init ran, then declare ourselves

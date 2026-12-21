@@ -687,6 +687,9 @@ pmix_status_t pmix_gds_base_store_modex(pmix_buffer_t *buff,
     PMIX_CONSTRUCT(&owncache, pmix_list_t);
     last_blob_info_byte = PMIX_COLLECT_INVALID;
     PMIX_CONSTRUCT(&bkt, pmix_buffer_t);
+    /* the keys each process's part removes are sent to our local clients
+     * as one notice per process, not one per key */
+    pmix_server_deleted_begin();
 
     /* Loop over the enclosed byte object envelopes and
      * store them in our GDS module. There is a byte object
@@ -923,6 +926,7 @@ pmix_status_t pmix_gds_base_store_modex(pmix_buffer_t *buff,
     }
 
 exit:
+    pmix_server_deleted_end();
     PMIX_DESTRUCT(&bkt);
     PMIX_LIST_DESTRUCT(&nspaces);
     PMIX_LIST_DESTRUCT(&owncache);
