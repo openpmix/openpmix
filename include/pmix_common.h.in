@@ -682,6 +682,14 @@ typedef uint32_t pmix_rank_t;
                                                                     //        from the spawned processes - to this process if it is a tool,
                                                                     //        else to wherever the output of this process's job is forwarded
 #define PMIX_SPAWN_TOOL                     "pmix.spwn.tool"        // (bool) job being spawned is a tool
+#define PMIX_SPAWN_RLIMITS                  "pmix.spwn.rlimits"     // (char*) comma-delimited list of resource limits the requester
+                                                                    //         asks the spawned procs to run under, each given as
+                                                                    //         "<resource>=<soft>:<hard>" - the resource named as its
+                                                                    //         RLIMIT_ constant in lower case without the prefix (e.g.,
+                                                                    //         "core", "nofile", "stack"), each value a decimal number
+                                                                    //         or "unlimited". The host applies none higher than its
+                                                                    //         own limit for that resource, and ignores a resource it
+                                                                    //         does not support
 #define PMIX_CMD_LINE                       "pmix.cmd.line"         // (char*) command line executing in the specified nspace
 #define PMIX_FORKEXEC_AGENT                 "pmix.fe.agnt"          // (char*) command line of fork/exec agent to be used for starting
                                                                     //         local processes

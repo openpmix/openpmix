@@ -733,3 +733,4 @@ pmix.qry.dalloct       704   PMIX_QUERY_DEFAULT_ALLOC_TIME
 pmix.spwn.addns        705   PMIX_SPAWN_ADD_TO_NSPACE
 pmix.srvr.rndz.defer   706   PMIX_SERVER_RNDZ_DEFER
 pmix.srvr.uid          707   PMIX_SERVER_UID
+pmix.spwn.rlimits      708   PMIX_SPAWN_RLIMITS

@@ -291,6 +291,16 @@ Behavior, restart, and tool support:
 * ``PMIX_FORKEXEC_AGENT`` (char\*) |mdash| command line of a fork/exec agent to be
   used for starting local processes.
 * ``PMIX_SPAWN_TOOL`` (bool) |mdash| the job being spawned is a tool.
+* ``PMIX_SPAWN_RLIMITS`` (char\*) |mdash| comma-delimited list of resource
+  limits the requester asks the spawned processes to run under, each given as
+  ``<resource>=<soft>:<hard>``. A resource is named as its ``RLIMIT_``
+  constant in lower case without the prefix |mdash| e.g., ``core``,
+  ``nofile``, ``stack`` |mdash| and each value is a decimal number or
+  ``unlimited``. The host applies no limit higher than its own for that
+  resource, and ignores a resource it does not support, so a requester can
+  lower its job's limits but not raise them. Nothing in the PMIx library sets
+  this attribute: a tool that wants its job to run under its own limits adds
+  it to the job-level info.
 * ``PMIX_CMD_LINE`` (char\*) |mdash| the command line executing in the specified
   namespace. This is informational |mdash| e.g., recorded for, or retrieved from, a
   running job |mdash| rather than a launch directive.
