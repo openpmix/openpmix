@@ -1099,18 +1099,28 @@ PMIX_EXPORT pmix_status_t pmix_server_build_proc_info(pmix_rank_info_t *info,
  * furthest behind is dropped (see pmix_rank_info_t). */
 #define PMIX_MODEX_MIN_TOMBSTONES 64
 
-/* Tell our local clients that a key has been deleted so their cached
- * copies go too. "skip" is the peer that asked for the deletion and has
- * already applied it, or NULL. */
 /** Tell our local clients in this nspace - or all of them, for NULL -
  *  that a datastore segment has been added to. Each peer's own gds
  *  module decides what, if anything, it needs to hear. */
 PMIX_EXPORT void pmix_server_notify_gds_update(const char *nspace);
 
+/* Tell the local clients and tools that may be answered from what we hold
+ * of proc's job (pmix_server_peer_may_use_copy) that a key of proc has
+ * been deleted, so their cached copies go too. "skip" is the
+ * peer that asked for the deletion and has already applied it, or NULL.
+ *
+ * Between pmix_server_deleted_begin() and pmix_server_deleted_end() the
+ * keys are gathered instead, and each peer is sent one notice listing
+ * the keys of one process, rather than one notice per key. A key of
+ * another process, or with another skip, sends what was gathered first,
+ * as does gathering 1 MiB of key names. A job we hold no namespace for
+ * is told to everyone. Progress thread only; the two calls nest. */
 PMIX_EXPORT void pmix_server_notify_deleted(const pmix_proc_t *proc,
                                             pmix_scope_t scope,
                                             const char *key,
                                             pmix_peer_t *skip);
+PMIX_EXPORT void pmix_server_deleted_begin(void);
+PMIX_EXPORT void pmix_server_deleted_end(void);
 
 PMIX_EXPORT pmix_status_t pmix_server_collect_data(pmix_server_trkr_t *trk,
                                                    pmix_buffer_t *buf);

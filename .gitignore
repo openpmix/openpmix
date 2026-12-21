@@ -418,6 +418,7 @@ test/unit/idenv
 test/unit/init_paths
 test/unit/client_connect_fail
 test/unit/tool_delete
+test/unit/delete_notice
 test/unit/tool_replies
 test/unit/tool_nspace
 test/unit/nspace_membership

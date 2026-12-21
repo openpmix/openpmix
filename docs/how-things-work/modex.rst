@@ -844,10 +844,18 @@ was given at initialization, so every local client that ever looked the
 key up still has it. The server therefore tells its local clients, on a
 PTL tag of its own — a peer too old to know that tag never posted a
 receive for it, which is the same reasoning IOF flow control uses. It goes
-to every local client except the one that asked for the deletion, and is
-deliberately not restricted to the affected namespace: a process may have
-cached data belonging to any namespace it asked about, and one that never
-held the key removes nothing.
+to every local client and tool that may read the job the key belongs to
+from this server, except the one that asked for the deletion. That is not only the job's own
+processes: a process may have cached data of any job it was allowed to
+read, and one that never held the key removes nothing. A process that may
+not read the job here now is not told. The notice is sent before the reply
+to a fence whose data removed the key, so a process told the fence is done
+no longer reads the key from its cache.
+
+One notice names one process and lists its deleted keys. A commit sends
+one notice to each peer however many keys it removes (a new notice for
+each 1 MiB of key names), and the modex sends one per process whose keys
+it removes.
 
 That is also what finally answers
 :ref:`PMIx_server_deregister_resources(3) <man3-PMIx_server_deregister_resources>`.
