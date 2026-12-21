@@ -67,7 +67,11 @@ values between host architectures.
    Keys beginning with the string ``"pmix"`` are reserved for use by the PMIx
    Standard and the library. Applications must never use a defined ``PMIX_``
    attribute |mdash| or any other ``"pmix"``-prefixed string |mdash| as the
-   ``key`` in a call to ``PMIx_Put``; doing so returns ``PMIX_ERR_BAD_PARAM``.
+   ``key`` in a call to ``PMIx_Put``. Earlier releases did not check for this
+   error, so to accommodate existing callers ``PMIx_Put`` returns
+   ``PMIX_SUCCESS`` but silently drops the value: it is neither stored nor
+   distributed. Set the ``pmix_client_base_verbose`` MCA parameter to ``1`` or
+   higher to have each process report that it dropped a reserved key.
    ``PMIX_QUALIFIED_VALUE`` is the sole exception, because it names the
    *carrier* for a qualified value rather than the value's own key, which
    travels inside the array it carries. That key - the first element of the
@@ -121,10 +125,10 @@ RETURN VALUE
 Returns ``PMIX_SUCCESS`` on success. On error, a negative value corresponding to
 a PMIx error constant is returned, including:
 
-* ``PMIX_ERR_BAD_PARAM`` |mdash| the ``key`` is ``NULL``, exceeds
-  ``PMIX_MAX_KEYLEN``, or uses the reserved ``"pmix"`` prefix other than as
-  ``PMIX_QUALIFIED_VALUE``, or is ``PMIX_QUALIFIED_VALUE`` and the first
-  element of ``val`` uses the reserved prefix.
+* ``PMIX_ERR_BAD_PARAM`` |mdash| the ``key`` is ``NULL`` or exceeds
+  ``PMIX_MAX_KEYLEN``, or ``val`` is ``NULL`` and ``scope`` is not a delete
+  scope. A key that uses the reserved ``"pmix"`` prefix is dropped rather than
+  refused (see `DESCRIPTION`_).
 * ``PMIX_ERR_NOT_SUPPORTED`` |mdash| the requested ``scope`` is not supported by
   the implementation.
 * ``PMIX_ERR_NOT_AVAILABLE`` |mdash| the operation cannot be serviced because the
