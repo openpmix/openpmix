@@ -1133,6 +1133,95 @@ static void test_named_values_keep_their_contents(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* two arrays are equal when every element is                           */
+/* ------------------------------------------------------------------ */
+
+static pmix_value_cmp_t cmp_arrays(pmix_data_array_t *a, pmix_data_array_t *b)
+{
+    pmix_value_t va = {.type = PMIX_DATA_ARRAY, .data.darray = a};
+    pmix_value_t vb = {.type = PMIX_DATA_ARRAY, .data.darray = b};
+
+    return PMIx_Value_compare(&va, &vb);
+}
+
+/* three arrays of two integers, the last integer being "last" */
+static pmix_data_array_t *nested_ints(int last)
+{
+    pmix_data_array_t *da = PMIx_Data_array_create(3, PMIX_DATA_ARRAY);
+    pmix_data_array_t *in = (pmix_data_array_t *) da->array;
+
+    for (int n = 0; n < 3; n++) {
+        PMIX_DATA_ARRAY_CONSTRUCT(&in[n], 2, PMIX_INT);
+        ((int *) in[n].array)[0] = n;
+        ((int *) in[n].array)[1] = (2 == n) ? last : 7;
+    }
+    return da;
+}
+
+static pmix_data_array_t *two_strings(const char *first, const char *second)
+{
+    pmix_data_array_t *da = PMIx_Data_array_create(2, PMIX_STRING);
+
+    ((char **) da->array)[0] = (NULL == first) ? NULL : strdup(first);
+    ((char **) da->array)[1] = (NULL == second) ? NULL : strdup(second);
+    return da;
+}
+
+static void test_array_comparison(void)
+{
+    pmix_data_array_t *a, *b, *c;
+    pmix_proc_t p, q;
+    pmix_value_t vp = {.type = PMIX_PROC, .data.proc = &p};
+    pmix_value_t vq = {.type = PMIX_PROC, .data.proc = &q};
+
+    a = nested_ints(5);
+    b = nested_ints(5);
+    c = nested_ints(6);
+    report("compare: equal arrays of arrays", PMIX_EQUAL == cmp_arrays(a, b));
+    report("compare: arrays of arrays that differ in the last one",
+           PMIX_VALUE2_GREATER == cmp_arrays(a, c) && PMIX_VALUE1_GREATER == cmp_arrays(c, a));
+    PMIx_Data_array_free(a);
+    PMIx_Data_array_free(b);
+    PMIx_Data_array_free(c);
+
+    a = two_strings("one", "two");
+    b = two_strings("one", "two");
+    c = two_strings("one", "twp");
+    report("compare: equal arrays of strings", PMIX_EQUAL == cmp_arrays(a, b));
+    report("compare: arrays of strings that differ in the last one",
+           PMIX_VALUE2_GREATER == cmp_arrays(a, c) && PMIX_VALUE1_GREATER == cmp_arrays(c, a));
+    PMIx_Data_array_free(b);
+    b = two_strings("one", NULL);
+    report("compare: an array of strings with one missing",
+           PMIX_VALUE1_GREATER == cmp_arrays(a, b) && PMIX_EQUAL == cmp_arrays(b, b));
+    PMIx_Data_array_free(a);
+    PMIx_Data_array_free(b);
+    PMIx_Data_array_free(c);
+
+    /* a namespace written over older bytes */
+    memset(&p, 'x', sizeof(p));
+    memset(&q, 'y', sizeof(q));
+    snprintf(p.nspace, sizeof(p.nspace), "job");
+    snprintf(q.nspace, sizeof(q.nspace), "job");
+    p.rank = 300;
+    q.rank = 300;
+    report("compare: what follows a namespace's terminator is not looked at",
+           PMIX_EQUAL == PMIx_Value_compare(&vp, &vq));
+    a = PMIx_Data_array_create(1, PMIX_PROC);
+    b = PMIx_Data_array_create(1, PMIX_PROC);
+    *(pmix_proc_t *) a->array = p;
+    *(pmix_proc_t *) b->array = q;
+    report("compare: ...nor in an array", PMIX_EQUAL == cmp_arrays(a, b));
+    q.rank = 511;
+    *(pmix_proc_t *) b->array = q;
+    report("compare: a different rank is seen",
+           PMIX_VALUE2_GREATER == PMIx_Value_compare(&vp, &vq) &&
+           PMIX_VALUE2_GREATER == cmp_arrays(a, b));
+    PMIx_Data_array_free(a);
+    PMIx_Data_array_free(b);
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(int argc, char **argv)
 {
@@ -1164,6 +1253,7 @@ int main(int argc, char **argv)
     test_named_values_keep_their_contents();
     test_node_pid_value_xfer();
     test_regattr_type_survives_pack();
+    test_array_comparison();
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
 
