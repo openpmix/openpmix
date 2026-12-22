@@ -82,8 +82,8 @@ static void native_finalize(void)
 }
 
 /* The credential is the peer's effective uid and gid - what a server
- * compares with what the kernel says of the connection where it can
- * learn that, and takes on trust from an older peer where it cannot */
+ * compares with what the kernel says of the connection. It is never
+ * enough by itself: see validate_cred() */
 static pmix_status_t create_cred(struct pmix_peer_t *peer, const pmix_info_t directives[],
                                  size_t ndirs, pmix_info_t **info, size_t *ninfo,
                                  pmix_byte_object_t *cred)
