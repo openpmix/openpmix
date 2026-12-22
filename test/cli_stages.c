@@ -135,6 +135,7 @@ void cli_terminate(cli_info_t *cli)
     cli->state = CLI_TERM;
     if (NULL != cli->ns) {
         free(cli->ns);
+        cli->ns = NULL;
     }
 }
 
