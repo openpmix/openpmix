@@ -624,10 +624,10 @@ typedef struct {
      *  The modex segment is sized from this, not from any one proc's
      *  blob, because every proc of the namespace lands in that segment. */
     size_t modex_bytes;
-    /** Server only: how many times the estimate the modex segment is
-     *  built at. 1, doubled each time a build runs out of room - see
+    /** Server only: the capacity of the modex segment that has just run
+     *  out of room, or zero for a first build - see
      *  server_store_modex(). */
-    size_t modex_scale;
+    size_t modex_tried;
     /** Shared-memory object that maintains backing store for smmodex data. */
     pmix_shmem_t *modex_shmem3;
     /** Points to shared job data located in a shared-memory segment. */

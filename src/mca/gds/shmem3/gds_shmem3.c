@@ -112,6 +112,8 @@ PMIX_CLASS_DECLARATION(pmix_gds_shmem3_packed_local_job_info_t);
  */
 typedef struct {
     size_t size;
+    /* nearer what it will need than size, which is the most it could */
+    size_t likely;
     size_t num_ht_elements;
     /* Upper bound on the distinct keys this modex will register. The
      * segment's key index is sized from it, and must be sized from the
@@ -662,7 +664,7 @@ job_construct(
     job->modex_shmem3_status = 0;
     job->modex_generation = 0;
     job->modex_bytes = 0;
-    job->modex_scale = 1;
+    job->modex_tried = 0;
     job->modex_shmem3 = PMIX_NEW(pmix_shmem_t);
     job->smmodex = NULL;
     job->modex_alloc = NULL;
@@ -993,15 +995,22 @@ pmix_gds_shmem3_chain_destruct(
  * descriptors and frees its arena slot; a client that has it mapped
  * keeps its mapping until it gives back its own copy.
  */
-/* A segment this process built is sealed before anyone is told of it, so
- * that from then on no one - this process included - can write it. One it
- * attached as a reader needs nothing: it was sealed by its maker. */
+/* A segment this process built is cut to what its allocator handed out
+ * and sealed before anyone is told of it, so that from then on no one -
+ * this process included - can write it. One it attached as a reader needs
+ * nothing: it was sealed by its maker. */
 static pmix_status_t
 seal_if_built_here(
-    pmix_shmem_t *shmem3
+    pmix_shmem_t *shmem3,
+    const pmix_gds_shmem3_alloc_ctx_t *alloc
 ) {
     if (NULL == shmem3 || !shmem3->creator || shmem3->sealed) {
         return PMIX_SUCCESS;
+    }
+    if (NULL != alloc &&
+        PMIX_SUCCESS != pmix_shmem_segment_trim(shmem3, alloc_ctx_used(alloc))) {
+        /* longer than it need be, and otherwise what it should be */
+        PMIX_GDS_SHMEM3_VOUT("%s: could not trim %s", __func__, shmem3->backing_path);
     }
     return pmix_shmem_segment_seal(shmem3);
 }
@@ -1101,7 +1110,7 @@ publish_modex_generation(
                                     PMIX_GDS_SHMEM3_ATTACHED)) {
         return PMIX_SUCCESS;
     }
-    pmix_status_t rc = seal_if_built_here(job->modex_shmem3);
+    pmix_status_t rc = seal_if_built_here(job->modex_shmem3, job->modex_alloc);
     if (PMIX_SUCCESS != rc) {
         return rc;
     }
@@ -1156,7 +1165,7 @@ publish_local_generation(
                                     PMIX_GDS_SHMEM3_ATTACHED)) {
         return PMIX_SUCCESS;
     }
-    pmix_status_t rc = seal_if_built_here(job->local_shmem3);
+    pmix_status_t rc = seal_if_built_here(job->local_shmem3, job->local_alloc);
     if (PMIX_SUCCESS != rc) {
         return rc;
     }
@@ -1217,7 +1226,7 @@ pmix_gds_shmem3_publish_job_segment(
     if (NULL == job->smdata) {
         return PMIX_SUCCESS;
     }
-    pmix_status_t rc = seal_if_built_here(job->shmem3);
+    pmix_status_t rc = seal_if_built_here(job->shmem3, job->alloc);
     if (PMIX_SUCCESS != rc) {
         return rc;
     }
@@ -1257,7 +1266,7 @@ pmix_gds_shmem3_publish_session_segment(
     if (NULL == sesh || NULL == sesh->smdata) {
         return PMIX_SUCCESS;
     }
-    pmix_status_t rc = seal_if_built_here(sesh->shmem3);
+    pmix_status_t rc = seal_if_built_here(sesh->shmem3, sesh->alloc);
     if (PMIX_SUCCESS != rc) {
         return rc;
     }
@@ -2360,9 +2369,6 @@ arena_alloc_modex(
     return false;
 }
 
-/**
- * Create and attach to a shared-memory segment.
- */
 /* The largest footprint a segment may have, and what sets it: the
  * max_segment_size parameter if it is set, else the node's physical
  * memory - and never past the file-size limit, since growing a memfd
@@ -2397,6 +2403,85 @@ segment_size_ceiling(
     return ceiling;
 }
 
+/* How many bytes of data a segment has room for */
+static size_t
+segment_capacity(
+    const pmix_shmem_t *shmem3
+) {
+    const size_t header = pmix_shmem_utils_segment_footprint(0);
+
+    return (NULL == shmem3 || shmem3->size < header) ? 0 : shmem3->size - header;
+}
+
+/* The size to build a segment at. Every build asks here first, so this is
+ * the one place that decides it.
+ *
+ * "estimate" is the most the data is expected to need, and is generous:
+ * the segment is cut to what was used before it is published, so the
+ * excess costs nothing but the address space, briefly. "likely" is nearer
+ * what it will need. "tried" is the capacity of the segment that has just
+ * proved too small (segment_capacity()), or zero for the first build.
+ *
+ * - The first build of a modex or local generation is kept to an arena
+ *   slot when the data is likely to fit one, even if the estimate would
+ *   not: a slot's address is one every client can map at.
+ * - Each build after that is at least twice the size of the one before.
+ * - None is larger than the ceiling. An estimate past it is built at the
+ *   ceiling, since it says nothing about whether the data fits; only when
+ *   a segment that size has been filled is the data refused. */
+static pmix_status_t
+segment_build_size(
+    const pmix_gds_shmem3_job_t *job,
+    pmix_gds_shmem3_job_shmem3_id_t shmem3_id,
+    size_t estimate,
+    size_t likely,
+    size_t tried,
+    size_t *size
+) {
+    const char *what;
+    const size_t ceiling = segment_size_ceiling(&what);
+    const size_t header = pmix_shmem_utils_segment_footprint(0);
+    const size_t page = pmix_shmem_utils_pad_to_page(1);
+    size_t most = 0, want = estimate;
+
+    if (PMIX_UNLIKELY(SIZE_MAX == header || SIZE_MAX == page)) {
+        return PMIX_ERROR;
+    }
+    if (ceiling > header) {
+        most = (ceiling - header) / page * page;
+    }
+    if (0 == most || tried >= most) {
+        PMIX_GDS_SHMEM3_OUT(
+            "the %s segment for namespace=%s would need more than the "
+            "%zu B allowed by %s; its data is not stored",
+            get_shmem3_id_name(shmem3_id), job->nspace_id, ceiling, what
+        );
+        return PMIX_ERR_OUT_OF_RESOURCE;
+    }
+    if (0 < tried) {
+        const size_t twice = (tried > SIZE_MAX / 2) ? SIZE_MAX : 2 * tried;
+        want = (want > twice) ? want : twice;
+    }
+    else if ((PMIX_GDS_SHMEM3_MODEX_ID == shmem3_id ||
+              PMIX_GDS_SHMEM3_LOCAL_ID == shmem3_id) &&
+             0 != job->arena_size && header < job->arena_slot_bytes) {
+        const size_t slot = job->arena_slot_bytes - header;
+        if (want > slot && likely <= slot) {
+            want = slot;
+        }
+    }
+    if (want > most) {
+        want = most;
+    }
+    /* never nothing, or a full one would say no size had been tried */
+    *size = (want < page) ? page : want;
+    return PMIX_SUCCESS;
+}
+
+/**
+ * Create and attach to a shared-memory segment, of a size
+ * segment_build_size() gave.
+ */
 static pmix_status_t
 shmem3_segment_create_and_attach(
     pmix_gds_shmem3_job_t *job,
@@ -2430,22 +2515,6 @@ shmem3_segment_create_and_attach(
     if (PMIX_UNLIKELY(NULL == shmem3)) {
         rc = PMIX_ERR_NOMEM;
         PMIX_ERROR_LOG(rc);
-        goto out;
-    }
-    /* The one place every build asks for a segment, so the one place a
-     * segment that keeps outgrowing its estimate is stopped. The build
-     * is refused, not marked full, so whichever loop asked gives up. */
-    const char *what;
-    const size_t ceiling = segment_size_ceiling(&what);
-    const size_t footprint = pmix_shmem_utils_segment_footprint(real_segsize);
-    if (PMIX_UNLIKELY(footprint > ceiling)) {
-        PMIX_GDS_SHMEM3_OUT(
-            "the %s segment for namespace=%s would need %zu B, more than "
-            "the %zu B allowed by %s; its data is not stored",
-            get_shmem3_id_name(shmem3_id), job->nspace_id, footprint,
-            ceiling, what
-        );
-        rc = PMIX_ERR_OUT_OF_RESOURCE;
         goto out;
     }
     // Create a shared-memory segment backing store at the given path.
@@ -2725,13 +2794,16 @@ server_cache_job_info(
 
 /**
  * Create the job's segment, and the session's if this job is the first
- * to describe its session, in segments "scale" times the estimate.
+ * to describe its session. job_tried and session_tried are the
+ * capacities of the segments an earlier build filled, or zero - see
+ * segment_build_size().
  */
 static pmix_status_t
 prepare_shmem3_stores_for_local_job_data(
     pmix_gds_shmem3_job_t *job,
     pmix_gds_shmem3_packed_local_job_info_t *pji,
-    size_t scale
+    size_t job_tried,
+    size_t session_tried
 ) {
     pmix_status_t rc = PMIX_SUCCESS;
     static const float fluff = 3.0;
@@ -2746,16 +2818,16 @@ prepare_shmem3_stores_for_local_job_data(
     // Calculate a rough estimate on the amount of storage required to store the
     // values associated with the pmix_gds_shmem3_shared_job_data_t. Err on the
     // side of overestimation.
-    size_t seg_size = sizeof(*job->smdata);
+    size_t estimate = sizeof(*job->smdata);
     // We need to store a hash table in the shared-memory segment, so calculate
     // a rough estimate on the memory required for its storage.
-    seg_size += sizeof(pmix_hash_table_t);
-    seg_size += pmix_hash_table_sizeof_storage(htsize);
+    estimate += sizeof(pmix_hash_table_t);
+    estimate += pmix_hash_table_sizeof_storage(htsize);
     // Each element points at a per-rank structure with its own arrays.
-    seg_size += htsize * pmix_hash_sizeof_proc_storage();
+    estimate += htsize * pmix_hash_sizeof_proc_storage();
     // Add a little extra to compensate for the value storage requirements. Here
     // we add an additional storage space for each key/value pair.
-    seg_size += nkvals * kvsize;
+    estimate += nkvals * kvsize;
     /* The keyindex that translates the indices in that table lives in
      * this segment too, sized for the key count we pass to
      * pmix_keyindex_init() below - the two have to agree, since the
@@ -2774,21 +2846,23 @@ prepare_shmem3_stores_for_local_job_data(
      * is a bump allocator with nowhere to grow, so every registration
      * would run off the end of its segment and be built again at twice
      * the size - see server_register_new_job_info(). */
-    seg_size += pmix_keyindex_sizeof_storage(nkvals);
-    seg_size += nkvals * pmix_hash_sizeof_key_entry(0);
+    estimate += pmix_keyindex_sizeof_storage(nkvals);
+    estimate += nkvals * pmix_hash_sizeof_key_entry(0);
     /* Three copies per registered key, plus the copy newkval() strdups
      * for every value that lands on a list rather than in the table. */
-    seg_size += 4 * pji->packed_size;
+    estimate += 4 * pji->packed_size;
     // Finally add the data size contribution, plus a little extra.
-    seg_size += pji->packed_size;
+    estimate += pji->packed_size;
     // Include some extra fluff that empirically seems reasonable.
-    seg_size *= fluff;
+    estimate *= fluff;
     // Adjust (increase or decrease) segment size by the given parameter size.
-    seg_size *= pmix_gds_shmem3_segment_size_multiplier;
-    if (seg_size > SIZE_MAX / scale) {
-        return PMIX_ERR_OUT_OF_RESOURCE;
+    estimate *= pmix_gds_shmem3_segment_size_multiplier;
+    size_t seg_size;
+    rc = segment_build_size(
+        job, PMIX_GDS_SHMEM3_JOB_ID, estimate, estimate, job_tried, &seg_size);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        return rc;
     }
-    seg_size *= scale;
     /* Reserve this job's address space before placing anything in it.
      * Everything below, and every modex this job ever produces, is then
      * carved from a range that clients will hold too - which is what a
@@ -2827,9 +2901,15 @@ prepare_shmem3_stores_for_local_job_data(
         return job_smdata_construct(job, htsize, pji->nkvals);
     }
 
-    /* Note that we recycle the segment size calculated above because we
+    /* Note that we recycle the estimate calculated above because we
      * know that it will be at least as big as we need for this session
      * information. */
+    rc = segment_build_size(
+        job, PMIX_GDS_SHMEM3_SESSION_ID, estimate, estimate, session_tried,
+        &seg_size);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        return rc;
+    }
     const char *session_name =
         get_shmem3_session_name(pji->session_id, 0);
     if (PMIX_UNLIKELY(!session_name)) {
@@ -3950,14 +4030,16 @@ server_register_new_job_info(
     /* The segments are sized from an estimate before anything is stored,
      * and the allocator behind them cannot grow. Nothing reads either
      * segment until the store publishes it at the end, so a build that
-     * runs out of room is given back and done again in segments twice
-     * the size, as server_store_modex() does for a modex. Any other
-     * failure is given back too, so that the next client to connect can
-     * build the job data afresh. */
+     * runs out of room is given back and done again with the segment
+     * that filled at least twice the size, as server_store_modex() does
+     * for a modex. Any other failure is given back too, so that the next
+     * client to connect can build the job data afresh. */
     const size_t arena_size_before = job->arena_size;
     const size_t static_used_before = job->arena_static_used;
-    for (size_t scale = 1;; scale *= 2) {
-        rc = prepare_shmem3_stores_for_local_job_data(job, &pji, scale);
+    size_t job_tried = 0, session_tried = 0;
+    for (;;) {
+        rc = prepare_shmem3_stores_for_local_job_data(job, &pji, job_tried,
+                                                      session_tried);
         if (PMIX_SUCCESS == rc) {
             rc = pmix_gds_shmem3_store_local_job_data_in_shmem3(job, &job_cb.kvs);
         }
@@ -3972,6 +4054,12 @@ server_register_new_job_info(
                 break;
             }
         }
+        if (job_full) {
+            job_tried = segment_capacity(job->shmem3);
+        }
+        if (session_full) {
+            session_tried = segment_capacity(job->session->shmem3);
+        }
         pmix_status_t lrc =
             release_registration_build(job, arena_size_before, static_used_before);
         if (PMIX_SUCCESS != lrc) {
@@ -3981,15 +4069,11 @@ server_register_new_job_info(
         if (!exhausted) {
             break;
         }
-        if (scale > SIZE_MAX / 2) {
-            rc = PMIX_ERR_OUT_OF_RESOURCE;
-            break;
-        }
         PMIX_GDS_SHMEM3_VOUT(
-            "%s: job data for namespace=%s needs more than %zu times the "
-            "estimate (job segment full: %s, session segment full: %s); "
-            "building it again at twice that",
-            __func__, job->nspace_id, scale,
+            "%s: job data for namespace=%s needs more than it was given "
+            "(job segment full: %s, session segment full: %s); building it "
+            "again with twice that",
+            __func__, job->nspace_id,
             job_full ? "yes" : "no", session_full ? "yes" : "no"
         );
     }
@@ -4129,7 +4213,7 @@ chain_overlaps(
             continue;
         }
         const uintptr_t base = (uintptr_t)shm->hdr_address;
-        /* already the footprint: pmix_shmem_segment_create() set it */
+        /* already the footprint, header page included */
         const size_t blen = shm->size;
         if (addr < base + blen && base < addr + len) {
             return true;
@@ -4159,7 +4243,7 @@ note_retired_overlap(
         return;
     }
     const uintptr_t base = (uintptr_t)shm->hdr_address;
-    /* already the footprint: pmix_shmem_segment_create() set it */
+    /* already the footprint, header page included */
     const size_t blen = shm->size;
     if (ctx->addr < base + blen && base < ctx->addr + ctx->len) {
         ctx->hit = true;
@@ -4782,9 +4866,8 @@ store_job_info(
  * once did, came up short by roughly the number of procs.
  *
  * Both remain estimates - a great many small keys cost more than their
- * packed size suggests - which is why job->modex_scale exists:
- * server_store_modex() raises it and builds again when a segment runs out
- * of room.
+ * packed size suggests - so server_store_modex() builds again, larger,
+ * when a segment runs out of room (see job->modex_tried).
  */
 static pmix_gds_shmem3_modex_info_t
 get_modex_sizing_data(
@@ -4835,7 +4918,7 @@ get_modex_sizing_data(
      * copies of its own string. We cannot know the number of distinct
      * keys without unpacking, so bound it by what one proc's blob could
      * hold; a later proc that brings many keys of its own is a larger
-     * segment's job (see job->modex_scale).
+     * segment's job (see job->modex_tried).
      *
      * The key *lengths* are bounded by the blob, not by PMIX_MAX_KEYLEN.
      * Every key here arrived in a buffer being unpacked, so the key
@@ -4857,21 +4940,18 @@ get_modex_sizing_data(
     const size_t nkeys = nkvals + job->modex_merge_keys;
     segment_size += pmix_keyindex_sizeof_storage(nkeys)
                   - pmix_keyindex_sizeof_storage(nkvals);
+    /* What it is likely to need: the same structures, with the payload as
+     * it arrived rather than as far as it could decompress. */
+    const size_t likely = segment_size - (nbytes * 5) - 3 * (buff->bytes_used * 5)
+                        + (2 * nbytes);
     // Include some extra fluff that empirically seems reasonable.
     segment_size *= fluff;
     // Adjust (increase or decrease) segment size by the given parameter size.
     segment_size *= pmix_gds_shmem3_segment_size_multiplier;
-    // A size that cannot be represented cannot be created either; let the
-    // create fail rather than wrap to something small.
-    if (segment_size > SIZE_MAX / job->modex_scale) {
-        segment_size = SIZE_MAX;
-    }
-    else {
-        segment_size *= job->modex_scale;
-    }
 
     pmix_gds_shmem3_modex_info_t result = {
         .size = segment_size,
+        .likely = likely,
         .num_ht_elements = nhtelems,
         .nkvals = nkeys
     };
@@ -5244,10 +5324,18 @@ server_store_modex_cb(pmix_proc_t *proc,
         }
         // Get the global packed buffer size from ctx.
         pmix_gds_shmem3_modex_info_t minfo = get_modex_sizing_data(job, pbkt);
+        size_t seg_size;
+        rc = segment_build_size(
+            job, PMIX_GDS_SHMEM3_MODEX_ID, minfo.size, minfo.likely,
+            job->modex_tried, &seg_size);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_ERROR_LOG(rc);
+            return rc;
+        }
         // Create and attach to the shared-memory
         // segment that will back these data.
         rc = shmem3_segment_create_and_attach(
-            job, PMIX_GDS_SHMEM3_MODEX_ID, segname, minfo.size);
+            job, PMIX_GDS_SHMEM3_MODEX_ID, segname, seg_size);
         if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
             return rc;
@@ -5430,8 +5518,8 @@ server_store_modex(pmix_buffer_t *buff,
      * pressing on. Nothing can have read the generation being built: it
      * reaches readers only when publish_modex_generation() runs at the end
      * of a successful walk. So give the whole of it back and walk the
-     * same payload again into a segment twice the size, until it fits or
-     * a segment that size cannot be made.
+     * same payload again into a segment at least twice the size, until it
+     * fits or has filled the largest there may be.
      *
      * The walk is repeated from the start, so whatever it does besides
      * storing is repeated too: a deleted key's notice goes to our local
@@ -5440,7 +5528,7 @@ server_store_modex(pmix_buffer_t *buff,
     const uint32_t generation =
         atomic_load_explicit(&job->modex_generation, memory_order_relaxed);
     job->modex_bytes = buff->bytes_used - start;
-    job->modex_scale = 1;
+    job->modex_tried = 0;
     for (;;) {
         rc = pmix_gds_base_store_modex(buff, nspace, server_store_modex_cb,
                                        cbdata);
@@ -5453,6 +5541,7 @@ server_store_modex(pmix_buffer_t *buff,
             __func__, job->modex_generation, nspace,
             job->modex_shmem3->size
         );
+        job->modex_tried = segment_capacity(job->modex_shmem3);
         release_modex_build(job);
         job->modex_shmem3 = PMIX_NEW(pmix_shmem_t);
         if (NULL == job->modex_shmem3) {
@@ -5463,15 +5552,10 @@ server_store_modex(pmix_buffer_t *buff,
          * it is about to start this one again. */
         atomic_store_explicit(&job->modex_generation, generation,
                               memory_order_relaxed);
-        if (job->modex_scale > SIZE_MAX / 2) {
-            rc = PMIX_ERR_OUT_OF_RESOURCE;
-            break;
-        }
-        job->modex_scale *= 2;
         buff->unpack_ptr = buff->base_ptr + start;
     }
     job->modex_bytes = 0;
-    job->modex_scale = 1;
+    job->modex_tried = 0;
 
     if (PMIX_SUCCESS != rc) {
         /* Whatever was left half-built must not become the start of the
@@ -5937,15 +6021,15 @@ local_build_exhausted(
     return alloc_ctx_exhausted(job->local_alloc);
 }
 
-/* Write one generation from the gathered values, in a segment sized
- * "scale" times the estimate. */
+/* Write one generation from the gathered values. "tried" is the capacity
+ * of the segment an earlier build of it filled, or zero. */
 static pmix_status_t
 local_write(
     pmix_gds_shmem3_job_t *job,
     pmix_list_t *ranks,
     size_t nkeys,
     size_t nbytes,
-    size_t scale
+    size_t tried
 ) {
     const size_t nranks = pmix_list_get_size(ranks);
     local_rank_kvs_t *lrk;
@@ -5964,13 +6048,16 @@ local_write(
     seg_size += pmix_keyindex_sizeof_storage(nkeys);
     seg_size += nkeys * (sizeof(pmix_kval_t) + sizeof(pmix_value_t)
                          + pmix_hash_sizeof_key_entry(0));
+    const size_t likely = seg_size + 2 * nbytes;
     seg_size += 5 * nbytes;
     seg_size *= 4;
     seg_size *= pmix_gds_shmem3_segment_size_multiplier;
-    if (seg_size > SIZE_MAX / scale) {
-        return PMIX_ERR_OUT_OF_RESOURCE;
+    rc = segment_build_size(
+        job, PMIX_GDS_SHMEM3_LOCAL_ID, seg_size, likely, tried, &seg_size);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        return rc;
     }
-    seg_size *= scale;
 
     char segname[PMIX_PATH_MAX];
     snprintf(segname, sizeof(segname), "localdata.%u", job->local_generation);
@@ -6053,7 +6140,7 @@ server_build_local(
     pmix_namespace_t *nptr = (pmix_namespace_t *) ns;
     pmix_gds_shmem3_job_t *job;
     pmix_list_t ranks;
-    size_t nkeys, nbytes, scale;
+    size_t nkeys, nbytes, tried = 0;
     pmix_status_t rc;
 
     if (NULL == nptr ||
@@ -6089,21 +6176,22 @@ server_build_local(
     /* Nothing can read the generation being built until it is published,
      * so running out of room is answered as the modex answers it: give
      * the segment back and build it again at twice the size. */
-    for (scale = 1;; scale *= 2) {
-        rc = local_write(job, &ranks, nkeys, nbytes, scale);
+    for (;;) {
+        rc = local_write(job, &ranks, nkeys, nbytes, tried);
         if (PMIX_ERR_SILENT != rc) {
             break;
         }
+        tried = segment_capacity(job->local_shmem3);
         release_local_build(job);
         job->local_shmem3 = PMIX_NEW(pmix_shmem_t);
-        if (NULL == job->local_shmem3 || scale > SIZE_MAX / 4) {
+        if (NULL == job->local_shmem3) {
             rc = PMIX_ERR_OUT_OF_RESOURCE;
             break;
         }
         PMIX_GDS_SHMEM3_VOUT(
             "%s: local data generation %u for namespace=%s needs more than "
-            "%zu times the estimate; building it again at twice that",
-            __func__, (unsigned) job->local_generation, job->nspace_id, scale
+            "%zu B; building it again at twice that",
+            __func__, (unsigned) job->local_generation, job->nspace_id, tried
         );
     }
     if (PMIX_SUCCESS == rc) {
@@ -6512,9 +6600,13 @@ publish_session_update(
      * out of room is given back and built again at twice the size - as
      * server_store_modex() does for a modex. Any other failure gives it
      * back too, leaving the build slot empty for the next update. */
-    for (size_t scale = 1;; scale *= 2) {
-        if (seg_size > SIZE_MAX / scale) {
-            rc = PMIX_ERR_OUT_OF_RESOURCE;
+    size_t tried = 0;
+    for (;;) {
+        size_t build_size;
+        rc = segment_build_size(
+            job, PMIX_GDS_SHMEM3_SESSION_ID, seg_size, seg_size, tried,
+            &build_size);
+        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
             break;
         }
         const char *name = get_shmem3_session_name(sesh->id, sesh->generation);
@@ -6523,7 +6615,7 @@ publish_session_update(
             break;
         }
         rc = shmem3_segment_create_and_attach(
-            job, PMIX_GDS_SHMEM3_SESSION_ID, name, seg_size * scale);
+            job, PMIX_GDS_SHMEM3_SESSION_ID, name, build_size);
         if (PMIX_SUCCESS == rc) {
             rc = session_smdata_construct(job, sesh->id);
         }
@@ -6539,6 +6631,7 @@ publish_session_update(
                 break;
             }
         }
+        tried = segment_capacity(sesh->shmem3);
         release_session_build(sesh);
         sesh->shmem3 = PMIX_NEW(pmix_shmem_t);
         if (PMIX_UNLIKELY(NULL == sesh->shmem3)) {
@@ -6551,7 +6644,7 @@ publish_session_update(
         PMIX_GDS_SHMEM3_VOUT(
             "%s: session %u update needs more than %zu B; building it "
             "again at twice that",
-            __func__, (unsigned) sesh->id, seg_size * scale
+            __func__, (unsigned) sesh->id, tried
         );
     }
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
@@ -7289,17 +7382,21 @@ server_add_job_data(
      * back too, leaving the build slot empty for the next addition. */
     const size_t arena_size_before = job->arena_size;
     const size_t static_used_before = job->arena_static_used;
-    for (size_t scale = 1;; scale *= 2) {
-        if (seg_size > SIZE_MAX / scale) {
-            rc = PMIX_ERR_OUT_OF_RESOURCE;
+    size_t tried = 0;
+    for (;;) {
+        size_t build_size;
+        rc = segment_build_size(
+            job, PMIX_GDS_SHMEM3_JOB_ID, seg_size, seg_size, tried, &build_size);
+        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
             break;
         }
         rc = add_job_write(job, changed, nchanged, info, ninfo, nranks, nkeys,
-                           seg_size * scale);
+                           build_size);
         if (PMIX_SUCCESS == rc) {
             break;
         }
         const bool exhausted = job_build_exhausted(job);
+        tried = segment_capacity(job->shmem3);
         release_job_build(job);
         arena_rewind(job, arena_size_before, static_used_before);
         job->shmem3 = PMIX_NEW(pmix_shmem_t);
@@ -7313,7 +7410,7 @@ server_add_job_data(
         PMIX_GDS_SHMEM3_VOUT(
             "%s: job data addition for namespace=%s needs more than %zu B; "
             "building it again at twice that",
-            __func__, nspace, seg_size * scale
+            __func__, nspace, tried
         );
     }
     free(changed);

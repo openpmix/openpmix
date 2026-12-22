@@ -254,9 +254,10 @@ The core mechanism is a **bump allocator over shared memory**, the
   (`session->smdata`), **`MODEX`** (`smmodex` — the modex hash table)
   and **`LOCAL`** (`smlocal` — what the server's own clients committed
   at `PMIX_LOCAL` and `PMIX_GLOBAL`).
-- **Server (writer).** `shmem3_segment_create_and_attach` pre-sizes a
-  segment (data size × empirical "fluff" × the `segment_size_multiplier`
-  MCA param), creates it as a memfd - see "Who may open a segment" - finds a free
+- **Server (writer).** Each build estimates its segment (data size ×
+  empirical "fluff" × the `segment_size_multiplier` MCA param) and asks
+  `segment_build_size()` what size to make it - see "How large a segment
+  is". `shmem3_segment_create_and_attach` creates it as a memfd - see "Who may open a segment" - finds a free
   virtual-address hole with `pmix_vmem_find_hole`, and mmaps
   the segment there with `PMIX_SHMEM_MUST_MAP_AT_RADDR`. It retries on a
   lost hole (another thread, `dlopen`, the allocator, or ASan can steal the
@@ -701,6 +702,10 @@ Four things about it are load-bearing:
   request - arithmetic, not a guarantee, and the teardown depends on the
   guarantee.
 
+A modex or local generation whose estimate is larger than a slot is
+still built in one first, when its data is likely to fit - see "How large
+a segment is".
+
 If the arena cannot be reserved, or a modex does not fit its slot, every
 segment places itself independently exactly as before — degraded, never
 broken.
@@ -753,7 +758,7 @@ terabytes of empty space.
 
 | Parameter | Type | Meaning |
 |-----------|------|---------|
-| `gds_shmem3_segment_size_multiplier` | double (default `1.0`) | scales the computed segment sizes; a segment that overflows is rebuilt at twice the size, so raise it if that happens often. |
+| `gds_shmem3_segment_size_multiplier` | double (default `1.0`) | scales the estimate a segment is first built at, not what is published; a segment that overflows is rebuilt at twice the size, so raise it if that happens often. |
 | `gds_shmem3_arena_slot_size` | size_t (default 1 GiB) | address space reserved per modex slot. `0` disables the arena and restores independent placement. Virtual address space only — nothing is committed. |
 | `gds_shmem3_max_generations` | size_t (default `4`; `0` is taken as `1`) | the most generations a job's modex chain, and separately its local chain, holds. A generation built while the chain is at this length, or onto an empty one, is whole: it carries everything the chain answers and replaces it. See "Bounding the chains". |
 | `gds_shmem3_arena_modex_slots` | size_t (default `max_generations + 1`) | how many generations of each of a job's modex and local data the arena can hold at once. This many are reserved for each of the two, and the total is capped at 32. `0` reserves no slots. Past the last slot a generation is placed outside the arena. |
@@ -944,6 +949,38 @@ test allocator over one region (every pointer inside it, the copy-out
 read-only); `test/unit/shmem3_value_types` reads each back from a real
 client with `PMIX_OPTIONAL`.
 
+### How large a segment is
+
+A segment is made before anything is stored in it, so its size is an
+estimate, and a generous one: building twice costs more than address
+space. Three rules keep the excess from costing anything else.
+
+- **A segment is cut to what its allocator handed out before it is
+  sealed.** Every publish routine passes its allocator to
+  `seal_if_built_here()`, which calls `pmix_shmem_segment_trim()`. So
+  `shmem->size`, the number a client is told, is the size of what is in
+  the segment, whatever the estimate was. In an arena slot the rest goes
+  back to the reservation. A trim that fails leaves a longer segment and
+  nothing else.
+- **The ceiling is on the data, not on the estimate.** The ceiling is
+  `gds_shmem3_max_segment_size` if set, else the node's physical memory,
+  and never past `RLIMIT_FSIZE` (`segment_size_ceiling()`): past that, the
+  memfd resize would raise `SIGXFSZ` and end the server. An estimate above
+  it is built at the ceiling. Only a build that has filled a segment of
+  that size is refused.
+- **A modex or local generation is built in an arena slot first when it is
+  likely to fit one**, though its estimate would not. The estimate allows
+  for data that decompresses to five times its size and then multiplies;
+  "likely" is the same structures with twice the data as it arrived.
+
+`segment_build_size()` decides all of it, and every build asks it before
+each attempt. `test/unit/shmem3_segment_size` checks each rule.
+
+What is allocated counts as used, written or not. The modex's key index
+is sized for as many keys as the first rank's blob could hold, so it can
+be much larger than the keys need. Its unused part takes no memory, but
+it does count toward the ceiling and the slot.
+
 ### A segment that outgrows its estimate
 
 Every segment is sized before anything is stored in it, and the estimate
@@ -957,20 +994,16 @@ is given back and built again larger.
 - The owner of each build checks the mark, not only `rc`, before it
   publishes: not every failed allocation below `pmix_hash_store()` comes
   back as an error.
-- On a full segment the owner releases the build slot and builds again at
-  twice the size, until it fits or a segment that size cannot be created.
-  The second is a failed operation, not a dead server.
-- A segment stops growing at a ceiling: `gds_shmem3_max_segment_size` if
-  set, else the node's physical memory, and never past `RLIMIT_FSIZE`
-  (`segment_size_ceiling()`). `shmem3_segment_create_and_attach()` refuses
-  a larger one and says why. That is the one place every build asks for a
-  segment, and a refused create sets no `exhausted` mark, so the loop
-  that asked gives up. Past `RLIMIT_FSIZE`, the memfd resize would raise
-  `SIGXFSZ` and end the server.
+- On a full segment the owner notes its `segment_capacity()`, releases
+  the build slot and builds again. `segment_build_size()` gives the next
+  attempt at least twice that capacity, but no more than the ceiling. Once
+  a segment at the ceiling has been filled it refuses, and says why. That
+  is a failed operation, not a dead server. A refusal makes no segment and
+  so sets no `exhausted` mark, which is what ends the loop that asked.
 - The owners:
   - modex: `server_store_modex()` (with `server_store_modex_cb()`
     returning `PMIX_ERR_SILENT` on the mark) puts `modex_generation`
-    back, doubles `job->modex_scale` and rewinds the buffer;
+    back, notes the capacity in `job->modex_tried` and rewinds the buffer;
   - local data: `server_build_local()`;
   - a job's registration, its job and session segments together:
     `server_register_new_job_info()`. `release_registration_build()`

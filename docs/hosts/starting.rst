@@ -154,6 +154,27 @@ controller given no system tmpdir, in ``/run/pmix``. Two things fail
 See :ref:`PMIx_server_init(3) <man3-PMIx_server_init>` ("The tmpdirs").
 
 
+Allow for the memory it holds
+-----------------------------
+
+On Linux the server keeps the data its local clients share - each job's
+description, what its processes published, and what they received in
+fences - in shared-memory segments (``gds/shmem3``). The server writes
+them, so **they are charged to the memory cgroup the server runs in, not
+to the job's**: the kernel charges a page to the cgroup of the process
+that first touches it, and a client only reads. The charge stays until the
+server and every client have let go of the segment.
+
+So a host that runs the server under a memory limit has to allow for its
+jobs' data: about what the node's processes publish, plus what they
+collect from other nodes, for every job on the node. While a new segment
+replaces older ones, both are held for a time, and while the server
+stores data it also holds copies of it in its heap, two to three times its
+size. A job's own memory limit does not count any of this, unless the
+server runs inside the job's cgroup. ``gds_shmem3_max_segment_size``
+limits any one segment, not the total.
+
+
 What not to pass
 ----------------
 
