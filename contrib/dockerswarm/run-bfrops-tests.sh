@@ -12,6 +12,7 @@
 #
 #   ./run-bfrops-tests.sh linux    # in the 10-container swarm
 #                                  #   (requires: ./build.sh && docker compose up -d)
+#   ./run-bfrops-tests.sh cluster  # on a real cluster: README section 23
 #   ./run-bfrops-tests.sh macos    # the single-host subset, natively
 #
 # WHY THIS ONE IS PARTLY A MULTI-NODE TEST
@@ -63,8 +64,6 @@ banner() { printf '\n=== %s ===\n' "$1"; }
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 
-PMIX_PREFIX=/opt/prte/pmix
-
 # The single-process programs this runner stages and runs.  Named here
 # rather than read out of the Makefile.am because test/unit holds forty
 # programs and only these two are about bfrops.
@@ -111,29 +110,12 @@ srcdir_blocks_vpath() {
 test_linux() {
     local rc out np hosts gate_ok
 
-    swarm_up_or_die
+    suite_preflight 2 || return
 
-    if ! docker volume inspect "$VOLUME" >/dev/null 2>&1; then
-        bad "build volume $VOLUME missing -- run ./build.sh first"
-        return
-    fi
-
-    banner "preflight: containers are running the current image"
-    local imgid cimg imgn stalenodes=""
-    imgid=$(docker images --no-trunc --format '{{.ID}}' "$IMAGE" 2>/dev/null | head -1)
-    for imgn in $(seq 1 10); do
-        cimg=$(docker inspect "$NODE$imgn" --format '{{.Image}}' 2>/dev/null)
-        [ "$cimg" = "$imgid" ] || stalenodes="$stalenodes node$imgn"
-    done
-    if [ -z "$stalenodes" ]; then
-        ok "all 10 containers are on the current $IMAGE"
-    else
-        bad "containers predate $IMAGE:$stalenodes"
-        echo "     Recreate them: ${SWARM_ENV}docker compose up -d --force-recreate" >&2
-        return
-    fi
-
-    if srcdir_blocks_vpath; then
+    if [ "$HARNESS_MODE" = cluster ]; then
+        skp "container only: the unit programs, which build a PMIx of their own"
+        gate_ok=0
+    elif srcdir_blocks_vpath; then
         skp "srcdir is configured in place -- the VPATH stages cannot run"
         gate_ok=0
     else
@@ -195,37 +177,14 @@ test_linux() {
     # ------------------------------------------------------------------
     # The part that needs more than one node.
     # ------------------------------------------------------------------
-    banner "preflight: PMIx installed in the shared volume"
-    if ON 1 "test -f $PMIX_PREFIX/include/pmix_common.h"; then
-        ok "PMIx headers/libs under $PMIX_PREFIX"
-    else
-        bad "no $PMIX_PREFIX in the volume -- run ./build.sh first"
-        return
-    fi
-
     banner "build the cross-node data-type client"
-    docker run --rm \
-        -v "$root":/pmix-src:ro \
-        -v "$VOLUME":/opt/prte \
-        -e PFX="$PMIX_PREFIX" \
-        "$IMAGE" bash -euo pipefail -c '
-            mkdir -p /opt/prte/tests-bfrops
-            gcc -O0 -g -o /opt/prte/tests-bfrops/datatypes \
-                /pmix-src/examples/datatypes.c \
-                -I"$PFX/include" -I/pmix-src/examples \
-                -L"$PFX/lib" -lpmix -Wl,-rpath,"$PFX/lib"
-        '
+    build_examples /opt/prte/tests-bfrops datatypes
     rc=$?
     if [ "$rc" != 0 ]; then
         bad "could not build examples/datatypes (rc=$rc)"
         return
     fi
     ok "built examples/datatypes"
-
-    if ! RUN 'command -v prterun >/dev/null'; then
-        skp "no prterun in the containers -- run ./build.sh first"
-        return
-    fi
 
     # One rank per node, so *every* get crosses a server boundary. With two
     # ranks on a node the local pair would be answered out of the local
@@ -235,6 +194,7 @@ test_linux() {
                 "node1:1,node2:1,node3:1,node4:1,node5:1,node6:1,node7:1,node8:1 8"; do
         hosts="${geom% *}"
         np="${geom##* }"
+        have_nodes "$np" || { skp "$np nodes: there are $NNODES"; continue; }
         cleanup_swarm
         banner "every data type across $np separate PMIx servers"
         out="$(RUN "prterun --host $hosts -np $np --map-by node --timeout 120 \
@@ -309,9 +269,9 @@ test_macos() {
 
 banner "src/mca/bfrops: serialization across builds and across nodes"
 case "$mode" in
-    linux) test_linux ;;
+    linux|cluster) test_linux ;;
     macos) test_macos ;;
-    *) echo "usage: $0 [linux|macos]" >&2; exit 2 ;;
+    *) echo "usage: $0 [linux|cluster|macos]" >&2; exit 2 ;;
 esac
 
 printf '\n=== summary: %d passed, %d failed, %d skipped ===\n' "$pass" "$fail" "$skip"

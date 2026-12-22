@@ -12,6 +12,7 @@
 #
 #   ./run-python.sh linux   # in the 10-container swarm
 #                           #   (requires: ./build.sh && docker compose up -d)
+#   ./run-python.sh cluster  # on a real cluster: README section 23
 #   ./run-python.sh macos   # native single-host subset
 #                           #   (requires: ./build.sh macos)
 #
@@ -77,9 +78,12 @@ tally() {
 ########################################################################
 
 test_linux() {
-    swarm_up_or_die
+    suite_preflight 4 || return
 
     banner "preflight: bindings present and importable"
+    if [ "$HARNESS_MODE" = cluster ] && ! RUN "test -d $PYDIR"; then
+        skp "no Python bindings staged: see --pmix-build in cluster-setup.sh"; return
+    fi
     if ! RUN "test -d $PYDIR"; then
         bad "$PYDIR missing -- rerun ./build.sh (with PYTHON_BINDINGS=yes)"; return
     fi
@@ -94,8 +98,7 @@ test_linux() {
     # otherwise a multi-node launch fails in a confusing way
     missing=""
     for n in 1 2 3 4; do
-        docker exec "$NODE$n" bash -lc \
-            '. /opt/prte/env.sh; python3 -c "import pmix"' >/dev/null 2>&1 \
+        ON "$n" 'python3 -c "import pmix"' >/dev/null 2>&1 \
             || missing="$missing node$n"
     done
     [ -z "$missing" ] && ok "pmix importable on node1-4" \
@@ -215,9 +218,9 @@ test_macos() {
 ########################################################################
 
 case "$mode" in
-    linux) test_linux ;;
+    linux|cluster) test_linux ;;
     macos) test_macos ;;
-    *) echo "usage: $0 [linux|macos]" >&2; exit 2 ;;
+    *) echo "usage: $0 [linux|cluster|macos]" >&2; exit 2 ;;
 esac
 
 printf '\n================  %d passed, %d failed, %d skipped  ================\n' "$pass" "$fail" "$skip"

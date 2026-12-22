@@ -12,6 +12,7 @@
 #
 #   ./run-common-tests.sh linux    # in the 10-container swarm
 #                                  #   (requires: ./build.sh && docker compose up -d)
+#   ./run-common-tests.sh cluster  # on a real cluster: README section 23
 #   ./run-common-tests.sh macos    # single-host subset natively
 #                                  #   (requires: ./build.sh macos)
 #
@@ -72,12 +73,6 @@ root="$(cd "$here/../.." && pwd)"
 # calls one family of src/common entry points, so each one is a live test of
 # the shared layer rather than of the example.
 COMMON_EXAMPLES="${COMMON_EXAMPLES:-log jctrl alloc monitor monitor_multi monitor_remote}"
-
-# See the note in run-client-tests.sh: the PMIx these clients link against
-# must be the one build.sh installed into the shared volume, because they are
-# COMPILED in a throwaway builder container and RUN in the long-lived node
-# containers, and only the volume is the same in both.
-PMIX_PREFIX=/opt/prte/pmix
 
 OUT=""
 WANT=""
@@ -161,61 +156,10 @@ judge() {
 test_linux() {
     local ex rc
 
-    swarm_up_or_die
-
-    banner "preflight: install present in shared volume"
-    if RUN 'command -v prterun prte pterm >/dev/null'; then
-        ok "prterun/prte/pterm on PATH"
-    else
-        bad "tools missing -- did ./build.sh run?"; return
-    fi
-
-    if ! docker volume inspect "$VOLUME" >/dev/null 2>&1; then
-        bad "build volume $VOLUME missing -- run ./build.sh first"
-        return
-    fi
-
-    # Same check the other runners make, for the same reason: the nodes are
-    # long-lived containers while the install they read is replaced under
-    # them, so a node that predates the current image runs a different PMIx
-    # than the builder container compiles against.
-    banner "preflight: containers are running the current image"
-    local imgid cimg imgn stalenodes=""
-    imgid=$(docker images --no-trunc --format '{{.ID}}' "$IMAGE" 2>/dev/null | head -1)
-    for imgn in $(seq 1 10); do
-        cimg=$(docker inspect "$NODE$imgn" --format '{{.Image}}' 2>/dev/null)
-        [ "$cimg" = "$imgid" ] || stalenodes="$stalenodes node$imgn"
-    done
-    if [ -z "$stalenodes" ]; then
-        ok "all 10 containers are on the current $IMAGE"
-    else
-        bad "containers predate $IMAGE:$stalenodes"
-        echo "     Recreate them: ${SWARM_ENV}docker compose up -d --force-recreate" >&2
-        return
-    fi
-
-    banner "preflight: PMIx installed in the shared volume"
-    if ON 1 "test -f $PMIX_PREFIX/include/pmix_common.h"; then
-        ok "PMIx headers/libs under $PMIX_PREFIX"
-    else
-        bad "no $PMIX_PREFIX in the volume -- run ./build.sh first"
-        return
-    fi
+    suite_preflight 2 || return
 
     banner "build the common-API examples"
-    docker run --rm \
-        -v "$root":/pmix-src:ro \
-        -v "$VOLUME":/opt/prte \
-        -e EXAMPLES="$COMMON_EXAMPLES" \
-        -e PFX="$PMIX_PREFIX" \
-        "$IMAGE" bash -euo pipefail -c '
-            mkdir -p /opt/prte/tests-common
-            for ex in $EXAMPLES; do
-                gcc -O0 -g -o "/opt/prte/tests-common/$ex" "/pmix-src/examples/$ex.c" \
-                    -I"$PFX/include" -I/pmix-src/examples \
-                    -L"$PFX/lib" -lpmix -Wl,-rpath,"$PFX/lib"
-            done
-        '
+    build_examples /opt/prte/tests-common $COMMON_EXAMPLES
     rc=$?
     if [ "$rc" != 0 ]; then
         bad "could not build the common-API examples (rc=$rc)"
@@ -229,6 +173,8 @@ test_linux() {
         if ! RUN "test -x /opt/prte/tests-common/$ex"; then
             skp "$ex (not built)"; continue
         fi
+        cm_geom "$ex"
+        have_hosts "$HOSTS" || { skp "$ex needs more than $NNODES nodes"; continue; }
         launch "$ex"
         case "$ex" in
             log)      judge "$ex" "PMIx_Log relayed through the local server" ;;
@@ -293,6 +239,7 @@ test_linux() {
     else
         skp "iof-pattern (log not built)"
     fi
+    for n in 1 2; do ON "$n" 'rm -rf /tmp/iofpat'; done
     cleanup_swarm
 }
 
@@ -334,9 +281,9 @@ test_macos() {
 }
 
 case "$mode" in
-    linux) test_linux ;;
+    linux|cluster) test_linux ;;
     macos) test_macos ;;
-    *) echo "usage: $0 [linux|macos]" >&2; exit 2 ;;
+    *) echo "usage: $0 [linux|cluster|macos]" >&2; exit 2 ;;
 esac
 
 banner "summary"

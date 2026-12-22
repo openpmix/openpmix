@@ -73,7 +73,9 @@ two disagree, the README wins, and please fix this file.
 | `run-tool-tests.sh` | `src/tool` — the tool-role half of libpmix — with the ranks a tool's server runs on other nodes: IOF relayed to a tool from other nodes, and a DVM on another node, given by its TCP address, refused with `PMIX_ERR_NOT_SUPPORTED`; the macos mode runs the switching bookkeeping against two local DVMs (README §20) |
 | `run-spawn-iof.sh` | Output forwarding for a job spawned by an ordinary client, with the spawning rank on a daemon other than the tool's — the reproducer for `docs/how-things-work/iof_inheritance.rst` (README §21) |
 | `run-mpi-tests.sh` | Open MPI jobs on the PMIx and PRRTE under test, across nodes; needs a build with `OMPI_SRC` set (README §22) |
-| `swarm-common.sh` | **Sourced, never executed.** `$PMIX_SWARM` naming and the one copy of `cleanup_swarm` |
+| `swarm-common.sh` | **Sourced, never executed.** `$PMIX_SWARM` naming, and the one copy of how a node is reached and cleaned, the preflight, and the example builder |
+| `cluster-common.sh` | **Sourced, never executed.** The same over `ssh`, for `./run-*.sh cluster` (README §23) |
+| `cluster-setup.sh` | Prepares and checks a real cluster (README §23) |
 
 ## Things that will bite you
 
@@ -243,9 +245,18 @@ compose file is therefore a change to CI too.
 
 ## Adding a runner
 
-Follow the shape of the existing ones: source `swarm-common.sh`, use
-`swarm_up_or_die`, print `PASS`/`FAIL`/`SKIP` per case through the local
-`ok`/`bad`/`skp` helpers, and exit non-zero if anything failed. Derive
+Follow the shape of the existing ones: set `mode`, source `swarm-common.sh`,
+call `suite_preflight` with the fewest nodes the suite can do anything on,
+compile with `build_examples`, print `PASS`/`FAIL`/`SKIP` per case through
+the local `ok`/`bad`/`skp` helpers, and exit non-zero if anything failed.
+
+Reach a node only through `RUN`, `ON` and `RAW`, never with `docker exec`,
+and the suite runs on a real cluster too. Four things have to be right for
+that, and the swarm notices none of them: a command that leaves something
+running redirects its output *inside* the command; a URI or namespace that a
+later command is given comes from `RAW`; a case that needs more nodes than
+the suite does asks `have_nodes` or `have_hosts` first; and `pkill` and
+`pgrep` are given `$PSOPT`. Derive
 the list of things to run from the relevant `Makefile.am` rather than
 repeating it, so a new test is picked up without editing the script.
 Then add a numbered section to [`README.md`](README.md) describing what

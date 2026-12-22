@@ -12,6 +12,7 @@
 #
 #   ./run-tool-tests.sh linux    # in the 10-container swarm
 #                                #   (requires: ./build.sh && docker compose up -d)
+#   ./run-tool-tests.sh cluster  # on a real cluster: README section 23
 #   ./run-tool-tests.sh macos    # single-host subset natively
 #                                #   (requires: ./build.sh macos)
 #
@@ -93,11 +94,6 @@ root="$(cd "$here/../.." && pwd)"
 #   tool       - attach by URI, used for the unreachable-server case
 TOOL_EXAMPLES="${TOOL_EXAMPLES:-tool}"
 
-# See run-server-tests.sh: these are COMPILED in a throwaway builder
-# container and RUN in the long-lived node containers, so they must link the
-# PMIx that build.sh installed into the shared volume -- the only tree that
-# is the same in both.
-PMIX_PREFIX=/opt/prte/pmix
 TESTDIR=/opt/prte/tests-tool
 
 # The DVMs report their URIs to files on the NODE's own filesystem: the
@@ -129,61 +125,10 @@ wait_for_uri() {
 test_linux() {
     local rc uri_a uri_b n2addr port_b nsp_b nodecount
 
-    swarm_up_or_die
-
-    banner "preflight: install present in shared volume"
-    if RUN 'command -v prterun prte pterm >/dev/null'; then
-        ok "prterun/prte/pterm on PATH"
-    else
-        bad "tools missing -- did ./build.sh run?"; return
-    fi
-
-    if ! docker volume inspect "$VOLUME" >/dev/null 2>&1; then
-        bad "build volume $VOLUME missing -- run ./build.sh first"
-        return
-    fi
-
-    # The nodes are long-lived containers while the install they read is
-    # replaced under them, so a node predating the current image runs a
-    # different PMIx than the builder container compiles against.
-    banner "preflight: containers are running the current image"
-    local imgid cimg imgn stalenodes=""
-    imgid=$(docker images --no-trunc --format '{{.ID}}' "$IMAGE" 2>/dev/null | head -1)
-    for imgn in $(seq 1 10); do
-        cimg=$(docker inspect "$NODE$imgn" --format '{{.Image}}' 2>/dev/null)
-        [ "$cimg" = "$imgid" ] || stalenodes="$stalenodes node$imgn"
-    done
-    if [ -z "$stalenodes" ]; then
-        ok "all 10 containers are on the current $IMAGE"
-    else
-        bad "containers predate $IMAGE:$stalenodes"
-        echo "     Recreate them: ${SWARM_ENV}docker compose up -d --force-recreate" >&2
-        return
-    fi
-
-    banner "preflight: PMIx installed in the shared volume"
-    if ON 1 "test -f $PMIX_PREFIX/include/pmix_common.h"; then
-        ok "PMIx headers/libs under $PMIX_PREFIX"
-    else
-        bad "no $PMIX_PREFIX in the volume -- run ./build.sh first"
-        return
-    fi
+    suite_preflight 4 || return
 
     banner "build the tool examples"
-    docker run --rm \
-        -v "$root":/pmix-src:ro \
-        -v "$VOLUME":/opt/prte \
-        -e EXAMPLES="$TOOL_EXAMPLES" \
-        -e PFX="$PMIX_PREFIX" \
-        -e TDIR="$TESTDIR" \
-        "$IMAGE" bash -euo pipefail -c '
-            mkdir -p "$TDIR"
-            for ex in $EXAMPLES; do
-                gcc -O0 -g -o "$TDIR/$ex" "/pmix-src/examples/$ex.c" \
-                    -I"$PFX/include" -I/pmix-src/examples \
-                    -L"$PFX/lib" -lpmix -Wl,-rpath,"$PFX/lib"
-            done
-        '
+    build_examples "$TESTDIR" $TOOL_EXAMPLES
     rc=$?
     if [ "$rc" != 0 ]; then
         bad "could not build the tool examples (rc=$rc)"
@@ -210,8 +155,8 @@ test_linux() {
               --host node2:1 >/tmp/toolsuite-b.log 2>&1" >/dev/null 2>&1
 
     uri_a=""; uri_b=""
-    wait_for_uri 1 "$URI_A" && uri_a="$(ON 1 "cat $URI_A" | head -1 | tr -d '\r')"
-    wait_for_uri 2 "$URI_B" && uri_b="$(ON 2 "cat $URI_B" | head -1 | tr -d '\r')"
+    wait_for_uri 1 "$URI_A" && uri_a="$(RAW 1 "cat $URI_A" | head -1 | tr -d '\r')"
+    wait_for_uri 2 "$URI_B" && uri_b="$(RAW 2 "cat $URI_B" | head -1 | tr -d '\r')"
     if [ -z "$uri_a" ] || [ -z "$uri_b" ]; then
         bad "could not bring up two DVMs (A='${uri_a:-none}' B='${uri_b:-none}')"
         cleanup_swarm
@@ -355,9 +300,9 @@ test_macos() {
 ########################################################################
 
 case "$mode" in
-    linux) test_linux ;;
+    linux|cluster) test_linux ;;
     macos) test_macos ;;
-    *) echo "usage: $0 [linux|macos]" >&2; exit 2 ;;
+    *) echo "usage: $0 [linux|cluster|macos]" >&2; exit 2 ;;
 esac
 
 printf '\n=== summary: %d passed, %d failed, %d skipped ===\n' "$pass" "$fail" "$skip"

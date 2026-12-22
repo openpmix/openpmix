@@ -418,8 +418,9 @@ test_macos() {
 
 case "$mode" in
     linux) test_linux ;;
+    cluster) container_only "the unit programs, in builds of their own" ;;
     macos) test_macos ;;
-    *) echo "usage: $0 [linux|macos]" >&2; exit 2 ;;
+    *) echo "usage: $0 [linux|cluster|macos]" >&2; exit 2 ;;
 esac
 
 printf '\n=== summary: %d passed, %d failed, %d skipped ===\n' "$pass" "$fail" "$skip"

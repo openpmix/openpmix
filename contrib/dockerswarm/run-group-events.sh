@@ -15,6 +15,7 @@
 #
 #   ./run-group-events.sh linux    # full suite in the 10-container swarm
 #                                  #   (requires: ./build.sh && docker compose up -d)
+#   ./run-group-events.sh cluster  # on a real cluster: README section 23
 #   ./run-group-events.sh macos    # single-host subset natively on this host
 #                                  #   (requires: ./build.sh macos)
 #
@@ -112,14 +113,7 @@ banner() { printf '\n=== %s ===\n' "$1"; }
 hung() { echo "$1" | grep -qiE 'time limit for job|timed out|DVM timeout'; }
 
 test_linux() {
-    swarm_up_or_die
-
-    banner "preflight: install present in shared volume"
-    if RUN 'command -v prterun prte prun pterm >/dev/null'; then
-        ok "prterun/prte/prun/pterm on PATH"
-    else
-        bad "tools missing -- did ./build.sh run?"; return
-    fi
+    suite_preflight 4 || return
 
     #############################################################
     # invite / join happy path
@@ -468,12 +462,12 @@ test_linux() {
         done
         # let the survivors settle into the collective, then kill the departing rank's daemon
         sleep 3
-        ON 4 'pkill -9 -x prted' >/dev/null 2>&1 || true
+        ON 4 "pkill -9 $PSOPT -x prted" >/dev/null 2>&1 || true
         # wait for the launch to wind down (bounded); the pre-existing teardown
         # crash may leave prterun dead and some prteds orphaned -- either way we
         # stop waiting once prterun is gone or the window elapses
         for _ in $(seq 1 60); do
-            RUN 'pgrep -x prterun >/dev/null 2>&1' || break
+            RUN "pgrep $PSOPT -x prterun >/dev/null 2>&1" || break
             sleep 1
         done
         # strip NULs: the captured launcher log can carry binary debug bytes,
@@ -497,6 +491,7 @@ test_linux() {
     fi
     # unconditional cleanup: the fatal daemon-loss teardown is not guaranteed to
     # reap every prted, so tidy up rather than assert on strays for this case
+    RUN 'rm -f /tmp/gdf.out'
     cleanup_swarm
 }
 
@@ -631,9 +626,9 @@ test_macos() {
 ########################################################################
 
 case "$mode" in
-    linux) test_linux ;;
+    linux|cluster) test_linux ;;
     macos) test_macos ;;
-    *) echo "usage: $0 [linux|macos]" >&2; exit 2 ;;
+    *) echo "usage: $0 [linux|cluster|macos]" >&2; exit 2 ;;
 esac
 
 printf '\n================  %d passed, %d failed, %d skipped  ================\n' "$pass" "$fail" "$skip"
