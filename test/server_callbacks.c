@@ -79,7 +79,9 @@ pmix_status_t finalized(const pmix_proc_t *proc, void *server_object, pmix_op_cb
     PMIX_HIDE_UNUSED_PARAMS(server_object);
 
     for (i = 0; i < cli_info_cnt; i++) {
-        if ((proc->rank == cli_info[i].rank) && (0 == strcmp(proc->nspace, cli_info[i].ns))) {
+        /* a client that has terminated has no namespace any more */
+        if ((proc->rank == cli_info[i].rank) && NULL != cli_info[i].ns &&
+            (0 == strcmp(proc->nspace, cli_info[i].ns))) {
             cli = &cli_info[i];
             break;
         }
