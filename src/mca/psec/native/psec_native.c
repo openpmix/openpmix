@@ -278,7 +278,7 @@ static pmix_status_t validate_cred(struct pmix_peer_t *peer, const pmix_info_t d
     }
 
     /* ask the kernel who owns the peer's end of the connection */
-    rc = pmix_util_getid_tcp(pr->sd, &owner);
+    rc = pmix_ptl_base_tcp_owner(pr, &owner);
     if (PMIX_SUCCESS == rc &&
         pmix_util_id_from_outside("/proc/self/uid_map", (uint32_t) owner,
                                   pmix_util_overflow_uid())) {

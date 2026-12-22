@@ -4205,6 +4205,59 @@ static int case_search_concurrent(void)
     return CHILD_PASS;
 }
 
+/* Who owns a TCP peer's connection is asked on the search thread, before
+ * the peer is validated. With each look-up taking a second, one that is
+ * refused for its owner - a client of a rank registered for another user -
+ * is refused only after its look-up. At a cap of two on the peers waiting
+ * for one, a third is refused at once, and one that has closed its
+ * connection meanwhile is dropped without being looked up */
+static int case_owner_search(void)
+{
+    struct timeval t0;
+    char *msg;
+    size_t sz;
+    int sd[3] = {-1, -1, -1}, n;
+    uint32_t u32;
+    double took;
+
+    setenv("PMIX_MCA_ptl_base_max_pending_connections", "2", 1);
+    if (PMIX_SUCCESS != start_server(&mymodule, true, getuid() + 101)) {
+        return CHILD_SETUP;
+    }
+    pmix_ptl_base_owner_search_test_delay = 1000000;
+    msg = build_ack(PMIX_SIMPLE_CLIENT, AC_NSPACE, 0, "native", NULL, false, &sz);
+    gettimeofday(&t0, NULL);
+    for (n = 0; n < 3; n++) {
+        if (!open_ack(msg, sz, &sd[n])) {
+            return CHILD_SETUP;
+        }
+        usleep(100000);
+    }
+    free(msg);
+    if (!read_u32(sd[2], &u32)) {
+        return CHILD_FAIL;
+    }
+    if (PMIX_ERR_OUT_OF_RESOURCE != (pmix_status_t) u32) {
+        return expect_status("a third peer to look up", (pmix_status_t) u32,
+                             PMIX_ERR_OUT_OF_RESOURCE);
+    }
+    close(sd[1]);
+    if (!read_u32(sd[0], &u32) || PMIX_ERR_INVALID_CRED != (pmix_status_t) u32) {
+        return expect_status("a client of another user's rank", (pmix_status_t) u32,
+                             PMIX_ERR_INVALID_CRED);
+    }
+    took = seconds_since(&t0);
+    if (0.9 > took) {
+        fprintf(stdout, "    the owner was not looked up on the search thread: refused "
+                        "after %.1f s\n", took);
+        return CHILD_FAIL;
+    }
+    if (0 != nclient_connected) {
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+
 /* A tool of an earlier release that is refused once its process has been
  * looked for makes way for a tool of its name that waited behind it. The
  * first is refused because the server may not look for it; the second,
@@ -4223,17 +4276,19 @@ static int case_search_makes_way(void)
     }
     pmix_util_getpid_test_denied = true;
     pmix_ptl_base_legacy_search_test_delay = 1000000;
+    /* the owners of both are looked up before the first's process is */
+    pmix_ptl_base_owner_search_test_delay = 300000;
     msg = build_ack(PMIX_TOOL_GIVEN_ID, AC_TOOLNS, 0, "native", &blob, false, &sz);
     if (!open_ack(msg, sz, &sda)) {
         return CHILD_SETUP;
     }
-    usleep(200000);
+    usleep(50000);
     if (!open_ack(msg, sz, &sdb)) {
         return CHILD_SETUP;
     }
     free(msg);
     free(blob.bytes);
-    usleep(200000);
+    usleep(850000);
     /* the second waits its turn while the first is looked for */
     if (1 != pmix_list_get_size(&pmix_ptl_base.tool_queue)) {
         fprintf(stdout, "    %lu tools wait behind the one looked for\n",
@@ -6080,6 +6135,168 @@ static int case_pending_bytes(void)
     return CHILD_PASS;
 }
 
+/* Stand in for the local listener's transport, so that the kernel gives
+ * the uid the test names for each connection accepted: `local_uid` when
+ * the server accepts it */
+static uid_t local_uid = (uid_t) -1;
+static pmix_ptl_module_t uid_transport;
+
+static pmix_status_t test_identity(int sd, uid_t *uid, gid_t *gid, pid_t *pid)
+{
+    PMIX_HIDE_UNUSED_PARAMS(sd);
+    *uid = local_uid;
+    *gid = getgid();
+    *pid = 0;
+    return PMIX_SUCCESS;
+}
+
+/* A connection on the local socket whose user is `uid`, and which then
+ * sends nothing - or the header of a large payload, and ten bytes of it */
+static bool silent_of(uid_t uid, bool payload, int *sd)
+{
+    pmix_ptl_hdr_t hdr;
+
+    local_uid = uid;
+    if (!connect_local(sd)) {
+        return false;
+    }
+    if (payload) {
+        memset(&hdr, 0, sizeof(hdr));
+        hdr.nbytes = PMIX_MAX_CRED_SIZE;
+        if ((ssize_t) sizeof(hdr) != write(*sd, &hdr, sizeof(hdr)) ||
+            10 != write(*sd, "0123456789", 10)) {
+            return false;
+        }
+    }
+    usleep(50000);
+    return true;
+}
+
+/* Room for a new connection, at ptl_base_max_pending_connections, is made
+ * by the user that has the most waiting: at a cap of four, one connection
+ * of a user, though the oldest, outlasts six of another's, which drop
+ * their own oldest. A user with none then gets in, at the cost of the one
+ * with the most. Connections over TCP, whose users are not known yet,
+ * count as one user's: six of those do not drop the first either */
+static int case_pending_by_user(void)
+{
+    uid_t ua = getuid() + 101, ub = getuid() + 102, uc = getuid() + 103;
+    int first = -1, other = -1, sd[6], n;
+
+    setenv("PMIX_MCA_ptl_base_max_pending_connections", "4", 1);
+    setenv("PMIX_MCA_ptl_base_connect_ack_timeout", "0", 1);
+    if (PMIX_SUCCESS != start_server(&mymodule, false, getuid())) {
+        return CHILD_SETUP;
+    }
+    uid_transport = *pmix_ptl_base.local_listener.transport;
+    uid_transport.peer_identity = test_identity;
+    pmix_ptl_base.local_listener.transport = &uid_transport;
+
+    if (!silent_of(ua, false, &first)) {
+        return CHILD_SETUP;
+    }
+    for (n = 0; n < 6; n++) {
+        if (!silent_of(ub, false, &sd[n])) {
+            return CHILD_SETUP;
+        }
+    }
+    if (closes_within(first, 100)) {
+        fprintf(stdout, "    six connections of one user dropped the only one of another\n");
+        return CHILD_FAIL;
+    }
+    for (n = 0; n < 6; n++) {
+        if ((3 > n) != closes_within(sd[n], 100)) {
+            fprintf(stdout, "    of six connections of one user, number %d was %s\n", n,
+                    (3 > n) ? "kept" : "dropped");
+            return CHILD_FAIL;
+        }
+    }
+    if (!silent_of(uc, false, &other) || closes_within(other, 100) ||
+        closes_within(first, 100) || !closes_within(sd[3], 1000)) {
+        fprintf(stdout, "    a third user did not get in at the cost of the one with the "
+                        "most\n");
+        return CHILD_FAIL;
+    }
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    for (n = 0; n < 6; n++) {
+        close(sd[n]);
+    }
+    usleep(100000);
+    for (n = 0; n < 6; n++) {
+        if (!connect_server(&sd[n])) {
+            return CHILD_SETUP;
+        }
+        usleep(50000);
+    }
+    if (closes_within(first, 100) || closes_within(other, 100)) {
+        fprintf(stdout, "    connections over TCP dropped one on the local socket\n");
+        return CHILD_FAIL;
+    }
+    if (!closes_within(sd[0], 1000) || closes_within(sd[5], 100)) {
+        fprintf(stdout, "    connections over TCP did not drop their own oldest\n");
+        return CHILD_FAIL;
+    }
+#endif
+    return CHILD_PASS;
+}
+
+/* So is room for payload, at ptl_base_max_pending_bytes: 16 KiB here, so
+ * four connections of 4 KiB. One user's only connection outlasts six of
+ * another's */
+static int case_pending_bytes_by_user(void)
+{
+    uid_t ua = getuid() + 101, ub = getuid() + 102;
+    int first = -1, sd[6], n;
+
+    setenv("PMIX_MCA_ptl_base_max_pending_bytes", "16384", 1);
+    setenv("PMIX_MCA_ptl_base_max_pending_connections", "64", 1);
+    setenv("PMIX_MCA_ptl_base_connect_ack_timeout", "0", 1);
+    if (PMIX_SUCCESS != start_server(&mymodule, false, getuid())) {
+        return CHILD_SETUP;
+    }
+    uid_transport = *pmix_ptl_base.local_listener.transport;
+    uid_transport.peer_identity = test_identity;
+    pmix_ptl_base.local_listener.transport = &uid_transport;
+
+    if (!silent_of(ua, true, &first)) {
+        return CHILD_SETUP;
+    }
+    for (n = 0; n < 6; n++) {
+        if (!silent_of(ub, true, &sd[n])) {
+            return CHILD_SETUP;
+        }
+    }
+    if (4 * 4096 != pmix_ptl_base.pending_bytes) {
+        fprintf(stdout, "    %lu bytes are held, not %d\n",
+                (unsigned long) pmix_ptl_base.pending_bytes, 4 * 4096);
+        return CHILD_FAIL;
+    }
+    if (closes_within(first, 100)) {
+        fprintf(stdout, "    six connections of one user dropped the only one of another\n");
+        return CHILD_FAIL;
+    }
+    for (n = 0; n < 6; n++) {
+        if ((3 > n) != closes_within(sd[n], 100)) {
+            fprintf(stdout, "    of six connections of one user, number %d was %s\n", n,
+                    (3 > n) ? "kept" : "dropped");
+            return CHILD_FAIL;
+        }
+    }
+    close(first);
+    for (n = 0; n < 6; n++) {
+        close(sd[n]);
+    }
+    usleep(200000);
+    if (0 != pmix_ptl_base.pending_bytes || !pmix_list_is_empty(&pmix_ptl_base.pending_owners)) {
+        fprintf(stdout, "    with every connection closed, %lu bytes and %lu users are "
+                        "counted\n",
+                (unsigned long) pmix_ptl_base.pending_bytes,
+                (unsigned long) pmix_list_get_size(&pmix_ptl_base.pending_owners));
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+
 /* At ptl_base_max_pending_connections - two here - the oldest connection
  * still sending its connect-ack is dropped. On the local socket a client
  * that has had its offer answered is still on that list while it builds
@@ -7185,6 +7402,8 @@ int main(int argc, char **argv)
     run_case("a client of this release is accepted while the process of a legacy peer is "
              "looked for",
              case_search_concurrent);
+    run_case("the owner of a TCP connection is looked up on the search thread, for no more "
+             "peers than the cap at once", case_owner_search);
     run_case("a legacy tool refused once its process was looked for makes way for one of "
              "its name",
              case_search_makes_way);
@@ -7364,6 +7583,9 @@ int main(int argc, char **argv)
              "ptl_base_max_pending_bytes between them, the oldest are dropped to make "
              "room, and a client still connects",
              case_pending_bytes);
+    run_case("at the pending-connection cap, the oldest connection of the user with the most "
+             "is dropped, and not another user's", case_pending_by_user);
+    run_case("at the pending-byte limit too", case_pending_bytes_by_user);
     run_case("at the pending-connection cap, a client whose offer was answered is not the "
              "oldest", case_offer_not_oldest);
     run_case("over TCP, a connect-ack naming a buffer type the server does not use is refused",

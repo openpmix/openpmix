@@ -339,8 +339,8 @@ New and changed parameters
    * - ``ptl_base_max_pending_connections``
      - 0
      - Connections still sending their request, and, separately, tools
-       waiting for the host's decision, and clients of releases before
-       v7 waiting to be looked for. 0 means an eighth of the
+       waiting for the host's decision, and clients and tools of releases
+       before v7 waiting to be looked for. 0 means an eighth of the
        file-descriptor limit; -1 no limit. A user other than the
        server's, root's, and the host's own may have at most a quarter
        of the waiting tools, and all such users together three quarters.

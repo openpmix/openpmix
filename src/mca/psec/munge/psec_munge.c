@@ -16,6 +16,7 @@
 #include "pmix_common.h"
 
 #include "src/include/pmix_globals.h"
+#include "src/mca/ptl/base/base.h"
 #include "src/util/pmix_error.h"
 #include "src/util/pmix_getid.h"
 #include "src/util/pmix_output.h"
@@ -354,7 +355,7 @@ static pmix_status_t validate_cred(struct pmix_peer_t *peer, const pmix_info_t d
          * local transport offers peer_identity; a TCP one does not. */
         if (NULL == pr->transport || NULL == pr->transport->peer_identity) {
             uid_t owner = (uid_t) -1;
-            pmix_status_t grc = pmix_util_getid_tcp(pr->sd, &owner);
+            pmix_status_t grc = pmix_ptl_base_tcp_owner(pr, &owner);
 
             if (PMIX_SUCCESS != grc || euid != owner) {
                 pmix_output_verbose(2, pmix_globals.debug_output,

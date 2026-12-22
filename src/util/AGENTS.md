@@ -948,8 +948,7 @@ the descriptors one call looks at: `pid_holds_inode()` and `pid_holds_tuple()` s
 out - not `PMIX_ERR_OUT_OF_RESOURCE`, which the connection handler does
 not report, since it says nothing about the next peer. On macOS
 `pmix_util_getid_tcp()` is that search too, so the limit applies to it.
-These functions are called from the server's legacy search thread, from
-psec's validation on the progress thread, and - `pmix_util_getid_tcp`,
+These functions are called from the server's legacy search thread and - `pmix_util_getid_tcp`,
 on macOS a full scan - from a client or tool checking its server's owner
 over TCP (`check_peer`, `wait_listed` in `ptl_base_fns.c`), which the
 limit never applies to. They keep no state but the test hooks, which
