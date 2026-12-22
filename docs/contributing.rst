@@ -7,6 +7,9 @@ Open source contributions
 All code contributions are submitted as pull requests on the `OpenPMIx
 GitHub repository <https://github.com/openpmix/openpmix/>`_.
 
+Before you commit, and before you push, go through the checklist in
+:ref:`label-developers-testing`.
+
 .. important:: All commits must include a ``Signed-off-by:`` line,
                indicating the submitter's agreement to the :ref:`OpenPMIx
                Contributor's Declaration
