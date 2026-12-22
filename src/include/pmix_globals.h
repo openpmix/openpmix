@@ -816,6 +816,12 @@ typedef struct pmix_peer_t {
     /* the groups the kernel reported for the process when it connected,
      * on the local socket */
     pmix_kernel_groups_t kgroups;
+    /* over TCP: the uid the kernel gives for the owner of the peer's end,
+     * once it has been asked, and how that went - see
+     * pmix_ptl_base_tcp_owner() */
+    bool tcp_owner_asked;
+    pmix_status_t tcp_owner_rc;
+    uid_t tcp_owner;
     int proc_cnt;
     int index; // index into the local clients array on the server
     int sd;

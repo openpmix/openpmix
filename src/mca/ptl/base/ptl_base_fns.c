@@ -1531,6 +1531,17 @@ pmix_status_t pmix_ptl_base_setup_connection(char *uri, struct sockaddr_storage 
     return pmix_ptl_base_uri_to_addr(uri, connection, len, NULL);
 }
 
+pmix_status_t pmix_ptl_base_tcp_owner(struct pmix_peer_t *peer, uid_t *uid)
+{
+    if (!peer->tcp_owner_asked) {
+        return pmix_util_getid_tcp(peer->sd, uid);
+    }
+    if (PMIX_SUCCESS == peer->tcp_owner_rc) {
+        *uid = peer->tcp_owner;
+    }
+    return peer->tcp_owner_rc;
+}
+
 bool pmix_ptl_base_addr_on_host(const struct sockaddr_storage *addr)
 {
     struct sockaddr_storage peer, ifaddr;

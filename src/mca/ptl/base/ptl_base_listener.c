@@ -143,10 +143,10 @@ pmix_status_t pmix_ptl_base_create_listener(pmix_info_t info[], size_t ninfo)
 /* How many connections may be waiting on their connect-ack at once - and,
  * separately, how many tools may be waiting on the host. Each holds a
  * descriptor, and a peer need not have a credential to open one, so by
- * default each gets an eighth of the descriptors we have - a quarter
- * between them; the rest stay for connected clients, IOF and the files we
- * open. Read here rather than at register, so a host that raises its
- * limit during init is counted with the limit it raised */
+ * default each gets an eighth of the descriptors we have; the rest stay
+ * for connected clients, IOF and the files we open. Read here rather than
+ * at register, so a host that raises its limit during init is counted with
+ * the limit it raised */
 static int pending_cap(void)
 {
     struct rlimit rl;
@@ -355,6 +355,97 @@ void pmix_ptl_base_accept_failed(pmix_listener_t *lt, int err)
     pause_listener(lt);
 }
 
+static void owner_con(pmix_ptl_pending_owner_t *p)
+{
+    p->known = false;
+    p->uid = (uid_t) -1;
+    p->count = 0;
+    p->bytes = 0;
+}
+PMIX_EXPORT PMIX_CLASS_INSTANCE(pmix_ptl_pending_owner_t, pmix_list_item_t, owner_con, NULL);
+
+pmix_status_t pmix_ptl_base_add_pending(pmix_pending_connection_t *pnd)
+{
+    pmix_ptl_pending_owner_t *owner = NULL, *p;
+    uid_t uid = (uid_t) -1;
+    gid_t gid;
+    pid_t pid;
+    bool known = false;
+
+    if (NULL != pnd->transport && NULL != pnd->transport->peer_identity &&
+        PMIX_SUCCESS == pnd->transport->peer_identity(pnd->sd, &uid, &gid, &pid)) {
+        known = true;
+    }
+    PMIX_LIST_FOREACH (p, &pmix_ptl_base.pending_owners, pmix_ptl_pending_owner_t) {
+        if (known == p->known && (!known || uid == p->uid)) {
+            owner = p;
+            break;
+        }
+    }
+    if (NULL == owner) {
+        owner = PMIX_NEW(pmix_ptl_pending_owner_t);
+        if (NULL == owner) {
+            return PMIX_ERR_NOMEM;
+        }
+        owner->known = known;
+        owner->uid = uid;
+        pmix_list_append(&pmix_ptl_base.pending_owners, &owner->super);
+    }
+    ++owner->count;
+    pnd->owner = owner;
+    pmix_list_append(&pmix_ptl_base.pending_connections, &pnd->super);
+    return PMIX_SUCCESS;
+}
+
+void pmix_ptl_base_remove_pending(pmix_pending_connection_t *pnd)
+{
+    pmix_ptl_pending_owner_t *owner = (pmix_ptl_pending_owner_t *) pnd->owner;
+
+    pmix_list_remove_item(&pmix_ptl_base.pending_connections, &pnd->super);
+    pnd->owner = NULL;
+    owner->bytes -= pnd->msg_size;
+    if (0 == --owner->count) {
+        pmix_list_remove_item(&pmix_ptl_base.pending_owners, &owner->super);
+        PMIX_RELEASE(owner);
+    }
+}
+
+pmix_pending_connection_t *pmix_ptl_base_pending_to_drop(pmix_pending_connection_t *pnd,
+                                                         size_t more)
+{
+    pmix_ptl_pending_owner_t *mine = (pmix_ptl_pending_owner_t *) pnd->owner, *o;
+    pmix_pending_connection_t *p;
+    size_t most = 0, has;
+    bool own;
+
+    PMIX_LIST_FOREACH (o, &pmix_ptl_base.pending_owners, pmix_ptl_pending_owner_t) {
+        has = (0 < more) ? o->bytes : o->count;
+        if (o != mine && most < has) {
+            most = has;
+        }
+    }
+    if (0 < more) {
+        own = (most <= mine->bytes + more);
+    } else {
+        /* with one connection each there is nobody to take from but the
+         * one that has waited longest */
+        own = (most <= mine->count && 1 < mine->count);
+    }
+    /* the list is in the order they arrived, but for a local-socket peer
+     * whose offer has been answered, which arrives again as it builds its
+     * credential */
+    PMIX_LIST_FOREACH (p, &pmix_ptl_base.pending_connections, pmix_pending_connection_t) {
+        if (p == pnd || (0 < more && 0 == p->msg_size)) {
+            continue;
+        }
+        o = (pmix_ptl_pending_owner_t *) p->owner;
+        if (own ? (o == mine) : (o != mine && most == ((0 < more) ? o->bytes : o->count))) {
+            return p;
+        }
+    }
+    return NULL;
+}
+
 /* Give up on a connection whose connect-ack is still arriving: take it
  * off the pending list, disarm its events, tell the peer `why` (unless
  * that is PMIX_SUCCESS) and release it - so no event is left registered
@@ -364,7 +455,7 @@ void pmix_ptl_base_drop_pending_connection(pmix_pending_connection_t *pnd, pmix_
 {
     uint32_t u32;
 
-    pmix_list_remove_item(&pmix_ptl_base.pending_connections, &pnd->super);
+    pmix_ptl_base_remove_pending(pnd);
     pmix_event_del(&pnd->ev);
     if (pnd->timer_active) {
         pmix_event_evtimer_del(&pnd->timer);
@@ -492,28 +583,34 @@ static void connection_event_handler(int incoming_sd, short flags, void *cbdata)
      * is disabled, closed well before that. A peer holding a connection
      * costs nothing but a descriptor, but it costs one for as long as it
      * likes, and anything that can reach the listener can open more. */
+    if (PMIX_SUCCESS != pmix_ptl_base_add_pending(pending_connection)) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        PMIX_RELEASE(pending_connection);
+        return;
+    }
     if (0 < pmix_ptl_base.pending_cap &&
-        (size_t) pmix_ptl_base.pending_cap <=
-            pmix_list_get_size(&pmix_ptl_base.pending_connections)) {
-        /* Full. Make room by dropping the connection that has waited
-         * longest to send its connect-ack - the list is in accept order,
-         * except that a local-socket peer whose offer has been answered
-         * is moved to the end while it builds its credential. A process
-         * that means to connect sends its connect-ack (or its offer, and
-         * then its credential) at once, so it is not the one still
-         * waiting; refusing the new connection
+        (size_t) pmix_ptl_base.pending_cap <
+            pmix_list_get_size(&pmix_ptl_base.pending_connections) &&
+        NULL != (pnd = pmix_ptl_base_pending_to_drop(pending_connection, 0))) {
+        /* Over the cap. Make room by dropping the connection that has
+         * waited longest to send its connect-ack, of the user that has the
+         * most of them - so one user's connections do not push out those
+         * of another with fewer. The kernel gives the user of a
+         * local-socket peer; all those whose user is not known yet, over
+         * TCP, count as one user's. A process that means to connect sends
+         * its connect-ack (or its offer, and then its credential) at once,
+         * so it is not the one still waiting; refusing the new connection
          * instead would let whoever holds the cap keep everyone else out.
          * Tools waiting on the host are not on this list and are never
          * dropped for it: they have a cap of their own, the same size, at
          * which a further tool is refused */
-        pnd = (pmix_pending_connection_t *) pmix_list_get_first(&pmix_ptl_base.pending_connections);
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                             "ptl:base:listener: %d connections are still sending their "
-                            "connect-ack - dropping the oldest, on socket %d",
+                            "connect-ack - dropping the oldest of the user with the most, "
+                            "on socket %d",
                             pmix_ptl_base.pending_cap, pnd->sd);
         pmix_ptl_base_drop_pending_connection(pnd, PMIX_ERR_OUT_OF_RESOURCE);
     }
-    pmix_list_append(&pmix_ptl_base.pending_connections, &pending_connection->super);
     if (0 < pmix_ptl_base.connect_ack_timeout) {
         pmix_event_evtimer_set(pmix_globals.evbase, &pending_connection->timer,
                                connect_ack_expired, pending_connection);

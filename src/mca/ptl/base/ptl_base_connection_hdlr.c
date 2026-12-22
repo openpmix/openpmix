@@ -72,10 +72,16 @@
  * The status word the peer reads next is its first reply - which a tool
  * is sent once the host has decided on it. A tool reads one last status
  * after the identity replies. */
-static void client_settled(pmix_pending_connection_t *pnd, pmix_status_t status);
+/* where a peer goes on from when it has been validated, or its search is
+ * done: `rc` says whether it was identified, and the peer is refused from
+ * there if not */
+typedef void (*resume_fn_t)(pmix_pending_connection_t *pnd, void *ilist,
+                                   pmix_status_t rc);
+
+static void client_settled(pmix_pending_connection_t *pnd, void *none, pmix_status_t status);
 static void client_identified(pmix_pending_connection_t *pnd, void *none, pmix_status_t status);
 static void client_answered(int sd, short args, void *cbdata);
-static void tool_settled(pmix_pending_connection_t *pnd, pmix_status_t status);
+static void tool_settled(pmix_pending_connection_t *pnd, void *none, pmix_status_t status);
 static void next_tool(void);
 static void next_tool_cb(int sd, short args, void *cbdata);
 static void ask_about_tool(pmix_pending_connection_t *pnd);
@@ -202,16 +208,6 @@ static pmix_status_t validate(pmix_pending_connection_t *pnd)
     pmix_peer_t *peer = (pmix_peer_t *) pnd->peer;
     pmix_byte_object_t cred;
     pmix_status_t rc;
-
-    /* A peer that connected over TCP from an address that is not this
-     * host's is on another host, or in another network namespace: this
-     * server takes only peers on its own host */
-    if (!local_peer(pnd) && !pmix_ptl_base_addr_on_host(&pnd->addr)) {
-        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                            "ptl:base: refusing a peer at %s, not on this host",
-                            pmix_net_get_hostname((struct sockaddr *) &pnd->addr));
-        return PMIX_ERR_NO_PERMISSIONS;
-    }
 
     cred.bytes = pnd->cred;
     cred.size = pnd->len;
@@ -581,7 +577,8 @@ static void report_unidentified(pmix_pending_connection_t *pnd, pmix_status_t rc
  * The search is slow - it looks through the descriptors of the owner's
  * processes, and reads one process's environment - and is done for
  * nothing but a peer of an earlier release. So it is done on a thread of
- * its own, which only reads what the kernel has to say: every decision
+ * its own, as the look-up of the connection's owner that comes before it
+ * is (see identify()), which only reads what the kernel has to say: every decision
  * made from it is made here, on the progress thread, when the search is
  * done. One search runs at a time, in the order they were asked for.
  *
@@ -596,11 +593,6 @@ static void report_unidentified(pmix_pending_connection_t *pnd, pmix_status_t rc
  * caller compares the bound pid and binds nothing - as for a tool of this
  * release */
 
-/* where a peer goes on from when its search is done: `rc` says whether
- * it was identified, and the peer is refused from there if not */
-typedef void (*legacy_resume_fn_t)(pmix_pending_connection_t *pnd, void *ilist,
-                                   pmix_status_t rc);
-
 typedef struct {
     pmix_list_item_t super;
     pmix_event_t ev;
@@ -608,8 +600,12 @@ typedef struct {
      * goes on from - with a tool's info list, read before the search */
     pmix_pending_connection_t *pnd;
     void *ilist;
-    legacy_resume_fn_t resume;
-    /* what the thread is given: nothing it reads is anything else */
+    resume_fn_t resume;
+    /* what the thread is given: nothing it reads is anything else. With
+     * `owner` it asks only who owns the connection, which the peer is
+     * validated with; without, it looks for the process of a peer that
+     * has been */
+    bool owner;
     int sd;
     pid_t claimed;
     bool named;
@@ -622,6 +618,8 @@ typedef struct {
      * still holds the connection after that was read; for a client, when
      * the process started */
     pmix_status_t rc;
+    pmix_status_t owner_rc;
+    uid_t uid;
     pid_t kpid;
     pmix_status_t env_rc;
     char *env;
@@ -635,6 +633,9 @@ static void lscon(legacy_search_t *p)
     p->pnd = NULL;
     p->ilist = NULL;
     p->resume = NULL;
+    p->owner = false;
+    p->owner_rc = PMIX_ERR_NOT_FOUND;
+    p->uid = (uid_t) -1;
     p->sd = -1;
     p->claimed = 0;
     p->named = false;
@@ -666,6 +667,7 @@ static void lsdes(legacy_search_t *p)
 static PMIX_CLASS_INSTANCE(legacy_search_t, pmix_list_item_t, lscon, lsdes);
 
 unsigned int pmix_ptl_base_legacy_search_test_delay = 0;
+unsigned int pmix_ptl_base_owner_search_test_delay = 0;
 
 /* the search thread's event base - NULL when there is no thread - and the
  * searches asked for and not yet done, which only the progress thread
@@ -674,8 +676,10 @@ static pmix_event_base_t *legacy_search_base = NULL;
 static pmix_list_t legacy_searches;
 /* set as the server stops: a search not yet begun looks for nothing */
 static atomic_bool legacy_search_stopping;
-/* how many of legacy_searches are for clients - see client_settled */
+/* how many of legacy_searches are for a client's process, and how many
+ * for the owner of a connection - see identify() */
 static size_t legacy_client_searches = 0;
+static size_t legacy_owner_searches = 0;
 
 pmix_status_t pmix_ptl_base_start_legacy_search(void)
 {
@@ -696,6 +700,7 @@ pmix_status_t pmix_ptl_base_start_legacy_search(void)
     }
     PMIX_CONSTRUCT(&legacy_searches, pmix_list_t);
     legacy_client_searches = 0;
+    legacy_owner_searches = 0;
     atomic_store(&legacy_search_stopping, false);
     pmix_util_tcp_search_max_fds = pmix_ptl_base.legacy_search_max_fds;
     legacy_search_base = base;
@@ -727,6 +732,7 @@ void pmix_ptl_base_stop_legacy_search(void)
     }
     PMIX_DESTRUCT(&legacy_searches);
     legacy_client_searches = 0;
+    legacy_owner_searches = 0;
     (void) pmix_progress_thread_stop(PMIX_PTL_LEGACY_SEARCH_THREAD);
     legacy_search_base = NULL;
     pmix_util_tcp_search_max_fds = 0;
@@ -738,12 +744,14 @@ static void legacy_search_done(int sd, short args, void *cbdata);
 static void legacy_search_run(int sd, short args, void *cbdata)
 {
     legacy_search_t *cd = (legacy_search_t *) cbdata;
+    unsigned int delay;
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
     PMIX_ACQUIRE_OBJECT(cd);
-    if (0 < pmix_ptl_base_legacy_search_test_delay &&
-        !atomic_load(&legacy_search_stopping)) {
-        usleep(pmix_ptl_base_legacy_search_test_delay);
+    delay = cd->owner ? pmix_ptl_base_owner_search_test_delay
+                      : pmix_ptl_base_legacy_search_test_delay;
+    if (0 < delay && !atomic_load(&legacy_search_stopping)) {
+        usleep(delay);
     }
     /* nothing to look for for a server that is stopping, a peer that has
      * gone, or one that has stopped waiting */
@@ -763,6 +771,12 @@ static void legacy_search_run(int sd, short args, void *cbdata)
             return;
         }
     }
+    if (cd->owner) {
+        cd->owner_rc = pmix_util_getid_tcp(cd->sd, &cd->uid);
+        cd->rc = PMIX_SUCCESS;
+        PMIX_THREADSHIFT(cd, legacy_search_done);
+        return;
+    }
     cd->rc = pmix_util_getpid_tcp(cd->sd, cd->claimed, &cd->kpid);
     if (PMIX_SUCCESS == cd->rc && cd->named) {
         /* whether the rank has a token is the progress thread's to say,
@@ -780,11 +794,25 @@ static void legacy_search_run(int sd, short args, void *cbdata)
     PMIX_THREADSHIFT(cd, legacy_search_done);
 }
 
+/* Give the search to the thread, which has until the peer stops waiting */
+static void legacy_search_queue(legacy_search_t *cd)
+{
+    if (0 < pmix_ptl_base.handshake_wait_time) {
+        cd->deadline = cd->pnd->waiting;
+        cd->deadline.tv_sec += pmix_ptl_base.handshake_wait_time;
+        cd->has_deadline = true;
+    }
+    pmix_list_append(&legacy_searches, &cd->super);
+    pmix_event_assign(&cd->ev, legacy_search_base, -1, EV_WRITE, legacy_search_run, cd);
+    PMIX_POST_OBJECT(cd);
+    pmix_event_active(&cd->ev, EV_WRITE, 1);
+}
+
 /* Look for the process of a peer of an earlier release, and go on from
  * `resume` when it has been found - or refuse the peer. The search takes
  * the connection, and `ilist`, if there is one */
 static void legacy_search(pmix_pending_connection_t *pnd, bool named, bool client,
-                          legacy_resume_fn_t resume, void *ilist)
+                          resume_fn_t resume, void *ilist)
 {
     legacy_search_t *cd;
 
@@ -805,18 +833,10 @@ static void legacy_search(pmix_pending_connection_t *pnd, bool named, bool clien
     cd->claimed = pnd->pid;
     cd->named = named;
     cd->client = client;
-    if (0 < pmix_ptl_base.handshake_wait_time) {
-        cd->deadline = pnd->waiting;
-        cd->deadline.tv_sec += pmix_ptl_base.handshake_wait_time;
-        cd->has_deadline = true;
-    }
-    pmix_list_append(&legacy_searches, &cd->super);
     if (client) {
         ++legacy_client_searches;
     }
-    pmix_event_assign(&cd->ev, legacy_search_base, -1, EV_WRITE, legacy_search_run, cd);
-    PMIX_POST_OBJECT(cd);
-    pmix_event_active(&cd->ev, EV_WRITE, 1);
+    legacy_search_queue(cd);
 }
 
 /* What the search found, for the peer `nspace`:`rank` */
@@ -901,7 +921,7 @@ static void legacy_search_done(int sd, short args, void *cbdata)
     legacy_search_t *cd = (legacy_search_t *) cbdata;
     pmix_pending_connection_t *pnd;
     pmix_rank_info_t *info;
-    legacy_resume_fn_t resume;
+    resume_fn_t resume;
     void *ilist;
     pmix_status_t rc;
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
@@ -909,7 +929,18 @@ static void legacy_search_done(int sd, short args, void *cbdata)
     PMIX_ACQUIRE_OBJECT(cd);
     pmix_list_remove_item(&legacy_searches, &cd->super);
     pnd = cd->pnd;
-    if (cd->client) {
+    if (cd->owner) {
+        --legacy_owner_searches;
+        rc = cd->rc;
+        if (PMIX_SUCCESS == rc) {
+            pmix_peer_t *peer = (pmix_peer_t *) pnd->peer;
+
+            peer->tcp_owner_asked = true;
+            peer->tcp_owner_rc = cd->owner_rc;
+            peer->tcp_owner = cd->uid;
+            rc = validate(pnd);
+        }
+    } else if (cd->client) {
         --legacy_client_searches;
         info = (pmix_rank_info_t *) pnd->rinfo;
         rc = legacy_identity(cd, info->pname.nspace, info->pname.rank);
@@ -925,6 +956,68 @@ static void legacy_search_done(int sd, short args, void *cbdata)
     resume(pnd, ilist, rc);
 }
 #endif
+
+/* Validate the credential of a peer whose scratch peer is ready, and go on
+ * from `resume`. The kernel is asked on the spot who is at the far end of
+ * a local connection. Over TCP the answer may take a read of the host's
+ * whole table of TCP connections, which is no work for the progress thread
+ * to do for a peer nobody knows yet: the search thread asks, and the peer
+ * is validated here when it has - unless it has closed its connection, or
+ * stopped waiting, by its turn.
+ *
+ * A peer waiting for the thread holds its connection as a tool waiting on
+ * the host does. Those waiting for this, and the clients waiting for their
+ * process to be looked for, which wait in the same line, have one cap
+ * between them, the size of that on connections still sending: at it, a
+ * further peer is refused. A tool whose process is looked for is under the
+ * cap on waiting tools */
+static void identify(pmix_pending_connection_t *pnd, resume_fn_t resume)
+{
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    legacy_search_t *cd;
+#endif
+
+    if (local_peer(pnd)) {
+        resume(pnd, NULL, validate(pnd));
+        return;
+    }
+    /* A peer that connected over TCP from an address that is not this
+     * host's is on another host, or in another network namespace: this
+     * server takes only peers on its own host */
+    if (!pmix_ptl_base_addr_on_host(&pnd->addr)) {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base: refusing a peer at %s, not on this host",
+                            pmix_net_get_hostname((struct sockaddr *) &pnd->addr));
+        resume(pnd, NULL, PMIX_ERR_NO_PERMISSIONS);
+        return;
+    }
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    if (0 < pmix_ptl_base.pending_cap &&
+        (size_t) pmix_ptl_base.pending_cap <= legacy_owner_searches + legacy_client_searches) {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base: refusing a peer over TCP - %d are waiting to be "
+                            "looked for", pmix_ptl_base.pending_cap);
+        resume(pnd, NULL, PMIX_ERR_OUT_OF_RESOURCE);
+        return;
+    }
+    if (NULL != legacy_search_base) {
+        cd = PMIX_NEW(legacy_search_t);
+        if (NULL == cd) {
+            resume(pnd, NULL, PMIX_ERR_NOMEM);
+            return;
+        }
+        cd->pnd = pnd;
+        cd->resume = resume;
+        cd->owner = true;
+        cd->sd = pnd->sd;
+        ++legacy_owner_searches;
+        legacy_search_queue(cd);
+        return;
+    }
+#endif
+    /* there is no TCP listener without the thread */
+    resume(pnd, NULL, PMIX_ERR_NOT_SUPPORTED);
+}
 
 /* An accepted peer joins its namespace's wire format and datastore, which
  * the first of its peers sets and no later one replaces: choose() and
@@ -1081,31 +1174,16 @@ static bool payload_fits(size_t more)
             more <= pmix_ptl_base.max_pending_bytes - pmix_ptl_base.pending_bytes);
 }
 
-/* The oldest pending connection other than `pnd` that holds payload
- * bytes, or NULL. The list is in order of arrival, but for a local-socket
- * peer whose offer has been answered, which arrives again as it builds its
- * credential - the order the pending-connection cap drops in */
-static pmix_pending_connection_t *oldest_holding(pmix_pending_connection_t *pnd)
-{
-    pmix_pending_connection_t *p;
-
-    PMIX_LIST_FOREACH (p, &pmix_ptl_base.pending_connections, pmix_pending_connection_t) {
-        if (p != pnd && 0 < p->msg_size) {
-            return p;
-        }
-    }
-    return NULL;
-}
-
 /* Make the payload buffer the next size up: the first allocation, or
  * double the last, but no more than the header says the payload is.
  * Each byte added is counted in pmix_ptl_base.pending_bytes, which
- * ptl_base_max_pending_bytes bounds. When the step does not fit, the
- * oldest pending connections holding payload are dropped until it does,
- * as the pending-connection cap drops the oldest: refusing the one that
- * asked would let whoever fills the budget keep everyone out. Only a
- * buffer that could not fit with every other connection gone is not
- * grown: PMIX_ERR_OUT_OF_RESOURCE. The new buffer is zeroed beyond what it
+ * ptl_base_max_pending_bytes bounds. When the step does not fit, pending
+ * connections holding payload are dropped until it does, the oldest of the
+ * user holding the most first, as at the pending-connection cap: refusing
+ * the one that asked would let whoever fills the budget keep everyone
+ * out. A buffer is not grown - PMIX_ERR_OUT_OF_RESOURCE - when it could
+ * not fit with every other connection gone, or when its own user would
+ * hold the most and has no other to drop. The new buffer is zeroed beyond what it
  * copies, one byte longer than its size, so the string fields parsed out
  * of it are always terminated - and the old one is wiped before it is
  * freed, as every copy of a connect-ack is */
@@ -1136,20 +1214,23 @@ static pmix_status_t grow_payload(pmix_pending_connection_t *pnd)
                             pnd->sd, want, pmix_ptl_base.max_pending_bytes);
         return PMIX_ERR_OUT_OF_RESOURCE;
     }
-    while (!payload_fits(more) && NULL != (old = oldest_holding(pnd))) {
+    while (!payload_fits(more) && NULL != (old = pmix_ptl_base_pending_to_drop(pnd, more))) {
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                             "ptl:base:connection_handler: connections still sending their "
                             "connect-ack hold %" PRIsize_t " bytes of it, and the one on "
                             "socket %d needs %" PRIsize_t " more of the %" PRIsize_t
-                            " allowed - dropping the oldest, on socket %d",
+                            " allowed - dropping the oldest of the user holding the most, "
+                            "on socket %d",
                             pmix_ptl_base.pending_bytes, pnd->sd, more,
                             pmix_ptl_base.max_pending_bytes, old->sd);
         pmix_ptl_base_drop_pending_connection(old, PMIX_ERR_OUT_OF_RESOURCE);
     }
     if (!payload_fits(more)) {
-        /* every buffer is counted as it grows and given back by its
-         * connection, so with nobody else holding any this cannot happen */
-        PMIX_ERROR_LOG(PMIX_ERROR);
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base:connection_handler: the connect-ack on socket %d needs "
+                            "%" PRIsize_t " more bytes than its user can make room for - "
+                            "dropping it",
+                            pnd->sd, more);
         return PMIX_ERR_OUT_OF_RESOURCE;
     }
     msg = (char *) pmix_calloc(want + 1, sizeof(char));
@@ -1164,6 +1245,7 @@ static pmix_status_t grow_payload(pmix_pending_connection_t *pnd)
     pnd->msg = msg;
     pnd->msg_size = want;
     pmix_ptl_base.pending_bytes += more;
+    ((pmix_ptl_pending_owner_t *) pnd->owner)->bytes += more;
     return PMIX_SUCCESS;
 }
 
@@ -1724,6 +1806,7 @@ void pmix_ptl_base_connection_handler(int sd, short args, void *cbdata)
         msg = pnd->msg;
         pnd->msg = NULL;
         cnt = pnd->hdr.nbytes;
+        ((pmix_ptl_pending_owner_t *) pnd->owner)->bytes -= pnd->msg_size;
         pmix_ptl_base_uncount_payload(pnd);
         pnd->msg_recvd = 0;
         pnd->hdr_recvd = 0;
@@ -1751,7 +1834,7 @@ void pmix_ptl_base_connection_handler(int sd, short args, void *cbdata)
         return;
     }
     /* complete or failed, it is no longer waiting on its socket */
-    pmix_list_remove_item(&pmix_ptl_base.pending_connections, &pnd->super);
+    pmix_ptl_base_remove_pending(pnd);
     if (pnd->timer_active) {
         pmix_event_evtimer_del(&pnd->timer);
         pnd->timer_active = false;
@@ -2202,7 +2285,7 @@ static void accept_client(pmix_pending_connection_t *pnd)
         refuse(pnd, PMIX_ERR_NOMEM);
         return;
     }
-    client_settled(pnd, validate(pnd));
+    identify(pnd, client_settled);
 }
 
 /* Whether a rank already has a live connection, or one waiting on the
@@ -2288,9 +2371,10 @@ static void client_host_cbfunc(pmix_status_t status, void *cbdata)
 }
 
 /* The client is who its registration says. Ask the host */
-static void client_settled(pmix_pending_connection_t *pnd, pmix_status_t status)
+static void client_settled(pmix_pending_connection_t *pnd, void *none, pmix_status_t status)
 {
     pmix_status_t rc;
+    PMIX_HIDE_UNUSED_PARAMS(none);
 
     if (PMIX_SUCCESS != status) {
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
@@ -2319,17 +2403,8 @@ static void client_settled(pmix_pending_connection_t *pnd, pmix_status_t status)
         pnd->pid_from_kernel = (0 < pnd->pid);
     } else {
 #if PMIX_ENABLE_LEGACY_CLIENTS
-        /* A client waiting for its search holds its connection as a tool
-         * waiting on the host does, and has a cap of its own, the same
-         * size: at it, a further client is refused */
-        if (0 < pmix_ptl_base.pending_cap &&
-            (size_t) pmix_ptl_base.pending_cap <= legacy_client_searches) {
-            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                                "refusing a client - %d clients are waiting to be looked for",
-                                pmix_ptl_base.pending_cap);
-            refuse(pnd, PMIX_ERR_OUT_OF_RESOURCE);
-            return;
-        }
+        /* it had its place among those waiting for the search thread as
+         * its owner was looked up, and keeps it - see identify() */
         legacy_search(pnd, true, true, client_identified, NULL);
         return;
 #else
@@ -2657,7 +2732,7 @@ chosen:
         refuse(pnd, PMIX_ERR_NOMEM);
         return;
     }
-    tool_settled(pnd, validate(pnd));
+    identify(pnd, tool_settled);
 }
 
 static bool nspace_is_users(pmix_namespace_t *nptr, uid_t uid, gid_t gid);
@@ -2956,9 +3031,10 @@ static void dequeue_tool(pmix_pending_connection_t *pnd)
 
 /* The tool is who its credential says. Check that it may connect at all,
  * then put it in the queue for the host */
-static void tool_settled(pmix_pending_connection_t *pnd, pmix_status_t status)
+static void tool_settled(pmix_pending_connection_t *pnd, void *none, pmix_status_t status)
 {
     pmix_peer_t *vpeer = (pmix_peer_t *) pnd->peer;
+    PMIX_HIDE_UNUSED_PARAMS(none);
 
     if (PMIX_SUCCESS != status) {
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,

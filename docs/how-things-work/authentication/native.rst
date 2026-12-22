@@ -177,25 +177,28 @@ What it costs, and what it needs:
   a job of them starts more slowly than one of this release.
 
 * **A thread of its own.** A server that takes peers of earlier releases
-  starts one more thread, which does these searches one at a time, in
-  the order the peers arrived, and nothing else. While it searches, the
+  starts one more thread, which does these searches, and the look-up of
+  the connection's owner that comes before each (step 2 of ``native``,
+  above), one at a time, in the order they are asked for, and nothing
+  else. A peer's credential is checked once its owner has been looked
+  up. While it searches, the
   server goes on serving everything else |mdash| clients and tools of
   this release included. Peers of earlier releases wait on each other:
   on a server that takes those of several users, one user's connections
-  delay another's. At most ``ptl_base_max_pending_connections`` clients
-  wait to be looked for at once (tools waiting count against the limit
-  tools have, as they wait for the host); a further client is refused
+  delay another's. At most ``ptl_base_max_pending_connections`` peers
+  wait for that thread at once (a tool whose owner is known counts
+  against the limit tools have instead, as it does when it waits for the
+  host); a further one is refused
   with ``PMIX_ERR_OUT_OF_RESOURCE``. A peer that has closed its
   connection, or stopped waiting for its answer, by the time its turn
   comes is not looked for.
   A server that finalizes finishes the search under way and looks for
   no other.
 
-  On macOS, finding the connection's owner (step 2 of ``native``,
-  above) is itself a search of every process the server may look at,
-  and it is done on the progress thread, before the peer is handed to
-  that thread: there, while it runs, the server handles nothing else,
-  and a client of this release that connects meanwhile waits for it.
+  On Linux, finding the connection's owner asks the kernel about that one
+  connection, and reads the host's whole table of TCP connections only
+  if that gives no answer. On macOS it is itself a search of every
+  process the server may look at.
 
 * **A limit on the search.** Each search looks at no more than
   ``ptl_base_legacy_search_max_fds`` open descriptors (262144 by

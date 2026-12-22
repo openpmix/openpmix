@@ -194,6 +194,7 @@ struct pmix_ptl_base_t {
     /* the last error status a server answered a connect with */
     pmix_status_t server_refusal;
     pmix_list_t pending_connections; // pmix_pending_connection_t still reading their connect-ack
+    pmix_list_t pending_owners;      // pmix_ptl_pending_owner_t: whose those connections are
     /* The host decides on one tool of a name at a time: a tool whose
      * identity is settled waits here (pmix_pending_connection_t), in the
      * order they arrived, while the host decides on a tool of its name -
@@ -335,7 +336,7 @@ struct pmix_ptl_base_t {
     int connect_ack_timeout;
     /* the most connections pending_connections may hold, and separately
      * the most tools that may wait on the host (tool_queue and
-     * tool_asking), and the most legacy clients that may wait to be
+     * tool_asking), and the most legacy peers that may wait to be
      * looked for, as the max_pending_connections parameter gives it,
      * and as pmix_ptl_base_start_listening works it out from that - 0
      * there means no limit. A uid other than the server's and root's may
@@ -890,6 +891,32 @@ PMIX_EXPORT void pmix_ptl_base_start_listening(void);
 PMIX_EXPORT void pmix_ptl_base_stop_listening(void);
 PMIX_EXPORT void pmix_ptl_base_drop_pending_connection(pmix_pending_connection_t *pnd,
                                                        pmix_status_t why);
+/* Whose the connections on pmix_ptl_base.pending_connections are: one of
+ * these for each uid the kernel gives for a local-socket peer, and one,
+ * whose uid is not known, for every connection whose user is not known
+ * until its credential is checked - all those over TCP. It exists while a
+ * connection of its owner is on that list */
+typedef struct {
+    pmix_list_item_t super;
+    bool known;
+    uid_t uid;
+    size_t count; // its connections on the list
+    size_t bytes; // the payload bytes they hold
+} pmix_ptl_pending_owner_t;
+PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_ptl_pending_owner_t);
+
+/* Put a connection just accepted on pmix_ptl_base.pending_connections,
+ * counted for its owner, and take one off, complete or not */
+PMIX_EXPORT pmix_status_t pmix_ptl_base_add_pending(pmix_pending_connection_t *pnd);
+PMIX_EXPORT void pmix_ptl_base_remove_pending(pmix_pending_connection_t *pnd);
+/* The connection to drop to make room for pnd, which is on the list and
+ * asks for `more` payload bytes - or, when that is 0, for its place on the
+ * list: the oldest of the owner that has the most, pnd counted. So an
+ * owner makes room out of its own unless another has more than it. Of
+ * owners that have as much, pnd's own goes first, if it has another
+ * connection to give. NULL when only pnd itself could make the room */
+PMIX_EXPORT pmix_pending_connection_t *
+pmix_ptl_base_pending_to_drop(pmix_pending_connection_t *pnd, size_t more);
 /* Take pnd's payload buffer out of pmix_ptl_base.pending_bytes - when it is
  * freed, or taken off the connection to be parsed */
 PMIX_EXPORT void pmix_ptl_base_uncount_payload(pmix_pending_connection_t *pnd);
@@ -963,10 +990,17 @@ PMIX_EXPORT pmix_status_t pmix_ptl_base_recv_blocking(int sd, char *data, size_t
 PMIX_EXPORT pmix_status_t pmix_ptl_base_connect(struct sockaddr_storage *addr, pmix_socklen_t len,
                                                 int *fd);
 PMIX_EXPORT void pmix_ptl_base_connection_handler(int sd, short args, void *cbdata);
+/* The uid the kernel gives for the owner of a TCP peer's end of its
+ * connection, as pmix_util_getid_tcp() answers. A server's listener has
+ * asked it on the search thread before the peer is validated, and this is
+ * that answer - a security module calls this, never
+ * pmix_util_getid_tcp(), which can read the whole table of the host's TCP
+ * connections */
+PMIX_EXPORT pmix_status_t pmix_ptl_base_tcp_owner(struct pmix_peer_t *peer, uid_t *uid);
 #if PMIX_ENABLE_LEGACY_CLIENTS
-/* The thread that looks for the process holding the connection of a
- * client or tool of an earlier release, so the progress thread does not
- * wait on the search. It runs only in a server that takes such peers:
+/* The thread that looks for the owner of the connection of a client or
+ * tool of an earlier release, and then for the process holding it, so the
+ * progress thread does not wait on either search. It runs only in a server that takes such peers:
  * started with the TCP listener, and stopped - every search still under
  * way dropped, its peer told PMIX_ERR_UNREACH - with the listeners.
  * Stopping one never started does nothing */
@@ -974,8 +1008,10 @@ PMIX_EXPORT void pmix_ptl_base_connection_handler(int sd, short args, void *cbda
 PMIX_EXPORT pmix_status_t pmix_ptl_base_start_legacy_search(void);
 PMIX_EXPORT void pmix_ptl_base_stop_legacy_search(void);
 /* For the unit tests alone, and nothing outside a test's own code sets
- * it: microseconds each search waits before it starts */
+ * it: microseconds each search for a process waits before it starts, and
+ * each look-up of a connection's owner */
 PMIX_EXPORT extern unsigned int pmix_ptl_base_legacy_search_test_delay;
+PMIX_EXPORT extern unsigned int pmix_ptl_base_owner_search_test_delay;
 #endif
 PMIX_EXPORT pmix_status_t pmix_ptl_base_setup_listener(pmix_info_t info[], size_t ninfo);
 PMIX_EXPORT bool pmix_ptl_base_peer_is_earlier(pmix_peer_t *peer, uint8_t major, uint8_t minor,
