@@ -6880,6 +6880,97 @@ static void hold_progress(void)
     usleep(50000);
 }
 
+/* A server finalized while the host decides on a connection tells the
+ * peer it cannot reach it, and closes the connection. The host answers
+ * afterwards, and nothing comes of that. `late`: the server had stopped
+ * waiting for the answer before it was finalized, and had told the peer so.
+ * `answered`: the host answered in time, but the server was finalized
+ * before it acted on that */
+static int finalize_undecided(bool tool, bool late, bool answered)
+{
+    char *msg;
+    size_t sz;
+    int sd = -1, n;
+    uint32_t u32;
+    pmix_status_t want = PMIX_ERR_UNREACH;
+
+    if (late) {
+        setenv("PMIX_MCA_ptl_base_handshake_wait_time", "1", 1);
+        want = PMIX_ERR_TIMEOUT;
+    }
+    host_mode = tool ? HOST_DEFERS_TOOLS : HOST_DEFERS;
+    if (PMIX_SUCCESS != start_server(&mymodule, !tool, getuid())) {
+        return CHILD_SETUP;
+    }
+    msg = build_ack(tool ? PMIX_TOOL_GIVEN_ID : PMIX_SIMPLE_CLIENT, tool ? AC_TOOLNS : AC_NSPACE,
+                    0, "native", NULL, false, &sz);
+    if (!open_ack(msg, sz, &sd)) {
+        return CHILD_SETUP;
+    }
+    free(msg);
+    for (n = 0; n < 100 && 0 == ndeferred + ndeferred_tools; n++) {
+        usleep(20000);
+    }
+    if (1 != ndeferred + ndeferred_tools) {
+        return CHILD_SETUP;
+    }
+    if (late) {
+        /* the time it was given, and the grace after that */
+        usleep(3500000);
+    }
+    if (answered) {
+        hold_progress();
+        if (tool) {
+            answer_tool(0, PMIX_SUCCESS, NULL);
+        } else {
+            deferred_cb[0](PMIX_SUCCESS, deferred_cbdata[0]);
+        }
+    }
+    if (PMIX_SUCCESS != PMIx_server_finalize()) {
+        return CHILD_SETUP;
+    }
+    if (!answered) {
+        if (!read_u32(sd, &u32) || want != (pmix_status_t) u32) {
+            fprintf(stdout, "    the peer was not told %s\n", PMIx_Error_string(want));
+            return CHILD_FAIL;
+        }
+        if (!closes_within(sd, 1000)) {
+            fprintf(stdout, "    the connection was not closed\n");
+            return CHILD_FAIL;
+        }
+        if (tool) {
+            answer_tool(0, PMIX_SUCCESS, NULL);
+        } else {
+            deferred_cb[0](PMIX_SUCCESS, deferred_cbdata[0]);
+        }
+    }
+    return CHILD_PASS;
+}
+static int run_finalize_client(void)
+{
+    return finalize_undecided(false, false, false);
+}
+static int run_finalize_tool(void)
+{
+    return finalize_undecided(true, false, false);
+}
+static int run_finalize_client_late(void)
+{
+    return finalize_undecided(false, true, false);
+}
+static int run_finalize_tool_late(void)
+{
+    return finalize_undecided(true, true, false);
+}
+static int run_finalize_client_answered(void)
+{
+    return finalize_undecided(false, false, true);
+}
+static int run_finalize_tool_answered(void)
+{
+    return finalize_undecided(true, false, true);
+}
+
 /* The host is told that a process it accepted is not connected - and when
  * it is told, nothing connected has that name: the name is held until the
  * notice has been delivered. `how`:
@@ -7583,6 +7674,15 @@ int main(int argc, char **argv)
              "ptl_base_max_pending_bytes between them, the oldest are dropped to make "
              "room, and a client still connects",
              case_pending_bytes);
+    run_case("a client the host is deciding on at finalize is told, and the host's answer "
+             "after that does nothing", run_finalize_client);
+    run_case("and a tool", run_finalize_tool);
+    run_case("and a client the server had stopped waiting on",
+             run_finalize_client_late);
+    run_case("and a tool it had stopped waiting on", run_finalize_tool_late);
+    run_case("a client whose accepted answer is not acted on before finalize is released",
+             run_finalize_client_answered);
+    run_case("and a tool so answered", run_finalize_tool_answered);
     run_case("at the pending-connection cap, the oldest connection of the user with the most "
              "is dropped, and not another user's", case_pending_by_user);
     run_case("at the pending-byte limit too", case_pending_bytes_by_user);

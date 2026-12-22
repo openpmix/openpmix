@@ -663,7 +663,7 @@ process*):
    up-call; `host_answered` disarms it. `host_expired` (unless the
    answer is already on its way - `answered` set) marks the connection
    `abandoned`, sends `PMIX_ERR_TIMEOUT` and closes the socket, but
-   cannot release it: the host holds `cbdata`. A client keeps its rank
+   cannot release it before the host answers. A client keeps its rank
    held through `connecting`; a tool that brought its name goes on
    `pmix_ptl_base.tool_late`, which `next_tool` consults
    (`name_held_late`, which compares the name a listed tool is known
@@ -672,6 +672,18 @@ process*):
    abandoned connection to `late_answer`: a yes goes on to
    `release_not_connected`, anything else is released at once
    (`noticed`).
+
+   **The host's `cbdata` is not the connection.** It is a
+   `host_request_t` (`pnd->host_req`), made by `add_host_request` just
+   before the up-call, which names the connection. An answer may come on
+   any thread, and after the server is finalized, so `take_answer` reads
+   the connection from the request under `host_requests_lock` and posts
+   the event under it too. At finalize, with the progress thread stopped,
+   `pmix_ptl_base_abandon_host_requests` tells the peer of every
+   connection still undecided `PMIX_ERR_UNREACH` and releases the
+   connection; a request not answered yet stays, naming none, and the
+   answer frees it. Never hand a host `pnd` itself. Covered by the
+   "at finalize" cases in `test/unit/ptl_accept.c`.
 
    **A yes that does not stand is reported - and the name stays held
    until it has been.** After the host accepts, every refusal goes
@@ -881,8 +893,8 @@ things take it off:
    `tool_queue`, and `pmix_ptl_base_uncount_tool` takes it back, once -
    in `tool_decided` (answered, a synchronous up-call failure,
    `host_expired`) and in `pnd`'s destructor (any refusal, a tool dropped
-   from the queue, finalize). `pmix_ptl_close` clears the flag on the
-   tools the host still holds before it destructs the table.
+   from the queue, finalize). `pmix_ptl_close` releases the tools the
+   host still holds before it destructs the table.
 
 Every drop sends the peer a status first - `PMIX_ERR_TIMEOUT`,
 `PMIX_ERR_OUT_OF_RESOURCE`, `PMIX_ERR_UNREACH` at finalize - as every

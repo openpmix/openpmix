@@ -51,6 +51,10 @@ connections, releases all per-client and per-namespace state (executing any
 registered cleanup epilogs), and closes the frameworks opened during
 initialization.
 
+A client or tool whose connection the host has been asked about, and has not
+yet answered for, is refused with ``PMIX_ERR_UNREACH``. The host may still give
+its answer after ``PMIx_server_finalize`` returns; no connection results from it.
+
 ``PMIx_server_finalize`` is a blocking call that completes synchronously; it
 does not take a callback.
 
