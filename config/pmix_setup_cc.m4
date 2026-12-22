@@ -285,34 +285,6 @@ AC_DEFUN([PMIX_SETUP_CC],[
 #endif])
            AC_DEFINE([_GNU_SOURCE])])
 
-    # Do we want code coverage
-    if test "$WANT_COVERAGE" = "1"; then
-        # For compilers > gcc-4.x, use --coverage for
-        # compiling and linking to circumvent trouble with
-        # libgcov.
-        LDFLAGS_orig="$LDFLAGS"
-        PMIX_APPEND_UNIQ([LDFLAGS], ["$--coverage"])
-        PMIX_COVERAGE_FLAGS=
-
-        _PMIX_CHECK_SPECIFIC_CFLAGS(--coverage, coverage)
-        if test "$pmix_cv_cc_coverage" = "1" ; then
-            PMIX_COVERAGE_FLAGS="--coverage"
-            CLEANFILES="*.gcno ${CLEANFILES}"
-            CONFIG_CLEAN_FILES="*.gcda *.gcov ${CONFIG_CLEAN_FILES}"
-            AC_MSG_WARN([$PMIX_COVERAGE_FLAGS has been added to CFLAGS (--enable-coverage)])
-        else
-            _PMIX_CHECK_SPECIFIC_CFLAGS(-ftest-coverage, ftest_coverage)
-            _PMIX_CHECK_SPECIFIC_CFLAGS(-fprofile-arcs, fprofile_arcs)
-            if test "$pmix_cv_cc_ftest_coverage" = "0" || test "pmix_cv_cc_fprofile_arcs" = "0" ; then
-                AC_MSG_WARN([Code coverage functionality is not currently available with $CC])
-                AC_MSG_ERROR([Configure: Cannot continue])
-            fi
-            CLEANFILES="*.bb *.bbg ${CLEANFILES}"
-            PMIX_COVERAGE_FLAGS="-ftest-coverage -fprofile-arcs"
-        fi
-        WANT_DEBUG=1
-   fi
-
     # Do we want debugging?
     if test "$WANT_DEBUG" = "1" && test "$enable_debug_symbols" != "no" ; then
         PMIX_APPEND_UNIQ([CFLAGS], ["-g"])
