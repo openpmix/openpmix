@@ -917,6 +917,13 @@ PMIX_EXPORT void pmix_ptl_base_remove_pending(pmix_pending_connection_t *pnd);
  * connection to give. NULL when only pnd itself could make the room */
 PMIX_EXPORT pmix_pending_connection_t *
 pmix_ptl_base_pending_to_drop(pmix_pending_connection_t *pnd, size_t more);
+/* At finalize, with the progress thread stopped: refuse every connection
+ * the host was asked about and that has not been decided, telling its peer
+ * PMIX_ERR_UNREACH, and release it. The host may still answer: that then
+ * does nothing. And free what the host was given to answer with, once it
+ * can no longer use it */
+PMIX_EXPORT void pmix_ptl_base_abandon_host_requests(void);
+PMIX_EXPORT void pmix_ptl_base_free_host_request(pmix_pending_connection_t *pnd);
 /* Take pnd's payload buffer out of pmix_ptl_base.pending_bytes - when it is
  * freed, or taken off the connection to be parsed */
 PMIX_EXPORT void pmix_ptl_base_uncount_payload(pmix_pending_connection_t *pnd);

@@ -698,20 +698,14 @@ static pmix_status_t pmix_ptl_close(void)
     PMIX_DESTRUCT(&pmix_ptl_base.pending_connections);
     PMIX_LIST_DESTRUCT(&pmix_ptl_base.pending_owners);
     PMIX_DESTRUCT(&pmix_ptl_base.tool_queue);
-    /* the tools the host is deciding on are the host's: it holds them.
-     * They are on no list now, and no longer counted for their uid, so
-     * releasing one later touches neither */
-    while (NULL != (pnd = (pmix_pending_connection_t *) pmix_list_remove_first(
-                        &pmix_ptl_base.tool_asking))) {
-        pnd->asking = false;
-        pnd->uid_counted = false;
-        pnd->foreign_counted = false;
-    }
+    /* and every connection the host has yet to answer for, or whose answer
+     * has yet to be acted on: a client's, or a tool's, which this takes off
+     * tool_asking or tool_late */
+    pmix_ptl_base_abandon_host_requests();
     PMIX_DESTRUCT(&pmix_ptl_base.tool_asking);
     PMIX_DESTRUCT(&pmix_ptl_base.tool_uids);
-    /* a tool still on this list is one the host has yet to answer for,
-     * which the host holds, or one whose not-connected notice is still on
-     * its way, which that notice holds: neither is ours to release */
+    /* a tool still on this list is one whose not-connected notice is on its
+     * way: the notice holds it, and it is not ours to release */
     while (NULL != (pnd = (pmix_pending_connection_t *) pmix_list_remove_first(
                         &pmix_ptl_base.tool_late))) {
         pnd->late_listed = false;
@@ -1137,6 +1131,7 @@ static void pccon(pmix_pending_connection_t *p)
     PMIX_LOAD_PROCID(&p->assigned, NULL, PMIX_RANK_UNDEF);
     p->connecting = false;
     pmix_atomic_unset_bool(&p->answered);
+    p->host_req = NULL;
     p->upcall_rc = PMIX_SUCCESS;
     p->abandoned = false;
     p->late_listed = false;
@@ -1154,6 +1149,7 @@ static void pcdes(pmix_pending_connection_t *p)
     pmix_namespace_t *nptr = (pmix_namespace_t *) p->nptr;
     pmix_rank_info_t *rinfo = (pmix_rank_info_t *) p->rinfo;
 
+    pmix_ptl_base_free_host_request(p);
     if (p->timer_active) {
         pmix_event_evtimer_del(&p->timer);
         p->timer_active = false;

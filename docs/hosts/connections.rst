@@ -355,6 +355,10 @@ the callback's ``cbdata`` stays valid until it gives it - and until it
 does, the process's name stays held. A slow answer for a tool also
 delays every tool behind it.
 
+A server finalized before the host has answered refuses the process with
+``PMIX_ERR_UNREACH``. The host may still call the callback afterwards,
+once, as for any other answer; it does nothing but release the ``cbdata``.
+
 **A yes does not always stand.** The server may be unable to complete
 a connection the host accepted:
 

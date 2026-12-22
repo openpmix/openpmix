@@ -462,6 +462,10 @@ typedef struct {
      * on whatever thread the host calls it from; `upcall_rc` holds an
      * error the up-call returned after the callback had already run */
     pmix_atomic_bool_t answered;
+    /* what the host was given to answer with, from when it is asked about
+     * this connection until the connection is released - see "What the
+     * host answers with" in ptl_base_connection_hdlr.c */
+    void *host_req;
     pmix_status_t upcall_rc;
     /* the server stopped waiting on the host's answer and refused the
      * process; the connection is kept only until that answer arrives */

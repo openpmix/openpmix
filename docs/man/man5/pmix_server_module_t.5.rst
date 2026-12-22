@@ -852,7 +852,9 @@ answer. An answer of yes that comes too late, or is followed by one of the
 refusals above, is followed by a ``PMIX_ERR_LOST_CONNECTION`` event naming the
 client, delivered to the event handlers the host registered - as for any
 process that leaves without finalizing - unless another connection has the
-name by then.
+name by then. The callback may also be called after the server has been
+finalized, which refuses the client with ``PMIX_ERR_UNREACH``: the answer then
+has no effect.
 
 The array carries:
 
