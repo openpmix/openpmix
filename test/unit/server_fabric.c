@@ -73,6 +73,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* a count whose product with sizeof(pmix_info_t) wraps a 64-bit size_t */
 #define SFUT_WRAPPING_COUNT ((size_t) 1 << 61)
@@ -344,6 +345,8 @@ static int fabric_calls = 0;
 static size_t fabric_nuid = 0;
 static size_t fabric_ngid = 0;
 static uint32_t fabric_uid = 0;
+/* the host takes the request, and answers it before it returns */
+static bool fabric_answers = false;
 
 static pmix_status_t stub_fabric(const pmix_proc_t *requestor, pmix_fabric_operation_t op,
                                  const pmix_info_t directives[], size_t ndirs,
@@ -353,8 +356,6 @@ static pmix_status_t stub_fabric(const pmix_proc_t *requestor, pmix_fabric_opera
 
     (void) requestor;
     (void) op;
-    (void) cbfunc;
-    (void) cbdata;
 
     ++fabric_calls;
     fabric_nuid = 0;
@@ -369,7 +370,28 @@ static pmix_status_t stub_fabric(const pmix_proc_t *requestor, pmix_fabric_opera
             ++fabric_ngid;
         }
     }
+    if (fabric_answers) {
+        cbfunc(PMIX_SUCCESS, NULL, 0, cbdata, NULL, NULL);
+        return PMIX_SUCCESS;
+    }
     return PMIX_ERR_NOT_SUPPORTED;
+}
+
+/* A request holds a reference on its peer, through its caddy. Whether, a
+ * second from now at the most, the peer has only as many as before */
+static bool peer_let_go(int32_t before)
+{
+    int n;
+
+    for (n = 0; n < 100; n++) {
+        if (before == pmix_globals.mypeer->super.obj_reference_count) {
+            return true;
+        }
+        usleep(10000);
+    }
+    fprintf(stdout, "    the requester has %d references, and had %d\n",
+            (int) pmix_globals.mypeer->super.obj_reference_count, (int) before);
+    return false;
 }
 
 /* Drive one PMIX_FABRIC_UPDATE_CMD: the fabric index */
@@ -589,6 +611,29 @@ int main(int argc, char **argv)
                1 == fabric_nuid && 1 == fabric_ngid);
         report("fabric_update's uid is the connection's",
                (uint32_t) pmix_globals.mypeer->info->uid == fabric_uid);
+    }
+
+    /* --- a request the host answers, or refuses, is let go of --- */
+    {
+        pmix_info_t dir;
+        int32_t before = pmix_globals.mypeer->super.obj_reference_count;
+
+        PMIX_INFO_LOAD(&dir, "server-fabric-ut.dir", "value", PMIX_STRING);
+        fabric_answers = true;
+        rc = do_fabric_register(1, 1, &dir);
+        report("fabric_register, answered, holds nothing",
+               PMIX_SUCCESS == rc && peer_let_go(before));
+        rc = do_fabric_update(0);
+        report("fabric_update, answered, holds nothing",
+               PMIX_SUCCESS == rc && peer_let_go(before));
+        fabric_answers = false;
+        rc = do_fabric_register(1, 1, &dir);
+        report("fabric_register, refused, holds nothing",
+               PMIX_ERR_NOT_SUPPORTED == rc && peer_let_go(before));
+        rc = do_fabric_update(0);
+        report("fabric_update, refused, holds nothing",
+               PMIX_ERR_NOT_SUPPORTED == rc && peer_let_go(before));
+        PMIX_INFO_DESTRUCT(&dir);
     }
 
     pmix_hwloc_destruct_cpuset(&cpuset);

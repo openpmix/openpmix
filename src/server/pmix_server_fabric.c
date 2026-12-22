@@ -104,7 +104,7 @@ pmix_status_t pmix_server_fabric_register(pmix_server_caddy_t *cd, pmix_buffer_t
     if (NULL == qcd) {
         return PMIX_ERR_NOMEM;
     }
-    PMIX_RETAIN(cd);
+    /* the answer releases cd, along with qcd */
     qcd->cbfunc = cbfunc;
     qcd->cbdata = cd;
 
@@ -200,13 +200,9 @@ pmix_status_t pmix_server_fabric_register(pmix_server_caddy_t *cd, pmix_buffer_t
 
 exit:
     /* every path reaching here failed before handing qcd to an async
-     * callback, so release it - and the reference it took on the server
-     * caddy, which the query caddy's destructor knows nothing about. The
-     * switchyard releases the caddy's own reference on our error return. */
-    if (NULL != qcd) {
-        PMIX_RELEASE(qcd);
-    }
-    PMIX_RELEASE(cd);
+     * callback, so release it. The switchyard releases cd on our error
+     * return. */
+    PMIX_RELEASE(qcd);
     return rc;
 }
 
@@ -231,7 +227,7 @@ pmix_status_t pmix_server_fabric_update(pmix_server_caddy_t *cd, pmix_buffer_t *
     if (NULL == qcd) {
         return PMIX_ERR_NOMEM;
     }
-    PMIX_RETAIN(cd);
+    /* the answer releases cd, along with qcd */
     qcd->cbfunc = cbfunc;
     qcd->cbdata = cd;
 
@@ -294,11 +290,9 @@ pmix_status_t pmix_server_fabric_update(pmix_server_caddy_t *cd, pmix_buffer_t *
 
 exit:
     /* every path reaching here failed before handing qcd to an async
-     * callback, so release it - and the reference it took on the server
-     * caddy, which the query caddy's destructor knows nothing about.
-     * The sibling pmix_server_fabric_register does the same. */
+     * callback, so release it. The switchyard releases cd on our error
+     * return. */
     PMIX_RELEASE(qcd);
-    PMIX_RELEASE(cd);
     return rc;
 }
 

@@ -1129,6 +1129,10 @@ pmix_status_t pmix_server_monitor(pmix_peer_t *peer, pmix_buffer_t *buf,
 
     /* unpack what is to be monitored */
     cb->info = PMIx_Info_create(1);
+    if (NULL == cb->info) {
+        PMIX_RELEASE(cb);
+        return PMIX_ERR_NOMEM;
+    }
     /* the count is what lets the caddy free the array - PMIx_Info_free
      * releases nothing when told there are no elements */
     cb->ninfo = 1;
