@@ -34,8 +34,12 @@ and start with the pages listed for it.
        scheduler, or other daemon that embeds the PMIx *server* library
      - :ref:`label-host-env`. It says what PMIx does for you, what it
        expects you to do, and which of the two decides who may do what.
+   * - **Reviewing how PMIx protects jobs and data**
+     - :ref:`label-security-architecture`, which follows a process from
+       its connection through every check made on it.
    * - **Working on PMIx itself**
-     - :doc:`/developers/index` for the source tree and its rules, and
+     - :doc:`/developers/index` for the source tree and its rules,
+       :doc:`/developers/testing` for the test suites, and
        :doc:`/how-things-work/index` for how the major subsystems work.
    * - **Reporting a problem**
      - :doc:`/getting-help`. Report a suspected security issue privately,
