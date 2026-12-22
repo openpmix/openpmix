@@ -1108,6 +1108,31 @@ PMIX_EXPORT bool pmix_ptl_base_private_group(uid_t owner, gid_t group);
  * "silent", nothing is checked */
 PMIX_EXPORT pmix_status_t pmix_ptl_base_check_tmpdirs(void);
 
+/* What pmix_ptl_base_open_safe_dir would not go through, and why */
+typedef struct {
+    char path[PMIX_PATH_MAX];
+    uid_t uid;
+    mode_t mode;
+    const char *why;  // NULL: nothing was judged unsafe
+} pmix_ptl_unsafe_dir_t;
+
+/* Open a directory from "/", a component at a time. Each directory on the
+ * path, the last included, must pass pmix_ptl_base_judge_dir's rule for
+ * one above a tmpdir, and a symbolic link is followed only if root, our
+ * own user, or an id from outside our user namespace owns it. Returns a
+ * descriptor to open files from (PMIX_O_TRAVERSE), or -1 with errno set:
+ * EPERM, and `bad` filled in, where something did not pass */
+PMIX_EXPORT int pmix_ptl_base_open_safe_dir(const char *dir, pmix_ptl_unsafe_dir_t *bad);
+
+/* Open the report file. A server running as root opens it from the
+ * directory pmix_ptl_base_open_safe_dir gives, unless
+ * ptl_base_tmpdir_check says otherwise; one of any other user opens the
+ * name as given, a link at the file itself not followed. Returns the
+ * descriptor, or -1 with errno and *status set: PMIX_ERR_SILENT if it has
+ * been reported */
+PMIX_EXPORT int pmix_ptl_base_open_report_file(const char *path, int flags, mode_t mode,
+                                               pmix_status_t *status);
+
 /* Whether a system role's rendezvous file is one whose server a reader
  * takes: owned by a user pmix_ptl_base_uid_taken() takes */
 PMIX_EXPORT bool pmix_ptl_base_system_owner_ok(const pmix_connection_t *cn);

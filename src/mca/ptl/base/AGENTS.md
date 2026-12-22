@@ -2074,6 +2074,18 @@ interface (a loopback one, or none), binds, and makes the URI.
   `O_NONBLOCK`, cleared once it has passed the type check: a blocking
   open for writing of a FIFO at the name waits for a reader, and held the
   init there (`report_uri_fifo_child` in `ptl_listener.c`).
+- **A root server's report file is opened from a directory it walked to**
+  (`pmix_ptl_base_open_report_file()`, `ptl_base_tmpdir.c`).
+  `pmix_ptl_base_open_safe_dir()` opens the path from `/` a component at a
+  time, judges each directory by the descriptor with
+  `pmix_ptl_base_judge_dir()` - the last with `last` false, so one of the
+  job's user's does not pass, as a tmpdir of theirs does - and follows a
+  link only if a trusted id owns it. `pmix_ptl_base_check_tmpdirs()` could
+  not be reused: it resolves the links first, so it never sees whose they
+  are. Only where `geteuid()` is 0: `prte --report-uri` into a
+  group-writable project directory is ordinary use, and
+  `test/unit/ptl_tmpdir.c` holds that a server that is not root still
+  writes there.
 - **The tmpdirs' paths are checked before anything is made in them**
   (`pmix_ptl_base_check_tmpdirs()`, `ptl_base_tmpdir.c`, called from
   `setup_listener` once the directives are read). The rule is in the

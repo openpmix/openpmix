@@ -135,6 +135,13 @@ earlier release, and fail ``PMIx_server_init`` when the server takes no
 legacy clients. A number writes to that file descriptor; anything else
 names a file. See :doc:`/how-things-work/connections`.
 
+If your server runs as root, name a file whose directories are all owned
+by root and writable by nobody else, or have the sticky bit, as ``/tmp``
+does. A directory of the job's user, or one reached through their symbolic
+link, fails ``PMIx_server_init`` unless the site sets
+``ptl_base_tmpdir_check`` to ``warn`` or ``silent``. A server that is not
+root may name any file it can write.
+
 
 Directories
 -----------

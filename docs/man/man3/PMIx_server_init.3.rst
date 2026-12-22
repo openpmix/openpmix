@@ -525,6 +525,16 @@ is root - fails ``PMIx_server_init``. The file, reused or new, is given mode
 0644 - readable by all, writable only by the server's user - and is removed at
 finalize.
 
+A server running as root also checks the directories on that file's path, from
+``/``. Each one, the directory the file is in included, must be owned by root,
+or a user from outside the server's user namespace, and must not be writable by
+anyone else unless it has the sticky bit, or its group's only member is its
+owner. A symbolic link on the path is followed only if such a user owns it. A
+path that fails makes ``PMIx_server_init`` fail, with a message naming the
+directory or link, unless ``ptl_base_tmpdir_check`` (see below) says otherwise.
+So a root server cannot, by default, report in a directory of its job's user. A
+server of any other user makes no check of the path.
+
 The tmpdirs
 ^^^^^^^^^^^
 
@@ -541,7 +551,8 @@ move the server's directories aside, and its clients would fail to connect.
 A path that fails makes ``PMIx_server_init`` fail, with a message naming the
 directory. The ``ptl_base_tmpdir_check`` MCA parameter changes that:
 ``refuse`` (the default), ``warn`` - report it and continue - or ``silent``,
-not to check. The last two are for a directory no other user shares that the
+not to check. It applies to the path of a root server's report file as well.
+The last two are for a directory no other user shares that the
 rule misjudges, such as a Kubernetes ``emptyDir`` mounted at ``/tmp``.
 
 

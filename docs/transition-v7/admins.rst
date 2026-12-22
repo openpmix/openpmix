@@ -227,6 +227,11 @@ Temporary directories
   ``emptyDir``, for example. ``ptl_base_tmpdir_check`` set to
   ``warn`` or ``silent`` lets the server run there; see
   :ref:`label-sysadmin-containers`.
+* **A root server checks the path of its report file too.** One told to
+  write its URI to a file (``ptl_base_report_uri``, or the host's
+  ``PMIX_TCP_REPORT_URI``) refuses a path through a directory or a
+  symbolic link of another user's, under the same parameter. Servers of
+  other users are not affected.
 * **Rendezvous files moved.** Each user's servers write theirs in
   ``<tmpdir>/pmix-user.<uid>/``. A system server, scheduler, or system
   controller running as root writes its files in ``/run/pmix``, unless
@@ -325,8 +330,9 @@ New and changed parameters
        tool will talk to.
    * - ``ptl_base_tmpdir_check``
      - ``refuse``
-     - What a server does with a temporary directory another user could
-       change: ``refuse``, ``warn``, or ``silent``.
+     - What a server does with a temporary directory - or, as root, a
+       report file's directory - another user could change: ``refuse``,
+       ``warn``, or ``silent``.
    * - ``ptl_base_connect_ack_timeout``
      - 5
      - Seconds a new connection has to send its whole request.
