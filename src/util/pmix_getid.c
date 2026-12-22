@@ -1420,19 +1420,60 @@ static pmix_status_t pid_holds_inode(pid_t pid, unsigned long ino, size_t *left)
     return rc;
 }
 
+/* The real uid recorded for `pid` on the first field of the Uid: line of
+ * /proc/<pid>/status, which root may read even when the process is
+ * non-dumpable. Returns false if the file cannot be read or no Uid: line
+ * is found. */
+static bool proc_real_uid(pid_t pid, uid_t *ruid)
+{
+    char path[64], line[256];
+    FILE *fp;
+    bool found = false;
+
+    snprintf(path, sizeof(path), "/proc/%ld/status", (long) pid);
+    fp = pmix_fd_fopen_cloexec(path, "r");
+    if (NULL == fp) {
+        return false;
+    }
+    while (NULL != fgets(line, sizeof(line), fp)) {
+        unsigned long r;
+        if (0 == strncmp(line, "Uid:", 4)) {
+            if (1 == sscanf(line + 4, "%lu", &r)) {
+                *ruid = (uid_t) r;
+                found = true;
+            }
+            break;
+        }
+    }
+    fclose(fp);
+    return found;
+}
+
 /* Whether `pid` may be a process of `uid`: /proc/<pid> is owned by the
- * process's euid - or by root, for a process made non-dumpable, whose
- * descriptors only root may look at */
+ * process's euid. The kernel instead owns it by root when the process is
+ * non-dumpable, whose descriptors only root may look at; a process of
+ * `uid` that is non-dumpable is then indistinguishable by that ownership
+ * from a process actually running as root. When the server is root and
+ * so can tell them apart, read the status to confirm the process is in
+ * fact `uid`'s - its real uid is `uid` - before treating it as one, so a
+ * process merely running as root is not taken for the connection's. */
 static bool may_hold(pid_t pid, uid_t uid)
 {
     char path[64];
     struct stat st;
+    uid_t ruid;
 
     snprintf(path, sizeof(path), "/proc/%ld", (long) pid);
     if (0 != stat(path, &st)) {
         return false;
     }
-    return st.st_uid == uid || (0 == st.st_uid && 0 == geteuid());
+    if (st.st_uid == uid) {
+        return true;
+    }
+    if (0 == st.st_uid && 0 == geteuid()) {
+        return proc_real_uid(pid, &ruid) && ruid == uid;
+    }
+    return false;
 }
 
 static pmix_status_t find_holder(const tcp_tuple_t *t, uid_t owner, unsigned long ino,

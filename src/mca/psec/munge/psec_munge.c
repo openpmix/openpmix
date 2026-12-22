@@ -17,6 +17,7 @@
 
 #include "src/include/pmix_globals.h"
 #include "src/util/pmix_error.h"
+#include "src/util/pmix_getid.h"
 #include "src/util/pmix_output.h"
 
 #include <stdlib.h>
@@ -342,6 +343,25 @@ static pmix_status_t validate_cred(struct pmix_peer_t *peer, const pmix_info_t d
         }
         if (euid != pr->info->uid || egid != pr->info->gid) {
             return PMIX_ERR_INVALID_CRED;
+        }
+        /* The comparison above is against the uid the peer supplied. On a
+         * local transport the kernel supplied it (psec establishes it from
+         * peer_identity before we are called). Over TCP it came from the
+         * wire, and neither it nor the credential names the owner of the
+         * connection. Require the credential's uid to equal
+         * the owner the kernel records for the connection, as the native
+         * module does, and refuse when the kernel cannot name an owner. A
+         * local transport offers peer_identity; a TCP one does not. */
+        if (NULL == pr->transport || NULL == pr->transport->peer_identity) {
+            uid_t owner = (uid_t) -1;
+            pmix_status_t grc = pmix_util_getid_tcp(pr->sd, &owner);
+
+            if (PMIX_SUCCESS != grc || euid != owner) {
+                pmix_output_verbose(2, pmix_globals.debug_output,
+                                    "psec: munge credential uid %lu is not the owner "
+                                    "of the TCP connection", (unsigned long) euid);
+                return PMIX_ERR_INVALID_CRED;
+            }
         }
     }
 

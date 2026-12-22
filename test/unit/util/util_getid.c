@@ -860,6 +860,129 @@ static void test_search_limit(void)
 }
 #endif
 
+#if PMIX_ENABLE_LEGACY_CLIENTS
+/* Pass one open descriptor over a connected AF_UNIX socket. Returns
+ * PMIX_SUCCESS on success. */
+static pmix_status_t send_fd(int over, int fd)
+{
+    struct msghdr msg;
+    struct iovec iov;
+    char cbuf[CMSG_SPACE(sizeof(int))], c = 0;
+    struct cmsghdr *cm;
+
+    memset(&msg, 0, sizeof(msg));
+    memset(cbuf, 0, sizeof(cbuf));
+    iov.iov_base = &c;
+    iov.iov_len = 1;
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = cbuf;
+    msg.msg_controllen = sizeof(cbuf);
+    cm = CMSG_FIRSTHDR(&msg);
+    cm->cmsg_level = SOL_SOCKET;
+    cm->cmsg_type = SCM_RIGHTS;
+    cm->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(cm), &fd, sizeof(int));
+    return (1 == sendmsg(over, &msg, 0)) ? PMIX_SUCCESS : PMIX_ERROR;
+}
+
+static int recv_fd(int over)
+{
+    struct msghdr msg;
+    struct iovec iov;
+    char cbuf[CMSG_SPACE(sizeof(int))], c = 0;
+    struct cmsghdr *cm;
+    int fd = -1;
+
+    memset(&msg, 0, sizeof(msg));
+    iov.iov_base = &c;
+    iov.iov_len = 1;
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = cbuf;
+    msg.msg_controllen = sizeof(cbuf);
+    if (1 != recvmsg(over, &msg, 0)) {
+        return -1;
+    }
+    cm = CMSG_FIRSTHDR(&msg);
+    if (NULL == cm || SOL_SOCKET != cm->cmsg_level || SCM_RIGHTS != cm->cmsg_type) {
+        return -1;
+    }
+    memcpy(&fd, CMSG_DATA(cm), sizeof(int));
+    return fd;
+}
+
+/* The connecting end of a TCP connection is created by one user but ends
+ * up held only by a process running as root (a descriptor passed to it).
+ * The kernel still records the creating user as the socket's owner, so
+ * the root process is not that user's and must not be reported as the
+ * connection's holder: a /proc entry owned by root is a non-dumpable
+ * process of the owner only when its real uid is the owner's.
+ * getpid_tcp must therefore refuse rather than name the root process.
+ * Needs root, so it can both become another user and read the status of
+ * a root-owned process. */
+static void test_tcp_root_holder(void)
+{
+    struct sockaddr_in addr;
+    socklen_t alen = sizeof(addr);
+    int lsd, sd = -1, pass[2], peerfd, status;
+    uid_t other = (uid_t) 4242;
+    pid_t pid, got = 0;
+    pmix_status_t rc;
+
+    if (0 != geteuid()) {
+        fprintf(stdout, "  SKIP: root-holder case (needs root)\n");
+        return;
+    }
+    lsd = socket(AF_INET, SOCK_STREAM, 0);
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (0 > lsd || 0 != bind(lsd, (struct sockaddr *) &addr, sizeof(addr)) ||
+        0 != listen(lsd, 1) || 0 != getsockname(lsd, (struct sockaddr *) &addr, &alen) ||
+        0 != socketpair(AF_UNIX, SOCK_STREAM, 0, pass)) {
+        report("root-holder case setup", 0);
+        return;
+    }
+    pid = fork();
+    if (0 == pid) {
+        int csd;
+        close(pass[0]);
+        /* become the owner BEFORE the socket exists, so the kernel
+         * records that uid as its owner */
+        if (0 != setgid((gid_t) other) || 0 != setuid(other)) {
+            _exit(2);
+        }
+        csd = socket(AF_INET, SOCK_STREAM, 0);
+        if (0 > csd || 0 != connect(csd, (struct sockaddr *) &addr, sizeof(addr)) ||
+            PMIX_SUCCESS != send_fd(pass[1], csd)) {
+            _exit(3);
+        }
+        _exit(0);
+    }
+    close(pass[1]);
+    sd = accept(lsd, NULL, NULL);
+    peerfd = recv_fd(pass[0]);    /* now this (root) process holds it */
+    close(pass[0]);
+    (void) waitpid(pid, &status, 0);   /* the owner's process is gone */
+    if (0 > sd || 0 > peerfd) {
+        report("root-holder case setup (accept/pass)", 0);
+        close(lsd);
+        return;
+    }
+    rc = pmix_util_getpid_tcp(sd, getpid(), &got);
+    if (PMIX_ERR_NOT_SUPPORTED == rc) {
+        fprintf(stdout, "  SKIP: root-holder case (getpid_tcp not supported)\n");
+    } else {
+        report("getpid_tcp does not name a root process as a non-root owner's holder",
+               PMIX_SUCCESS != rc || got != getpid());
+    }
+    close(peerfd);
+    close(sd);
+    close(lsd);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     int sd[2], c, s;
@@ -931,6 +1054,7 @@ int main(int argc, char **argv)
     fprintf(stdout, "\n=== pmix_util_getpid_tcp, pmix_util_proc_getenv ===\n");
     test_getpid_tcp();
     test_search_limit();
+    test_tcp_root_holder();
 #endif
     if (tcp_pair(AF_INET, false, &c, &s)) {
         pid_t p = 0;
