@@ -161,10 +161,11 @@ what that process may see or do:
   "Requests that pass through more than one server" in
   :doc:`/hosts/authorization`. ``PMIX_GRPID`` is always identity: it is never
   taken as a group the request asks for.
-* ``PMIX_REQUESTOR_PID`` is the process ID the kernel reported for the
-  requester's connection. It is included only where the kernel reports one
-  (the local transport, on platforms that do), never for a peer connected
-  over TCP. Any the requester supplied is removed |mdash| unless it relays the
+* ``PMIX_REQUESTOR_PID`` is the process ID of the requester, as the kernel
+  gives it: on the local socket, the one it reports for the connection, on
+  platforms that do; over TCP, where only a process of a release before v7.0
+  connects, that of the process the server found holding the connection. It is
+  absent where there is neither. Any the requester supplied is removed |mdash| unless it relays the
   request, when the one it carries is passed on. That one is what the first
   server recorded, and was the kernel's only where that server's was.
 * ``PMIX_REQUESTED_GRPID`` is the group the requester asked to have the work

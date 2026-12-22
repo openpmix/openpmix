@@ -490,9 +490,9 @@ What a host needs to do
   ``pmix_server_access_load()`` from the info it registers the job with,
   and a ``pmix_user_t`` for each requester. None of these touch the
   library's state. When the host drops a user it deregisters it from the
-  library too, so the two stay in step. The ``PMIX_GRPID`` in an up-call
-  is the group the requester chose to charge the work to and is not
-  verified: it is not an input to the rule.
+  library too, so the two stay in step. The group a requester asks to
+  have work charged to, ``PMIX_REQUESTED_GRPID``, is not verified and is
+  not an input to the rule.
 * Carry the requester's identity when it relays a request to another of
   its daemons.
 * Answer direct-modex requests with ``PMIx_server_dmodex_request2``,

@@ -30,11 +30,12 @@ one server" below):
   its request are removed, unless it relays the request as below. This
   is the identity to authorize. ``PMIX_GRPID`` is always identity, never
   a group the request asks for.
-* **PMIX_REQUESTOR_PID** is the pid the kernel reported for the
-  requester's connection. It is present only where the kernel reports
-  one: on the local transport, on platforms that do. It is never
-  present for a peer connected over TCP, where the only pid on record
-  is the one the peer's library sent. Any ``PMIX_REQUESTOR_PID`` the
+* **PMIX_REQUESTOR_PID** is the pid of the requester's process, as the
+  kernel gives it: on the local socket, the one it reports for the
+  connection, on platforms that do; over TCP, where only a process of an
+  earlier release connects, that of the process the server found holding
+  the connection. It is absent where there is neither, and is never the
+  pid the peer's library sent. Any ``PMIX_REQUESTOR_PID`` the
   requester put in its request is removed, unless it relays the request.
 * **PMIX_REQUESTED_GRPID** is the group the requester asked to have the
   work charged to, if it named one with ``PMIX_REQUESTED_GRPID``. A

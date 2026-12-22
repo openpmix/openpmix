@@ -45,6 +45,10 @@ To make that possible, PMIx tells the host who is asking on every
 up-call it makes for a client or tool, using the identity it
 established when that process connected.
 
+:ref:`label-security-architecture` walks through the whole sequence, from
+a process reaching the server's socket to the check made on each request
+it sends.
+
 
 What the host passes at start-up
 --------------------------------
