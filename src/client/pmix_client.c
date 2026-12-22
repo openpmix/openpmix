@@ -881,12 +881,35 @@ static void cache_own_location(void)
     }
 }
 
+/* A request for job data is answered with the namespace and the data, or, when
+ * the server could not provide it, with a status alone. Unpacked as the
+ * namespace, a status is either refused or comes out as a NULL string, and
+ * PMIX_CHECK_NSPACE takes NULL to match any namespace - so the callers look
+ * for that, and ask here what the server said. */
+pmix_status_t pmix_client_job_data_refused(pmix_buffer_t *buf, char *start)
+{
+    pmix_status_t rc, status = PMIX_SUCCESS;
+    int32_t cnt = 1;
+
+    buf->unpack_ptr = start;
+    PMIX_BFROPS_UNPACK(rc, pmix_client_globals.myserver, buf, &status, &cnt, PMIX_STATUS);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    if (PMIX_SUCCESS <= status) {
+        return PMIX_ERR_INVALID_VAL;
+    }
+    /* from PMIx_Init, PMIX_ERR_UNREACH says that there is no server and the
+     * library is ready for use as a singleton */
+    return (PMIX_ERR_UNREACH == status) ? PMIX_ERROR : status;
+}
+
 /* callback to receive job info */
 static void job_data(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
                      pmix_buffer_t *buf, void *cbdata)
 {
     pmix_status_t rc;
-    char *nspace;
+    char *nspace = NULL, *start;
     int32_t cnt = 1;
     pmix_cb_t *cb = (pmix_cb_t *) cbdata;
     PMIX_HIDE_UNUSED_PARAMS(pr, hdr);
@@ -911,17 +934,23 @@ static void job_data(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
         return;
     }
 
+    start = buf->unpack_ptr;
     /* unpack the nspace - should be same as our own */
     PMIX_BFROPS_UNPACK(rc, pmix_client_globals.myserver, buf, &nspace, &cnt, PMIX_STRING);
-    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc || !PMIX_CHECK_NSPACE(nspace, pmix_globals.myid.nspace))) {
-        if (PMIX_SUCCESS == rc) {
-            /* the unpack succeeded, so it allocated the string - it is only
-             * the identity that is wrong, and this path owns it */
-            free(nspace);
-            rc = PMIX_ERR_INVALID_VAL;
-        }
-        PMIX_ERROR_LOG(rc);
-        cb->status = rc;
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc || NULL == nspace)) {
+        /* not job data: the server could not provide any, and said why */
+        cb->status = pmix_client_job_data_refused(buf, start);
+        PMIX_ERROR_LOG(cb->status);
+        PMIX_POST_OBJECT(cb);
+        PMIX_WAKEUP_THREAD(&cb->lock);
+        return;
+    }
+    if (PMIX_UNLIKELY(!PMIX_CHECK_NSPACE(nspace, pmix_globals.myid.nspace))) {
+        /* it is only the identity that is wrong, and this path owns the
+         * string */
+        free(nspace);
+        cb->status = PMIX_ERR_INVALID_VAL;
+        PMIX_ERROR_LOG(cb->status);
         PMIX_POST_OBJECT(cb);
         PMIX_WAKEUP_THREAD(&cb->lock);
         return;

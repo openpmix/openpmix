@@ -53,6 +53,7 @@
 #include "include/pmix_server.h"
 
 #include "src/include/pmix_globals.h"
+#include "src/mca/gds/base/base.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -337,6 +338,25 @@ static int check_coalescing(void)
     return ok ? 0 : 1;
 }
 
+/* The server could not provide our job data and said so with a status. That
+ * is a failed PMIx_Init, with the server's reason */
+static int run_refused_client(void)
+{
+    pmix_proc_t me;
+    pmix_status_t rc;
+
+    rc = PMIx_Init(&me, NULL, 0);
+    fprintf(stdout, "  %s: client: PMIx_Init without job data fails (rc=%s)\n",
+            (PMIX_ERR_NOT_AVAILABLE == rc) ? "PASS" : "FAIL", PMIx_Error_string(rc));
+    return (PMIX_ERR_NOT_AVAILABLE == rc) ? 0 : 1;
+}
+
+static pmix_status_t refuse_job_info(struct pmix_peer_t *pr, pmix_buffer_t *reply)
+{
+    PMIX_HIDE_UNUSED_PARAMS(pr, reply);
+    return PMIX_ERR_NOT_AVAILABLE;
+}
+
 static int run_client(void)
 {
     pmix_proc_t me;
@@ -429,14 +449,53 @@ static void check_bad_params(void)
     report("wildcard rank with a NULL key is refused", PMIX_ERR_BAD_PARAM == rc);
 }
 
-int main(int argc, char **argv)
+/* exec this program again as our one client */
+static void run_as_client(char *prog, const char *role, const char *name)
 {
-    pmix_status_t rc;
     char **client_env = NULL;
     char *client_argv[3];
     pmix_proc_t p0;
+    pmix_status_t rc;
     pid_t child;
     int status = 0;
+
+    PMIX_LOAD_PROCID(&p0, GET_UT_NSPACE, 0);
+    client_env = PMIx_Argv_copy(environ);
+    rc = PMIx_server_setup_fork(&p0, &client_env);
+    if (PMIX_SUCCESS != rc) {
+        fprintf(stderr, "PMIx_server_setup_fork failed: %s\n", PMIx_Error_string(rc));
+        report(name, 0);
+    } else {
+        child = fork();
+        if (0 > child) {
+            fprintf(stderr, "fork() failed\n");
+            report(name, 0);
+        } else if (0 == child) {
+            client_argv[0] = prog;
+            client_argv[1] = (char *) role;
+            client_argv[2] = NULL;
+            execve(prog, client_argv, client_env);
+            fprintf(stderr, "exec of %s failed\n", prog);
+            _exit(127);
+        } else {
+            waitpid(child, &status, 0);
+            if (WIFEXITED(status)) {
+                status = WEXITSTATUS(status);
+            } else {
+                fprintf(stderr, "the client died on a signal\n");
+                status = 1;
+            }
+            /* the client prints its own PASS/FAIL lines; count the run */
+            report(name, 0 == status);
+        }
+    }
+    PMIx_Argv_free(client_env);
+}
+
+int main(int argc, char **argv)
+{
+    pmix_status_t rc;
+    pmix_gds_base_active_module_t *active;
 
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
@@ -444,6 +503,9 @@ int main(int argc, char **argv)
     /* re-executed as our own client - see the comment on run_client() */
     if (1 < argc && 0 == strcmp(argv[1], "client")) {
         return run_client();
+    }
+    if (1 < argc && 0 == strcmp(argv[1], "refused")) {
+        return run_refused_client();
     }
 
     rc = PMIx_server_init(&mymodule, NULL, 0);
@@ -491,37 +553,13 @@ int main(int argc, char **argv)
      * handing execve only the PMIx variables strands the child without
      * the library search path libtool's wrapper script set, so it would
      * silently run against the installed PMIx rather than this one. */
-    PMIX_LOAD_PROCID(&p0, GET_UT_NSPACE, 0);
-    client_env = PMIx_Argv_copy(environ);
-    rc = PMIx_server_setup_fork(&p0, &client_env);
-    if (PMIX_SUCCESS != rc) {
-        fprintf(stderr, "PMIx_server_setup_fork failed: %s\n", PMIx_Error_string(rc));
-        report("client: job-level gets", 0);
-    } else {
-        child = fork();
-        if (0 > child) {
-            fprintf(stderr, "fork() failed\n");
-            report("client: job-level gets", 0);
-        } else if (0 == child) {
-            client_argv[0] = argv[0];
-            client_argv[1] = (char *) "client";
-            client_argv[2] = NULL;
-            execve(argv[0], client_argv, client_env);
-            fprintf(stderr, "exec of %s failed\n", argv[0]);
-            _exit(127);
-        } else {
-            waitpid(child, &status, 0);
-            if (WIFEXITED(status)) {
-                status = WEXITSTATUS(status);
-            } else {
-                fprintf(stderr, "the client died on a signal\n");
-                status = 1;
-            }
-            /* the client prints its own PASS/FAIL lines; count the run */
-            report("client: job-level gets and request coalescing", 0 == status);
-        }
+    run_as_client(argv[0], "client", "client: job-level gets and request coalescing");
+
+    /* and one whose server cannot give it any job data */
+    PMIX_LIST_FOREACH (active, &pmix_gds_globals.actives, pmix_gds_base_active_module_t) {
+        active->module->register_job_info = refuse_job_info;
     }
-    PMIx_Argv_free(client_env);
+    run_as_client(argv[0], "refused", "client: job data refused");
 
     PMIx_server_finalize();
 
