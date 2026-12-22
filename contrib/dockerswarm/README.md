@@ -1028,9 +1028,8 @@ it therefore cannot reach:
 
 * **No peer on another host.** A server listens on its local socket,
   and on TCP only for clients and tools of earlier releases, on a
-  loopback device. A tool given the address of a server on another node
-  must refuse to dial it, and say so — which one host cannot show, since
-  every address it can name is its own.
+  loopback device. A tool given the TCP address of a server on another
+  node must refuse it, and say why, rather than hang on it.
 
 * **Discovery is node-local, and nothing proves it.** The rendezvous
   files a server drops (`<host>/session/<id>`, `<host>/pid/<pid>`,
@@ -1064,7 +1063,7 @@ it therefore cannot reach:
 | `max_msg_size=32` | an explicit ceiling still passes traffic under it |
 | tool by nspace | rendezvous-file discovery on the tool's own node |
 | tool discovery is node-local | the same namespace from another node fails **promptly and cleanly** — not a hang, not a crash, and not a false success |
-| a server on another node is not dialled | a tool on `node2` given `node1`'s first IPv4 address (and the DVM's port, when it has a TCP one) refuses before it dials: `PMIX_ERR_UNREACH`, saying the address is not its host's |
+| a server on another node is not dialled | a tool on `node2` given `node1`'s first IPv4 address (and the DVM's port, when it has a TCP one) refuses before it dials: `PMIX_ERR_NOT_SUPPORTED`, since a TCP address alone does not say what release the server is |
 | tool loses its server | the client half of `lost_connection`: the tool must notice the drop and unwind rather than block forever on a reply that will never come |
 | exhausted port range | told to use one port and finding it taken, the listener must fail. It used to run off the end of its port loop, and `listen()` on an unbound socket happily gets a port of the kernel's choosing — so the server came up advertising an address that had nothing to do with what it was told to use |
 
@@ -1341,16 +1340,16 @@ nothing publishes those; two heads each report their own through
 
 A PMIx server takes no connection from another node: it listens on its
 local socket, and on TCP only for clients of earlier releases, on
-loopback. A tool does not dial an address that is not its own node's.
+loopback. A tool given a TCP address alone refuses it.
 The first stage hands a tool on `node1` a TCP URI at `node2`'s first
 IPv4 address (DVM B's port when it has a TCP one): it must fail with
-`PMIX_ERR_UNREACH` and say the address is not its host's. DVM B's own
+`PMIX_ERR_NOT_SUPPORTED` and say why. DVM B's own
 URI names its local socket by default, whose path on `node1` leads
 nowhere - a tool handed that would fail for the wrong reason.
 
 | Stage | What it drives |
 |-------|----------------|
-| a server on another node | a tool on `node1` given a `tcp4://` URI at `node2`'s address fails with `PMIX_ERR_UNREACH`, saying the address is not its host's - not a hang, not a crash, not some other server |
+| a server on another node | a tool on `node1` given a `tcp4://` URI at `node2`'s address fails with `PMIX_ERR_NOT_SUPPORTED`, saying it was given a TCP address alone - not a hang, not a crash, not some other server |
 | tool IOF across nodes | `prun` attached to the persistent DVM **is** a tool, so every byte it prints arrived through `tool_iof_handler`. The job is placed on `node3`/`node4`, which the tool is not on, so each payload was relayed by a daemon other than the tool's own. The assertion is that output arrives from *two* distinct nodes: one would mean the tool only ever received its own node's output. |
 
 `prun`, not `prterun`, for the IOF stage: `prterun` brings up a DVM of

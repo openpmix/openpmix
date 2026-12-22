@@ -126,10 +126,14 @@ def main():
     rc, val = srv.parse_cpuset_string("no-delimiter")
     check("parse_cpuset_string(malformed) reports an error", PMIX_SUCCESS != rc, rc)
 
-    # a source naming another provider is "not mine", not a hard error
+    # a cpuset is hwloc's whatever its source says, so an unknown source is
+    # ignored and the answer is the one an "hwloc" source gets
+    rc, want = srv.generate_cpuset_string({'source': 'hwloc', 'cpus': [0]})
+    check("generate_cpuset_string(one cpu)",
+          PMIX_SUCCESS == rc and isinstance(want, str), rc)
     rc, val = srv.generate_cpuset_string({'source': 'someoneelse', 'cpus': [0]})
-    check("generate_cpuset_string(foreign source) passes rather than crashing",
-          PMIX_SUCCESS != rc and val is None, rc)
+    check("generate_cpuset_string ignores an unknown source",
+          PMIX_SUCCESS == rc and val == want, "rc=%s %s vs %s" % (rc, val, want))
 
     srv.finalize()
     print("PMIXPY 0 DONE %d" % nfail, flush=True)

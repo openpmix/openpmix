@@ -24,9 +24,8 @@
 #
 #   * NO PEER ON ANOTHER HOST.  A server listens on its local socket, and
 #     on TCP only for clients and tools of earlier releases, on a loopback
-#     device.  A tool given the address of a server on another node must
-#     refuse to dial it, and say so -- which one host cannot show, since
-#     every address it can name is its own.
+#     device.  A tool given the TCP address of a server on another node
+#     must refuse it, and say why, rather than hang on it.
 #
 #   * DISCOVERY IS NODE-LOCAL.  The rendezvous files a server drops
 #     (<host>/session/<id>, <host>/pid/<pid>, <host>/ns/<nspace>, in the
@@ -290,10 +289,10 @@ test_linux() {
         ################################################################
         banner "a server on another node is not dialled"
         ################################################################
-        # This is the case only a swarm can run. The DVM listens on node1
-        # only, so a tool on node2 given node1's address - with the DVM's
-        # own port when it has a TCP one - must refuse before it dials:
-        # PMIX_ERR_UNREACH, saying the address is not its host's.
+        # The DVM listens on node1 only. A tool on node2 given node1's
+        # address - with the DVM's own port when it has a TCP one - must
+        # refuse before it dials: PMIX_ERR_NOT_SUPPORTED, since a TCP
+        # address alone does not say what release the server is.
         # node1's first IPv4 address - hostname -i may list an IPv6 one
         # first, and loopback names node2's own host
         n1addr="$(RUN "hostname -I 2>/dev/null || hostname -i" | tr ' ' '\n' \
@@ -311,10 +310,10 @@ test_linux() {
                 bad "tool by URI across nodes: HUNG instead of refusing"
             elif echo "$OUT" | grep -qiE 'Segmentation|core dumped'; then
                 bad "tool by URI across nodes: crashed"
-            elif [ "$RC" = 231 ] && echo "$OUT" | grep -q "not this host's"; then
-                ok "tool by URI across nodes: refused before dialling (PMIX_ERR_UNREACH)"
+            elif [ "$RC" = 209 ] && echo "$OUT" | grep -q "TCP address alone"; then
+                ok "tool by URI across nodes: refused before dialling (PMIX_ERR_NOT_SUPPORTED)"
             else
-                bad "tool by URI across nodes: exit $RC, not PMIX_ERR_UNREACH ($(echo "$OUT" | tr '\n' ' ' | tail -c 240))"
+                bad "tool by URI across nodes: exit $RC, not PMIX_ERR_NOT_SUPPORTED ($(echo "$OUT" | tr '\n' ' ' | tail -c 240))"
             fi
         fi
 
@@ -339,46 +338,6 @@ test_linux() {
             ok "tool loses its server: unwound and exited (exit $RC)"
         fi
     fi
-    cleanup_swarm
-
-    ####################################################################
-    banner "a server taking legacy clients names a TCP tool by the kernel"
-    ####################################################################
-    # A server run by an ordinary user that takes legacy clients listens on
-    # TCP on loopback, and asks the kernel who owns the far end of each
-    # connection: a tool connecting to it over TCP is taken as its own
-    # user. prterun, not a persistent DVM, so the server's own output is
-    # in the log should the case fail
-    cleanup_swarm
-    ON 1 "rm -f /tmp/ptl-legacy.uri /tmp/ptl-legacy.log" >/dev/null 2>&1
-    docker exec -u ubuntu "${NODE}1" bash -lc ". /opt/prte/env.sh; cd /tmp; \
-        PMIX_MCA_ptl_base_legacy_clients=1 nohup prterun --report-uri /tmp/ptl-legacy.uri \
-        -n 1 sleep 120 >/tmp/ptl-legacy.log 2>&1 &" >/dev/null 2>&1
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-        ON 1 "test -s /tmp/ptl-legacy.uri" && break
-        sleep 2
-    done
-    uri="$(ON 1 "cat /tmp/ptl-legacy.uri 2>/dev/null" | head -1)"
-    case "$uri" in
-        *";tcp4://"*)
-            nsp="${uri%%;*}"; nsp="${nsp%.*}"
-            port="${uri##*:}"
-            ok "a server run by ubuntu with legacy clients listens on TCP ($port)"
-            OUT="$(docker exec -u ubuntu "${NODE}1" bash -lc ". /opt/prte/env.sh; \
-                timeout 60 $TESTDIR/tool -u '$nsp.0;tcp4://127.0.0.1:$port' 2>&1")"
-            RC=$?
-            if [ "$RC" = 0 ]; then
-                ok "a tool over TCP is taken as its own user"
-            else
-                bad "a tool over TCP: exit $RC ($(echo "$OUT" | tr '\n' ' ' | tail -c 240)) ($(ON 1 "tr '\n' ' ' </tmp/ptl-legacy.log" | tail -c 240))"
-            fi
-            ;;
-        *)
-            bad "a server run by ubuntu with legacy clients reported no TCP URI ($uri)"
-            ;;
-    esac
-    ON 1 'pkill -9 -u ubuntu prterun 2>/dev/null; true' >/dev/null 2>&1
-    ON 1 "rm -f /tmp/ptl-legacy.uri /tmp/ptl-legacy.log" >/dev/null 2>&1
     cleanup_swarm
 
     ####################################################################
