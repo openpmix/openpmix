@@ -160,6 +160,9 @@ PMIX_EXPORT bool pmix_client_proc_is_included(const pmix_proc_t *procs, size_t n
 PMIX_EXPORT void pmix_client_post_data_recvs(void);
 PMIX_EXPORT void pmix_client_mark_initialized(void);
 PMIX_EXPORT void pmix_client_release_held_deletes(void);
+/* what the server's reply to a request for our job data says, when it is not
+ * the job data: "start" is where the reply's payload begins */
+pmix_status_t pmix_client_job_data_refused(pmix_buffer_t *buf, char *start);
 /* the job data hashes kept for gets; see pmix_client_get.c */
 void pmix_client_forget_job_data_hash(const char *nspace);
 void pmix_client_release_job_data_hashes(void);
