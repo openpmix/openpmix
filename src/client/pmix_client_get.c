@@ -78,6 +78,8 @@ static void _getnb_cbfunc(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
 static void _value_cbfunc(pmix_status_t status, pmix_value_t *kv, void *cbdata);
 
 static pmix_status_t process_values(pmix_cb_t *cb);
+static void add_missing(pmix_cb_t *cb, pmix_peer_t *peer, pmix_scope_t scope, bool visibility);
+static pmix_status_t fetch_everything(pmix_cb_t *cb);
 
 /* Is this PMIx_Get subject to the visibility rule (see "DATA SCOPE" in
  * PMIx_Get(3))? A process of a job is: what it may see of a peer's posted
@@ -1353,6 +1355,32 @@ done:
              * never deliver a value already handed to a previous one */
             val = NULL;
             pmix_list_remove_item(&pmix_client_globals.pending_requests, &cb->super);
+            if (NULL == cb->key && PMIX_RANK_IS_VALID(rproc.rank) &&
+                (PMIX_SUCCESS == ret || PMIX_ERR_NOT_FOUND == ret ||
+                 PMIX_ERR_NOT_SUPPORTED == ret)) {
+                /* Everything about this proc: what it posted, which the
+                 * reply just gave us, and what the host said about it. A
+                 * server with nothing to add - the proc has gone, or the
+                 * host cannot fetch from it - leaves what we hold as all
+                 * that there is */
+                cb->proc = bymember ? &member : &rproc;
+                cb->scope = cb->lg->scope;
+                cb->get_visibility = get_applies_visibility();
+                rc = fetch_everything(cb);
+                if (PMIX_SUCCESS == rc) {
+                    rc = process_values(cb);
+                } else if (PMIX_SUCCESS != ret) {
+                    rc = ret;
+                }
+                DRAIN_KVS(cb);
+                if (cb->checked) {
+                    cb->status = rc;
+                    gcbfn(0, 0, cb);
+                } else {
+                    cb->cbfunc.valuefn(rc, cb->value, cb->cbdata);
+                }
+                continue;
+            }
             if (PMIX_UNLIKELY(PMIX_SUCCESS != ret)) {
                 if (cb->checked) {
                     cb->status = ret;
@@ -1469,6 +1497,68 @@ done:
         }
     }
     PMIX_LIST_DESTRUCT(&jobvals);
+}
+
+/* Add what another store holds for the request to what is already on the
+ * caddy's list, passing over any key that the list already has. */
+static void add_missing(pmix_cb_t *cb, pmix_peer_t *peer, pmix_scope_t scope, bool visibility)
+{
+    pmix_cb_t more;
+    pmix_kval_t *kv, *next, *have;
+    pmix_list_item_t *last;
+    pmix_status_t rc;
+    bool dup, first;
+
+    PMIX_CONSTRUCT(&more, pmix_cb_t);
+    more.proc = cb->proc;
+    more.scope = scope;
+    more.get_visibility = visibility;
+    PMIX_GDS_FETCH_KV(rc, peer, &more);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_DESTRUCT(&more);
+        return;
+    }
+    /* compare against the entries that were there first only: the other
+     * store may hold one key twice, and both are ours to return */
+    first = !pmix_list_is_empty(&cb->kvs);
+    last = pmix_list_get_last(&cb->kvs);
+    PMIX_LIST_FOREACH_SAFE (kv, next, &more.kvs, pmix_kval_t) {
+        dup = false;
+        if (first) {
+            PMIX_LIST_FOREACH (have, &cb->kvs, pmix_kval_t) {
+                if (PMIx_Check_key(have->key, kv->key)) {
+                    dup = true;
+                    break;
+                }
+                if (&have->super == last) {
+                    break;
+                }
+            }
+        }
+        if (!dup) {
+            pmix_list_remove_item(&more.kvs, &kv->super);
+            pmix_list_append(&cb->kvs, &kv->super);
+        }
+    }
+    PMIX_DESTRUCT(&more);
+}
+
+/* Collect all that this process holds about another proc. What the server
+ * sends in answer to a get goes to our own store, and the job's data and
+ * what a fence collected are in the server's, unless both are "hash" and
+ * so the same tables. Ours comes first: it is the later copy. */
+static pmix_status_t fetch_everything(pmix_cb_t *cb)
+{
+    pmix_status_t rc;
+
+    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, cb);
+    if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
+        DRAIN_KVS(cb);
+    }
+    if (!PMIX_GDS_CHECK_COMPONENT(pmix_client_globals.myserver, "hash")) {
+        add_missing(cb, pmix_client_globals.myserver, cb->scope, cb->get_visibility);
+    }
+    return pmix_list_is_empty(&cb->kvs) ? PMIX_ERR_NOT_FOUND : PMIX_SUCCESS;
 }
 
 static pmix_status_t process_values(pmix_cb_t *cb)
@@ -1651,6 +1741,7 @@ static void get_data(int sd, short args, void *cbdata)
     pmix_info_t optional, *iptr;
     size_t nfo;
     pmix_kval_t *kv;
+    bool askserver;
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
     cb = (pmix_cb_t*)cbdata;
@@ -1669,6 +1760,19 @@ static void get_data(int sd, short args, void *cbdata)
     /* a PMIx_Get: see the note on pmix_cb_t.get_visibility */
     cb->get_visibility = get_applies_visibility();
     PMIX_INFO_LOAD(&optional, PMIX_OPTIONAL, NULL, PMIX_BOOL);
+
+    /* A NULL key asks for everything about a proc. What we hold always
+     * includes what the host said about it, and may or may not include
+     * what the proc posted, so finding something here does not say that
+     * we found it all: only the server can. We do hold all that we posted
+     * ourselves, and PMIX_OPTIONAL asks for no more than we hold */
+    askserver = (NULL == cb->key && !lg->optional &&
+                 PMIX_RANK_IS_VALID(lg->p.rank) &&
+                 PMIX_REALM_JOB == lg->realm &&
+                 !pmix_gds_base_is_me(&lg->p) &&
+                 (!PMIX_PEER_IS_SERVER(pmix_globals.mypeer) ||
+                  PMIX_PEER_IS_TOOL(pmix_globals.mypeer)) &&
+                 pmix_atomic_check_bool(&pmix_globals.connected));
 
     if (lg->nodeinfo) {
         pmix_output_verbose(2, pmix_client_globals.get_output,
@@ -2002,6 +2106,11 @@ doget:
     } else {
         PMIX_GDS_FETCH_KV(rc, pmix_client_globals.myserver, cb);
     }
+    if (PMIX_SUCCESS == rc && askserver) {
+        /* what we hold of the proc need not be all there is */
+        DRAIN_KVS(cb);
+        rc = PMIX_ERR_NOT_FOUND;
+    }
     if (PMIX_SUCCESS == rc) {
         pmix_output_verbose(5, pmix_client_globals.get_output,
                             "pmix:client data found in server-provided data");
@@ -2012,41 +2121,16 @@ doget:
              * server's (shared) store, and what we posted ourselves is in
              * our own. Either alone is half the answer, so add ours -
              * keeping the server's copy of any key both hold. A "hash"
-             * server shares our tables, so there it is one store. */
-            pmix_cb_t mine;
-            pmix_kval_t *mkv, *mnext, *have;
-            pmix_list_item_t *last;
-            bool dup, theirs;
-
-            PMIX_CONSTRUCT(&mine, pmix_cb_t);
-            mine.proc = cb->proc;
-            /* no scope: everything we put, a key put at two scopes
+             * server shares our tables, so there it is one store.
+             *
+             * No scope: everything we put, a key put at two scopes
              * twice - see fetch_tables() in gds/hash */
-            mine.scope = PMIX_SCOPE_UNDEF;
-            PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &mine);
-            /* compare against the server's entries only: what we put
-             * may hold one key twice, and both are ours to return */
-            theirs = !pmix_list_is_empty(&cb->kvs);
-            last = pmix_list_get_last(&cb->kvs);
-            PMIX_LIST_FOREACH_SAFE (mkv, mnext, &mine.kvs, pmix_kval_t) {
-                dup = false;
-                if (theirs) {
-                    PMIX_LIST_FOREACH (have, &cb->kvs, pmix_kval_t) {
-                        if (PMIx_Check_key(have->key, mkv->key)) {
-                            dup = true;
-                            break;
-                        }
-                        if (&have->super == last) {
-                            break;
-                        }
-                    }
-                }
-                if (!dup) {
-                    pmix_list_remove_item(&mine.kvs, &mkv->super);
-                    pmix_list_append(&cb->kvs, &mkv->super);
-                }
-            }
-            PMIX_DESTRUCT(&mine);
+            add_missing(cb, pmix_globals.mypeer, PMIX_SCOPE_UNDEF, false);
+        } else if (NULL == cb->key && lg->optional && PMIX_REALM_JOB == lg->realm &&
+                   PMIX_RANK_IS_VALID(cb->proc->rank) && !pmix_gds_base_reads_committed()) {
+            /* all that we hold of another proc, which may be in both too */
+            DRAIN_KVS(cb);
+            (void) fetch_everything(cb);
         }
         cb->status = process_values(cb);
         goto done;
@@ -2081,6 +2165,9 @@ doget:
     if (!PMIX_GDS_CHECK_COMPONENT(pmix_client_globals.myserver, "hash")) {
         /* check the data in my hash module */
         PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, cb);
+        if (PMIX_SUCCESS == rc && askserver) {
+            rc = PMIX_ERR_NOT_FOUND;
+        }
         if (PMIX_SUCCESS == rc) {
             pmix_output_verbose(5, pmix_client_globals.get_output,
                                 "pmix:client data found in internal hash data");
@@ -2130,13 +2217,13 @@ doget:
     cb->pname.rank = lg->p.rank;
 
     /* we didn't find the data in either the server or the internal hash
-     * components. If this is a NULL key, then we do NOT go up to the
-     * server unless special circumstances require it */
+     * components, or it is a NULL key and there may be more */
     if (NULL == cb->key) {
-        /* if we are asking about the job-level info from another
-         * namespace, then we have to request the data */
-        if (!PMIX_CHECK_NSPACE(lg->p.nspace, pmix_globals.myid.nspace)) {
-            /* flag that we want all of the job-level info */
+        /* The server answers for a proc of another namespace with what
+         * that proc posted and a copy of its job-level info. If they
+         * named no proc, then the job-level info is all there is */
+        if (!PMIX_CHECK_NSPACE(lg->p.nspace, pmix_globals.myid.nspace) &&
+            !PMIX_RANK_IS_VALID(lg->p.rank)) {
             proc.rank = PMIX_RANK_WILDCARD;
         }
     } else if (PMIX_CHECK_RESERVED_KEY(cb->key)) {

@@ -3120,18 +3120,23 @@ for this proc" (`keyprovided` in
 answer with `process_values()`, the same function `get_data()` uses, so
 the two paths cannot disagree about it again.
 
-**Know why that one is hard to reproduce**, so the next reader does not
-conclude it was imaginary. A NULL-key get of a peer in our *own*
-namespace is normally answered locally and never leaves the process:
-the job data carries per-proc keys (`pmix.grank`, `pmix.lrank`,
-`pmix.nodeid`, `pmix.hname`, `pmix.appnum`, …) for every rank, so the
-local fetch finds those and stops — under `simptest` it returns exactly
-that set and nothing the peer `PMIx_Put`. The request reaches the server
-only when the local store has nothing for the proc at all: a namespace
-we have no job data for (`get_data()`'s "different nspace" branch, which
-switches the request to `PMIX_RANK_WILDCARD` to fetch it), or a
-deployment that does not push the per-proc keys down — PRRTE above
-`prte_hostname_cutoff`. That is a swarm case, not a `make check` one.
+**A NULL-key get of another proc always goes to the server**, unless the
+caller gave `PMIX_OPTIONAL`. The job data carries per-proc keys
+(`pmix.grank`, `pmix.lrank`, `pmix.nodeid`, `pmix.hname`, …) for every
+rank, so the local fetch always finds *something*, and this used to stop
+there: the caller was told `PMIX_SUCCESS` and given only the host's part,
+with nothing the peer had `PMIx_Put`. Finding data for a NULL key says
+nothing about whether there is more, so `askserver` in `get_data()` sets
+aside what the local fetches find. The server has the same trap, and
+`have_posted()` in [`pmix_server_get.c`](../server/pmix_server_get.c) is
+its half. The answer is then in two stores - the reply goes into our own,
+the job data is in `myserver`'s - and `fetch_everything()` reads both.
+Three things stay local: a get of our own data (we hold all of it), a
+realm request, and a rank that names no proc. A reply of
+`PMIX_ERR_NOT_FOUND` means the proc has nothing more to give, so what we
+hold is the answer; any other error is returned.
+`contrib/dockerswarm/run-gds-tests.sh` covers it across nodes with
+`get_scope`, and `test/unit/get_api.c` the directives.
 
 **Job-level data is stored against `myserver`'s module, not our own.**
 `job_data()` in [`pmix_client.c`](pmix_client.c) hands the reply to

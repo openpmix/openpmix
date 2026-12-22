@@ -107,6 +107,7 @@ static pmix_status_t get_job_data(pmix_namespace_t *nptr, pmix_server_caddy_t *c
                                   char *key, bool may_skip, pmix_buffer_t *pbkt);
 static void get_timeout(int sd, short args, void *cbdata);
 static bool list_has_key(pmix_list_t *kvs, const char *key);
+static bool have_posted(pmix_namespace_t *nptr, pmix_rank_t rank, pmix_list_t *kvs);
 
 /* The release function we hand to the reply path along with a payload we
  * unloaded from a buffer: the reply copies the bytes, then calls this to
@@ -777,6 +778,14 @@ pmix_status_t pmix_server_get(pmix_buffer_t *buf, pmix_modex_cbfunc_t cbfunc, vo
             return rc;
         }
     }
+    /* A NULL key asks for everything about the proc, and we always hold
+     * what our host said about it. That does not answer the request until
+     * we hold what the proc posted too: get that first, unless we were
+     * told not to wait for it */
+    if (PMIX_SUCCESS == rc && NULL == key && !localonly && PMIX_RANK_IS_VALID(rank) &&
+        !have_posted(nptr, rank, &cb.kvs)) {
+        rc = PMIX_ERR_NOT_FOUND;
+    }
     PMIX_DESTRUCT(&cb); // does not release info or key
     /* if the requested key was found, but in a different scope,
      * then we report this back as there is no point in waiting */
@@ -1331,6 +1340,35 @@ static pmix_status_t get_job_data(pmix_namespace_t *nptr,
  * a NULL key answers "everything this proc has", so its status cannot
  * say whether the key the caller actually wants is among what came
  * back - only a walk of the result can. */
+/* Given all that we hold for a proc, does it include what the proc itself
+ * posted - or is there nothing more to come from it? A key that is not
+ * reserved was posted, by a fence's or an earlier request's account. One
+ * of our own clients is also done once it has committed, whatever it
+ * posted, and once it is gone */
+static bool have_posted(pmix_namespace_t *nptr, pmix_rank_t rank, pmix_list_t *kvs)
+{
+    pmix_kval_t *kv;
+    pmix_rank_info_t *info;
+    pmix_proclist_t *dp;
+
+    PMIX_LIST_FOREACH (kv, kvs, pmix_kval_t) {
+        if (!PMIX_CHECK_RESERVED_KEY(kv->key) || PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE)) {
+            return true;
+        }
+    }
+    PMIX_LIST_FOREACH (info, &nptr->ranks, pmix_rank_info_t) {
+        if (rank == info->pname.rank) {
+            return info->modex_recvd || info->lost;
+        }
+    }
+    PMIX_LIST_FOREACH (dp, &nptr->departed, pmix_proclist_t) {
+        if (rank == dp->proc.rank) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool list_has_key(pmix_list_t *kvs, const char *key)
 {
     pmix_kval_t *kv;
