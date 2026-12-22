@@ -364,14 +364,29 @@ try:
 except OSError:
     sys.exit(0)
 \""; then
-        OUT="$(RUN "PMIX_MCA_pmix_ptl_base_ipv4_ports=48765 timeout 60 prterun --host node1:1 -np 1 $TESTDIR/client 2>&1")"
+        # Only a server that takes legacy clients listens on TCP. Require
+        # the message as well as the failure, and then the same run on a
+        # port that is free: a server that fails for another reason, or
+        # that never opened a port, must not pass.
+        OUT="$(RUN "PMIX_MCA_ptl_base_legacy_clients=1 PMIX_MCA_ptl_base_ipv4_ports=48765 \
+                    timeout 60 prterun --host node1:1 -np 1 hostname 2>&1")"
         RC=$?
-        if [ "$RC" = 0 ] && echo "$OUT" | grep -qiE "$WANT"; then
-            bad "exhausted port range: server came up anyway on a port it was not given"
-        elif [ "$RC" = 124 ]; then
+        if [ "$RC" = 124 ]; then
             bad "exhausted port range: HUNG"
+        elif [ "$RC" = 0 ]; then
+            bad "exhausted port range: server came up anyway on a port it was not given"
+        elif echo "$OUT" | grep -q "unable to bind its listening socket"; then
+            ok "exhausted port range: refused to start, and said why"
         else
-            ok "exhausted port range: refused to start (exit $RC)"
+            bad "exhausted port range: exit $RC for another reason ($(echo "$OUT" | tr '\n' ' ' | tail -c 200))"
+        fi
+        OUT="$(RUN "PMIX_MCA_ptl_base_legacy_clients=1 PMIX_MCA_ptl_base_ipv4_ports=48766 \
+                    timeout 60 prterun --host node1:1 -np 1 hostname 2>&1")"
+        RC=$?
+        if [ "$RC" = 0 ]; then
+            ok "a free port in its place: the server starts"
+        else
+            bad "a free port in its place: exit $RC ($(echo "$OUT" | tr '\n' ' ' | tail -c 200))"
         fi
     else
         skp "exhausted port range (could not occupy the test port on node1)"
