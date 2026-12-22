@@ -65,6 +65,9 @@
  *      when one proc departs       -> still waiting: the data is not that
  *                                     proc's. The whole job departing does
  *                                     answer it
+ *   NULL key, remote rank          -> our host is asked, whatever it told us
+ *                                     of the proc before; with IMMEDIATE,
+ *                                     answered with that
  *   local rank not yet connected   -> parked, and answered PMIX_ERR_UNREACH
  *                                     by PMIx_server_finalize
  *   empty namespace, with a tracker
@@ -1039,6 +1042,40 @@ static void test_departures(void)
     PMIX_RELEASE(peer);
 }
 
+/* Everything about a proc on another node. Our host told us something of
+ * every proc in the job, so there is always an answer here - but not what
+ * the proc posted, which only its own server has. So the host is asked,
+ * unless the requester will not wait */
+static void test_null_key(void)
+{
+    pmix_info_t imm;
+    pmix_status_t rc;
+    bool flag = true;
+
+    pmix_host_server.direct_modex = dm_stub;
+    dm_cbfunc = NULL;
+
+    PMIX_INFO_LOAD(&imm, PMIX_IMMEDIATE, &flag, PMIX_BOOL);
+    rc = do_get(GETUT_NSPACE, 3, NULL, &imm, 1);
+    PMIX_INFO_DESTRUCT(&imm);
+    report("a NULL key with IMMEDIATE is answered with what we hold",
+           PMIX_SUCCESS == rc && cb_fired && PMIX_SUCCESS == cb_status && 0 < cb_ndata &&
+           NULL == dm_cbfunc);
+
+    rc = do_get(GETUT_NSPACE, 3, NULL, NULL, 0);
+    report("a NULL key for a remote proc asks the host",
+           PMIX_SUCCESS == rc && !cb_fired && NULL != dm_cbfunc && 1 == parked_requesters());
+    if (NULL != dm_cbfunc) {
+        dm_cbfunc(PMIX_ERR_NOT_FOUND, NULL, 0, dm_cbdata, NULL, NULL);
+        for (int n = 0; n < 200 && !cb_fired; n++) {
+            usleep(10000);
+        }
+    }
+    report("...and is given the host's answer",
+           cb_fired && PMIX_ERR_NOT_FOUND == cb_status && nothing_parked());
+    pmix_host_server.direct_modex = NULL;
+}
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
@@ -1283,6 +1320,8 @@ int main(int argc, char **argv)
     test_shmem3_published();
 
     test_departures();
+
+    test_null_key();
 
     /* --- a request still parked when the server finalizes ----------- */
     /* Same target as the IMMEDIATE case above, but willing to wait: rank 0

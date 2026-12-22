@@ -338,6 +338,52 @@ static int check_coalescing(void)
     return ok ? 0 : 1;
 }
 
+/* Everything about a peer that has posted nothing. What the host said about
+ * it is no complete answer, so a plain get waits for the peer; a caller who
+ * will not wait says so, and is given what there is */
+static int check_null_key_peer(void)
+{
+    struct {
+        const char *name;
+        const char *directive;
+        pmix_status_t expect;
+    } cases[] = {
+        {"optional", PMIX_OPTIONAL, PMIX_SUCCESS},
+        {"immediate", PMIX_IMMEDIATE, PMIX_SUCCESS},
+        {"timeout", PMIX_TIMEOUT, PMIX_ERR_TIMEOUT}
+    };
+    pmix_proc_t peer;
+    pmix_info_t info;
+    pmix_value_t *val;
+    pmix_status_t rc;
+    int tmo = 1, bad = 0, ok;
+    size_t n;
+
+    PMIX_LOAD_PROCID(&peer, GET_UT_NSPACE, 1);
+    for (n = 0; n < sizeof(cases) / sizeof(cases[0]); n++) {
+        if (0 == strcmp(cases[n].directive, PMIX_TIMEOUT)) {
+            PMIX_INFO_LOAD(&info, PMIX_TIMEOUT, &tmo, PMIX_INT);
+        } else {
+            PMIX_INFO_LOAD(&info, cases[n].directive, NULL, PMIX_BOOL);
+        }
+        val = NULL;
+        rc = PMIx_Get(&peer, NULL, &info, 1, &val);
+        PMIX_INFO_DESTRUCT(&info);
+        ok = (cases[n].expect == rc);
+        if (PMIX_SUCCESS == cases[n].expect) {
+            ok = ok && NULL != val && PMIX_DATA_ARRAY == val->type &&
+                 NULL != val->data.darray && 0 < val->data.darray->size;
+        }
+        fprintf(stdout, "  %s: client: NULL key for a peer that posted nothing, %s (rc=%s)\n",
+                ok ? "PASS" : "FAIL", cases[n].name, PMIx_Error_string(rc));
+        if (NULL != val) {
+            PMIX_VALUE_RELEASE(val);
+        }
+        bad += !ok;
+    }
+    return bad;
+}
+
 /* The server could not provide our job data and said so with a status. That
  * is a failed PMIx_Init, with the server's reason */
 static int run_refused_client(void)
@@ -374,6 +420,7 @@ static int run_client(void)
                                GET_UT_JOBARRAY, GET_UT_ARRVAL);
     bad += check_client_session();
     bad += check_coalescing();
+    bad += check_null_key_peer();
     rc = PMIx_Finalize(NULL, 0);
     if (PMIX_SUCCESS != rc) {
         fprintf(stderr, "client PMIx_Finalize failed: %s\n", PMIx_Error_string(rc));
