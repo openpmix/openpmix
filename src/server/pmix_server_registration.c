@@ -1816,6 +1816,15 @@ static void remove_client(pmix_namespace_t *nptr, pmix_proc_t *p)
             /* if this client failed to call finalize, we still need
              * to restore any allocations that were given to it */
             peer = (pmix_peer_t *) pmix_pointer_array_get_item(&pmix_server_globals.clients, info->peerid);
+            /* Only a peer that is this rank's is ours to retire. A slot
+             * the rank no longer occupies may have been reused by another
+             * job's client or another user's tool - its info points at a
+             * different rank - so a stale peerid must not reach through to
+             * it. Treat that as the rank having no peer, which is what a
+             * rank whose peerid names an empty slot already is. */
+            if (NULL != peer && peer->info != info) {
+                peer = NULL;
+            }
             /* The whole namespace is going: a collective in flight that
              * names a rank of it, and that the rank has not contributed
              * to, will not see it now - finalized or not. Recorded as a
