@@ -35,6 +35,9 @@
 
 #include <ctype.h>
 #include <errno.h>
+#ifdef HAVE_MALLOC_TRIM
+#include <malloc.h>
+#endif
 #include <sys/resource.h>
 #include <unistd.h>
 
@@ -2401,6 +2404,30 @@ segment_size_ceiling(
         *what = "the process's file-size limit (RLIMIT_FSIZE)";
     }
     return ceiling;
+}
+
+/* Data stored in one go that is worth handing the heap back for. Less than
+ * this and what is left behind is not worth the walk over the heap. */
+#define PMIX_GDS_SHMEM3_LARGE_STORE ((size_t)16 * 1024 * 1024)
+
+/* Give the system back the heap that storing "nbytes" of data left free.
+ *
+ * Those bytes reached us in messages and were unpacked into the heap
+ * before they were copied into a segment, and the C library keeps what
+ * is freed for the next request. After a large store that can be twice
+ * what the segment holds, for as long as the process lives. Only the
+ * modex and local stores call this: the others are rare. */
+static void
+return_freed_memory(
+    size_t nbytes
+) {
+#ifdef HAVE_MALLOC_TRIM
+    if (PMIX_GDS_SHMEM3_LARGE_STORE <= nbytes) {
+        (void)malloc_trim(0);
+    }
+#else
+    PMIX_HIDE_UNUSED_PARAMS(nbytes);
+#endif
 }
 
 /* How many bytes of data a segment has room for */
@@ -5527,7 +5554,8 @@ server_store_modex(pmix_buffer_t *buff,
     const size_t start = (size_t)(buff->unpack_ptr - buff->base_ptr);
     const uint32_t generation =
         atomic_load_explicit(&job->modex_generation, memory_order_relaxed);
-    job->modex_bytes = buff->bytes_used - start;
+    const size_t nbytes = buff->bytes_used - start;
+    job->modex_bytes = nbytes;
     job->modex_tried = 0;
     for (;;) {
         rc = pmix_gds_base_store_modex(buff, nspace, server_store_modex_cb,
@@ -5576,6 +5604,7 @@ server_store_modex(pmix_buffer_t *buff,
         }
         PMIX_ERROR_LOG(rc);
     }
+    return_freed_memory(nbytes);
     return rc;
 }
 
@@ -6210,6 +6239,7 @@ server_build_local(
         if (NULL == job->local_shmem3) {
             job->local_shmem3 = PMIX_NEW(pmix_shmem_t);
         }
+        return_freed_memory(nbytes);
         /* nothing was published, so nothing took the number; the record
          * is kept, so a reader misses and asks us, and the next fence
          * tries again */
@@ -6225,6 +6255,7 @@ server_build_local(
         PMIX_RELEASE(job->conni);
         job->conni = NULL;
     }
+    return_freed_memory(nbytes);
     PMIX_GDS_SHMEM3_VOUT("%s: published %s local generation %u (%zu keys) for namespace=%s",
                          __func__, whole ? "whole" : "delta", job->local_generation,
                          nkeys, job->nspace_id);
