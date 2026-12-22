@@ -44,6 +44,7 @@
  *
  *   store internal, then read it back      -> the value survives the xfer
  *   store internal with a NULL value       -> PMIX_ERR_BAD_PARAM
+ *   dmodex for a rank that has finalized   -> not found, nothing parked
  *   dmodex for an uncommitted local rank   -> parked, host not answered
  *   that rank's nspace is deregistered     -> host answered with an error
  *   a rank that put at every scope         -> the dmodex answer carries its
@@ -444,6 +445,69 @@ static void test_scope_readers(void)
     }
 }
 
+/* A request that arrives after its target has finalized. One already parked
+ * by then is answered as the target finalizes, and this one is owed the same:
+ * nothing else will come from the target to answer it. */
+static void test_finalized_target(void)
+{
+    pmix_namespace_t *ns, *nptr = NULL;
+    pmix_rank_info_t *info, *iptr = NULL;
+    pmix_peer_t *peer;
+    pmix_proc_t target;
+    pmix_info_t need;
+    pmix_status_t rc;
+    size_t before = nparked();
+    int peerid;
+    bool modex;
+
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (0 == strcmp(ns->nspace, DMUT_NSPACE)) {
+            nptr = ns;
+        }
+    }
+    if (NULL != nptr) {
+        PMIX_LIST_FOREACH (info, &nptr->ranks, pmix_rank_info_t) {
+            if (0 == info->pname.rank) {
+                iptr = info;
+            }
+        }
+    }
+    peer = PMIX_NEW(pmix_peer_t);
+    if (NULL == iptr || NULL == peer) {
+        report("found the rank to have finalize", 0);
+        return;
+    }
+    PMIX_RETAIN(iptr);
+    peer->info = iptr;
+    peer->finalize_counted = true;
+    peerid = iptr->peerid;
+    modex = iptr->modex_recvd;
+    iptr->peerid = pmix_pointer_array_add(&pmix_server_globals.clients, peer);
+    peer->index = iptr->peerid;
+
+    dm_fired = false;
+    PMIX_LOAD_PROCID(&target, DMUT_NSPACE, 0);
+    rc = PMIx_server_dmodex_request(&target, dmresponse, NULL);
+    progress_barrier();
+    report("a finalized rank that posted nothing is not found",
+           PMIX_SUCCESS == rc && dm_fired && PMIX_ERR_NOT_FOUND == dm_status && before == nparked());
+
+    /* one that did post, but not the key they need */
+    iptr->modex_recvd = true;
+    dm_fired = false;
+    PMIX_INFO_LOAD(&need, PMIX_REQUIRED_KEY, "dmut.never", PMIX_STRING);
+    rc = PMIx_server_dmodex_request2(&target, &need, 1, dmresponse, NULL);
+    progress_barrier();
+    report("a key that a finalized rank never posted is not found",
+           PMIX_SUCCESS == rc && dm_fired && PMIX_ERR_NOT_FOUND == dm_status && before == nparked());
+    PMIX_INFO_DESTRUCT(&need);
+
+    pmix_pointer_array_set_item(&pmix_server_globals.clients, iptr->peerid, NULL);
+    iptr->peerid = peerid;
+    iptr->modex_recvd = modex;
+    PMIX_RELEASE(peer);
+}
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
@@ -490,6 +554,8 @@ int main(int argc, char **argv)
         PMIx_server_finalize();
         return 1;
     }
+
+    test_finalized_target();
 
     dm_fired = false;
     PMIX_LOAD_PROCID(&target, DMUT_NSPACE, 0);

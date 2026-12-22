@@ -2105,6 +2105,11 @@ callback with a status before discarding the tracker: those requesters are
 same reference-counting trap as the one below - the difference is only
 whether the waiters deserve to be told.
 
+The same is owed to a remote server's request that arrives *after* its
+target has gone. `_dmodex_req` parks a request on `remote_pnd` only if a
+process is still there to post the data: `pmix_server_rank_is_done` says
+whether the rank was lost, or has finalized and not initialized again.
+
 A tracker for job, node or application data names `PMIX_RANK_WILDCARD`, and
 one proc departing is *not* its target departing: only the whole namespace
 going ends it. `PMIX_CHECK_NAMES` and `PMIX_CHECK_PROCID` take a wildcard on
