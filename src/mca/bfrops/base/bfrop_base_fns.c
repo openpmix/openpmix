@@ -427,6 +427,7 @@ pmix_status_t pmix_bfrops_base_value_load(pmix_value_t *v,
              * asked for and did not get.  Saying so is the point of the
              * status: silence here is indistinguishable from success, and
              * the entry still goes onto the list carrying nothing. */
+            memset(&v->data, 0, sizeof(v->data));
             rc = PMIX_ERR_NOT_SUPPORTED;
             break;
         }
