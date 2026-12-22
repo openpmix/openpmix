@@ -43,6 +43,7 @@
 #include "pmix_common.h"
 #include "src/util/pmix_fd.h"
 #include "src/util/pmix_shmem.h"
+#include "src/util/pmix_vmem.h"
 
 #if PMIX_HAVE_MEMFD
 
@@ -216,6 +217,89 @@ static void test_seal(void)
            write_faults((volatile char *) shmem->data_address + 1, 'y'));
     report("seal: a second seal is refused", PMIX_SUCCESS != pmix_shmem_segment_seal(shmem));
     PMIX_RELEASE(shmem);
+}
+
+/* Trimming a segment gives back what lies past the data it keeps: the
+ * file is shorter, the handle says so, what was written stays, and a
+ * reader told the new size maps it. "reserved" is whether the segment is
+ * mapped over a reservation, whose address space must stay held. */
+static void trim_case(const char *what, int reserved)
+{
+    const size_t page = (size_t) sysconf(_SC_PAGESIZE), big = 64 * page;
+    const size_t full = pmix_shmem_utils_segment_footprint(big);
+    const size_t cut = pmix_shmem_utils_segment_footprint(page + 1);
+    pmix_shmem_t *shmem = PMIX_NEW(pmix_shmem_t), *reader;
+    uintptr_t base = 0;
+    char name[128];
+    struct stat st;
+    void *got;
+    int rc;
+
+    if (NULL == shmem) {
+        report("trim: fixture", 0);
+        return;
+    }
+    if (reserved && PMIX_SUCCESS != pmix_vmem_reserve(VMEM_HOLE_BIGGEST, 0, full, &base)) {
+        report("trim: a reservation", 0);
+        PMIX_RELEASE(shmem);
+        return;
+    }
+    rc = pmix_shmem_segment_create(shmem, big, "pmix-test.trim", 1);
+    if (PMIX_SUCCESS == rc) {
+        rc = pmix_shmem_segment_attach(shmem, base,
+                                       reserved ? PMIX_SHMEM_MAP_OVER_RESERVATION : 0, 1);
+    }
+    snprintf(name, sizeof(name), "trim, %s: fixture", what);
+    report(name, PMIX_SUCCESS == rc && full == shmem->size);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_RELEASE(shmem);
+        return;
+    }
+    memset(shmem->data_address, 'x', page + 1);
+
+    rc = pmix_shmem_segment_trim(shmem, 2 * big);
+    snprintf(name, sizeof(name), "trim, %s: to more than it has changes nothing", what);
+    report(name, PMIX_SUCCESS == rc && full == shmem->size);
+    rc = pmix_shmem_segment_trim(shmem, page + 1);
+    snprintf(name, sizeof(name), "trim, %s: the handle has the new size", what);
+    report(name, PMIX_SUCCESS == rc && cut == shmem->size);
+    snprintf(name, sizeof(name), "trim, %s: and so does the file", what);
+    report(name, 0 == fstat(shmem->wfd, &st) && cut == (size_t) st.st_size);
+
+    /* a hint, not MAP_FIXED: it lands there only if nothing is there */
+    got = mmap((void *) ((uintptr_t) shmem->hdr_address + cut), page, PROT_NONE,
+               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    snprintf(name, sizeof(name), "trim, %s: the address space past it is %s", what,
+             reserved ? "still held" : "free");
+    report(name, MAP_FAILED != got &&
+           (reserved ? 1 : 0) == (got != (void *) ((uintptr_t) shmem->hdr_address + cut)));
+    if (MAP_FAILED != got) {
+        munmap(got, page);
+    }
+
+    rc = pmix_shmem_segment_seal(shmem);
+    snprintf(name, sizeof(name), "trim, %s: it seals", what);
+    report(name, PMIX_SUCCESS == rc);
+    snprintf(name, sizeof(name), "trim, %s: a sealed one is refused", what);
+    report(name, PMIX_SUCCESS != pmix_shmem_segment_trim(shmem, 1));
+    reader = (PMIX_SUCCESS == rc) ? reader_of(shmem) : NULL;
+    if (NULL != reader) {
+        rc = pmix_shmem_segment_attach(reader, (uintptr_t) NULL, 0, 1);
+        snprintf(name, sizeof(name), "trim, %s: a reader maps it and reads what was written", what);
+        report(name, PMIX_SUCCESS == rc && 'x' == ((volatile char *) reader->data_address)[0] &&
+               'x' == ((volatile char *) reader->data_address)[page]);
+        PMIX_RELEASE(reader);
+    }
+    PMIX_RELEASE(shmem);
+    if (reserved) {
+        pmix_vmem_release(base, full);
+    }
+}
+
+static void test_trim(void)
+{
+    trim_case("on its own", 0);
+    trim_case("over a reservation", 1);
 }
 
 /* The read-only descriptor lasts as long as anything holds a reference
@@ -556,6 +640,7 @@ int main(int argc, char **argv)
     }
     test_create();
     test_seal();
+    test_trim();
     test_reader_outlives_its_handle();
     test_sealed_against_everyone();
     test_reader();
