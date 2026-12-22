@@ -399,16 +399,25 @@ static void job_data(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
                      pmix_buffer_t *buf, void *cbdata)
 {
     pmix_status_t rc;
-    char *nspace;
+    char *nspace = NULL, *start = buf->unpack_ptr;
     int32_t cnt = 1;
     pmix_cb_t *cb = (pmix_cb_t *) cbdata;
     PMIX_HIDE_UNUSED_PARAMS(pr, hdr);
 
+    if (PMIX_BUFFER_IS_EMPTY(buf)) {
+        /* this recv is being completed due to a lost connection */
+        cb->status = PMIX_ERR_LOST_CONNECTION;
+        PMIX_POST_OBJECT(cb);
+        PMIX_WAKEUP_THREAD(&cb->lock);
+        return;
+    }
+
     /* unpack the nspace - should be same as our own */
     PMIX_BFROPS_UNPACK(rc, pmix_client_globals.myserver, buf, &nspace, &cnt, PMIX_STRING);
-    if (PMIX_SUCCESS != rc) {
-        PMIX_ERROR_LOG(rc);
-        cb->status = PMIX_ERROR;
+    if (PMIX_SUCCESS != rc || NULL == nspace) {
+        /* not job data: the server could not provide any, and said why */
+        cb->status = pmix_client_job_data_refused(buf, start);
+        PMIX_ERROR_LOG(cb->status);
         PMIX_POST_OBJECT(cb);
         PMIX_WAKEUP_THREAD(&cb->lock);
         return;

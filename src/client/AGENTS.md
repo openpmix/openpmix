@@ -3147,6 +3147,15 @@ mypeer` switch. The session-id lookup beside them did not, and a
 went on to ask with `sessionid` still `UINT32_MAX`. **If you add a
 fourth lookup there, copy the switch.**
 
+**A reply to the job data request can be a bare status.** The server sends
+one when it has no job data to give. Unpacked as the namespace, a negative
+status is a string of negative length, which comes out as a NULL pointer
+and `PMIX_SUCCESS`, and `PMIX_CHECK_NSPACE` takes NULL to match anything.
+Both `job_data()` callbacks (here and in `src/tool`) therefore test for
+NULL before they compare, and `pmix_client_job_data_refused()` reads the
+status, so that `PMIx_Init` fails with the server's reason. Covered by the
+`refused` client in `test/unit/get_api.c`.
+
 **The same switch is owed by every job-level lookup in this directory,
 not just the ones in `get_data()`.** Two more asked `mypeer` alone:
 `job_size()` in [`pmix_client_convert.c`](pmix_client_convert.c), which
