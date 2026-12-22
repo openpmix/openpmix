@@ -44,6 +44,7 @@ is only the nickname.
 | `run-bfrops-tests.sh` | Runs the `src/mca/bfrops` unit programs on Linux in an optimized `--enable-mca-dso` build, **and** moves one value of every PMIx data type between ranks on *different* nodes. The only place the peer-assigned bfrops module and the negotiated buffer type are observable at all. See §15. |
 | `run-gds-tests.sh` | Runs the `src/mca/gds` datastore suite. See §16. |
 | `run-ptl-tests.sh` | Runs `src/mca/ptl` -- the transport itself -- over real sockets between real hosts: node-local rendezvous discovery, a tool refusing to dial a server on another node, the inbound message-size ceiling, and an exhausted listener port range. See §17. |
+| `run-mpi-tests.sh` | Runs **Open MPI** jobs across the swarm, on the PMIx and PRRTE under test. Needs a build with `OMPI_SRC` set. See §22. |
 | `swarm-common.sh` | Sourced by all the scripts above: which swarm to drive (`PMIX_SWARM`), how to reach a node, and how to clean one. The three runners each carried their own copy of that once, and the copies drifted. |
 | `python/` | The swarm's own Python clients (`swarm_client.py`, `swarm_group.py`, `swarm_cpuset.py`, `swarm_datatypes.py`, `swarm_nonblocking.py`). |
 | `Dockerfile` | Base image: toolchain, PRRTE master *source* (autogen'd), SSH wiring, node entrypoint. It contains **no** PMIx and **no** built PRRTE. |
@@ -1493,3 +1494,50 @@ the `stdin` direction, which is not what any of this is about.
 The subject is which daemon holds a subscription. One host has one
 daemon, so only the control case can be built there. The script says that
 and exits rather than running something that would look like coverage.
+
+## 22. Open MPI jobs (`run-mpi-tests.sh`)
+
+```sh
+git clone --recursive https://github.com/open-mpi/ompi.git /path/to/ompi
+(cd /path/to/ompi && ./autogen.pl)     # but do not configure it there
+OMPI_SRC=/path/to/ompi ./build.sh
+docker compose up -d
+./run-mpi-tests.sh
+```
+
+With `OMPI_SRC` set, `build.sh` also builds that Open MPI checkout into
+`/opt/prte/ompi`, against the PMIx and PRRTE it just installed. The checkout
+is mounted read-only and built out of tree, so it must hold a `configure`
+script and no in-tree build. The host needs `flex`, to generate a source file
+that Open MPI's build would otherwise write into the checkout.
+
+The other runners' clients put and get what a test tells them to. An MPI job
+publishes what its transports need and retrieves the peers it talks to.
+
+### The cases
+
+| Case | What passes |
+|------|-------------|
+| preflight | Open MPI installed no PMIx or PRRTE of its own, and an MPI program loads the PMIx under test |
+| `hostname` | 8 processes, exactly two on each of 4 nodes |
+| `ring_c` | Open MPI's own example completes on all 8 ranks across 4 nodes |
+| `mpi_exchange`, fence collects | 8 ranks on 8 nodes each exchange a message with every other rank, and the contents are right |
+| `mpi_exchange`, fence does not collect | The same, with `pmix_base_collect_data=0`, so each server has to ask the others for their ranks' data (direct modex). The case fails unless there was a request for each of the 56 pairs of ranks |
+
+Both exchanges set `pmix_base_async_modex=0`. With it on and the fence not
+collecting, Open MPI calls `PMIx_Get_nb` and frees the key before the
+callback, so the servers are sometimes asked for a key that does not exist
+and the job hangs (5 of 25 runs on 2026-12-21, none once the key was kept).
+
+### What it does not cover
+
+Real networks and scale: the nodes are containers on one host, sharing a
+kernel and its CPUs. Nor is it a test of MPI itself; the `mpi4py` workflow
+runs a full MPI suite, on one node. There is no macOS mode.
+
+### In CI
+
+`.github/workflows/multinode.yaml` runs `run-tests.sh linux` and this script
+on pull requests to `master`, with PRRTE `master` and Open MPI `main`. On a
+failure it keeps the logs of the builds and the tests as an artifact named
+`multinode-logs`.

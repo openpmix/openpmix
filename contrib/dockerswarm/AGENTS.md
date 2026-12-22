@@ -72,6 +72,7 @@ two disagree, the README wins, and please fix this file.
 | `run-server-tests.sh` | `src/server` — the server-role half of libpmix — across separate servers: direct modex, cross-namespace get, group blocks spanning nodes, IOF pull/dereg against a persistent DVM, and a valgrind pass on the daemon (README §19) |
 | `run-tool-tests.sh` | `src/tool` — the tool-role half of libpmix — with the ranks a tool's server runs on other nodes: IOF relayed to a tool from other nodes, and a DVM on another node refused with `PMIX_ERR_UNREACH`; the macos mode runs the switching bookkeeping against two local DVMs (README §20) |
 | `run-spawn-iof.sh` | Output forwarding for a job spawned by an ordinary client, with the spawning rank on a daemon other than the tool's — the reproducer for `docs/how-things-work/iof_inheritance.rst` (README §21) |
+| `run-mpi-tests.sh` | Open MPI jobs on the PMIx and PRRTE under test, across nodes; needs a build with `OMPI_SRC` set (README §22) |
 | `swarm-common.sh` | **Sourced, never executed.** `$PMIX_SWARM` naming and the one copy of `cleanup_swarm` |
 
 ## Things that will bite you
@@ -230,6 +231,14 @@ two disagree, the README wins, and please fix this file.
   only the seed and the no-network fallback. This matters whenever the
   behavior under test has a PRRTE half — you cannot conclude anything
   about a launcher whose commit you cannot name.
+
+## What CI runs
+
+`.github/workflows/multinode.yaml` runs `build.sh` with `OMPI_SRC` set,
+then `run-tests.sh linux` and `run-mpi-tests.sh`, on every pull request to
+`master` that changes more than documentation. The other runners are not in
+CI. A change to `build.sh`, `swarm-common.sh`, the `Dockerfile` or the
+compose file is therefore a change to CI too.
 
 ## Adding a runner
 
