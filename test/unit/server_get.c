@@ -61,6 +61,10 @@
  *   WILDCARD rank                  -> job-level data handed to the callback
  *   WILDCARD, missing reserved key -> PMIX_ERR_NOT_FOUND, callback untouched
  *   WILDCARD, missing plain key    -> unchanged: success, empty payload
+ *   WILDCARD, waiting on the host,
+ *      when one proc departs       -> still waiting: the data is not that
+ *                                     proc's. The whole job departing does
+ *                                     answer it
  *   local rank not yet connected   -> parked, and answered PMIX_ERR_UNREACH
  *                                     by PMIx_server_finalize
  *   empty namespace, with a tracker
@@ -948,6 +952,93 @@ static void test_shmem3_published(void)
     PMIx_server_deregister_nspace(nspace, NULL, NULL);
 }
 
+/* A host that takes a direct modex request and answers it when told to */
+static pmix_modex_cbfunc_t dm_cbfunc = NULL;
+static void *dm_cbdata = NULL;
+
+static pmix_status_t dm_stub(const pmix_proc_t *proc, const pmix_info_t info[], size_t ninfo,
+                             pmix_modex_cbfunc_t cbfunc, void *cbdata)
+{
+    PMIX_HIDE_UNUSED_PARAMS(proc, info, ninfo);
+
+    dm_cbfunc = cbfunc;
+    dm_cbdata = cbdata;
+    return PMIX_SUCCESS;
+}
+
+/* Who is told when a proc departs.
+ *
+ * A request for data of the job, a node or an application names the
+ * WILDCARD rank. A name comparison that treats that as "any rank" takes it
+ * for a request that the departing proc was to answer, and tells the
+ * requester that the data is gone while the host is still fetching it.
+ * Only the whole job departing ends such a request; one proc departing
+ * ends the requests that name that proc. */
+static void test_departures(void)
+{
+    pmix_namespace_t *ns, *nptr = NULL;
+    pmix_peer_t *peer;
+    pmix_rank_info_t *info;
+    pmix_proc_t proc;
+    pmix_status_t rc;
+
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (0 == strcmp(ns->nspace, GETUT_NSPACE)) {
+            nptr = ns;
+        }
+    }
+    if (NULL == nptr || 0 == pmix_list_get_size(&nptr->ranks)) {
+        report("found a local rank to have depart", 0);
+        return;
+    }
+    info = (pmix_rank_info_t *) pmix_list_get_first(&nptr->ranks);
+    peer = PMIX_NEW(pmix_peer_t);
+    if (NULL == peer) {
+        report("created a peer to have depart", 0);
+        return;
+    }
+    PMIX_RETAIN(info);
+    peer->info = info;
+
+    pmix_host_server.direct_modex = dm_stub;
+
+    rc = do_get(GETUT_NSPACE, PMIX_RANK_WILDCARD, PMIX_FABRIC_COORDINATES, NULL, 0);
+    report("WILDCARD request waits on the host",
+           PMIX_SUCCESS == rc && !cb_fired && NULL != dm_cbfunc && 1 == parked_requesters());
+
+    pmix_server_purge_events(peer, NULL, PMIX_ERR_LOST_CONNECTION);
+    report("a peer departing leaves a WILDCARD request waiting",
+           !cb_fired && 1 == parked_requesters());
+
+    PMIX_LOAD_PROCID(&proc, GETUT_NSPACE, 1);
+    pmix_server_purge_events(NULL, &proc, PMIX_ERR_LOST_CONNECTION);
+    report("a proc departing leaves a WILDCARD request waiting",
+           !cb_fired && 1 == parked_requesters());
+
+    PMIX_LOAD_PROCID(&proc, GETUT_NSPACE, PMIX_RANK_WILDCARD);
+    pmix_server_purge_events(NULL, &proc, PMIX_ERR_NOT_FOUND);
+    report("the job departing answers a WILDCARD request",
+           cb_fired && PMIX_ERR_NOT_FOUND == cb_status && nothing_parked());
+
+    /* the host still owes us its answer, and is owed its reference back */
+    if (NULL != dm_cbfunc) {
+        dm_cbfunc(PMIX_ERR_NOT_FOUND, NULL, 0, dm_cbdata, NULL, NULL);
+    }
+    pmix_host_server.direct_modex = NULL;
+
+    /* a request that does name a proc */
+    rc = do_get(GETUT_NSPACE, info->pname.rank, "some.local.key", NULL, 0);
+    PMIX_LOAD_PROCID(&proc, GETUT_NSPACE, info->pname.rank + 1);
+    pmix_server_purge_events(NULL, &proc, PMIX_ERR_LOST_CONNECTION);
+    report("another proc departing leaves a proc's request waiting",
+           PMIX_SUCCESS == rc && !cb_fired && 1 == parked_requesters());
+    pmix_server_purge_events(peer, NULL, PMIX_ERR_LOST_CONNECTION);
+    report("the proc departing answers its request",
+           cb_fired && PMIX_ERR_LOST_CONNECTION == cb_status && nothing_parked());
+
+    PMIX_RELEASE(peer);
+}
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
@@ -1190,6 +1281,8 @@ int main(int argc, char **argv)
     }
 
     test_shmem3_published();
+
+    test_departures();
 
     /* --- a request still parked when the server finalizes ----------- */
     /* Same target as the IMMEDIATE case above, but willing to wait: rank 0
