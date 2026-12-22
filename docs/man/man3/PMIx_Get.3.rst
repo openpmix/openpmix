@@ -128,7 +128,9 @@ be used with the non-blocking form, since there is no ``val`` argument through
 which to pass the storage.
 
 As with all non-blocking PMIx APIs, callers of ``PMIx_Get_nb`` **must** keep the
-``proc`` and ``info`` arrays valid until ``cbfunc`` is invoked.
+``proc``, ``key``, and ``info`` arguments valid until ``cbfunc`` is invoked. The
+library does not copy the ``key`` string, so freeing it as soon as
+``PMIx_Get_nb`` returns can cause a different key to be requested.
 
 
 DIRECTIVES
