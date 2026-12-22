@@ -367,6 +367,16 @@ NFS export with ``root_squash``, owned by ``nobody``. Either gives up
 only availability: a client still refuses a server whose uid is not the
 one it expects. Clients and tools do not read the parameter.
 
+A server running as root applies a rule of the same kind, under the same
+parameter, to the file it reports its URI in (``report_uri``). It opens
+the path from ``/`` a component at a time and judges each directory it
+opened: every one, the file's own directory included, must pass the rule
+for the directories above a tmpdir, so a directory of the job's user does
+not. A symbolic link is followed only if root owns it. The file is then
+opened from the last directory, not by its path again. A server of any
+other user opens the name it was given: a directory shared by a project's
+group, say, is its user's to choose.
+
 Beside the TCP listener, every server opens its **local socket** - the
 ``usock`` transport's, in ``src/mca/ptl/usock/ptl_usock.c``:
 

@@ -22,7 +22,15 @@
  *   - a report file already there is reused only if it is ours, and is
  *     left 0644 whatever it was or the umask is; as root, another user's
  *     file stops the server and is left as it was
+ *   - pmix_ptl_base_open_safe_dir: every directory on the path is judged,
+ *     the last included, and a link followed only if root or our own user
+ *     owns it
+ *   - a server that is not root writes its report file in a directory
+ *     others may write, and through a link; as root, neither that
+ *     directory, nor one of another user's, nor another user's link is
+ *     gone through, unless ptl_base_tmpdir_check says so
  *
+ * The cases marked "as root" and "not root" each need a run as that user.
  * Each server runs in a child of its own.
  */
 
@@ -290,6 +298,205 @@ static void test_report_file(void)
     unlink(path);
 }
 
+/* open a directory with pmix_ptl_base_open_safe_dir: whether it opened
+ * `want`, or (NULL) refused it naming `named` - or, that NULL too, failed
+ * with `err` and judged nothing unsafe */
+static bool safe_dir(const char *dir, const char *want, const char *named, int err)
+{
+    pmix_ptl_unsafe_dir_t bad;
+    struct stat a, b;
+    size_t len;
+    bool ok;
+    int fd, e;
+
+    fd = pmix_ptl_base_open_safe_dir(dir, &bad);
+    e = errno;
+    if (0 > fd) {
+        if (NULL != want) {
+            fprintf(stderr, "%s: %s (%s: %s)\n", dir, strerror(e), bad.path,
+                    (NULL == bad.why) ? "-" : bad.why);
+            return false;
+        }
+        if (NULL == named) {
+            return NULL == bad.why && err == e;
+        }
+        /* the path has its links resolved, so look only at its end */
+        len = strlen(named);
+        return NULL != bad.why && EPERM == e && len <= strlen(bad.path) &&
+               0 == strcmp(bad.path + strlen(bad.path) - len, named);
+    }
+    ok = (NULL != want && 0 == fstat(fd, &a) && 0 == stat(want, &b) && a.st_dev == b.st_dev &&
+          a.st_ino == b.st_ino);
+    close(fd);
+    return ok;
+}
+
+static void test_safe_dir(void)
+{
+    char top[600], a[700], ab[800], lnk[700], path[900], cwd[PMIX_PATH_MAX];
+
+    snprintf(top, sizeof(top), "%s/safe", base);
+    snprintf(a, sizeof(a), "%s/a", top);
+    snprintf(ab, sizeof(ab), "%s/b", a);
+    snprintf(lnk, sizeof(lnk), "%s/l", top);
+    if (0 != mkdir(top, 0700) || 0 != mkdir(a, 0700) || 0 != mkdir(ab, 0700)) {
+        report("safe dir: fixture", 0, strerror(errno));
+        return;
+    }
+    report("safe dir: ours, below ours, is opened", safe_dir(ab, ab, NULL, 0), "it is not");
+    snprintf(path, sizeof(path), "%s//./b/../b/", a);
+    report("safe dir: ...by a path with //, . and ..", safe_dir(path, ab, NULL, 0), "it is not");
+    snprintf(path, sizeof(path), "%s/none", ab);
+    report("safe dir: one not there is ENOENT, and nothing is unsafe",
+           safe_dir(path, NULL, NULL, ENOENT), "it is not");
+    if (NULL != getcwd(cwd, sizeof(cwd)) && 0 == chdir(a)) {
+        report("safe dir: a relative path", safe_dir("b", ab, NULL, 0), "not opened");
+        report("safe dir: the one we are in", safe_dir("", a, NULL, 0), "not opened");
+        chmod(top, 0777);
+        report("safe dir: ...whose own path is walked", safe_dir("b", NULL, "/safe", 0),
+               "it is not");
+        chmod(top, 0700);
+        if (0 != chdir(cwd)) {
+            fprintf(stderr, "could not return to %s\n", cwd);
+        }
+    }
+
+    chmod(a, 0777);
+    report("safe dir: one above that others may write is refused, and named",
+           safe_dir(ab, NULL, "/safe/a", 0), "it is not");
+    chmod(a, 01777);
+    report("safe dir: ...and taken with the sticky bit", safe_dir(ab, ab, NULL, 0), "refused");
+    chmod(a, 0700);
+    chmod(ab, 0777);
+    report("safe dir: the last is judged the same", safe_dir(ab, NULL, "/safe/a/b", 0),
+           "it is not");
+    chmod(ab, 0700);
+
+    /* links of our own: relative, absolute, up, and in a loop */
+    snprintf(path, sizeof(path), "%s/b", lnk);
+    if (0 != symlink("a", lnk)) {
+        report("safe dir: fixture", 0, strerror(errno));
+        return;
+    }
+    report("safe dir: our link, relative, is followed", safe_dir(path, ab, NULL, 0), "it is not");
+    chmod(a, 0777);
+    report("safe dir: ...and where it leads is judged", safe_dir(path, NULL, "/safe/a", 0),
+           "it is not");
+    chmod(a, 0700);
+    (void) unlink(lnk);
+    if (0 != symlink(a, lnk)) {
+        report("safe dir: fixture", 0, strerror(errno));
+        return;
+    }
+    report("safe dir: ...an absolute one", safe_dir(path, ab, NULL, 0), "not followed");
+    (void) unlink(lnk);
+    if (0 != symlink("a/b/..", lnk)) {
+        report("safe dir: fixture", 0, strerror(errno));
+        return;
+    }
+    report("safe dir: ...one with .. in it", safe_dir(path, ab, NULL, 0), "not followed");
+    (void) unlink(lnk);
+    if (0 != symlink("l", lnk)) {
+        report("safe dir: fixture", 0, strerror(errno));
+        return;
+    }
+    report("safe dir: a loop of links is ELOOP", safe_dir(path, NULL, NULL, ELOOP), "it is not");
+    (void) unlink(lnk);
+
+    if (0 != geteuid()) {
+        fprintf(stdout, "  SKIP: another user's directory or link - not running as root\n");
+        return;
+    }
+    if (0 != symlink("a", lnk) || 0 != lchown(lnk, 4242, 4242)) {
+        report("safe dir as root: fixture", 0, strerror(errno));
+        return;
+    }
+    report("safe dir: as root, another user's link is not followed",
+           safe_dir(path, NULL, "/safe/l", 0), "it is");
+    (void) unlink(lnk);
+    if (0 != chown(ab, 4242, 4242)) {
+        report("safe dir as root: fixture", 0, strerror(errno));
+        return;
+    }
+    report("safe dir: ...nor another user's directory taken, as the last",
+           safe_dir(ab, NULL, "/safe/a/b", 0), "it is");
+}
+
+/* a server reporting to `path`, whether its init succeeded and, if so,
+ * wrote it. `real` is the same file by a path of its own */
+static bool reports_to(const char *tmpdir, const char *path, const char *real)
+{
+    char kept[1100], kreal[1100];
+    bool ok;
+
+    snprintf(kept, sizeof(kept), "%s.kept", path);
+    snprintf(kreal, sizeof(kreal), "%s.kept", real);
+    ok = (PMIX_SUCCESS == server_with(tmpdir, path, 022) && 0644 == mode_of(kreal));
+    (void) unlink(kept);
+    return ok;
+}
+
+static void test_report_dir(void)
+{
+    char tmpdir[600], dir[600], lnk[600], path[700], lpath[700];
+    struct stat st;
+
+    snprintf(tmpdir, sizeof(tmpdir), "%s/rt", base);
+    snprintf(dir, sizeof(dir), "%s/rd", base);
+    snprintf(lnk, sizeof(lnk), "%s/rl", base);
+    snprintf(path, sizeof(path), "%s/uri", dir);
+    snprintf(lpath, sizeof(lpath), "%s/uri", lnk);
+    if (0 != mkdir(tmpdir, 0700) || 0 != mkdir(dir, 0700) || 0 != symlink("rd", lnk)) {
+        report("report dir: fixture", 0, strerror(errno));
+        return;
+    }
+    report("a report file in our own directory is written", reports_to(tmpdir, path, path),
+           "it is not");
+    report("...and through a link of our own", reports_to(tmpdir, lpath, path), "it is not");
+
+    chmod(dir, 0777);
+    if (0 != geteuid()) {
+        report("not root: ...in a directory others may write", reports_to(tmpdir, path, path),
+               "it is not");
+        report("not root: ...and there through a link", reports_to(tmpdir, lpath, path),
+               "it is not");
+        chmod(dir, 0770);
+        report("not root: ...in one its group may write", reports_to(tmpdir, path, path),
+               "it is not");
+        chmod(dir, 0700);
+        fprintf(stdout, "  SKIP: the directories a root server reports in - not running as root\n");
+        return;
+    }
+    report("as root, one in a directory others may write stops the server",
+           PMIX_SUCCESS != server_with(tmpdir, path, 022), "started");
+    report("...and is not made", 0 != lstat(path, &st) && ENOENT == errno, "it is there");
+    setenv("PMIX_MCA_ptl_base_tmpdir_check", "warn", 1);
+    report("...but is written with ptl_base_tmpdir_check=warn", reports_to(tmpdir, path, path),
+           "it is not");
+    setenv("PMIX_MCA_ptl_base_tmpdir_check", "silent", 1);
+    report("...and with silent", reports_to(tmpdir, path, path), "it is not");
+    unsetenv("PMIX_MCA_ptl_base_tmpdir_check");
+    chmod(dir, 01777);
+    report("...and in one with the sticky bit", reports_to(tmpdir, path, path), "it is not");
+    chmod(dir, 0755);
+
+    if (0 != lchown(lnk, 4242, 4242)) {
+        report("report dir as root: fixture", 0, strerror(errno));
+        return;
+    }
+    report("as root, one through another user's link stops the server",
+           PMIX_SUCCESS != server_with(tmpdir, lpath, 022), "started");
+    report("...and is not made where the link leads", 0 != lstat(path, &st) && ENOENT == errno,
+           "it is there");
+    if (0 != chown(dir, 4242, 4242)) {
+        report("report dir as root: fixture", 0, strerror(errno));
+        return;
+    }
+    report("as root, one in another user's directory stops the server",
+           PMIX_SUCCESS != server_with(tmpdir, path, 022), "started");
+    report("...and is not made", 0 != lstat(path, &st) && ENOENT == errno, "it is there");
+}
+
 int main(void)
 {
     const char *tmp = getenv("TMPDIR");
@@ -312,6 +519,8 @@ int main(void)
     test_paths();
     test_unresolved();
     test_report_file();
+    test_safe_dir();
+    test_report_dir();
 
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", base);
     if (0 != system(cmd)) {

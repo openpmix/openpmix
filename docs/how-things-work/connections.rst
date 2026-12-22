@@ -257,7 +257,9 @@ process on the host reads it: the environment of the processes the
 server starts (see below) and the rendezvous files.
 
 The server can also report the URI on request (``ptl_base_report_uri``
-or the ``PMIX_TCP_REPORT_URI`` directive):
+or the ``PMIX_TCP_REPORT_URI`` directive). A server running as root writes
+to a file only where every directory on its path is root's - see "The
+tmpdirs" in :doc:`ptl`:
 
 .. list-table::
    :header-rows: 1

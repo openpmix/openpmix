@@ -167,6 +167,12 @@ should. The sections after this one give the full tables.
      - the server fails to initialize.
      - Use another directory, or set ``ptl_base_tmpdir_check`` to
        ``warn`` or ``silent``. See :ref:`label-sysadmin-containers`.
+   * - A server running as root is told to report its URI in a file
+       (``PMIX_TCP_REPORT_URI``) whose path goes through a directory or
+       symbolic link of another user's, or a directory others can write
+     - the server fails to initialize.
+     - Name a file below directories of root's, or set
+       ``ptl_base_tmpdir_check`` to ``warn`` or ``silent``.
    * - The temporary directory's path is long (macOS's default
        ``$TMPDIR``, for one)
      - the server fails to initialize: the socket's path is limited to
