@@ -381,6 +381,8 @@ static void lost_connection(pmix_peer_t *peer)
             if (!fin) {
                 pmix_server_rank_lost(peer->nptr, peer->info);
             }
+            /* finalized or lost, it is not here to be answered */
+            pmix_server_grp_peer_closed(peer);
         }
         /* The rank's count of live connections goes down whatever kind of
          * server this is - a launcher, which is a tool as well, counts the

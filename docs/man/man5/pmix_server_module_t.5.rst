@@ -228,6 +228,13 @@ requester identity: any ``PMIX_USERID`` or ``PMIX_GRPID`` a participant put in
 its directives |mdash| or any ``PMIX_REQUESTOR_PID`` or
 ``PMIX_REQUESTED_GRPID`` |mdash| is removed before the up-call.
 
+**Whether the participants of a collective may take part together is the
+host's decision.** The library checks that each local caller is one of the
+participants it names, and nothing about the others, which may belong to other
+jobs and other users. A host that restricts this must check the participants
+themselves, against its own record of who owns each job, and fail the
+operation if it does not allow it.
+
 ``publish`` carries ``PMIX_USERID`` and ``PMIX_GRPID`` but neither
 ``PMIX_REQUESTOR_PID`` nor ``PMIX_REQUESTED_GRPID``: its info array is the data
 being published, and the library adds nothing to it a host might take for a

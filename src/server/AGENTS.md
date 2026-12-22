@@ -2266,6 +2266,22 @@ fault paths `pmix_server_grp_peer_lost` (connection dropped) and
 `pmix_server_grp_member_left` (voluntary `PMIx_Group_leave`) both funnel
 to `account_departed`.
 
+**A block does not outlive its callers.** A client picks a group's ID and
+names its participants, so a block can wait on members that never call.
+`pmix_server_grp_peer_closed`, called by both paths that close a client's
+connection (`lost_connection` and `remove_client`) once `peer->closed` is
+set and any loss is accounted for, releases a block still collecting when
+none of its callers is connected. It leaves a block with `host_called`
+alone: the host or a posted `_grpcbfunc` holds that one. A lost caller's
+call stands while another caller is connected. `grp_member_joined` drops
+the calls a rank made on connections that have closed when it calls again,
+and corrects `nduplicate` for them. `pmix_server_group` refuses a peer
+with `PMIX_SERVER_MAX_GROUP_CALLS` calls on `grp_collectives`
+(`PMIX_ERR_OUT_OF_RESOURCE`). Covered by `test_callers_gone` in
+`test/unit/server_group.c`. The participants a caller names other than
+itself are not checked: that is the host's to decide
+(`docs/hosts/authorization.rst`).
+
 **Clients may not raise the group events only servers raise.** A client
 joins, accepts or declines through the group commands, and its server
 raises the event for it; an invitation's outcome is raised by the

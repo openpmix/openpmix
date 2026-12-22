@@ -1965,6 +1965,7 @@ static void remove_client(pmix_namespace_t *nptr, pmix_proc_t *p)
                  * subsequently "killed" by the host */
                 CLOSE_THE_SOCKET(peer->sd);
                 peer->closed = true;
+                pmix_server_grp_peer_closed(peer);
                 // remove it from our client array
                 pmix_pointer_array_set_item(&pmix_server_globals.clients, info->peerid, NULL);
                 PMIX_RELEASE(peer);

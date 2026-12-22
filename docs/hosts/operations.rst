@@ -41,6 +41,10 @@ For ``fence_nb``, ``connect`` and ``disconnect``, PMIx:
   If that status is an error, the host should fail the collective
   rather than complete it.
 
+**The host decides whether the participants may take part together.**
+PMIx does not check the participants a caller names other than itself.
+See "What the host decides" in :doc:`/hosts/authorization`.
+
 The host must use the job information it registered to know how many
 local participants to expect; that is why every job taking part in a
 collective with a local process must be registered, even one with no
