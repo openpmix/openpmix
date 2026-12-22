@@ -335,6 +335,41 @@ static void test_reserve_failure_preserves_contents(void)
     PMIX_DESTRUCT(&va);
 }
 
+/* A size whose length in bytes does not fit a size_t is refused, and the
+ * array left as it was. The first such size here comes to 4 bytes once the
+ * product wraps, which an allocator would gladly give; the largest is one
+ * no doubling reaches; and the last index has no size one larger. */
+static void test_size_overflow(void)
+{
+    pmix_value_array_t va;
+    const size_t wraps = (size_t) -1 / sizeof(int) + 2;
+    int v;
+
+    PMIX_CONSTRUCT(&va, pmix_value_array_t);
+    pmix_value_array_init(&va, sizeof(int));
+    for (v = 0; v < 5; v++) {
+        pmix_value_array_append_item(&va, &v);
+    }
+
+    report("overflow: reserve refuses a size whose bytes wrap",
+           PMIX_ERR_OUT_OF_RESOURCE == pmix_value_array_reserve(&va, wraps));
+    report("overflow: set_size refuses it",
+           PMIX_ERR_OUT_OF_RESOURCE == pmix_value_array_set_size(&va, wraps));
+    report("overflow: set_size refuses the largest size",
+           PMIX_ERR_OUT_OF_RESOURCE == pmix_value_array_set_size(&va, (size_t) -1));
+    report("overflow: get_item refuses the last index",
+           NULL == pmix_value_array_get_item(&va, (size_t) -1));
+    report("overflow: set_item refuses the last index",
+           PMIX_ERR_OUT_OF_RESOURCE == pmix_value_array_set_item(&va, (size_t) -1, &v));
+    report("overflow: size and room preserved",
+           5 == pmix_value_array_get_size(&va) && 8 == va.array_alloc_size);
+    report("overflow: contents preserved",
+           0 == PMIX_VALUE_ARRAY_GET_ITEM(&va, int, 0)
+               && 4 == PMIX_VALUE_ARRAY_GET_ITEM(&va, int, 4));
+
+    PMIX_DESTRUCT(&va);
+}
+
 /* Growth across several doublings, checking every element survives each
  * realloc. */
 static void test_many_appends(void)
@@ -492,6 +527,7 @@ int main(int argc, char **argv)
     test_remove_item_out_of_range();
     test_destruct_leaves_constructed_state();
     test_reserve_failure_preserves_contents();
+    test_size_overflow();
     test_many_appends();
     test_init_argument_checking();
     test_reinit_over_a_populated_array();

@@ -47,7 +47,7 @@ PMIX_CLASS_INSTANCE(pmix_value_array_t, pmix_object_t, pmix_value_array_construc
 
 int pmix_value_array_set_size(pmix_value_array_t *array, size_t size)
 {
-    size_t new_alloc;
+    size_t new_alloc, max;
     unsigned char *grown;
 
     /* The item size is what every offset in here is computed from, so a
@@ -59,12 +59,21 @@ int pmix_value_array_set_size(pmix_value_array_t *array, size_t size)
     }
 
     if (size > array->array_alloc_size) {
+        max = pmix_value_array_max_size(array);
+        if (PMIX_UNLIKELY(size > max)) {
+            return PMIX_ERR_OUT_OF_RESOURCE;
+        }
         /* Seed the doubling. array_alloc_size is 0 for an array that was
          * only PMIX_CONSTRUCT'd (or PMIX_VALUE_ARRAY_STATIC_INIT'd, or
          * whose pmix_value_array_reserve() ran out of memory), and
          * "0 <<= 1" is still 0 - so the old loop spun forever. */
         new_alloc = (0 == array->array_alloc_size) ? 1 : array->array_alloc_size;
         while (new_alloc < size) {
+            if (new_alloc > max / 2) {
+                /* doubling would pass the most the array can hold */
+                new_alloc = size;
+                break;
+            }
             new_alloc <<= 1;
         }
         /* Keep the old buffer until the new one is in hand: assigning the
