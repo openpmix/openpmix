@@ -342,6 +342,10 @@ PMIX_EXPORT pmix_status_t pmix_server_dmodex_answer(const pmix_proc_t *proc,
                                                     const pmix_info_t *info, size_t ninfo,
                                                     char **data, size_t *sz, bool *wait);
 
+/* Will this rank of ours post nothing more: was its process lost, or has it
+ * finalized and not initialized again? See pmix_server_dmodex.c. */
+bool pmix_server_rank_is_done(const pmix_rank_info_t *info);
+
 PMIX_EXPORT pmix_status_t pmix_server_abort(pmix_peer_t *peer, pmix_buffer_t *buf,
                                             pmix_op_cbfunc_t cbfunc, void *cbdata);
 
