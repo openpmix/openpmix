@@ -20,5 +20,6 @@ section.
    source-code
    frameworks
    gnu-autotools
+   testing
    sphinx
    rst-for-markdown-expats.rst

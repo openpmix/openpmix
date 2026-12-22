@@ -44,6 +44,10 @@ is only the nickname.
 | `run-bfrops-tests.sh` | Runs the `src/mca/bfrops` unit programs on Linux in an optimized `--enable-mca-dso` build, **and** moves one value of every PMIx data type between ranks on *different* nodes. The only place the peer-assigned bfrops module and the negotiated buffer type are observable at all. See §15. |
 | `run-gds-tests.sh` | Runs the `src/mca/gds` datastore suite. See §16. |
 | `run-ptl-tests.sh` | Runs `src/mca/ptl` -- the transport itself -- over real sockets between real hosts: node-local rendezvous discovery, a tool refusing to dial a server on another node, the inbound message-size ceiling, and an exhausted listener port range. See §17. |
+| `run-runtime-tests.sh` | Runs the `src/runtime` unit programs in debug and `--disable-debug` builds, then CPU binding of the progress thread and node identity through real servers. See §18. |
+| `run-server-tests.sh` | Runs the `src/server` request paths across separate servers, output forwarding against a persistent DVM, and the daemon under valgrind. See §19. |
+| `run-tool-tests.sh` | Runs `src/tool` against two DVMs on different nodes: a server on another node is refused, and output reaches a tool from remote nodes. See §20. |
+| `run-spawn-iof.sh` | Checks where the output of a job spawned by a client goes, with the tool, the spawner, and the child on different daemons. Linux only. See §21. |
 | `run-mpi-tests.sh` | Runs **Open MPI** jobs across the swarm, on the PMIx and PRRTE under test. Needs a build with `OMPI_SRC` set. See §22. |
 | `swarm-common.sh` | Sourced by all the scripts above: which swarm to drive (`PMIX_SWARM`), how to reach a node, and how to clean one. The three runners each carried their own copy of that once, and the copies drifted. |
 | `python/` | The swarm's own Python clients (`swarm_client.py`, `swarm_group.py`, `swarm_cpuset.py`, `swarm_datatypes.py`, `swarm_nonblocking.py`). |
@@ -1291,10 +1295,9 @@ Two mechanics are load-bearing:
   stage to a whole-process clean bill would make it permanently red and
   therefore ignored.
 
-The image carries no valgrind (it is a build image, and it is shared with
-the other swarm, so rebuilding it to add a package moves it under that
-swarm's feet). The stage installs valgrind into the one node it needs at
-run time and skips cleanly if there is no network to do that with.
+The image carries valgrind. On nodes started from an image built before it
+did, the stage installs it into the one node it needs at run time, and
+skips cleanly if there is no network to do that with.
 
 ---
 
