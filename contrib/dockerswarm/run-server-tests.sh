@@ -376,11 +376,9 @@ test_linux() {
     # ------------------------------------------------------------------
     banner "server library under valgrind"
     cleanup_swarm
-    # The image does not carry valgrind (it is a build image, not a debug
-    # one, and it is shared with the other swarm so rebuilding it to add a
-    # package moves it under that swarm's feet). Install it into the one
-    # node we need it on, at run time, and skip cleanly if there is no
-    # network to do that with.
+    # The image carries valgrind, but an image built before it did does
+    # not. Install it then into the one node we need it on, at run time,
+    # and skip cleanly if there is no network to do that with.
     if ! ON 1 'command -v valgrind >/dev/null 2>&1'; then
         ON 1 'apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq valgrind >/dev/null 2>&1' || true
     fi

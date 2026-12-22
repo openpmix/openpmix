@@ -193,8 +193,9 @@ two disagree, the README wins, and please fix this file.
   attributes PRRTE's leaks to PMIx, and a path match finds nothing at all.
   With the full path, PMIx frames read `/pmix-src/src/server/...` and
   PRRTE's read `/src/prrte/src/prted/pmix/...`, which separates them
-  cleanly. The image carries no valgrind, so the stage installs it into
-  the one node it needs at run time and skips if there is no network.
+  cleanly. The image carries valgrind; on nodes from an image built before
+  it did, the stage installs it at run time, and skips if there is no
+  network.
 
 - **A PMIx server takes no connection from another node, ever.** It
   listens on its local socket (`usock://`), and on TCP only for peers of
