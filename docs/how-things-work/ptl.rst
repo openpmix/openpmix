@@ -490,7 +490,13 @@ most specific to least:
   levels deep, and look at the system tmpdir itself for a system role -
   where a server of an earlier release writes its files, under the names
   it gives them (``pmix.<host>.tool.<pid>``, ``pmix.<host>.tool.<nspace>``). The same goes
-  for a ``PMIX_QUERY_AVAIL_SERVERS`` query. A file found this way, or at
+  for a ``PMIX_QUERY_AVAIL_SERVERS`` query. Such a search reads only a
+  directory owned by root, the searching process's own user, a user whose
+  server it takes, or an id from outside its user namespace; it reads each
+  file once, without waiting for an empty one to be filled; and it ends,
+  with what it has found, after 65536 entries in one directory, 4 MB read,
+  or two seconds. The query lists only files that pass the owner tests a
+  tool's search applies. A file found this way, or at
   a fixed name, is believed only of the server that wrote it: it must be
   the file at the name, with one name, that only its owner can write
   (else it is passed over); once connected, the kernel must say the

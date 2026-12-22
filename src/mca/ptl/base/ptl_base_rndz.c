@@ -434,22 +434,34 @@ bool pmix_ptl_base_system_owner_ok(const pmix_connection_t *cn)
     return cn->owner_known && pmix_ptl_base_uid_taken(cn->owner);
 }
 
+bool pmix_ptl_base_search_uid_ok(uid_t owner, bool local)
+{
+    if (pmix_ptl_base.server_expect_given) {
+        return pmix_ptl_base_expected_id("/proc/self/uid_map", (uint32_t) owner,
+                                         (uint32_t) pmix_ptl_base.server_expect_uid,
+                                         pmix_ptl_base.server_expect_userns);
+    }
+    /* root's only where the connect asked for a server running as root */
+    if (pmix_ptl_base_uid_taken(owner)) {
+        return true;
+    }
+    /* a group names users a file's owner does not say - but users named
+     * by PMIX_SERVER_UID are all there are */
+    return local && !pmix_ptl_base.server_uids.given && 0 < pmix_ptl_base.naccess_gids;
+}
+
 bool pmix_ptl_base_search_owner_ok(const pmix_connection_t *cn)
 {
     if (!cn->owner_known) {
         return true;
     }
-    if (pmix_ptl_base.server_expect_given) {
-        return pmix_ptl_base_expected_id("/proc/self/uid_map", (uint32_t) cn->owner,
-                                         (uint32_t) pmix_ptl_base.server_expect_uid,
-                                         pmix_ptl_base.server_expect_userns);
-    }
-    /* root's only where the connect asked for a server running as root */
-    if (pmix_ptl_base_uid_taken(cn->owner)) {
-        return true;
-    }
-    /* a group names users a file's owner does not say - but users named
-     * by PMIX_SERVER_UID are all there are */
-    return NULL != cn->local_uri && !pmix_ptl_base.server_uids.given &&
-           0 < pmix_ptl_base.naccess_gids;
+    return pmix_ptl_base_search_uid_ok(cn->owner, NULL != cn->local_uri);
+}
+
+bool pmix_ptl_base_search_dir_ok(uid_t owner, const char *uidmap)
+{
+    uint32_t out;
+
+    return 0 == owner || geteuid() == owner || pmix_ptl_base_search_uid_ok(owner, true) ||
+           PMIX_ERR_NOT_FOUND == pmix_util_id_to_parent(uidmap, (uint32_t) owner, &out);
 }

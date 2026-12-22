@@ -53,6 +53,11 @@
  * not followed - not even to a valid contact file - while that file named
  * itself is read.
  *
+ * A search ends at its limits on the entries of one directory, the bytes
+ * read and the time taken; it reads an empty file once; and it reads only
+ * a directory owned by root, our own user, a user whose server we take or
+ * an id from outside our user namespace.
+ *
  * Every file these open is close-on-exec: a program a child execs has
  * none of them (pmix_ptl_base_open_regular, pmix_fd_fopen_cloexec,
  * pmix_os_dirpath_open_file).
@@ -750,13 +755,13 @@ static void test_cloexec(const char *argv0)
 
 /* A search counts only the servers whose files say they run as a user
  * this process takes a server of. Two files whose servers both run - each
- * names a process that is running and says nothing of a lock - are found
- * by the walk. Both our own: they name two servers, and the search is
- * refused as finding too many. One of them another user's: it is passed
- * over before the servers are counted, and the search takes ours. Running
- * as root the file is given to another user; otherwise the owner the walk
- * recorded for it is set to another uid, as the walk records it for a
- * file of another user's */
+ * names a process that is running and says nothing of a lock. Both our own:
+ * they name two servers, and the search is refused as finding too many. One
+ * of them another user's: it is passed over before the servers are counted,
+ * and the search takes ours. Running as root the file is given to another
+ * user, and the walk does not read it; otherwise the owner the walk
+ * recorded for it is set to another uid, for the check of the servers found
+ * to drop */
 static void test_search_owner(void)
 {
     char dir[PMIX_PATH_MAX + 16], path[PMIX_PATH_MAX + 160], buf[256];
@@ -767,6 +772,7 @@ static void test_search_owner(void)
     pmix_status_t rc;
     FILE *fp;
     int n;
+    size_t want = (0 == geteuid()) ? 1 : 2;
 
     snprintf(dir, sizeof(dir), "%s.owner", searchdir);
     if (0 != mkdir(dir, 0700)) {
@@ -814,8 +820,8 @@ static void test_search_owner(void)
                 }
             }
         }
-        if (PMIX_SUCCESS != rc || 2 != pmix_list_get_size(&connections)) {
-            report("search owner: the other user's file is found by the walk", 0,
+        if (PMIX_SUCCESS != rc || want != pmix_list_get_size(&connections)) {
+            report("search owner: the walk returns only files it may read", 0,
                    PMIx_Error_string(rc));
         } else {
             rc = pmix_ptl_base_check_found(&connections);
@@ -1171,6 +1177,286 @@ static void test_query_servers(void)
     PMIX_QUERY_DESTRUCT(&query);
 }
 
+/* The query lists a server only from a file owned by a user whose server
+ * this process takes. A valid file naming a running server (its pid is this
+ * process's parent, and it claims no lock) is written beside the good one
+ * and given to another uid: the query must report the good server alone.
+ * Only root can give a file away, so otherwise the case is skipped. */
+static void test_query_foreign_owner(void)
+{
+    pmix_query_t query;
+    pmix_info_t *results = NULL, *sdata;
+    size_t nresults = 0, n, m, ndata;
+    pmix_status_t rc;
+    bool foreign_seen = false, good_seen = false;
+    char path[PMIX_PATH_MAX + 128], buf[256];
+    uid_t other = 4242;
+
+    if (0 != geteuid()) {
+        fprintf(stdout, "  (not running as root: a contact file of another uid is not "
+                        "checked against the query)\n");
+        return;
+    }
+    snprintf(buf, sizeof(buf), "foreignns.0;tcp4://127.0.0.1:4299\n6.1.0\n%lu\n0:0\nnow\n",
+             (unsigned long) getppid());
+    if (0 != write_file("pmix.test.foreign", buf)) {
+        report("query foreign owner: setup", 0, "could not write the file");
+        return;
+    }
+    snprintf(path, sizeof(path), "%s/pmix.test.foreign", searchdir);
+    if (0 != chmod(path, 0644) || 0 != chown(path, other, (gid_t) -1)) {
+        report("query foreign owner: setup", 0, "could not give the file to another user");
+        (void) unlink(path);
+        return;
+    }
+
+    PMIX_QUERY_CONSTRUCT(&query);
+    PMIx_Argv_append_nosize(&query.keys, PMIX_QUERY_AVAIL_SERVERS);
+    rc = PMIx_Query_info(&query, 1, &results, &nresults);
+    for (n = 0; n < nresults; n++) {
+        if (!PMIX_CHECK_KEY(&results[n], PMIX_SERVER_INFO_ARRAY) ||
+            PMIX_DATA_ARRAY != results[n].value.type) {
+            continue;
+        }
+        sdata = (pmix_info_t *) results[n].value.data.darray->array;
+        ndata = results[n].value.data.darray->size;
+        for (m = 0; m < ndata; m++) {
+            if (!PMIX_CHECK_KEY(&sdata[m], PMIX_SERVER_NSPACE)) {
+                continue;
+            }
+            if (0 == strcmp(sdata[m].value.data.string, "foreignns")) {
+                foreign_seen = true;
+            } else if (0 == strcmp(sdata[m].value.data.string, "goodns")) {
+                good_seen = true;
+            }
+        }
+    }
+    report("query foreign owner: the query succeeds past the other user's file",
+           PMIX_SUCCESS == rc, PMIx_Error_string(rc));
+    report("query foreign owner: the other user's server is not reported", !foreign_seen,
+           "a contact file owned by another uid was reported");
+    report("query foreign owner: our own server is still reported", good_seen,
+           "the good server was lost");
+    if (NULL != results) {
+        PMIX_INFO_FREE(results, nresults);
+    }
+    PMIX_QUERY_DESTRUCT(&query);
+    (void) unlink(path);
+}
+
+/* the servers a query for them lists - all, and those of `prefix` */
+static size_t count_queried(const char *prefix)
+{
+    pmix_query_t query;
+    pmix_info_t *results = NULL, *sdata;
+    size_t nresults = 0, n, m, ndata, count = 0;
+
+    PMIX_QUERY_CONSTRUCT(&query);
+    PMIx_Argv_append_nosize(&query.keys, PMIX_QUERY_AVAIL_SERVERS);
+    if (PMIX_SUCCESS != PMIx_Query_info(&query, 1, &results, &nresults)) {
+        nresults = 0;
+    }
+    for (n = 0; n < nresults; n++) {
+        if (!PMIX_CHECK_KEY(&results[n], PMIX_SERVER_INFO_ARRAY) ||
+            PMIX_DATA_ARRAY != results[n].value.type) {
+            continue;
+        }
+        sdata = (pmix_info_t *) results[n].value.data.darray->array;
+        ndata = results[n].value.data.darray->size;
+        for (m = 0; m < ndata; m++) {
+            if (PMIX_CHECK_KEY(&sdata[m], PMIX_SERVER_NSPACE) &&
+                0 == strncmp(sdata[m].value.data.string, prefix, strlen(prefix))) {
+                ++count;
+            }
+        }
+    }
+    if (NULL != results) {
+        PMIX_INFO_FREE(results, nresults);
+    }
+    PMIX_QUERY_DESTRUCT(&query);
+    return count;
+}
+
+static size_t count_searched(char *dir, char *prefix)
+{
+    pmix_list_t connections;
+    size_t count;
+
+    PMIX_CONSTRUCT(&connections, pmix_list_t);
+    (void) pmix_ptl_base_df_search(dir, prefix, false, NULL, 0, true, &connections);
+    count = pmix_list_get_size(&connections);
+    PMIX_LIST_DESTRUCT(&connections);
+    return count;
+}
+
+/* A search ends at its limit on the entries of a directory, on the bytes
+ * read and on time, with what it has found. Forty files name forty running
+ * servers; with no limit lowered every one is found, by both searches. */
+#define NLIMIT 40
+
+static void test_limits(void)
+{
+    char name[64], path[PMIX_PATH_MAX + 128], buf[256];
+    size_t entries = pmix_ptl_base.search_max_entries, bytes = pmix_ptl_base.search_max_bytes;
+    int msecs = pmix_ptl_base.search_max_msecs, n;
+    size_t len = 0, ns, nq;
+    bool made = true;
+
+    for (n = 0; n < NLIMIT; n++) {
+        snprintf(name, sizeof(name), "pmix.limit.%02d", n);
+        snprintf(buf, sizeof(buf), "limitns%02d.0;tcp4://127.0.0.1:43%02d\n6.1.0\n%lu\n0:0\nnow\n",
+                 n, n, (unsigned long) getppid());
+        len = strlen(buf);
+        made = (0 == write_file(name, buf)) && made;
+    }
+    ns = count_searched(searchdir, "pmix.limit.");
+    nq = count_queried("limitns");
+    report("limits: every file is found within them", made && NLIMIT == ns && NLIMIT == nq,
+           "files are missing");
+
+    pmix_ptl_base.search_max_entries = 5;
+    ns = count_searched(searchdir, "pmix.limit.");
+    nq = count_queried("limitns");
+    pmix_ptl_base.search_max_entries = entries;
+    report("limits: the tool search ends at the entry limit", 5 >= ns, "it went on");
+    report("limits: the query ends at the entry limit", 5 >= nq, "it went on");
+
+    /* the file that reaches the limit is read to its end. The query also
+     * reads the other files of the directory, which count as well */
+    pmix_ptl_base.search_max_bytes = 3 * len;
+    ns = count_searched(searchdir, "pmix.limit.");
+    nq = count_queried("limitns");
+    pmix_ptl_base.search_max_bytes = bytes;
+    report("limits: the tool search ends at the byte limit", 3 == ns, "wrong number of files");
+    report("limits: the query ends at the byte limit", 3 >= nq, "it went on");
+
+    pmix_ptl_base.search_max_msecs = 0;
+    ns = count_searched(searchdir, "pmix.limit.");
+    nq = count_queried("limitns");
+    pmix_ptl_base.search_max_msecs = msecs;
+    report("limits: the tool search ends at the time limit", 0 == ns, "it went on");
+    report("limits: the query ends at the time limit", 0 == nq, "it went on");
+
+    for (n = 0; n < NLIMIT; n++) {
+        snprintf(path, sizeof(path), "%s/pmix.limit.%02d", searchdir, n);
+        (void) unlink(path);
+    }
+}
+
+/* The tool search reads an empty file once, as the query does */
+static void test_df_search_empty(void)
+{
+    char name[64], path[PMIX_PATH_MAX + 128];
+    struct timeval t0, t1;
+    double secs;
+    bool made = true;
+    size_t ns;
+    int n;
+
+    for (n = 0; n < NEMPTY; n++) {
+        snprintf(name, sizeof(name), "pmix.empty.%02d", n);
+        made = (0 == write_file(name, "")) && made;
+    }
+    gettimeofday(&t0, NULL);
+    ns = count_searched(searchdir, "pmix.empty.");
+    gettimeofday(&t1, NULL);
+    secs = (double) (t1.tv_sec - t0.tv_sec) + (double) (t1.tv_usec - t0.tv_usec) / 1e6;
+    /* three waits of 10 ms for each would be a second and a half */
+    report("df_search: fifty empty contact files are passed over without waiting",
+           made && 0 == ns && secs < 1.0, "the search waited on the empty files");
+    for (n = 0; n < NEMPTY; n++) {
+        snprintf(path, sizeof(path), "%s/pmix.empty.%02d", searchdir, n);
+        (void) unlink(path);
+    }
+}
+
+/* The stream a contact file is read through is non-blocking: a file that
+ * is regular by its mode and whose reads wait is taken as empty */
+static void test_nonblocking(void)
+{
+    char path[PMIX_PATH_MAX + 128];
+    FILE *fp;
+    int flags = 0;
+
+    snprintf(path, sizeof(path), "%s/pmix.test.good", searchdir);
+    fp = pmix_ptl_base_open_regular(path, 0);
+    if (NULL != fp) {
+        flags = fcntl(fileno(fp), F_GETFL);
+        fclose(fp);
+    }
+    report("open_regular: the descriptor is non-blocking",
+           NULL != fp && 0 <= flags && 0 != (flags & O_NONBLOCK), "O_NONBLOCK is not set");
+}
+
+/* A search reads only a directory owned by root, our own user, a user
+ * whose server we take, or an id from outside our user namespace. The
+ * rule is checked anywhere; the searches, only by root, which can give the
+ * directory away */
+static void test_dir_owner(void)
+{
+    char dir[PMIX_PATH_MAX + 16], path[PMIX_PATH_MAX + 160];
+    char mapfile[PMIX_PATH_MAX + 128];
+    const char *nomap = "/nonexistent/uid_map";
+    uid_t other = (4242 == geteuid()) ? 4243 : 4242;
+    size_t ns, nq;
+    FILE *fp;
+
+    report("directory owner: root's and our own are searched",
+           pmix_ptl_base_search_dir_ok(0, nomap) &&
+               pmix_ptl_base_search_dir_ok(geteuid(), nomap), "one is not");
+    report("directory owner: another uid's is not", !pmix_ptl_base_search_dir_ok(other, nomap),
+           "it is searched");
+    /* a map of one id, our own: `other` is from outside it */
+    snprintf(mapfile, sizeof(mapfile), "%s/uidmap", searchdir);
+    if (NULL != (fp = fopen(mapfile, "w"))) {
+        fprintf(fp, "%lu %lu 1\n", (unsigned long) geteuid(), (unsigned long) geteuid());
+        fclose(fp);
+    }
+    report("directory owner: one from outside our user namespace is searched",
+           NULL != fp && pmix_ptl_base_search_dir_ok(other, mapfile), "it is not");
+    (void) unlink(mapfile);
+
+    if (0 != geteuid()) {
+        fprintf(stdout, "  (not running as root: a directory of another uid is not searched)\n");
+        return;
+    }
+    snprintf(dir, sizeof(dir), "%s.owner", searchdir);
+    snprintf(path, sizeof(path), "%s/pmix.o.file", dir);
+    if (0 != mkdir(dir, 0755) || NULL == (fp = fopen(path, "w"))) {
+        report("directory owner: setup", 0, "could not make the directory");
+        (void) rmdir(dir);
+        return;
+    }
+    fprintf(fp, "ownerns.0;tcp4://127.0.0.1:4298\n6.1.0\n%lu\n0:0\nnow\n",
+            (unsigned long) getppid());
+    fclose(fp);
+    ns = count_searched(dir, "pmix.o.");
+    report("directory owner: our file in our directory is found", 1 == ns, "it is not");
+    if (0 == chown(dir, other, (gid_t) -1)) {
+        ns = count_searched(dir, "pmix.o.");
+        report("directory owner: the tool search passes over another uid's directory", 0 == ns,
+               "it was searched");
+    } else {
+        report("directory owner: setup", 0, "could not give the directory away");
+    }
+    (void) unlink(path);
+    (void) rmdir(dir);
+
+    /* the query's own directory */
+    if (0 != chown(searchdir, other, (gid_t) -1)) {
+        report("directory owner: setup", 0, "could not give the directory away");
+        return;
+    }
+    nq = count_queried("goodns");
+    if (0 != chown(searchdir, geteuid(), (gid_t) -1)) {
+        report("directory owner: setup", 0, "could not take the directory back");
+    }
+    report("directory owner: the query passes over another uid's directory", 0 == nq,
+           "it was searched");
+    report("directory owner: and reads it once it is ours", 1 == count_queried("goodns"),
+           "the good server was lost");
+}
+
 static void cleanup(void)
 {
     char cmd[3 * PMIX_PATH_MAX];
@@ -1246,6 +1532,11 @@ int main(int argc, char **argv)
     test_df_search_depth();
     test_search_owner();
     test_query_servers();
+    test_query_foreign_owner();
+    test_limits();
+    test_df_search_empty();
+    test_nonblocking();
+    test_dir_owner();
     test_rndz_file();
     test_named_file();
     test_cloexec(argv[0]);

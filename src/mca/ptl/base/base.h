@@ -325,6 +325,11 @@ struct pmix_ptl_base_t {
     /* how many directories below the system tmpdir a search for a
      * server's rendezvous file descends - see pmix_ptl_base_df_search */
     int search_depth;
+    /* the limits on one such search - see PMIX_PTL_MAX_DIR_ENTRIES. Not
+     * tuning parameters: they are here so a test can lower them */
+    size_t search_max_entries;
+    size_t search_max_bytes;
+    int search_max_msecs;
     /* seconds a server gives an incoming connection to deliver its whole
      * connect-ack - see pmix_ptl_base_connection_handler */
     int connect_ack_timeout;
@@ -608,6 +613,14 @@ PMIX_EXPORT pmix_status_t pmix_ptl_base_parse_server_access(const char *spec);
  * ELOOP (EMLINK on some BSDs) for a symbolic link - for the rest */
 PMIX_EXPORT FILE *pmix_ptl_base_open_regular(const char *filename, off_t max);
 #define PMIX_PTL_MAX_TAG_LINES  64
+
+/* The limits on one search of a directory for servers' files: the entries
+ * looked at in each directory, the bytes read from the files found, and
+ * the time, in milliseconds, the search runs. At any of them the search
+ * ends with what it has found. */
+#define PMIX_PTL_MAX_DIR_ENTRIES  ((size_t) 64 * 1024)
+#define PMIX_PTL_MAX_SEARCH_BYTES ((size_t) 4 * 1024 * 1024)
+#define PMIX_PTL_MAX_SEARCH_MSECS 2000
 
 /* A line of a contact file, as pmix_getline reads one - NULL at the end,
  * on a read error or a NUL byte - taken from what is left of *budget
@@ -1108,6 +1121,17 @@ PMIX_EXPORT bool pmix_ptl_base_system_owner_ok(const pmix_connection_t *cn);
  * ptl_base_server_access names a group, which a file's owner does not say.
  * A file whose owner is not known is kept */
 PMIX_EXPORT bool pmix_ptl_base_search_owner_ok(const pmix_connection_t *cn);
+
+/* The same question of a file's owner, before the file is read: `local`
+ * says whether its server is taken to be on the local socket */
+PMIX_EXPORT bool pmix_ptl_base_search_uid_ok(uid_t owner, bool local);
+
+/* Whether a search for servers' files reads a directory `owner` owns:
+ * root, our own user, a user whose server this process takes
+ * (pmix_ptl_base_search_uid_ok), or an id from outside our user namespace,
+ * counted as root as pmix_ptl_base_check_tmpdirs counts it. `uidmap` is
+ * the map that says so (/proc/self/uid_map) */
+PMIX_EXPORT bool pmix_ptl_base_search_dir_ok(uid_t owner, const char *uidmap);
 
 /* The servers a search found: drop those whose files
  * pmix_ptl_base_search_owner_ok refuses, then PMIX_ERR_NOT_FOUND if none
