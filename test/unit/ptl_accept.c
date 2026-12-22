@@ -727,6 +727,11 @@ static bool build_blob_dups(pmix_byte_object_t *out)
 /* a uid for native's credential - and a tool's connect-ack - to claim in
  * place of our own */
 #define AC_OWN_UID ((uid_t) -1)
+/* A real credential to put in a TCP connect-ack in place of native's
+ * synthetic uid/gid bytes - used by the munge-over-TCP case */
+static const char *inject_cred = NULL;
+static size_t inject_cred_sz = 0;
+
 static uid_t ack_cred_uid = AC_OWN_UID;
 /* and a gid in place of our own */
 #define AC_OWN_GID ((gid_t) -1)
@@ -813,6 +818,7 @@ static char *build_ack_as_given(uint8_t flag, const char *nspace, pmix_rank_t ra
     pmix_ptl_hdr_t hdr;
     pmix_proc_t proc;
     char credbytes[sizeof(uid_t) + sizeof(gid_t)];
+    const char *cred = credbytes;
     size_t credlen = ack_badcred ? sizeof(uid_t) - 1 : sizeof(credbytes);
     uid_t euid = (AC_OWN_UID != ack_cred_uid) ? ack_cred_uid : geteuid();
     uid_t ruid = (AC_OWN_UID != ack_cred_uid) ? ack_cred_uid : getuid();
@@ -824,11 +830,15 @@ static char *build_ack_as_given(uint8_t flag, const char *nspace, pmix_rank_t ra
 
     memcpy(credbytes, &euid, sizeof(uid_t));
     memcpy(credbytes + sizeof(uid_t), &egid, sizeof(gid_t));
+    if (NULL != inject_cred) {
+        cred = inject_cred;
+        credlen = inject_cred_sz;
+    }
 
     if (ack_local && !truncate) {
         (void) ruid;
         (void) rgid;
-        return build_local(flag, nspace, rank, psec, credbytes, credlen, blob, sz);
+        return build_local(flag, nspace, rank, psec, cred, credlen, blob, sz);
     }
 
     PMIX_LOAD_PROCID(&proc, nspace, rank);
@@ -862,7 +872,7 @@ static char *build_ack_as_given(uint8_t flag, const char *nspace, pmix_rank_t ra
         return msg;
     }
     PMIX_PTL_PUT_U32(credlen);
-    PMIX_PTL_PUT_BLOB(credbytes, credlen);
+    PMIX_PTL_PUT_BLOB(cred, credlen);
     PMIX_PTL_PUT_U8(flag);
     if (PMIX_SIMPLE_CLIENT != flag) {
         PMIX_PTL_PUT_U32(ruid);
@@ -1713,6 +1723,101 @@ static int case_local_munge_other(void)
     }
     return expect_status("a local client with another uid's munge credential", reply,
                          PMIX_ERR_INVALID_CRED);
+}
+
+/* The same credential presented over TCP by a process that is not its
+ * owner is refused. A munge credential carries no tie to the connection it
+ * arrives on, so over TCP the server requires the credential's uid to be
+ * the owner the kernel names for the connection, as the native module
+ * already does. Here the credential is made as AC_MUNGE_UID (the rank's
+ * registered uid, so it passes the claim comparison) but the connection is
+ * owned by this process (root), so the owner check refuses it. Needs
+ * legacy clients, munge and root. */
+static int case_tcp_munge_other(void)
+{
+#if !PMIX_ENABLE_LEGACY_CLIENTS
+    fprintf(stdout, "    SKIP: needs legacy clients\n");
+    return CHILD_PASS;
+#else
+    pmix_psec_module_t *mod;
+    pmix_byte_object_t cred;
+    pmix_peer_t *peer;
+    pmix_info_t dir;
+    uint32_t server_uid = 0;
+    char buf[4096], *msg;
+    size_t got = 0, sz;
+    ssize_t rd;
+    int pfd[2], status, sd = -1;
+    pid_t pid;
+    pmix_status_t reply;
+
+    if (0 != geteuid()) {
+        fprintf(stdout, "    SKIP: needs root\n");
+        return CHILD_PASS;
+    }
+    setenv("PMIX_MCA_psec", "munge,native", 1);
+    setenv("PMIX_MCA_ptl_base_legacy_clients", "1", 1);
+    if (PMIX_SUCCESS != start_server(&mymodule, true, AC_MUNGE_UID)) {
+        return CHILD_SETUP;
+    }
+    mod = pmix_psec_base_assign_module("munge");
+    if (NULL == mod || 0 != strcmp(mod->name, "munge")) {
+        fprintf(stdout, "    SKIP: munge is not active\n");
+        return CHILD_PASS;
+    }
+    if (0 != pipe(pfd)) {
+        return CHILD_SETUP;
+    }
+    fflush(stdout);
+    pid = fork();
+    if (0 > pid) {
+        return CHILD_SETUP;
+    }
+    if (0 == pid) {
+        close(pfd[0]);
+        if (0 != setuid(AC_MUNGE_UID)) {
+            _exit(CHILD_SETUP);
+        }
+        PMIX_BYTE_OBJECT_CONSTRUCT(&cred);
+        peer = PMIX_NEW(pmix_peer_t);
+        peer->protocol = PMIX_PROTOCOL_V2;
+        PMIX_INFO_LOAD(&dir, PMIX_PSEC_SERVER_UID, &server_uid, PMIX_UINT32);
+        if (PMIX_SUCCESS != mod->create_cred((struct pmix_peer_t *) peer, &dir, 1, NULL, NULL,
+                                             &cred) ||
+            (ssize_t) cred.size != write(pfd[1], cred.bytes, cred.size)) {
+            _exit(CHILD_SETUP);
+        }
+        _exit(CHILD_PASS);
+    }
+    close(pfd[1]);
+    while (got < sizeof(buf) && 0 < (rd = read(pfd[0], buf + got, sizeof(buf) - got))) {
+        got += (size_t) rd;
+    }
+    close(pfd[0]);
+    if (pid != waitpid(pid, &status, 0) || !WIFEXITED(status) ||
+        CHILD_PASS != WEXITSTATUS(status) || 0 == got) {
+        return CHILD_SETUP;
+    }
+    /* a pre-v7 client over TCP (ack_local stays false) */
+    ack_version = "5.0.11";
+    ack_bfrops = "v41";
+    inject_cred = buf;
+    inject_cred_sz = got;
+    msg = build_ack(PMIX_SIMPLE_CLIENT, AC_NSPACE, 0, "munge", NULL, false, &sz);
+    reply = send_ack(msg, sz, &sd);
+    free(msg);
+    inject_cred = NULL;
+    inject_cred_sz = 0;
+    if (0 <= sd) {
+        close(sd);
+    }
+    if (0 != nclient_connected) {
+        fprintf(stdout, "    the host was asked about the client\n");
+        return CHILD_FAIL;
+    }
+    return expect_status("a TCP client presenting another process's munge credential", reply,
+                         PMIX_ERR_INVALID_CRED);
+#endif
 }
 
 static int run_local_identity_client(void)
@@ -6894,6 +6999,8 @@ int main(int argc, char **argv)
              case_local_claim);
     run_case("a client on the local transport with another uid's munge credential and its "
              "rank's token is refused before the host is asked", case_local_munge_other);
+    run_case("a client over TCP presenting another process's munge credential is refused",
+             case_tcp_munge_other);
     run_case("a client on the local transport has its process's groups recorded",
              run_local_groups_client);
     run_case("a tool on the local transport claiming one of its process's groups acts "
