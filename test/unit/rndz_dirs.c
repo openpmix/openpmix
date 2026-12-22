@@ -134,8 +134,9 @@ static bool find_file(const char *dir, const char *prefix, const char *suffix, c
         nl = strlen(ep->d_name);
         if (nl >= pl + sl && 0 == strncmp(ep->d_name, prefix, pl) &&
             0 == strcmp(ep->d_name + nl - sl, suffix)) {
-            snprintf(path, len, "%s/%s", dir, ep->d_name);
-            found = is_file(path);
+            nl = (size_t) snprintf(path, len, "%s/%s", dir, ep->d_name);
+            /* a path cut short names some other file, or none */
+            found = nl < len && is_file(path);
         }
     }
     closedir(dp);
