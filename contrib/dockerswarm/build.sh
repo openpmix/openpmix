@@ -114,6 +114,12 @@ BUILD_EXAMPLES="$GROUP_EXAMPLES group_die connect_die group_leave $EVENT_EXAMPLE
 # cannot run on macOS at all (no CPU-binding API behind hwloc_get_cpubind).
 PYTHON_BINDINGS="${PYTHON_BINDINGS:-yes}"
 
+# Optional Open MPI checkout, built against the PMIx and PRRTE installed here
+# and driven by run-mpi-tests.sh.  Off by default: it is the longest build of
+# the three.  The checkout must be autogen'd and NOT configured in-tree, since
+# configure runs VPATH over a read-only bind mount of it.  Linux only.
+OMPI_SRC="${OMPI_SRC:-}"
+
 mode="${1:-linux}"
 
 # --- make the source tree VPATH-ready (idempotent) --------------------------
@@ -153,6 +159,37 @@ EOF
     fi
 }
 
+# --- check a borrowed source tree, and make it buildable read-only ----------
+# The Open MPI tree is lent to us, so an in-tree build there is not ours to
+# distclean: say what is wrong and stop.
+prep_ompi_src() {
+    if [ ! -x "$OMPI_SRC/configure" ]; then
+        echo "OMPI_SRC=$OMPI_SRC has no configure script -- run ./autogen.pl there" >&2
+        exit 2
+    fi
+    if [ -f "$OMPI_SRC/config.status" ] || [ -f "$OMPI_SRC/Makefile" ]; then
+        echo "OMPI_SRC=$OMPI_SRC holds an in-tree build, which a VPATH build" \
+             "cannot use -- run 'make distclean' there" >&2
+        exit 2
+    fi
+    # Automake writes a scanner's generated .c beside its .l, in the SOURCE
+    # directory, which the builder mounts read-only.  Generate it here, the
+    # way automake would.  The file is git-ignored in that tree.
+    local lfile cfile prefix
+    while IFS= read -r lfile; do
+        [ -n "$lfile" ] || continue
+        cfile="${lfile%.l}.c"
+        [ -f "$cfile" ] && continue
+        command -v flex >/dev/null 2>&1 || {
+            echo "flex is needed to generate $cfile" >&2; exit 2; }
+        prefix="$(sed -n 's/^AM_LFLAGS *= *-P//p' "$(dirname "$lfile")/Makefile.am" | head -1)"
+        echo ">>> flex $lfile"
+        flex ${prefix:+"-P$prefix"} -o "$cfile" "$lfile"
+    done <<EOF
+$(find "$OMPI_SRC/opal" "$OMPI_SRC/ompi" -name '*.l')
+EOF
+}
+
 # --- (re)build the base image if needed -------------------------------------
 build_image() {
     if [ "${1:-}" = force ] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
@@ -168,6 +205,13 @@ build_image() {
 
 # --- Linux build (in a builder container, into the shared volume) -----------
 build_linux() {
+    local ompi_mount=()
+    if [ -n "$OMPI_SRC" ]; then
+        [ -d "$OMPI_SRC" ] || { echo "OMPI_SRC=$OMPI_SRC is not a directory" >&2; exit 2; }
+        OMPI_SRC="$(cd "$OMPI_SRC" && pwd)"
+        prep_ompi_src
+        ompi_mount=(-v "$OMPI_SRC":/ompi-src:ro)
+    fi
     prep_srcdir
     build_image
     docker volume create "$VOLUME" >/dev/null
@@ -181,6 +225,7 @@ build_linux() {
         -e PRRTE_REPO="$PRRTE_REPO" \
         -e PRRTE_REF="$PRRTE_REF" \
         ${PRRTE_MOUNT[@]+"${PRRTE_MOUNT[@]}"} \
+        ${ompi_mount[@]+"${ompi_mount[@]}"} \
         "$IMAGE" bash -euo pipefail -c '
             jobs=$(nproc)
 
@@ -368,9 +413,36 @@ build_linux() {
                 fi
             fi
 
+            # Open MPI, if a checkout was mounted.  --with-prrte names the
+            # install above, so mpirun runs this PRRTE and this PMIx.  Fortran
+            # and OpenSHMEM are off because nothing here uses them.
+            if [ -d /ompi-src ]; then
+                echo ">>>> Open MPI VPATH build -> /opt/prte/ompi"
+                mkdir -p /opt/prte/vpath-ompi && cd /opt/prte/vpath-ompi
+                ompi_args="--prefix=/opt/prte/ompi --with-pmix=/opt/prte/pmix --with-prrte=/opt/prte/prte --disable-mpi-fortran --disable-oshmem --disable-sphinx"
+                if [ ! -f config.status ] || [ /ompi-src/configure -nt config.status ] ||
+                   [ "$(cat .configure-args 2>/dev/null)" != "$ompi_args" ]; then
+                    cd / && rm -rf /opt/prte/vpath-ompi && mkdir -p /opt/prte/vpath-ompi
+                    cd /opt/prte/vpath-ompi
+                    /ompi-src/configure $ompi_args
+                    echo "$ompi_args" > .configure-args
+                fi
+                make -j"$jobs"
+                make install
+
+                echo ">>>> MPI test programs -> /opt/prte/ompi/bin"
+                /opt/prte/ompi/bin/mpicc -O0 -g -o /opt/prte/ompi/bin/ring_c \
+                    /ompi-src/examples/ring_c.c
+                /opt/prte/ompi/bin/mpicc -O0 -g -Wall -o /opt/prte/ompi/bin/mpi_exchange \
+                    /pmix-src/contrib/dockerswarm/mpi_exchange.c
+            fi
+
             # runtime env for login shells (node-entrypoint handles ld.so)
             printf "export PATH=/opt/prte/prte/bin:/opt/prte/tests:\$PATH\nexport LD_LIBRARY_PATH=/opt/prte/prte/lib:/opt/prte/pmix/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\nexport PYTHONPATH=/opt/prte/tests-python:/opt/prte/tests-examples\${PYTHONPATH:+:\$PYTHONPATH}\n" \
                 > /opt/prte/env.sh
+            if [ -d /ompi-src ]; then
+                printf "export PATH=/opt/prte/ompi/bin:\$PATH\n" >> /opt/prte/env.sh
+            fi
             echo ">>>> done: PMIx in /opt/prte/pmix, PRRTE in /opt/prte/prte, tests in /opt/prte/tests"
         '
     echo ">>> Linux build complete."

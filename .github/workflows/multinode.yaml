@@ -1,0 +1,101 @@
+# Build PMIx from the pull request, PRRTE master against it, and Open MPI main
+# against both, then run tests across the ten container "nodes" of
+# contrib/dockerswarm. Each node has its own prted, so its own PMIx server.
+# Everything here can be run by hand: see contrib/dockerswarm/README.md.
+name: Multi-node
+
+on:
+  pull_request:
+    branches: [master]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# a new push replaces the run of the one before it
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    # names bash explicitly so that pipefail is set
+    shell: bash
+
+jobs:
+  swarm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PYTHON_BINDINGS: 'no'
+      OMPI_SRC: ${{ github.workspace }}/ompi
+    steps:
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends autoconf automake libtool flex
+
+    - name: Git clone OpenPMIx
+      uses: actions/checkout@v6
+      with:
+        submodules: recursive
+        path: pmix
+
+    - name: Git clone Open MPI
+      uses: actions/checkout@v6
+      with:
+        submodules: recursive
+        repository: open-mpi/ompi
+        ref: main
+        path: ompi
+
+    # three steps that do not depend on each other
+    - name: Prepare the sources and the node image
+      run: |
+        mkdir -p logs
+        (cd pmix && ./autogen.pl) > logs/autogen-pmix.log 2>&1 & pmix=$!
+        (cd ompi && ./autogen.pl) > logs/autogen-ompi.log 2>&1 & ompi=$!
+        docker build -t pmix-swarm:latest pmix/contrib/dockerswarm > logs/image.log 2>&1 & image=$!
+        rc=0
+        wait $pmix  || { rc=1; tail -50 logs/autogen-pmix.log; }
+        wait $ompi  || { rc=1; tail -50 logs/autogen-ompi.log; }
+        wait $image || { rc=1; tail -50 logs/image.log; }
+        exit $rc
+
+    - name: Build PMIx, PRRTE and Open MPI
+      run: |
+        echo "PMIx     $(git -C pmix log -1 --oneline)"
+        echo "Open MPI $(git -C ompi log -1 --oneline)"
+        pmix/contrib/dockerswarm/build.sh 2>&1 | tee logs/build.log
+
+    - name: Start the nodes
+      working-directory: pmix/contrib/dockerswarm
+      run: docker compose up -d
+
+    - name: Run the PMIx tests
+      run: pmix/contrib/dockerswarm/run-tests.sh linux 2>&1 | tee logs/run-tests.log
+      timeout-minutes: 15
+
+    # reported even if the PMIx tests failed
+    - name: Run the Open MPI tests
+      if: ${{ success() || (failure() && hashFiles('logs/run-tests.log') != '') }}
+      run: pmix/contrib/dockerswarm/run-mpi-tests.sh 2>&1 | tee logs/run-mpi-tests.log
+      timeout-minutes: 15
+
+    - name: Collect logs
+      if: ${{ failure() }}
+      run: |
+        docker run --rm -v pmix-build:/opt/prte:ro -v "$PWD/logs":/logs pmix-swarm:latest \
+            sh -c 'for d in pmix prte ompi; do
+                       cp /opt/prte/vpath-$d/config.log /logs/config-$d.log
+                   done; chmod -R a+rX /logs' || true
+
+    - name: Upload logs
+      if: ${{ failure() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: multinode-logs
+        path: logs
