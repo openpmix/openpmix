@@ -23,6 +23,7 @@
 
 #include "src/include/pmix_config.h"
 
+#include <stdint.h>
 #include <string.h>
 #ifdef HAVE_STRINGS_H
 #    include <strings.h>
@@ -102,6 +103,17 @@ static inline int pmix_value_array_init(pmix_value_array_t *array, size_t item_s
 }
 
 /**
+ *  The most elements the array can hold: no object is larger than
+ *  PTRDIFF_MAX bytes, and within that the size in bytes cannot wrap.
+ *  The item size must not be zero.
+ */
+
+static inline size_t pmix_value_array_max_size(const pmix_value_array_t *array)
+{
+    return (size_t) PTRDIFF_MAX / array->array_item_sizeof;
+}
+
+/**
  *  Reserve space in the array for new elements, but do not change the size.
  *
  *  @param   array   The input array (IN).
@@ -125,6 +137,9 @@ static inline int pmix_value_array_reserve(pmix_value_array_t *array, size_t siz
     }
 
     if (size > array->array_alloc_size) {
+        if (PMIX_UNLIKELY(size > pmix_value_array_max_size(array))) {
+            return PMIX_ERR_OUT_OF_RESOURCE;
+        }
         /* Hold the new pointer aside: on failure realloc() leaves the old
          * allocation valid, and the previous code overwrote it with NULL -
          * leaking the buffer and discarding elements the caller still
@@ -200,6 +215,10 @@ PMIX_EXPORT int pmix_value_array_set_size(pmix_value_array_t *array, size_t size
 
 static inline void *pmix_value_array_get_item(pmix_value_array_t *array, size_t item_index)
 {
+    /* the last index has no size one larger: item_index + 1 is 0 */
+    if (PMIX_UNLIKELY(SIZE_MAX == item_index)) {
+        return NULL;
+    }
     if (item_index >= array->array_size
         && PMIX_SUCCESS != pmix_value_array_set_size(array, item_index + 1)) {
         return NULL;
@@ -244,6 +263,10 @@ static inline int pmix_value_array_set_item(pmix_value_array_t *array, size_t it
                                             const void *item)
 {
     int rc;
+    /* the last index has no size one larger: item_index + 1 is 0 */
+    if (PMIX_UNLIKELY(SIZE_MAX == item_index)) {
+        return PMIX_ERR_OUT_OF_RESOURCE;
+    }
     if (item_index >= array->array_size
         && PMIX_SUCCESS != (rc = pmix_value_array_set_size(array, item_index + 1))) {
         return rc;
