@@ -59,52 +59,6 @@ if [ -d "$PRRTE_REPO" ]; then
     PRRTE_REPO=/prrte-repo
 fi
 
-# the group example programs that exercise the construction methods; built as
-# standalone clients against the installed PMIx and launched by prterun/prun.
-# run-tests.sh drives the construction methods plus three fault/notification
-# exercisers: group_die and connect_die (a participant leaves before
-# contributing) drive the lost-connection accounting, and group_leave (a member
-# voluntarily departs a live group) drives the group-leave notification path.
-#
-# The EVENT_EXAMPLES exercise the dynamic, event-driven group operations and
-# their fault paths, and are driven by the companion run-group-events.sh:
-# group_invite (leader invites, invitees join, the group forms and every member
-# is notified of completion), group_invite_timeout (an invitee never responds,
-# so the leader's PMIX_TIMEOUT fires, reports the non-responder, and forms the
-# group on those that accepted), group_invite_decline (an invitee explicitly
-# declines, so the construct resolves immediately -- no timeout -- reporting the
-# decliner and forming the group on those that accepted), group_invite_abort (an
-# invitee declines an all-or-nothing invite -- no PMIX_GROUP_OPTIONAL -- so the
-# whole construct aborts and every participant is notified),
-# group_invite_others (the leader tries to invite the others without joining,
-# which is not a legal group and is refused),
-# group_invite_suppress (the leader also registers an ordinary handler for
-# PMIX_GROUP_INVITE_ACCEPTED that ends the event chain, which used to suppress
-# the library's own answer counter and hang the invite forever -- openpmix#4059),
-# group_invite_nb (the leader invites with PMIx_Group_invite_nb and the invitees
-# accept with a real PMIx_Group_join_nb callback: the non-blocking invite used to
-# announce nothing at all, and join used to complete before the construct
-# resolved, returning no group data), and
-# group_destruct_die (a member is lost mid PMIx_Group_destruct, so the destruct
-# must complete on the survivors -- the destruct analog of group_die).
-GROUP_EXAMPLES="group group_bootstrap group_dmodex group_lcl_cid asyncgroup multi_nspace_group"
-EVENT_EXAMPLES="group_invite group_invite_others group_invite_suppress group_invite_nb group_invite_timeout group_invite_decline group_invite_abort group_destruct_die group_construct_abort group_daemon_fail"
-# The topology/locality exerciser, driven by run-topology.sh: every rank loads
-# the topology its LOCAL server handed it (the hwloc shmem segment, or XML as
-# the fallback -- neither path exists in a standalone process) and then compares
-# PMIX_LOCALITY_STRING with every peer. It has to run across real nodes: a
-# single-host run cannot tell a correct answer from one that calls everything
-# local, and the producer/consumer mismatch this catches made every process
-# report NO shared locality with its own node-mates.
-TOPO_EXAMPLES="topology"
-# The spawned-job output-forwarding exerciser, driven by run-spawn-iof.sh: a
-# client-issued PMIx_Spawn that names no output directives, so the child job
-# should be treated the way its parent is being treated. It has to run across
-# real nodes because the question is which daemon holds the subscription and
-# which one the output arrives at -- co-located, it passes against a library
-# that routes nothing. See docs/how-things-work/iof_inheritance.rst.
-IOF_EXAMPLES="spawn_iof"
-BUILD_EXAMPLES="$GROUP_EXAMPLES group_die connect_die group_leave $EVENT_EXAMPLES $TOPO_EXAMPLES $IOF_EXAMPLES"
 
 # The Python bindings are built with PMIx (--enable-python-bindings) and staged,
 # together with the maintained test scripts from test/python and the swarm's own

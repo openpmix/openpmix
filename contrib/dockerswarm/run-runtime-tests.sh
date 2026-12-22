@@ -12,6 +12,7 @@
 # library -- against your live openpmix tree.
 #
 #   ./run-runtime-tests.sh linux    # in the swarm's containers
+#   ./run-runtime-tests.sh cluster  # on a real cluster: README section 23
 #   ./run-runtime-tests.sh macos    # natively, optimized configuration
 #
 # WHY THIS EXISTS
@@ -249,27 +250,26 @@ test_cpu_binding() {
 ########################################################################
 
 test_linux() {
-    swarm_up_or_die
+    suite_preflight 4 || return
 
-    if ! docker volume inspect "$VOLUME" >/dev/null 2>&1; then
-        bad "build volume $VOLUME missing -- run ./build.sh first"
-        return
+    if [ "$HARNESS_MODE" = cluster ]; then
+        skp "container only: stages 1-3, which build a PMIx of their own"
+    else
+        echo "    suite: $RUNTIME_PROGS"
+
+        banner "stage 1: --enable-debug (asserts live; the affinity path compiles)"
+        build_and_run "debug build" \
+            "--prefix=/opt/prte/pmix-rt-dbg --enable-debug --enable-devel-check" \
+            /opt/prte/tests-runtime/debug
+
+        banner "stage 2: --disable-debug (the configuration users actually get)"
+        build_and_run "optimized build" \
+            "--prefix=/opt/prte/pmix-rt-opt --disable-debug --disable-devel-check" \
+            /opt/prte/tests-runtime/opt
+
+        banner "stage 3: progress-thread CPU binding through PMIx_Init"
+        test_cpu_binding /opt/prte/tests-runtime/debug
     fi
-
-    echo "    suite: $RUNTIME_PROGS"
-
-    banner "stage 1: --enable-debug (asserts live; the affinity path compiles)"
-    build_and_run "debug build" \
-        "--prefix=/opt/prte/pmix-rt-dbg --enable-debug --enable-devel-check" \
-        /opt/prte/tests-runtime/debug
-
-    banner "stage 2: --disable-debug (the configuration users actually get)"
-    build_and_run "optimized build" \
-        "--prefix=/opt/prte/pmix-rt-opt --disable-debug --disable-devel-check" \
-        /opt/prte/tests-runtime/opt
-
-    banner "stage 3: progress-thread CPU binding through PMIx_Init"
-    test_cpu_binding /opt/prte/tests-runtime/debug
 
     banner "stage 4: node identity across real servers"
     # NOTE: unlike stages 1-3, this one runs against the PMIx that ./build.sh
@@ -284,23 +284,7 @@ test_linux() {
     # must get an answer, which it only does if its server's idea of "this
     # node" matches the name the job was described with.
     local out rc
-    # Build it in a docker run, not on a node: the nodes mount the build
-    # volume READ-ONLY, so a compile there fails at the link step with
-    # "cannot open output file ... Read-only file system".
-    #
-    # -rpath, not just -L: prted does not give its children a login shell, so
-    # the LD_LIBRARY_PATH env.sh sets is not in scope for them and every rank
-    # dies with "libpmix.so.2: cannot open shared object file".
-    if ! docker run --rm \
-            -v "$root":/pmix-src:ro \
-            -v "$VOLUME":/opt/prte \
-            "$IMAGE" bash -euo pipefail -c '
-                mkdir -p /opt/prte/tests-runtime
-                gcc -O0 -g -o /opt/prte/tests-runtime/simple_resolve \
-                    /pmix-src/examples/simple_resolve.c \
-                    -I/opt/prte/pmix/include -I/pmix-src/examples \
-                    -L/opt/prte/pmix/lib -lpmix -Wl,-rpath,/opt/prte/pmix/lib
-            '; then
+    if ! build_examples /opt/prte/tests-runtime simple_resolve; then
         skp "resolve: could not build simple_resolve against the volume's PMIx"
         return
     fi
@@ -420,9 +404,9 @@ test_macos() {
 ########################################################################
 
 case "$mode" in
-    linux) test_linux ;;
+    linux|cluster) test_linux ;;
     macos) test_macos ;;
-    *) echo "usage: $0 [linux|macos]" >&2; exit 2 ;;
+    *) echo "usage: $0 [linux|cluster|macos]" >&2; exit 2 ;;
 esac
 
 printf '\n=== summary: %d passed, %d failed, %d skipped ===\n' "$pass" "$fail" "$skip"

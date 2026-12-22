@@ -12,6 +12,7 @@
 #
 #   ./run-gds-tests.sh linux    # in the 10-container swarm
 #                               #   (requires: ./build.sh && docker compose up -d)
+#   ./run-gds-tests.sh cluster  # on a real cluster: README section 23
 #   ./run-gds-tests.sh macos    # the single-host subset, natively
 #
 # WHY THIS SUITE EXISTS
@@ -100,8 +101,6 @@ banner() { printf '\n=== %s ===\n' "$1"; }
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
-
-PMIX_PREFIX=/opt/prte/pmix
 
 # The test/unit programs that are about gds. Named here rather than read
 # out of Makefile.am because that file holds forty programs and only these
@@ -364,41 +363,9 @@ run_concurrent_jobs() {
 # Linux
 ########################################################################
 
-test_linux() {
-    local rc out hosts np geom imgid cimg imgn stalenodes
+unit_stage() {
+    local rc out
 
-    swarm_up_or_die
-
-    if ! docker volume inspect "$VOLUME" >/dev/null 2>&1; then
-        bad "build volume $VOLUME missing -- run ./build.sh first"
-        return
-    fi
-
-    banner "preflight: containers are running the current image"
-    stalenodes=""
-    imgid=$(docker images --no-trunc --format '{{.ID}}' "$IMAGE" 2>/dev/null | head -1)
-    for imgn in $(seq 1 10); do
-        cimg=$(docker inspect "$NODE$imgn" --format '{{.Image}}' 2>/dev/null)
-        [ "$cimg" = "$imgid" ] || stalenodes="$stalenodes node$imgn"
-    done
-    if [ -z "$stalenodes" ]; then
-        ok "all 10 containers are on the current $IMAGE"
-    else
-        bad "containers predate $IMAGE:$stalenodes"
-        echo "     Recreate them: ${SWARM_ENV}docker compose up -d --force-recreate" >&2
-        return
-    fi
-
-    # ------------------------------------------------------------------
-    # 1. The coverage a Mac developer does not have at all.
-    #
-    # One container, two trees, so autogen.pl runs once: a default build
-    # (the configuration CI and most developers use) and an --enable-mca-dso
-    # build (where the gds components are real dlopen'd plugins rather than
-    # being linked into libpmix).  Both are configured --enable-devel-check,
-    # so a warning anywhere in the tree is an error and this stage fails on
-    # it rather than having to grep for one.
-    # ------------------------------------------------------------------
     banner "shmem3 builds on Linux, and the gds unit programs pass there"
     out=$(docker run --rm \
         -v "$root":/pmix-src:ro \
@@ -480,32 +447,35 @@ test_linux() {
             echo "$out" | tail -25 | sed 's/^/       /'
         fi
     fi
+}
+
+test_linux() {
+    local rc hosts np geom
+
+    suite_preflight 2 || return
+
+    # keep the geometries that fit on a cluster of fewer than eight nodes
+    geom="$GEOMETRIES"; GEOMETRIES=""
+    for np in $geom; do
+        if have_nodes "${np#*|}"; then
+            GEOMETRIES="$GEOMETRIES $np"
+        else
+            skp "every case on ${np#*|} nodes: there are $NNODES"
+        fi
+    done
+
+    if [ "$HARNESS_MODE" = cluster ]; then
+        skp "container only: the unit programs, which build a PMIx of their own"
+    else
+        unit_stage
+    fi
 
     # ------------------------------------------------------------------
     # 2. The part that needs more than one node.
     # ------------------------------------------------------------------
-    banner "preflight: PMIx installed in the shared volume"
-    if ON 1 "test -f $PMIX_PREFIX/include/pmix_common.h"; then
-        ok "PMIx headers/libs under $PMIX_PREFIX"
-    else
-        bad "no $PMIX_PREFIX in the volume -- run ./build.sh first"
-        return
-    fi
-
     banner "build the cross-node clients"
-    docker run --rm \
-        -v "$root":/pmix-src:ro \
-        -v "$VOLUME":/opt/prte \
-        -e PFX="$PMIX_PREFIX" \
-        "$IMAGE" bash -euo pipefail -c '
-            mkdir -p /opt/prte/tests-gds
-            for p in datatypes dmodex client modex_twice delete_key \
-                     modex_attach_fail get_scope get_timing fence_timing; do
-                gcc -O0 -g -o /opt/prte/tests-gds/$p /pmix-src/examples/$p.c \
-                    -I"$PFX/include" -I/pmix-src/examples \
-                    -L"$PFX/lib" -lpmix -Wl,-rpath,"$PFX/lib"
-            done
-        '
+    build_examples /opt/prte/tests-gds datatypes dmodex client modex_twice \
+        delete_key modex_attach_fail get_scope get_timing fence_timing
     rc=$?
     if [ "$rc" != 0 ]; then
         bad "could not build the cross-node clients (rc=$rc)"
@@ -517,11 +487,6 @@ test_linux() {
     # Timings do not belong in a pass/fail suite. Run get_timing directly,
     # twice, with and without PMIX_GET_ON_PROGRESS_THREAD set; run
     # fence_timing twice, once as-is and once with --pmixmca gds hash.
-
-    if ! RUN 'command -v prterun >/dev/null'; then
-        skp "no prterun in the containers -- run ./build.sh first"
-        return
-    fi
 
     banner "collective modex across separate PMIx servers (default gds)"
     for geom in $GEOMETRIES; do
@@ -692,9 +657,11 @@ test_linux() {
     # of these stands up two DVMs.
     for geom in node1:1,node2:1\|2 node1:1,node2:1,node3:1,node4:1\|4; do
         hosts="${geom%|*}"; np="${geom#*|}"
+        have_nodes "$np" || continue
         run_concurrent_jobs "$hosts" "$np" \
             && ok "$np servers x2: both jobs coexisted on separate arenas"
     done
+    for np in 1 2 3 4; do ON "$np" 'rm -rf /tmp/gdsjobA* /tmp/gdsjobB*'; done
 
     banner "the same program with the modex mapping normally"
     # The control. If this fails, the program is broken rather than the
@@ -762,9 +729,9 @@ test_macos() {
 
 banner "src/mca/gds: the datastore across builds and across nodes"
 case "$mode" in
-    linux) test_linux ;;
+    linux|cluster) test_linux ;;
     macos) test_macos ;;
-    *) echo "usage: $0 [linux|macos]" >&2; exit 2 ;;
+    *) echo "usage: $0 [linux|cluster|macos]" >&2; exit 2 ;;
 esac
 
 printf '\n=== summary: %d passed, %d failed, %d skipped ===\n' "$pass" "$fail" "$skip"

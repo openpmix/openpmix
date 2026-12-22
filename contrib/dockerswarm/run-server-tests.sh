@@ -12,6 +12,7 @@
 #
 #   ./run-server-tests.sh linux    # in the 10-container swarm
 #                                  #   (requires: ./build.sh && docker compose up -d)
+#   ./run-server-tests.sh cluster  # on a real cluster: README section 23
 #   ./run-server-tests.sh macos    # single-host subset natively
 #                                  #   (requires: ./build.sh macos)
 #
@@ -116,12 +117,6 @@ root="$(cd "$here/../.." && pwd)"
 # path a single-node run cannot take; see the header.
 SERVER_EXAMPLES="${SERVER_EXAMPLES:-dmodex dmdx_departed modex_twice group_dmodex dynamic xnspace_modex multi_nspace_group resolve simple_resolve pub}"
 
-# See run-client-tests.sh: these are COMPILED in a throwaway builder
-# container and RUN in the long-lived node containers, so they must link the
-# PMIx that build.sh installed into the shared volume -- the only tree that
-# is the same in both.
-PMIX_PREFIX=/opt/prte/pmix
-
 OUT=""
 WANT=""
 RC=0
@@ -217,60 +212,10 @@ judge() {
 test_linux() {
     local ex rc
 
-    swarm_up_or_die
-
-    banner "preflight: install present in shared volume"
-    if RUN 'command -v prterun prte pterm >/dev/null'; then
-        ok "prterun/prte/pterm on PATH"
-    else
-        bad "tools missing -- did ./build.sh run?"; return
-    fi
-
-    if ! docker volume inspect "$VOLUME" >/dev/null 2>&1; then
-        bad "build volume $VOLUME missing -- run ./build.sh first"
-        return
-    fi
-
-    # The nodes are long-lived containers while the install they read is
-    # replaced under them, so a node predating the current image runs a
-    # different PMIx than the builder container compiles against.
-    banner "preflight: containers are running the current image"
-    local imgid cimg imgn stalenodes=""
-    imgid=$(docker images --no-trunc --format '{{.ID}}' "$IMAGE" 2>/dev/null | head -1)
-    for imgn in $(seq 1 10); do
-        cimg=$(docker inspect "$NODE$imgn" --format '{{.Image}}' 2>/dev/null)
-        [ "$cimg" = "$imgid" ] || stalenodes="$stalenodes node$imgn"
-    done
-    if [ -z "$stalenodes" ]; then
-        ok "all 10 containers are on the current $IMAGE"
-    else
-        bad "containers predate $IMAGE:$stalenodes"
-        echo "     Recreate them: ${SWARM_ENV}docker compose up -d --force-recreate" >&2
-        return
-    fi
-
-    banner "preflight: PMIx installed in the shared volume"
-    if ON 1 "test -f $PMIX_PREFIX/include/pmix_common.h"; then
-        ok "PMIx headers/libs under $PMIX_PREFIX"
-    else
-        bad "no $PMIX_PREFIX in the volume -- run ./build.sh first"
-        return
-    fi
+    suite_preflight 2 || return
 
     banner "build the server-path examples"
-    docker run --rm \
-        -v "$root":/pmix-src:ro \
-        -v "$VOLUME":/opt/prte \
-        -e EXAMPLES="$SERVER_EXAMPLES" \
-        -e PFX="$PMIX_PREFIX" \
-        "$IMAGE" bash -euo pipefail -c '
-            mkdir -p /opt/prte/tests-server
-            for ex in $EXAMPLES; do
-                gcc -O0 -g -o "/opt/prte/tests-server/$ex" "/pmix-src/examples/$ex.c" \
-                    -I"$PFX/include" -I/pmix-src/examples \
-                    -L"$PFX/lib" -lpmix -Wl,-rpath,"$PFX/lib"
-            done
-        '
+    build_examples /opt/prte/tests-server $SERVER_EXAMPLES
     rc=$?
     if [ "$rc" != 0 ]; then
         bad "could not build the server-path examples (rc=$rc)"
@@ -284,6 +229,8 @@ test_linux() {
         if ! RUN "test -x /opt/prte/tests-server/$ex"; then
             skp "$ex (not built)"; continue
         fi
+        sv_geom "$ex"
+        have_hosts "$HOSTS" || { skp "$ex needs more than $NNODES nodes"; continue; }
         launch "$ex"
         case "$ex" in
             dmodex)      judge "$ex" "direct modex: a key fetched from another server" ;;
@@ -323,7 +270,9 @@ test_linux() {
     # ------------------------------------------------------------------
     banner "IOF pull/dereg against a persistent DVM"
     cleanup_swarm
-    if ! RUN 'test -x /opt/prte/tests-server/dmodex'; then
+    if ! have_nodes 4; then
+        skp "iof-dvm needs 4 nodes, and there are $NNODES"
+    elif ! RUN 'test -x /opt/prte/tests-server/dmodex'; then
         skp "iof-dvm (dmodex not built)"
     else
         OUT="$(RUN 'prte --daemonize --host node1:1,node2:1,node3:1,node4:1 >/tmp/svr-dvm.log 2>&1; sleep 5;
@@ -379,7 +328,7 @@ test_linux() {
     # The image carries valgrind, but an image built before it did does
     # not. Install it then into the one node we need it on, at run time,
     # and skip cleanly if there is no network to do that with.
-    if ! ON 1 'command -v valgrind >/dev/null 2>&1'; then
+    if [ "$HARNESS_MODE" = swarm ] && ! ON 1 'command -v valgrind >/dev/null 2>&1'; then
         ON 1 'apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq valgrind >/dev/null 2>&1' || true
     fi
     if ! ON 1 'command -v valgrind >/dev/null 2>&1'; then
@@ -426,6 +375,7 @@ test_linux() {
         fi
         cleanup_swarm
     fi
+    RUN 'rm -f /tmp/svr-dvm.log /tmp/svr-vg.log'
 }
 
 ########################################################################
@@ -469,9 +419,9 @@ test_macos() {
 ########################################################################
 
 case "$mode" in
-    linux) test_linux ;;
+    linux|cluster) test_linux ;;
     macos) test_macos ;;
-    *) echo "usage: $0 [linux|macos]" >&2; exit 2 ;;
+    *) echo "usage: $0 [linux|cluster|macos]" >&2; exit 2 ;;
 esac
 
 banner "summary"

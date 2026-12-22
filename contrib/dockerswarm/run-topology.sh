@@ -12,6 +12,7 @@
 #
 #   ./run-topology.sh linux    # multi-node suite in the 10-container swarm
 #                              #   (requires: ./build.sh && docker compose up -d)
+#   ./run-topology.sh cluster  # on a real cluster: README section 23
 #   ./run-topology.sh macos    # single-host subset natively on this host
 #                              #   (requires: ./build.sh macos)
 #
@@ -67,7 +68,7 @@ tally() {
 ########################################################################
 
 test_linux() {
-    swarm_up_or_die
+    suite_preflight 4 || return
 
     banner "preflight"
     if RUN 'test -x /opt/prte/tests/topology'; then
@@ -222,9 +223,9 @@ test_macos() {
 ########################################################################
 
 case "$mode" in
-    linux) test_linux ;;
+    linux|cluster) test_linux ;;
     macos) test_macos ;;
-    *) echo "usage: $0 [linux|macos]" >&2; exit 2 ;;
+    *) echo "usage: $0 [linux|cluster|macos]" >&2; exit 2 ;;
 esac
 
 printf '\n================  %d passed, %d failed, %d skipped  ================\n' "$pass" "$fail" "$skip"

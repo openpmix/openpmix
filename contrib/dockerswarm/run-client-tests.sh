@@ -11,6 +11,7 @@
 #
 #   ./run-client-tests.sh linux    # in the 10-container swarm
 #                                  #   (requires: ./build.sh && docker compose up -d)
+#   ./run-client-tests.sh cluster  # on a real cluster: README section 23
 #   ./run-client-tests.sh macos    # single-host subset natively
 #                                  #   (requires: ./build.sh macos)
 #
@@ -116,15 +117,6 @@ cl_geom() {
     esac
 }
 
-# The PMIx these clients link against must be the one build.sh installed into
-# the shared volume (/opt/prte/pmix), not one baked into an image: the clients
-# are COMPILED in a throwaway builder container and RUN in the long-lived node
-# containers, and only the volume is guaranteed to be the same in both.  An
-# image-local /usr/local install satisfies the compile and then fails at run
-# time -- or, on a swarm whose nodes predate the current image, the reverse.
-# Insisting on the volume keeps that whole class of confusion out.
-PMIX_PREFIX=/opt/prte/pmix
-
 OUT=""
 WANT=""
 EXTRA=""
@@ -179,71 +171,10 @@ judge() {
 test_linux() {
     local ex rc
 
-    swarm_up_or_die
-
-    banner "preflight: install present in shared volume"
-    if RUN 'command -v prterun prte pterm >/dev/null'; then
-        ok "prterun/prte/pterm on PATH"
-    else
-        bad "tools missing -- did ./build.sh run?"; return
-    fi
-
-    if ! docker volume inspect "$VOLUME" >/dev/null 2>&1; then
-        bad "build volume $VOLUME missing -- run ./build.sh first"
-        return
-    fi
-
-    # Same check run-tests.sh makes, and for the same reason: the nodes are
-    # long-lived containers while the install they read is replaced under
-    # them, so a node that predates the current image runs a different PMIx
-    # than the builder container compiles against.  The symptom is a missing
-    # header or an undefined symbol, and nothing in either message mentions
-    # containers.
-    banner "preflight: containers are running the current image"
-    local imgid cimg imgn stalenodes=""
-    imgid=$(docker images --no-trunc --format '{{.ID}}' "$IMAGE" 2>/dev/null | head -1)
-    for imgn in $(seq 1 10); do
-        cimg=$(docker inspect "$NODE$imgn" --format '{{.Image}}' 2>/dev/null)
-        [ "$cimg" = "$imgid" ] || stalenodes="$stalenodes node$imgn"
-    done
-    if [ -z "$stalenodes" ]; then
-        ok "all 10 containers are on the current $IMAGE"
-    else
-        bad "containers predate $IMAGE:$stalenodes"
-        echo "     Recreate them: ${SWARM_ENV}docker compose up -d --force-recreate" >&2
-        echo "     (from contrib/dockerswarm, so the pinned project name applies)" >&2
-        return
-    fi
-
-    banner "preflight: PMIx installed in the shared volume"
-    if ON 1 "test -f $PMIX_PREFIX/include/pmix_common.h"; then
-        ok "PMIx headers/libs under $PMIX_PREFIX"
-    else
-        bad "no $PMIX_PREFIX in the volume -- run ./build.sh first"
-        echo "     These clients must link the PMIx you are reviewing, which is the" >&2
-        echo "     one build.sh installs into the shared volume. A PMIx baked into" >&2
-        echo "     the image is not it." >&2
-        return
-    fi
+    suite_preflight 2 || return
 
     banner "build the client examples"
-    # Compiled here rather than relying on build.sh's list, so this runner
-    # stays self-contained: adding an example to CLIENT_EXAMPLES is enough.
-    # -I/pmix-src/examples is needed for examples.h, which every example
-    # includes and which is not part of the install.
-    docker run --rm \
-        -v "$root":/pmix-src:ro \
-        -v "$VOLUME":/opt/prte \
-        -e EXAMPLES="$CLIENT_EXAMPLES" \
-        -e PFX="$PMIX_PREFIX" \
-        "$IMAGE" bash -euo pipefail -c '
-            mkdir -p /opt/prte/tests-client
-            for ex in $EXAMPLES; do
-                gcc -O0 -g -o "/opt/prte/tests-client/$ex" "/pmix-src/examples/$ex.c" \
-                    -I"$PFX/include" -I/pmix-src/examples \
-                    -L"$PFX/lib" -lpmix -Wl,-rpath,"$PFX/lib"
-            done
-        '
+    build_examples /opt/prte/tests-client $CLIENT_EXAMPLES
     rc=$?
     if [ "$rc" != 0 ]; then
         bad "could not build the client examples (rc=$rc)"
@@ -257,6 +188,8 @@ test_linux() {
         if ! RUN "test -x /opt/prte/tests-client/$ex"; then
             skp "$ex (not built)"; continue
         fi
+        cl_geom "$ex"
+        have_hosts "$HOSTS" || { skp "$ex needs more than $NNODES nodes"; continue; }
         launch "$ex"
         case "$ex" in
             client)   judge "$ex" "put/commit/fence/get across two servers" ;;
@@ -279,7 +212,9 @@ test_linux() {
     # dmodex over more nodes makes that list actually get deep.
     banner "wide direct-modex (pending-request coalescing under load)"
     cleanup_swarm
-    if RUN 'test -x /opt/prte/tests-client/dmodex'; then
+    if ! have_nodes 5; then
+        skp "dmodex x10 needs 5 nodes, and there are $NNODES"
+    elif RUN 'test -x /opt/prte/tests-client/dmodex'; then
         OUT="$(RUN 'prterun --host node1:2,node2:2,node3:2,node4:2,node5:2 -np 10 --map-by node --timeout 90 /opt/prte/tests-client/dmodex 2>&1')"
         RC=$?
         WANT='PMIx_Finalize successfully completed'
@@ -330,9 +265,9 @@ test_macos() {
 }
 
 case "$mode" in
-    linux) test_linux ;;
+    linux|cluster) test_linux ;;
     macos) test_macos ;;
-    *) echo "usage: $0 [linux|macos]" >&2; exit 2 ;;
+    *) echo "usage: $0 [linux|cluster|macos]" >&2; exit 2 ;;
 esac
 
 banner "summary"

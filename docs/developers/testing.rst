@@ -629,10 +629,8 @@ Containers on one machine share a kernel, a file system, and a network that
 never fails. A real cluster tests what they cannot: your interconnect, your
 resource manager, your hardware, and more nodes.
 
-**PRRTE's multi-node suite runs natively on a cluster.** It is the same
-suite that PRRTE's own container harness runs, reaching the nodes with
-``ssh`` in place of Docker. Every daemon it starts is a PMIx server, so when
-PRRTE is built with the PMIx you are testing, the suite tests that PMIx.
+The harness runs there too, reaching the nodes with ``ssh`` in place of
+Docker. It is the same suites, and the same cases.
 
 #. Build PMIx, then PRRTE with it, and install both where every node sees
    them at the same path:
@@ -644,39 +642,46 @@ PRRTE is built with the PMIx you are testing, the suite tests that PMIx.
       shell$ ./configure --prefix=/shared/prrte --with-pmix=/shared/pmix \
                  --enable-prte-prefix-by-default ... && make -j 8 install
 
-#. In PRRTE's source tree, prepare and check the nodes, then run the suite:
+#. In the PMIx source tree, prepare and check the nodes:
 
    .. code-block:: sh
 
       shell$ cd contrib/dockerswarm
-      shell$ export PRTE_CLUSTER_PREFIX=/shared/prrte
-      shell$ export PRTE_CLUSTER_NODES=cn01,cn02,cn03,cn04
-      shell$ ./cluster-setup.sh --prefix /shared/prrte
-      shell$ ./run-tests.sh cluster
+      shell$ ./cluster-setup.sh --prefix /shared/pmix --prrte /shared/prrte \
+                 --nodes cn01,cn02,cn03,cn04
 
-   Inside a Slurm, PBS, or LSF allocation, leave ``PRTE_CLUSTER_NODES``
-   unset, and the nodes come from the allocation.
+   Inside a Slurm, PBS, or LSF allocation, leave out ``--nodes``, and the
+   nodes come from the allocation.
+
+#. Export the settings that it prints, and run any suite in ``cluster``
+   mode:
+
+   .. code-block:: sh
+
+      shell$ ./run-tests.sh cluster
+      shell$ ./run-gds-tests.sh cluster
 
 You need at least two nodes, with ``ssh`` between them that asks for no
-password, and the nodes to yourself while the suite runs. Ten nodes run
-everything. With fewer, the cases that need more are skipped, and say so.
+password, and the nodes to yourself while a suite runs: between cases it
+kills every PRRTE process of yours there. Eight nodes run everything. With
+fewer, the cases that need more are skipped, and say so. The stages that
+build PMIx in other configurations run only in containers.
+
+**PRRTE's own multi-node suite runs on a cluster as well**, and is worth
+running with the PMIx you are testing, since every daemon it starts is a PMIx
+server. It has a ``cluster-setup.sh`` and a ``cluster`` mode of its own, in
+``contrib/dockerswarm`` of the PRRTE source, with variables that start with
+``PRTE_CLUSTER_`` in place of ``PMIX_CLUSTER_``.
 
 To find out more:
 
-* ``docs/testing/cluster.rst`` in the PRRTE source is the full account:
-  every setting, running under a scheduler, and what each skip means.
-* ``cluster-setup.sh`` prints the exact settings to export for your nodes.
-  With ``--check-only`` it checks them and changes nothing.
-* The comment at the top of each ``run-*.sh`` script, here and in PRRTE,
-  lists the modes it takes.
-
-The suites in PMIx's own ``contrib/dockerswarm`` have no ``cluster`` mode.
-Their programs are ordinary PMIx clients from ``examples``, though, and can
-be run on a cluster by hand:
-
-.. code-block:: sh
-
-   shell$ prterun --host cn01:1,cn02:1 -np 2 --map-by node ./examples/dmodex
+* Section 23 of ``contrib/dockerswarm/README.md`` has every setting, what the
+  nodes must have, and what does not run on a cluster.
+* ``cluster-setup.sh --check-only`` checks the nodes and compiles nothing.
+* The comment at the top of each ``run-*.sh`` script lists the modes it
+  takes.
+* ``docs/testing/cluster.rst`` in the PRRTE source is the full account of
+  PRRTE's.
 
 
 Before you commit and before you push

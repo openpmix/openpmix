@@ -11,6 +11,7 @@
 #
 #   ./run-spawn-iof.sh linux   # in the 10-container swarm
 #                              #   (requires: ./build.sh && docker compose up -d)
+#   ./run-spawn-iof.sh cluster  # on a real cluster: README section 23
 #
 # WHY THIS IS A MULTI-NODE TEST -- AND WHY THE GEOMETRY IS THE WHOLE POINT
 #
@@ -94,11 +95,6 @@ banner() { printf '\n=== %s ===\n' "$1"; }
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 
-# See run-server-tests.sh: the example is COMPILED in a throwaway builder
-# container and RUN in the long-lived node containers, so it must link the
-# PMIx that build.sh installed into the shared volume -- the only tree that
-# is the same in both.
-PMIX_PREFIX=/opt/prte/pmix
 STAGE=/opt/prte/tests-iof
 PROG="$STAGE/spawn_iof"
 WATCHER="$STAGE/iof_watcher"
@@ -185,33 +181,7 @@ show_layout() {
 test_linux() {
     local rc
 
-    swarm_up_or_die
-
-    banner "preflight"
-    if ! RUN 'command -v prterun prte prun pterm >/dev/null'; then
-        bad "prterun/prte/prun/pterm missing -- did ./build.sh run?"; return
-    fi
-    ok "prte tools on PATH"
-
-    if ! docker volume inspect "$VOLUME" >/dev/null 2>&1; then
-        bad "build volume $VOLUME missing -- run ./build.sh first"; return
-    fi
-
-    # The nodes are long-lived containers while the install they read is
-    # replaced under them, so a node predating the current image runs a
-    # different PMIx than the builder container compiles against.
-    local imgid cimg n stalenodes=""
-    imgid=$(docker images --no-trunc --format '{{.ID}}' "$IMAGE" 2>/dev/null | head -1)
-    for n in $(seq 1 10); do
-        cimg=$(docker inspect "$NODE$n" --format '{{.Image}}' 2>/dev/null)
-        [ "$cimg" = "$imgid" ] || stalenodes="$stalenodes node$n"
-    done
-    if [ -n "$stalenodes" ]; then
-        bad "containers predate $IMAGE:$stalenodes"
-        echo "     Recreate them: ${SWARM_ENV}docker compose up -d --force-recreate" >&2
-        return
-    fi
-    ok "all 10 containers are on the current $IMAGE"
+    suite_preflight 6 || return
 
     # Which PRRTE this is matters more here than in most of these runners:
     # the routing half of the behavior under test is PRRTE's.
@@ -219,19 +189,7 @@ test_linux() {
     RUN 'prte_info --version 2>/dev/null | head -2' | sed 's/^/     /'
 
     banner "build the example"
-    docker run --rm \
-        -v "$root":/pmix-src:ro \
-        -v "$VOLUME":/opt/prte \
-        -e PFX="$PMIX_PREFIX" \
-        -e STAGE="$STAGE" \
-        "$IMAGE" bash -euo pipefail -c '
-            mkdir -p "$STAGE"
-            for ex in spawn_iof iof_watcher; do
-                gcc -O0 -g -o "$STAGE/$ex" "/pmix-src/examples/$ex.c" \
-                    -I"$PFX/include" -I/pmix-src/examples \
-                    -L"$PFX/lib" -lpmix -Wl,-rpath,"$PFX/lib" || exit 1
-            done
-        '
+    build_examples "$STAGE" spawn_iof iof_watcher
     rc=$?
     if [ "$rc" != 0 ]; then
         bad "could not build examples/spawn_iof.c (rc=$rc)"; return
@@ -373,7 +331,7 @@ test_linux() {
     RUN "nohup prun --host node2:1 -np 1 --timeout 150 \
              $PROG --markers $MARKERS --delay 30 > /tmp/iof-parent.log 2>&1 &" >/dev/null 2>&1
     sleep 10
-    pns="$(RUN "sed -n 's/^SPAWN_IOF parent \\([^:]*\\):.*/\\1/p' /tmp/iof-parent.log | head -1" | tr -d '\r\n ')"
+    pns="$(RAW 1 "sed -n 's/^SPAWN_IOF parent \\([^:]*\\):.*/\\1/p' /tmp/iof-parent.log | head -1" | tr -d '\r\n ')"
     if [ -z "$pns" ]; then
         bad "watcher: the parent job never announced a namespace to attach to"
         RUN "cat /tmp/iof-parent.log 2>/dev/null | tail -5" >&2
@@ -442,13 +400,15 @@ test_linux() {
             echo "$OUT" | grep 'SPAWN_IOF child' | sed 's/^/     /' >&2
         fi
     fi
+    clear_markers
+    RUN 'rm -f /tmp/iof-dvm.log'
     cleanup_swarm
 }
 
 ########################################################################
 
 case "$mode" in
-    linux) test_linux ;;
+    linux|cluster) test_linux ;;
     macos)
         # One host means one daemon, so the two daemons in the story above
         # are the same daemon and the only case that can be built is the
@@ -456,7 +416,7 @@ case "$mode" in
         echo "This runner has no macOS mode: the behavior it tests is about"
         echo "WHICH daemon holds a subscription, and one host has only one."
         exit 2 ;;
-    *) echo "usage: $0 [linux]" >&2; exit 2 ;;
+    *) echo "usage: $0 [linux|cluster]" >&2; exit 2 ;;
 esac
 
 banner "summary"
