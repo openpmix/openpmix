@@ -477,6 +477,9 @@ static void pcon(pmix_peer_t *p)
     p->protocol = PMIX_PROTOCOL_UNDEF;
     p->transport = NULL;
     memset(&p->kgroups, 0, sizeof(p->kgroups));
+    p->tcp_owner_asked = false;
+    p->tcp_owner_rc = PMIX_ERR_NOT_FOUND;
+    p->tcp_owner = (uid_t) -1;
     p->finalized = false;
     p->finalize_counted = false;
     p->closed = false;

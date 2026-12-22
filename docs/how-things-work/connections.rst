@@ -167,8 +167,8 @@ Taking them has a cost a server pays for no peer of this release: each
 one's process is looked for among those the server may look at, on a
 thread the server starts only when it takes legacy clients, one search
 at a time, and within ``ptl_base_legacy_search_max_fds`` open
-descriptors. On macOS, finding the connection's owner is a search too,
-and is done on the progress thread itself. See "Clients and Tools of
+descriptors. The same thread first looks up who owns the
+connection, which on macOS is a search too. See "Clients and Tools of
 Earlier Releases" in :doc:`authentication/native`.
 
 .. note:: This search applies only to clients and tools of releases
@@ -323,7 +323,12 @@ connection arrives:
    time is closed.
 #. If ``ptl_base_max_pending_connections`` connections are already
    pending (default: an eighth of the process's file-descriptor limit),
-   close the oldest of them. Tools waiting for the host's decision are
+   make room by closing the oldest connection of the user who has the
+   most of them pending, so that one user's connections do not close
+   those of another who has fewer. The kernel names the user of a
+   connection on the local socket; connections over TCP, whose user is
+   not known until later, count as one user's together. Tools waiting
+   for the host's decision are
    not pending connections and are never the ones closed. They have a
    limit of their own, the same number: once that many tools are
    waiting, a further tool is refused with ``PMIX_ERR_OUT_OF_RESOURCE``.
@@ -334,15 +339,17 @@ connection arrives:
    last quarter is left for the server's user, root and that
    ``PMIX_USERID``; a further tool of another user is then refused the
    same way. Clients of earlier
-   releases waiting for the search for their process have a limit of
-   their own, the same number: once that many wait, a further one is
-   refused the same way.
+   releases waiting for the search for their process, together with
+   clients and tools of those releases waiting for the look-up of their
+   connection's owner, have a limit of their own, the same number: once
+   that many wait, a further one is refused the same way.
 #. Allocate a connection's request buffer as its bytes arrive: 4 KB at
    first, doubling up to the length the request names. If the buffers of
    all pending connections would then pass ``ptl_base_max_pending_bytes``
    (default 16 MiB, 0 for no limit), close the oldest pending connections
-   until they would not. Close the connection itself only if its buffer
-   alone would pass the limit.
+   of the user whose buffers hold the most until they would not. Close
+   the connection itself if its buffer alone would pass the limit, or if
+   its own user would hold the most and has no other to close.
 
 If ``accept`` itself fails, the handler retries per-connection errors
 at once. When the process is out of descriptors or memory, it pauses

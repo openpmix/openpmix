@@ -366,6 +366,9 @@ typedef struct {
     pmix_listener_protocol_t protocol;
     struct pmix_ptl_module_t *transport; // the transport whose socket this is
     int sd;
+    /* whose connection it is, while it is on
+     * pmix_ptl_base.pending_connections (pmix_ptl_pending_owner_t *) */
+    void *owner;
     /* the connect-ack as it arrives - it is read a piece at a time as
      * the socket delivers it, never waited for, so the place reached
      * is kept here between read events */

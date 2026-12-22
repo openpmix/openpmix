@@ -77,6 +77,7 @@ pmix_ptl_base_t pmix_ptl_base = {
     .listener = PMIX_LISTENER_STATIC_INIT,
     .local_listener = PMIX_LISTENER_STATIC_INIT,
     .pending_connections = PMIX_LIST_STATIC_INIT(pmix_ptl_base.pending_connections),
+    .pending_owners = PMIX_LIST_STATIC_INIT(pmix_ptl_base.pending_owners),
     .tool_queue = PMIX_LIST_STATIC_INIT(pmix_ptl_base.tool_queue),
     .tool_asking = PMIX_LIST_STATIC_INIT(pmix_ptl_base.tool_asking),
     .tool_late = PMIX_LIST_STATIC_INIT(pmix_ptl_base.tool_late),
@@ -423,10 +424,11 @@ static int pmix_ptl_register(pmix_mca_base_register_flag_t flags)
                                       "Most connections a server holds while their connection "
                                       "requests are still arriving, and separately the most tools "
                                       "it holds while the host decides on them, and separately "
-                                      "the most clients of releases before v7.0 it holds while "
-                                      "it looks for their processes; at the first "
-                                      "limit, the oldest request still arriving is dropped to "
-                                      "make room for a new one, and at the others a further "
+                                      "the most clients and tools of releases before v7.0 it "
+                                      "holds while it looks for them; at the first limit, the "
+                                      "oldest request still arriving of the user with the most "
+                                      "of them is dropped to make room for a new one (those over "
+                                      "TCP count as one user's), and at the others a further "
                                       "tool or client is refused - as is a tool of a uid other "
                                       "than the server's, root's and the host's that has a "
                                       "quarter of the tools' limit waiting, or when such uids "
@@ -442,7 +444,8 @@ static int pmix_ptl_register(pmix_mca_base_register_flag_t flags)
                                       "starts at 4 KB and doubles as its bytes arrive, up to "
                                       "the length the request names; when a buffer cannot grow "
                                       "without passing this limit, the oldest requests still "
-                                      "arriving are dropped to make room, and a request that "
+                                      "arriving of the user whose requests hold the most are "
+                                      "dropped to make room, and a request that "
                                       "could not fit within the limit alone is dropped itself "
                                       "(0 = no limit)",
                                       PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
@@ -693,6 +696,7 @@ static pmix_status_t pmix_ptl_close(void)
     /* stop_listening above has already closed and released anything
      * that was still on it, and on the tool queue */
     PMIX_DESTRUCT(&pmix_ptl_base.pending_connections);
+    PMIX_LIST_DESTRUCT(&pmix_ptl_base.pending_owners);
     PMIX_DESTRUCT(&pmix_ptl_base.tool_queue);
     /* the tools the host is deciding on are the host's: it holds them.
      * They are on no list now, and no longer counted for their uid, so
@@ -876,6 +880,7 @@ static pmix_status_t pmix_ptl_open(pmix_mca_base_open_flag_t flags)
     PMIX_CONSTRUCT(&pmix_ptl_base.listener, pmix_listener_t);
     PMIX_CONSTRUCT(&pmix_ptl_base.local_listener, pmix_listener_t);
     PMIX_CONSTRUCT(&pmix_ptl_base.pending_connections, pmix_list_t);
+    PMIX_CONSTRUCT(&pmix_ptl_base.pending_owners, pmix_list_t);
     PMIX_CONSTRUCT(&pmix_ptl_base.tool_queue, pmix_list_t);
     PMIX_CONSTRUCT(&pmix_ptl_base.tool_asking, pmix_list_t);
     PMIX_CONSTRUCT(&pmix_ptl_base.tool_late, pmix_list_t);
@@ -1079,6 +1084,7 @@ static void pccon(pmix_pending_connection_t *p)
     memset(&p->timer, 0, sizeof(p->timer));
     p->timer_active = false;
     p->sd = -1;
+    p->owner = NULL;
     memset(&p->hdr, 0, sizeof(p->hdr));
     p->hdr_recvd = 0;
     p->msg = NULL;

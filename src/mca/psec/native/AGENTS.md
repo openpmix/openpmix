@@ -56,7 +56,10 @@ After the `PMIX_CRED_TYPE` screen and the protocol checks (a
    usock transport): the kernel's uid and gid for the far end are the
    peer's, whatever it claimed. Then `settle_identity()`, with the gid
    attested.
-3. **Over TCP, the kernel names the owner** — `pmix_util_getid_tcp()`
+3. **Over TCP, the kernel names the owner** — `pmix_ptl_base_tcp_owner()`
+   gives what `pmix_util_getid_tcp()` answered on ptl's search thread
+   before `validate` was called (a peer that did not come through the
+   listener is asked about on the spot). That function
    ([`src/util/pmix_getid.c`](../../../util/pmix_getid.c)) finds the
    peer's socket in this host's TCP table - on macOS, among the
    descriptors of the processes the server may describe, the owner being
@@ -80,9 +83,8 @@ After the `PMIX_CRED_TYPE` screen and the protocol checks (a
    the holder is limited to `ptl_base_legacy_search_max_fds` descriptors
    (`pmix_util_tcp_search_max_fds`): past it the lookup answers
    `PMIX_ERR_RESOURCE_BUSY`, refused `PMIX_ERR_INVALID_CRED` with
-   `search-limit` shown once per server. This lookup runs on the
-   progress thread, in ptl's `validate`; only the later search for the
-   holder's pid has a thread of its own. Any other failed lookup -
+   `search-limit` shown once per server. This lookup runs on ptl's
+   search thread, as the later search for the holder's pid does. Any other failed lookup -
    `PMIX_ERR_OUT_OF_RESOURCE` (the server is out of descriptors or
    memory), `PMIX_ERR_BAD_PARAM`, `PMIX_ERR_NOT_FOUND` for a peer not at
    an address of this host - is no answer, and refuses the peer

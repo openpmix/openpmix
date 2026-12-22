@@ -261,6 +261,15 @@ TCP peer at one.
     The environment is read for every named peer, whether or not its rank
     has a token: that is the progress thread's to say, when the search is
     done.
+  - Before that, `identify()` has the same thread look up who owns the
+    connection (`cd->owner`, `pmix_util_getid_tcp()`), for every TCP
+    client and tool. `legacy_search_done()` puts the answer on the
+    scratch peer (`tcp_owner_asked`, `tcp_owner_rc`, `tcp_owner`) and only
+    then calls `validate()`, whose psec modules read it with
+    `pmix_ptl_base_tcp_owner()`. On Linux the look-up can read all of
+    `/proc/net/tcp` and `tcp6`, and on macOS it is a full search, for a
+    peer that has not been validated - so it is never made on the progress
+    thread. A psec module must not call `pmix_util_getid_tcp()` itself.
   - One thread, one search at a time, in arrival order (libevent runs
     one priority's active events first in, first out). Nothing else runs
     on it. It is started with the TCP listener (`setup_listener`, only
@@ -268,11 +277,13 @@ TCP peer at one.
     legacy peers has no thread - `case_legacy_refused` checks.
   - Clients waiting for a search are counted (`legacy_client_searches`,
     up in `legacy_search`, down in `legacy_search_done`, zeroed with the
-    list) and have a cap of their own, the same `pending_cap`:
-    `client_settled` refuses a client that would make that many with
-    `PMIX_ERR_OUT_OF_RESOURCE`, before the search, as `tool_settled`
-    does a tool. A tool being searched for is on `tool_asking` and so
-    already counts toward the tools' cap. Without it, each queued client
+    list), and so are peers waiting for the look-up of their owner
+    (`legacy_owner_searches`). The two have one cap between them, the same
+    `pending_cap`, because they wait in one line: `identify()` refuses a
+    peer that would pass it with `PMIX_ERR_OUT_OF_RESOURCE`, before the
+    look-up, as `tool_settled` does a tool. A client keeps its place from
+    the one to the other. A tool being searched for is on `tool_asking`
+    and so already counts toward the tools' cap. Without it, each queued client
     held a descriptor the progress thread no longer kept in the kernel's
     backlog (`crowded_client` in `ptl_legacy_ack.c`).
   - A search whose peer has closed its connection
@@ -788,14 +799,14 @@ the connect-ack is never waited for:
   before it is freed. Every buffer a pending connection holds is counted
   in `pmix_ptl_base.pending_bytes`, bounded by `ptl_base_max_pending_bytes`
   (`max_pending_bytes`, `size_t`, default 16 MiB, 0 for no limit). When
-  a connection's next step would take the total past it, the oldest
-  pending connections holding payload (`oldest_holding`, never the one
-  growing) are dropped with `PMIX_ERR_OUT_OF_RESOURCE` through
-  `pmix_ptl_base_drop_pending_connection` until the step fits - the order
-  the pending-connection cap drops in, and for the same reason: refusing
-  the one that asked let whoever filled the limit keep everyone out. Only
-  a connection whose buffer would pass the limit on its own is dropped
-  itself. The count is taken back by
+  a connection's next step would take the total past it, pending connections holding payload (never the one growing) are dropped
+  with `PMIX_ERR_OUT_OF_RESOURCE` through
+  `pmix_ptl_base_drop_pending_connection` until the step fits - those
+  `pmix_ptl_base_pending_to_drop` picks, as at the pending-connection
+  cap, and for the same reason: refusing the one that asked let whoever
+  filled the limit keep everyone out. A connection is dropped itself when
+  its buffer would pass the limit on its own, or its user would hold the
+  most and has no other connection holding payload. The count is taken back by
   `pmix_ptl_base_uncount_payload` when the handler takes the complete
   payload to parse it, and by `pnd`'s destructor for a buffer still held -
   which covers a refusal, a peer that closed, the timeout, the cap, the
@@ -825,8 +836,17 @@ things take it off:
    out by `pmix_ptl_base_start_listening` from
    `ptl_base_max_pending_connections`: a positive value is the cap, 0
    (the default) an eighth of the soft `RLIMIT_NOFILE`, and -1 none.
-   At the cap the **oldest** connection is dropped to make room for the
-   new one. Tools waiting on the host (`tool_queue` and `tool_asking`,
+   At the cap the **oldest connection of the user with the most** is
+   dropped to make room for the new one
+   (`pmix_ptl_base_pending_to_drop`), so one user's connections never drop
+   those of another who has fewer. `pmix_ptl_base.pending_owners` counts
+   them, connections and payload bytes, by owner: the uid
+   `peer_identity` gives as a local-socket peer is accepted, and one
+   entry for every connection whose user is not known yet, which is all
+   those over TCP. Put a connection on the list only with
+   `pmix_ptl_base_add_pending` and take it off only with
+   `pmix_ptl_base_remove_pending`, which keep those counts. (`case_pending_by_user`,
+   `case_pending_bytes_by_user` in `ptl_accept.c`.) Tools waiting on the host (`tool_queue` and `tool_asking`,
    `pmix_ptl_base_waiting_tools()`) are not on this list and never
    count toward it, so they cannot crowd out connecting clients. They
    have a cap of their own, the same `pending_cap`: a tool that would
@@ -838,10 +858,9 @@ things take it off:
    until then it was still at the place it was accepted in
    (`case_offer_not_oldest` in `ptl_accept.c`). Refusing the newcomer
    instead would let whoever fills the list keep everyone out for
-   `connect_ack_timeout`, or for good with the timeout disabled. There is
-   no per-source cap: the listener is loopback by default, so every local
-   peer has the same address, and the uid is not known until the
-   credential has been read.
+   `connect_ack_timeout`, or for good with the timeout disabled. The TCP listener is loopback by default, so every peer there has
+   the same address, and there is nothing to tell its users apart by until
+   the owner has been looked up.
 
    A waiting tool's uid is known, and the waiting tools are counted per
    uid: a uid other than the server's (`pmix_globals.uid`), root's and

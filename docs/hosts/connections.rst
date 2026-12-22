@@ -85,13 +85,13 @@ on it.
   starts only when it takes legacy clients, one peer at a time, so the
   host may be asked about such a client some time after it connected;
   it looks at no more than ``ptl_base_legacy_search_max_fds`` open
-  descriptors. At most ``ptl_base_max_pending_connections`` such
-  clients wait to be looked for at once; a further one is refused with
-  ``PMIX_ERR_OUT_OF_RESOURCE``, and the host is not asked about it. On
-  macOS, finding the connection's owner is a search too,
-  done on the server's progress thread, which handles nothing else - no
-  other connection, and no request from a connected client - while it
-  runs. A client the server cannot identify this way is refused -
+  descriptors. The
+  same thread first looks up which user owns the connection, before
+  the client's credential is checked. At most
+  ``ptl_base_max_pending_connections`` such clients, and tools whose
+  owner is not known yet, wait for that thread at once; a further one is
+  refused with ``PMIX_ERR_OUT_OF_RESOURCE``, and the host is not asked
+  about it. A client the server cannot identify this way is refused -
   see "Clients and Tools of Earlier Releases" in
   :doc:`/how-things-work/authentication/native`.
 * A rank takes one connection at a time. A second connection for a
