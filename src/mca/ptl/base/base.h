@@ -533,11 +533,11 @@ PMIX_EXPORT bool pmix_ptl_base_uid_list_has(const pmix_ptl_uid_list_t *list, uid
  * when memory is short */
 PMIX_EXPORT char *pmix_ptl_base_uid_list_string(const pmix_ptl_uid_list_t *list);
 
-/* Whether a server's file at `filename`, opened as `st` describes, can be
- * trusted as a file: it is the file at the name - not a link to one, nor
- * one of several names for it - and a regular file only its owner can
- * write. Who that owner must be is the caller's question */
-PMIX_EXPORT bool pmix_ptl_base_rndz_file_sound(const char *filename, const struct stat *st);
+/* Whether a server's file, opened as `st` describes without following a
+ * link at its name, can be trusted as a file: a regular file with one name
+ * - so the one it was opened by - that only its owner can write. Who that
+ * owner must be is the caller's question */
+PMIX_EXPORT bool pmix_ptl_base_rndz_file_sound(const struct stat *st);
 
 /* Whether a file the caller named vouches for its server: it is sound
  * (pmix_ptl_base_rndz_file_sound) and owned by the user we were told to

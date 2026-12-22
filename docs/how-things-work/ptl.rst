@@ -492,7 +492,9 @@ most specific to least:
   it gives them (``pmix.<host>.tool.<pid>``, ``pmix.<host>.tool.<nspace>``). The same goes
   for a ``PMIX_QUERY_AVAIL_SERVERS`` query. Such a search reads only a
   directory owned by root, the searching process's own user, a user whose
-  server it takes, or an id from outside its user namespace; it reads each
+  server it takes, or an id from outside its user namespace; below the
+  system tmpdir, ``$XDG_RUNTIME_DIR`` or ``/run`` it follows no symbolic
+  link; it reads each
   file once, without waiting for an empty one to be filled; and it ends,
   with what it has found, after 65536 entries in one directory, 4 MB read,
   or two seconds. The query lists only files that pass the owner tests a
