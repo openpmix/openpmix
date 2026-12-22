@@ -847,10 +847,21 @@ static void qcon(pmix_query_caddy_t *p)
     p->validcbfunc = NULL;
     p->requestor = NULL;
     p->reqpeer = NULL;
+    p->answers = NULL;
+    p->nanswers = 0;
+    p->origin = NULL;
 }
 static void qdes(pmix_query_caddy_t *p)
 {
+    size_t n;
+
     PMIX_DESTRUCT_LOCK(&p->lock);
+    for (n = 0; n < p->nanswers; n++) {
+        PMIX_LIST_DESTRUCT(&p->answers[n].results);
+        PMIX_INFO_FREE(p->answers[n].quals, p->answers[n].nquals);
+    }
+    free(p->answers);
+    free(p->origin);
     PMIX_PROC_FREE(p->requestor, 1);
     if (NULL != p->reqpeer) {
         PMIX_RELEASE(p->reqpeer);

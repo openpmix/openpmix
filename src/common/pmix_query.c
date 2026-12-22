@@ -52,6 +52,258 @@ static void relcbfunc(void *cbdata)
     PMIX_RELEASE(cd);
 }
 
+/* The results of PMIx_Query_info are returned as the Standard lays them
+ * out: one PMIX_QUERY_RESULTS per query, in the order of the queries,
+ * each an array that starts with the query's PMIX_QUERY_QUALIFIERS (if
+ * it had any) and holds an entry for each of its keys that was found.
+ * The answers are kept per query until then - some found here, the rest
+ * from our host or server - so the layout is the same whoever answered.
+ * The identity a server adds to a query is not the caller's and is not
+ * echoed. */
+static pmix_status_t setup_answers(pmix_query_caddy_t *cd)
+{
+    size_t n, p, m;
+
+    if (NULL != cd->answers) {
+        return PMIX_SUCCESS;
+    }
+    cd->answers = (pmix_query_answer_t *) calloc(cd->nqueries, sizeof(pmix_query_answer_t));
+    if (NULL == cd->answers) {
+        return PMIX_ERR_NOMEM;
+    }
+    cd->nanswers = cd->nqueries;
+    for (n = 0; n < cd->nqueries; n++) {
+        PMIX_CONSTRUCT(&cd->answers[n].results, pmix_list_t);
+        for (p = 0, m = 0; p < cd->queries[n].nqual; p++) {
+            if (!pmix_server_is_identity_key(cd->queries[n].qualifiers[p].key)) {
+                ++m;
+            }
+        }
+        if (0 == m) {
+            continue;
+        }
+        PMIX_INFO_CREATE(cd->answers[n].quals, m);
+        if (NULL == cd->answers[n].quals) {
+            return PMIX_ERR_NOMEM;
+        }
+        cd->answers[n].nquals = m;
+        for (p = 0, m = 0; p < cd->queries[n].nqual; p++) {
+            if (!pmix_server_is_identity_key(cd->queries[n].qualifiers[p].key)) {
+                PMIX_INFO_XFER(&cd->answers[n].quals[m], &cd->queries[n].qualifiers[p]);
+                ++m;
+            }
+        }
+    }
+    return PMIX_SUCCESS;
+}
+
+/* the query asked that a query passed on for help came from */
+static size_t answer_of(pmix_query_caddy_t *cd, size_t n)
+{
+    size_t a = (NULL == cd->origin) ? n : cd->origin[n];
+
+    return (a < cd->nanswers) ? a : cd->nanswers - 1;
+}
+
+static pmix_status_t add_answer(pmix_query_caddy_t *cd, size_t a, pmix_info_t *info)
+{
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+
+    PMIX_KVAL_NEW(kv, info->key);
+    if (NULL == kv) {
+        return PMIX_ERR_NOMEM;
+    }
+    PMIX_BFROPS_VALUE_XFER(rc, pmix_globals.mypeer, kv->value, &info->value);
+    pmix_list_append(&cd->answers[a].results, &kv->super);
+    return rc;
+}
+
+/* Sort what our host or server returned for the queries passed on into
+ * the answers of the queries they came from. Each PMIX_QUERY_RESULTS
+ * entry belongs to the query passed on at its position; a host that
+ * returns its results flat has each go to the first query that asked for
+ * its key. A qualifier echo in the returned results is dropped - each
+ * query gets its own when the results are returned */
+static pmix_status_t add_received(pmix_query_caddy_t *cd, pmix_info_t *info, size_t ninfo)
+{
+    pmix_status_t rc, ret = PMIX_SUCCESS;
+    pmix_info_t *iptr;
+    size_t n, m, q, nres = 0;
+
+    if (NULL == cd->answers || 0 == cd->nanswers) {
+        return PMIX_ERR_NOT_FOUND;
+    }
+    for (n = 0; n < ninfo; n++) {
+        if (PMIX_CHECK_KEY(&info[n], PMIX_QUERY_RESULTS) &&
+            PMIX_DATA_ARRAY == info[n].value.type && NULL != info[n].value.data.darray &&
+            PMIX_INFO == info[n].value.data.darray->type) {
+            iptr = (pmix_info_t *) info[n].value.data.darray->array;
+            for (m = 0; m < info[n].value.data.darray->size; m++) {
+                if (PMIX_CHECK_KEY(&iptr[m], PMIX_QUERY_QUALIFIERS)) {
+                    continue;
+                }
+                rc = add_answer(cd, answer_of(cd, nres), &iptr[m]);
+                if (PMIX_SUCCESS != rc) {
+                    ret = rc;
+                }
+            }
+            ++nres;
+            continue;
+        }
+        for (q = 0; q < cd->nqueries; q++) {
+            if (0 <= PMIx_Argv_idx(cd->queries[q].keys, info[n].key)) {
+                break;
+            }
+        }
+        rc = add_answer(cd, answer_of(cd, (q < cd->nqueries) ? q : 0), &info[n]);
+        if (PMIX_SUCCESS != rc) {
+            ret = rc;
+        }
+    }
+    return ret;
+}
+
+pmix_value_t *pmix_query_answer_value(pmix_info_t *info, size_t ninfo, const char *key)
+{
+    pmix_info_t *iptr;
+    size_t n, m;
+
+    if (NULL == info || 0 == ninfo) {
+        return NULL;
+    }
+    for (n = 0; n < ninfo; n++) {
+        if (PMIX_CHECK_KEY(&info[n], PMIX_QUERY_RESULTS)) {
+            if (PMIX_DATA_ARRAY != info[n].value.type || NULL == info[n].value.data.darray ||
+                PMIX_INFO != info[n].value.data.darray->type) {
+                return NULL;
+            }
+            iptr = (pmix_info_t *) info[n].value.data.darray->array;
+            for (m = 0; m < info[n].value.data.darray->size; m++) {
+                if (PMIX_CHECK_KEY(&iptr[m], key)) {
+                    return &iptr[m].value;
+                }
+            }
+            return NULL;
+        }
+    }
+    return &info[0].value;
+}
+
+void pmix_query_results_flatten(pmix_info_t *info, size_t ninfo,
+                                pmix_info_t **out, size_t *nout)
+{
+    pmix_info_t *iptr;
+    size_t n, m, k, cnt = 0;
+
+    *out = NULL;
+    *nout = 0;
+    for (k = 0; k < 2; k++) {
+        for (n = 0; n < ninfo; n++) {
+            if (PMIX_CHECK_KEY(&info[n], PMIX_QUERY_RESULTS) &&
+                PMIX_DATA_ARRAY == info[n].value.type && NULL != info[n].value.data.darray &&
+                PMIX_INFO == info[n].value.data.darray->type) {
+                iptr = (pmix_info_t *) info[n].value.data.darray->array;
+                for (m = 0; m < info[n].value.data.darray->size; m++) {
+                    if (PMIX_CHECK_KEY(&iptr[m], PMIX_QUERY_QUALIFIERS)) {
+                        continue;
+                    }
+                    if (1 == k) {
+                        PMIX_INFO_XFER(&(*out)[*nout], &iptr[m]);
+                        ++*nout;
+                    } else {
+                        ++cnt;
+                    }
+                }
+            } else if (1 == k) {
+                PMIX_INFO_XFER(&(*out)[*nout], &info[n]);
+                ++*nout;
+            } else {
+                ++cnt;
+            }
+        }
+        if (0 == k) {
+            if (0 == cnt) {
+                return;
+            }
+            PMIX_INFO_CREATE(*out, cnt);
+            if (NULL == *out) {
+                return;
+            }
+        }
+    }
+}
+
+/* move what was found here for query n into its answer */
+static void take_found(pmix_query_caddy_t *cd, size_t n)
+{
+    pmix_list_item_t *item;
+
+    while (NULL != (item = pmix_list_remove_first(&cd->results))) {
+        pmix_list_append(&cd->answers[n].results, item);
+    }
+}
+
+/* Build the results into cd->info. Nothing is returned if nothing was
+ * found; *nfound says how many entries were */
+static pmix_status_t build_results(pmix_query_caddy_t *cd, size_t *nfound)
+{
+    pmix_data_array_t *darray;
+    pmix_info_t *iptr;
+    pmix_kval_t *kv;
+    pmix_status_t rc, ret = PMIX_SUCCESS;
+    size_t n, m, total = 0;
+
+    *nfound = 0;
+    for (n = 0; n < cd->nanswers; n++) {
+        total += pmix_list_get_size(&cd->answers[n].results);
+    }
+    if (0 == total) {
+        return PMIX_SUCCESS;
+    }
+    PMIX_INFO_CREATE(cd->info, cd->nanswers);
+    if (NULL == cd->info) {
+        return PMIX_ERR_NOMEM;
+    }
+    cd->ninfo = cd->nanswers;
+    for (n = 0; n < cd->nanswers; n++) {
+        m = pmix_list_get_size(&cd->answers[n].results);
+        if (0 < cd->answers[n].nquals) {
+            ++m;
+        }
+        PMIX_DATA_ARRAY_CREATE(darray, m, PMIX_INFO);
+        if (NULL == darray) {
+            return PMIX_ERR_NOMEM;
+        }
+        iptr = (pmix_info_t *) darray->array;
+        m = 0;
+        if (0 < cd->answers[n].nquals) {
+            pmix_data_array_t quals;
+            quals.type = PMIX_INFO;
+            quals.size = cd->answers[n].nquals;
+            quals.array = cd->answers[n].quals;
+            rc = PMIx_Info_load(&iptr[m], PMIX_QUERY_QUALIFIERS, &quals, PMIX_DATA_ARRAY);
+            if (PMIX_SUCCESS != rc) {
+                ret = rc;
+            }
+            ++m;
+        }
+        PMIX_LIST_FOREACH (kv, &cd->answers[n].results, pmix_kval_t) {
+            PMIX_LOAD_KEY(iptr[m].key, kv->key);
+            rc = PMIx_Value_xfer(&iptr[m].value, kv->value);
+            if (PMIX_SUCCESS != rc) {
+                ret = rc;
+            }
+            ++m;
+            ++*nfound;
+        }
+        PMIX_LOAD_KEY(cd->info[n].key, PMIX_QUERY_RESULTS);
+        cd->info[n].value.type = PMIX_DATA_ARRAY;
+        cd->info[n].value.data.darray = darray;
+    }
+    return ret;
+}
+
 static void query_cbfunc(struct pmix_peer_t *peer, pmix_ptl_hdr_t *hdr,
                          pmix_buffer_t *buf, void *cbdata)
 {
@@ -60,7 +312,6 @@ static void query_cbfunc(struct pmix_peer_t *peer, pmix_ptl_hdr_t *hdr,
     int cnt;
     pmix_info_t *info;
     size_t n, ninfo;
-    pmix_kval_t *kv;
     PMIX_HIDE_UNUSED_PARAMS(hdr);
 
     pmix_output_verbose(2, pmix_globals.debug_output,
@@ -115,11 +366,10 @@ static void query_cbfunc(struct pmix_peer_t *peer, pmix_ptl_hdr_t *hdr,
             status = rc;
             goto complete;
         }
-        /* add the results to our cache */
-        for (n = 0; n < ninfo; n++) {
-            PMIX_KVAL_NEW(kv, info[n].key);
-            PMIX_BFROPS_VALUE_XFER(rc, pmix_globals.mypeer, kv->value, &info[n].value);
-            pmix_list_append(&cd->results, &kv->super);
+        /* add the results to the answers of their queries */
+        rc = add_received(cd, info, ninfo);
+        if (PMIX_SUCCESS != rc) {
+            status = rc;
         }
         PMIX_INFO_FREE(info, ninfo);
     }
@@ -130,18 +380,9 @@ complete:
                         PMIx_Error_string(status));
     /* release the caller */
     if (NULL != cd->cbfunc) {
-        if (0 < pmix_list_get_size(&cd->results)) {
-            cd->ninfo = pmix_list_get_size(&cd->results);
-            PMIX_INFO_CREATE(cd->info, cd->ninfo);
-            n = 0;
-            PMIX_LIST_FOREACH(kv, &cd->results, pmix_kval_t) {
-                PMIX_LOAD_KEY(cd->info[n].key, kv->key);
-                PMIX_BFROPS_VALUE_XFER(rc, pmix_globals.mypeer, &cd->info[n].value, kv->value);
-                if (PMIX_SUCCESS != rc) {
-                    status = rc;
-                }
-                ++n;
-            }
+        rc = build_results(cd, &n);
+        if (PMIX_SUCCESS != rc) {
+            status = rc;
         }
         cd->cbfunc(status, cd->info, cd->ninfo, cd->cbdata, relcbfunc, cd);
     } else {
@@ -208,33 +449,23 @@ static void finalstep(pmix_status_t status, pmix_info_t info[], size_t ninfo, vo
 {
     pmix_query_caddy_t *cd = (pmix_query_caddy_t*)cbdata;
     pmix_status_t rc, lstat = status;
-    size_t n;
-    pmix_kval_t *kv;
+    size_t nfound;
 
-    // transfer any returned answers
-    for (n = 0; n < ninfo; n++) {
-        PMIX_KVAL_NEW(kv, info[n].key);
-        PMIX_BFROPS_VALUE_XFER(rc, pmix_globals.mypeer, kv->value, &info[n].value);
-        if (PMIX_SUCCESS != rc) {
-            lstat = rc;
-        }
-        pmix_list_append(&cd->results, &kv->super);
+    /* the deprecated status some hosts still return for a partial answer */
+    if (PMIX_QUERY_PARTIAL_SUCCESS == lstat) {
+        lstat = PMIX_ERR_PARTIAL_SUCCESS;
+    }
+    // sort any returned answers into the answers of their queries
+    rc = add_received(cd, info, ninfo);
+    if (PMIX_SUCCESS != rc && 0 < ninfo) {
+        lstat = rc;
     }
 
     /* construct the final response */
     if (NULL != cd->cbfunc) {
-        if (0 < pmix_list_get_size(&cd->results)) {
-            cd->ninfo = pmix_list_get_size(&cd->results);
-            PMIX_INFO_CREATE(cd->info, cd->ninfo);
-            n = 0;
-            PMIX_LIST_FOREACH(kv, &cd->results, pmix_kval_t) {
-                PMIX_LOAD_KEY(cd->info[n].key, kv->key);
-                PMIX_BFROPS_VALUE_XFER(rc, pmix_globals.mypeer, &cd->info[n].value, kv->value);
-                if (PMIX_SUCCESS != rc) {
-                    lstat = rc;
-                }
-                ++n;
-            }
+        rc = build_results(cd, &nfound);
+        if (PMIX_SUCCESS != rc) {
+            lstat = rc;
         }
         cd->cbfunc(lstat, cd->info, cd->ninfo, cd->cbdata, relcbfunc, cd);
     } else {
@@ -323,6 +554,7 @@ void pmix_parse_localquery(int sd, short args, void *cbdata)
     pmix_cb_t cb;
     size_t n, p, m;
     pmix_list_t unresolved;
+    size_t *origin = NULL, norigin = 0, nfound;
     pmix_kval_t *kv, *kvnxt;
     pmix_proc_t proc;
     bool rank_given, nocopy;
@@ -333,6 +565,10 @@ void pmix_parse_localquery(int sd, short args, void *cbdata)
 
     // setup the list of unresolved queries
     PMIX_CONSTRUCT(&unresolved, pmix_list_t);
+    rc = setup_answers(cd);
+    if (PMIX_SUCCESS != rc) {
+        goto badparam;
+    }
     for (n = 0; n < nqueries; n++) {
         rank_given = false;
         PMIX_LOAD_PROCID(&proc, NULL, PMIX_RANK_INVALID);
@@ -452,6 +688,7 @@ void pmix_parse_localquery(int sd, short args, void *cbdata)
                 cb.key = NULL;
                 PMIX_DESTRUCT(&cb);
                 PMIX_LIST_DESTRUCT(&unresolved);
+                free(origin);
                 PMIX_THREADSHIFT(cd, pmix_ptl_base_query_servers);
                 return;
 
@@ -494,30 +731,34 @@ void pmix_parse_localquery(int sd, short args, void *cbdata)
             cb.key = NULL;  // protect the key
         }
         PMIX_DESTRUCT(&cb);
+        /* what was found for this query is its answer, and what is
+         * left unresolved is passed on as coming from it */
+        take_found(cd, n);
+        if (norigin < pmix_list_get_size(&unresolved)) {
+            size_t *tmp = (size_t *) realloc(origin, pmix_list_get_size(&unresolved) *
+                                                         sizeof(size_t));
+            if (NULL == tmp) {
+                rc = PMIX_ERR_NOMEM;
+                goto badparam;
+            }
+            origin = tmp;
+            while (norigin < pmix_list_get_size(&unresolved)) {
+                origin[norigin++] = n;
+            }
+        }
     }
 
     if (0 == pmix_list_get_size(&unresolved)) {
         /* if we get here, then all queries were locally
          * resolved, so construct the results for return */
-        cd->status = PMIX_SUCCESS;
-        cd->ninfo = pmix_list_get_size(&cd->results);
-        if (0 < cd->ninfo) {
-            PMIX_INFO_CREATE(cd->info, cd->ninfo);
-            n = 0;
-            PMIX_LIST_FOREACH(kv, &cd->results, pmix_kval_t) {
-                PMIX_LOAD_KEY(cd->info[n].key, kv->key);
-                rc = PMIx_Value_xfer(&cd->info[n].value, kv->value);
-                if (PMIX_SUCCESS != rc) {
-                    cd->status = rc;
-                    PMIX_INFO_FREE(cd->info, cd->ninfo);
-                    cd->ninfo = 0;
-                    break;
-                }
-                ++n;
-            }
+        cd->status = build_results(cd, &nfound);
+        if (PMIX_SUCCESS != cd->status) {
+            PMIX_INFO_FREE(cd->info, cd->ninfo);
+            cd->ninfo = 0;
         }
         /* done with the list of unresolved queries */
         PMIX_LIST_DESTRUCT(&unresolved);
+        free(origin);
 
         if (NULL != cd->cbfunc) {
             cd->cbfunc(cd->status, cd->info, cd->ninfo, cd->cbdata, _local_relcb, cd);
@@ -548,28 +789,17 @@ void pmix_parse_localquery(int sd, short args, void *cbdata)
     /* the unresolved queries have been copied into the caddy's
      * query cache, so we are done with the list */
     PMIX_LIST_DESTRUCT(&unresolved);
+    free(cd->origin);
+    cd->origin = origin;
+    origin = NULL;
 
     /* ask for help */
     rc = request_help(cd);
     if (PMIX_SUCCESS != rc) {
         /* if there are some results, then we return them
          * as "partial success" */
-        cd->ninfo = pmix_list_get_size(&cd->results);
-        if (0 < cd->ninfo) {
+        if (PMIX_SUCCESS == build_results(cd, &nfound) && 0 < nfound) {
             rc = PMIX_ERR_PARTIAL_SUCCESS;
-            PMIX_INFO_CREATE(cd->info, cd->ninfo);
-            n = 0;
-            PMIX_LIST_FOREACH(kv, &cd->results, pmix_kval_t) {
-                PMIX_LOAD_KEY(cd->info[n].key, kv->key);
-                rc = PMIx_Value_xfer(&cd->info[n].value, kv->value);
-                if (PMIX_SUCCESS != rc) {
-                    cd->status = rc;
-                    PMIX_INFO_FREE(cd->info, cd->ninfo);
-                    cd->ninfo = 0;
-                    break;
-                }
-                ++n;
-            }
             if (NULL != cd->cbfunc) {
                 cd->cbfunc(rc, cd->info, cd->ninfo, cd->cbdata, _local_relcb, cd);
             } else {
@@ -596,6 +826,7 @@ badparam:
      * iteration has not constructed it yet, and the previous one
      * destructed its own before looping */
     PMIX_LIST_DESTRUCT(&unresolved);
+    free(origin);
     if (NULL != cd->cbfunc) {
         cd->cbfunc(rc, NULL, 0, cd->cbdata, _local_relcb, cd);
     } else {

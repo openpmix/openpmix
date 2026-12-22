@@ -119,6 +119,14 @@ typedef struct {
 PMIX_EXPORT extern pmix_client_globals_t pmix_client_globals;
 
 PMIX_EXPORT void pmix_parse_localquery(int sd, short args, void *cbdata);
+/* the value of a key in a host's answer to a single query - inside its
+ * PMIX_QUERY_RESULTS, or the first entry of a host that answers flat */
+PMIX_EXPORT pmix_value_t *pmix_query_answer_value(pmix_info_t *info, size_t ninfo,
+                                                  const char *key);
+/* copy the answers out of PMIX_QUERY_RESULTS into one flat array, without
+ * the qualifier echoes - for a caller that only lists what was found */
+PMIX_EXPORT void pmix_query_results_flatten(pmix_info_t *info, size_t ninfo,
+                                            pmix_info_t **out, size_t *nout);
 
 /* Force the next PMIx_Commit to send this process's whole store rather
  * than what has changed since the last one, and drop the per-key record

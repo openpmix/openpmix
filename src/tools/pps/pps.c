@@ -48,6 +48,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "src/client/pmix_client_ops.h"
 #include "src/mca/base/pmix_base.h"
 #include "src/mca/pinstalldirs/base/base.h"
 #include "src/runtime/pmix_rte.h"
@@ -116,19 +117,13 @@ static void querycbfunc(pmix_status_t status, pmix_info_t *info, size_t ninfo, v
                         pmix_release_cbfunc_t release_fn, void *release_cbdata)
 {
     myquery_data_t *mq = (myquery_data_t *) cbdata;
-    size_t n;
 
     mq->status = status;
     /* save the returned info - the PMIx library "owns" it
      * and will release it and perform other cleanup actions
      * when release_fn is called */
-    if (0 < ninfo) {
-        PMIX_INFO_CREATE(mq->info, ninfo);
-        mq->ninfo = ninfo;
-        for (n = 0; n < ninfo; n++) {
-            PMIX_INFO_XFER(&mq->info[n], &info[n]);
-        }
-    }
+    /* the answers of the query, without its PMIX_QUERY_RESULTS layout */
+    pmix_query_results_flatten(info, ninfo, &mq->info, &mq->ninfo);
 
     /* let the library release the data and cleanup from
      * the operation */

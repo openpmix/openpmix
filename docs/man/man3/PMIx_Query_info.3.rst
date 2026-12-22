@@ -331,6 +331,8 @@ input to ``PMIx_Query_info`` or ``PMIx_Get``:
   pairing a queried key with its returned value.
 * ``PMIX_QUERY_QUALIFIERS`` (pmix_data_array_t*) |mdash| the qualifiers that were
   included in the query that produced the accompanying results.
+  The identity a server adds to every query (``PMIX_USERID``, ``PMIX_GRPID``,
+  ``PMIX_REQUESTOR_PID``) is not the caller's qualifier and is not echoed.
 
 Commonly used **qualifiers**:
 

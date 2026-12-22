@@ -825,7 +825,7 @@ static bool sg_host_get_both(const char *key, uint32_t a, uint32_t b)
 static bool sg_query(const char *key, uint32_t want)
 {
     pmix_query_t *q;
-    pmix_info_t *results = NULL;
+    pmix_info_t *results = NULL, *answer;
     pmix_proc_t proc;
     size_t nresults = 0, n;
     pmix_status_t rc;
@@ -837,10 +837,17 @@ static bool sg_query(const char *key, uint32_t want)
     PMIX_QUERY_QUALIFIERS_CREATE(&q[0], 1);
     PMIX_INFO_LOAD(&q[0].qualifiers[0], PMIX_PROCID, &proc, PMIX_PROC);
     rc = PMIx_Query_info(q, 1, &results, &nresults);
-    for (n = 0; PMIX_SUCCESS == rc && n < nresults; n++) {
-        if (PMIX_CHECK_KEY(&results[n], key) && PMIX_UINT32 == results[n].value.type &&
-            want == results[n].value.data.uint32) {
-            ok = true;
+    /* the answer to the one query: its PMIX_QUERY_RESULTS, led by the echo
+     * of the qualifiers, then the key found */
+    if (PMIX_SUCCESS == rc && 1 == nresults && PMIX_CHECK_KEY(&results[0], PMIX_QUERY_RESULTS) &&
+        PMIX_DATA_ARRAY == results[0].value.type && NULL != results[0].value.data.darray &&
+        PMIX_INFO == results[0].value.data.darray->type) {
+        answer = (pmix_info_t *) results[0].value.data.darray->array;
+        for (n = 0; n < results[0].value.data.darray->size; n++) {
+            if (PMIX_CHECK_KEY(&answer[n], key) && PMIX_UINT32 == answer[n].value.type &&
+                want == answer[n].value.data.uint32) {
+                ok = true;
+            }
         }
     }
     if (NULL != results) {

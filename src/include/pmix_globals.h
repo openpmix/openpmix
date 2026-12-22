@@ -908,6 +908,14 @@ typedef struct {
 } pmix_iof_req_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_iof_req_t);
 
+/* What one query of a PMIx_Query_info has been answered so far, and the
+ * qualifiers its results echo - see pmix_query.c */
+typedef struct {
+    pmix_list_t results;    // pmix_kval_t
+    pmix_info_t *quals;
+    size_t nquals;
+} pmix_query_answer_t;
+
 /* caddy for query requests */
 typedef struct {
     pmix_object_t super;
@@ -940,6 +948,11 @@ typedef struct {
      * answers from its own data can be checked against the jobs asked
      * about. NULL when the request is our own */
     pmix_peer_t *reqpeer;
+    /* PMIx_Query_info: one answer per query asked, and for each query
+     * in "queries" passed on for help, the query it came from */
+    pmix_query_answer_t *answers;
+    size_t nanswers;
+    size_t *origin;
 } pmix_query_caddy_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_query_caddy_t);
 

@@ -663,6 +663,14 @@ the requester's own job. The same entry point services the queries behind
 :ref:`PMIx_Resolve_peers(3) <man3-PMIx_Resolve_peers>` and
 :ref:`PMIx_Resolve_nodes(3) <man3-PMIx_Resolve_nodes>`.
 
+The host returns one ``PMIX_QUERY_RESULTS`` entry per query it was given, in
+the order of the queries, each an array holding an entry for each of that
+query's keys it found. PMIx adds the ``PMIX_QUERY_QUALIFIERS`` echo itself
+and merges the host's answers with any it found, so the requester receives
+the layout :ref:`PMIx_Query_info(3) <man3-PMIx_Query_info>` describes. A
+host that returns its results flat, one entry per key, is still understood:
+each entry goes to the first query that asked for its key.
+
 .. _man5-pmix_server_module_t-tool_connected:
 
 tool_connected

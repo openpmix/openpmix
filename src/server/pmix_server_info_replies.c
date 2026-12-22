@@ -1072,11 +1072,11 @@ static void _respeerscbfunc(int sd, short args, void *cbdata)
             ret = PMIX_ERR_NOT_FOUND;
             goto done;
         }
-        val = &scd->info[0].value;
+        val = pmix_query_answer_value(scd->info, scd->ninfo, PMIX_QUERY_RESOLVE_PEERS);
         /* this is a host-supplied structure, so check its shape before
          * indexing it - the array pointer is as much the host's to get
          * wrong as the type tag is */
-        if (PMIX_DATA_ARRAY != val->type ||
+        if (NULL == val || PMIX_DATA_ARRAY != val->type ||
             NULL == val->data.darray ||
             PMIX_PROC != val->data.darray->type) {
             PMIX_ERROR_LOG(PMIX_ERR_INVALID_VAL);
@@ -1211,8 +1211,8 @@ static void _resnodescbfunc(int sd, short args, void *cbdata)
             ret = PMIX_ERR_NOT_FOUND;
             goto done;
         }
-        val = &scd->info[0].value;
-        if (PMIX_STRING != val->type) {
+        val = pmix_query_answer_value(scd->info, scd->ninfo, PMIX_QUERY_RESOLVE_NODE);
+        if (NULL == val || PMIX_STRING != val->type) {
             PMIX_ERROR_LOG(PMIX_ERR_INVALID_VAL);
             ret = PMIX_ERR_INVALID_VAL;
             goto done;
