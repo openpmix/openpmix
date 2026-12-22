@@ -1271,6 +1271,118 @@ static void test_returning_member(void)
     }
 }
 
+/* --- calls nobody is left to answer ---------------------------------
+ *
+ * A construct over a job's three ranks waits for all three. Its block is
+ * let go of once none of those that called is still connected, and one
+ * connection may have only so many calls waiting. */
+#define GRPGONE_NSPACE "grpgone.ns"
+/* PMIX_SERVER_MAX_GROUP_CALLS in pmix_server_group.c */
+#define GRPGONE_MAX    1024
+
+static size_t parked(void)
+{
+    progress_barrier();
+    return pmix_list_get_size(&pmix_server_globals.grp_collectives);
+}
+
+static void test_callers_gone(void)
+{
+    pmix_peer_t *r0, *r1, *r2, *old;
+    pmix_proc_t mbrs[3];
+    pmix_rank_t r;
+    pmix_status_t rc;
+    char id[64];
+    int far0, far1, n;
+    size_t baseline;
+    int32_t refs;
+
+    if (PMIX_SUCCESS != register_nspace_n(GRPGONE_NSPACE, 3)) {
+        report("callers gone: the job registers", 0);
+        return;
+    }
+    for (r = 0; r < 3; r++) {
+        PMIX_LOAD_PROCID(&mbrs[r], GRPGONE_NSPACE, r);
+        (void) PMIx_server_register_client(&mbrs[r], geteuid(), getegid(), NULL, NULL, NULL);
+    }
+    baseline = parked();
+    r2 = member_of(GRPGONE_NSPACE, 2, NULL, false);
+
+    /* the only caller is lost */
+    r0 = member_of(GRPGONE_NSPACE, 0, &far0, false);
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpgone.lost", mbrs, 3, r0);
+    report("callers gone: a call parks",
+           PMIX_SUCCESS == rc && !group_fired && baseline + 1 == parked());
+    report("callers gone: the only caller is lost, and nothing is parked",
+           lose(r0, far0) && baseline == parked());
+
+    /* the only caller finalizes, its call unanswered */
+    r0 = member_of(GRPGONE_NSPACE, 0, &far0, true);
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpgone.fini", mbrs, 3, r0);
+    report("callers gone: a call parks before its caller finalizes",
+           PMIX_SUCCESS == rc && baseline + 1 == parked());
+    r0->finalized = true;
+    report("callers gone: the only caller finalized, and nothing is parked",
+           lose(r0, far0) && baseline == parked());
+
+    /* one of two callers is lost: its call stands while the other is here,
+     * and calling again over and over leaves only its last call */
+    r1 = member_of(GRPGONE_NSPACE, 1, &far1, false);
+    r0 = member_of(GRPGONE_NSPACE, 0, &far0, false);
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpgone.two", mbrs, 3, r1);
+    if (PMIX_SUCCESS == rc) {
+        rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpgone.two", mbrs, 3, r0);
+    }
+    old = r0;
+    PMIX_RETAIN(old);
+    report("callers gone: one of two callers is lost, and the block stands",
+           PMIX_SUCCESS == rc && lose(r0, far0) && baseline + 1 == parked());
+    refs = old->super.obj_reference_count;
+    r0 = member_of(GRPGONE_NSPACE, 0, NULL, true);
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpgone.two", mbrs, 3, r0);
+    report("callers gone: its next call takes the place of the one it lost",
+           PMIX_SUCCESS == rc && !group_fired && refs - 1 == old->super.obj_reference_count);
+    PMIX_RELEASE(old);
+    /* one entry, PMIX_RANK_LOCAL_PEERS, stands for a job's every local proc */
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpgone.two", mbrs, 3, r2);
+    report("callers gone: the block goes to the host with all three, and nothing is parked",
+           PMIX_SUCCESS == rc && group_fired && 1 == group_npart &&
+           PMIX_RANK_LOCAL_PEERS == group_part[0].rank && baseline == parked());
+
+    /* lost, and never back: the call it made is still counted */
+    r0 = member_of(GRPGONE_NSPACE, 0, &far0, false);
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpgone.stands", mbrs, 3, r1);
+    if (PMIX_SUCCESS == rc) {
+        rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpgone.stands", mbrs, 3, r0);
+    }
+    if (PMIX_SUCCESS == rc && lose(r0, far0)) {
+        rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpgone.stands", mbrs, 3, r2);
+    }
+    report("callers gone: a lost caller's call stands while another waits",
+           PMIX_SUCCESS == rc && group_fired && 3 == group_npart && baseline == parked());
+
+    /* the most calls one connection may have waiting */
+    r0 = member_of(GRPGONE_NSPACE, 0, &far0, true);
+    for (n = 0; n < GRPGONE_MAX; n++) {
+        snprintf(id, sizeof(id), "grpgone.many.%d", n);
+        rc = drive_op(PMIX_GROUP_CONSTRUCT, id, mbrs, 3, r0);
+        if (PMIX_SUCCESS != rc) {
+            break;
+        }
+    }
+    report("call limit: a connection may have as many calls waiting as the limit",
+           GRPGONE_MAX == n && baseline + GRPGONE_MAX == parked());
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpgone.over", mbrs, 3, r0);
+    report("call limit: one more is refused",
+           PMIX_ERR_OUT_OF_RESOURCE == rc && baseline + GRPGONE_MAX == parked());
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpgone.other", mbrs, 3, r1);
+    report("call limit: another connection's call is taken",
+           PMIX_SUCCESS == rc && baseline + GRPGONE_MAX + 1 == parked());
+    report("call limit: once it is gone, only the other's call is parked",
+           lose(r0, far0) && baseline + 1 == parked());
+    report("call limit: and once that is gone, nothing is", lose(r1, far1) && baseline == parked());
+}
+
 /* --- room an update drops -------------------------------------------
  *
  * A job registered with three local clients, two of them registered. A
@@ -2265,6 +2377,7 @@ int main(int argc, char **argv)
     nheld = 0;
 
     test_returning_member();
+    test_callers_gone();
     test_dropped_room();
 
     if (NULL != two0) {

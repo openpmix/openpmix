@@ -63,6 +63,11 @@
 #include "pmix_server_ops.h"
 
 
+/* The most group calls one connection may have waiting at once. A process
+ * has one waiting for each group it is constructing or destructing at the
+ * same moment, so this is far above what any uses */
+#define PMIX_SERVER_MAX_GROUP_CALLS 1024
+
 /* DEFINE A LOCAL GROUP COLLECTIVE TRACKER AND SHIFTER */
 typedef struct {
     pmix_list_item_t super;
@@ -388,8 +393,10 @@ static bool grp_blk_locally_complete(grp_block_t *blk)
  * completes. */
 static void grp_member_joined(grp_block_t *blk, grp_trk_t *trk, pmix_peer_t *peer)
 {
-    grp_trk_t *t;
+    grp_trk_t *t, *tnext;
     pmix_server_caddy_t *scd;
+    uint32_t nlive = 0, ngone = 0;
+    bool same, live;
 
     if (NULL == peer || NULL == peer->info || NULL == peer->info->pname.nspace) {
         return;
@@ -405,17 +412,58 @@ static void grp_member_joined(grp_block_t *blk, grp_trk_t *trk, pmix_peer_t *pee
             return;
         }
     }
-    PMIX_LIST_FOREACH (t, &blk->mbrs, grp_trk_t) {
+    /* This call takes the place of any it made on a connection that has
+     * since closed: nobody is left to answer there. The block holds one
+     * such call for a rank, however many times it reconnects */
+    PMIX_LIST_FOREACH_SAFE (t, tnext, &blk->mbrs, grp_trk_t) {
         if (t == trk) {
             continue;
         }
+        same = false;
+        live = false;
         PMIX_LIST_FOREACH (scd, &t->local_cbs, pmix_server_caddy_t) {
             if (scd->peer->info == peer->info) {
-                ++blk->nduplicate;
-                return;
+                same = true;
+                live = !scd->peer->closed;
+                break;
+            }
+        }
+        if (!same) {
+            continue;
+        }
+        if (live) {
+            ++nlive;
+        } else {
+            pmix_list_remove_item(&blk->mbrs, &t->super);
+            PMIX_RELEASE(t);
+            ++ngone;
+        }
+    }
+    /* all of its calls but one are duplicates: of the ngone + nlive before
+     * this one, and of the nlive + 1 there are now */
+    if (0 < ngone + nlive) {
+        blk->nduplicate = blk->nduplicate + 1 - ngone;
+    }
+}
+
+/* how many group calls a connection has waiting to be answered */
+static size_t peer_group_calls(const pmix_peer_t *peer)
+{
+    grp_block_t *blk;
+    grp_trk_t *trk;
+    pmix_server_caddy_t *scd;
+    size_t n = 0;
+
+    PMIX_LIST_FOREACH (blk, &pmix_server_globals.grp_collectives, grp_block_t) {
+        PMIX_LIST_FOREACH (trk, &blk->mbrs, grp_trk_t) {
+            PMIX_LIST_FOREACH (scd, &trk->local_cbs, pmix_server_caddy_t) {
+                if (scd->peer == peer) {
+                    ++n;
+                }
             }
         }
     }
+    return n;
 }
 
 /* Order procs by namespace, then rank. Every special rank sorts above
@@ -2946,6 +2994,10 @@ pmix_status_t pmix_server_group(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
         return PMIX_ERR_NOT_SUPPORTED;
     }
 
+    if (PMIX_SERVER_MAX_GROUP_CALLS <= peer_group_calls(peer)) {
+        return PMIX_ERR_OUT_OF_RESOURCE;
+    }
+
     /* unpack the group ID */
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &grpid, &cnt, PMIX_STRING);
@@ -3636,6 +3688,47 @@ void pmix_server_grp_proc_lost(const pmix_proc_t *proc)
 
     PMIX_LIST_FOREACH_SAFE (blk, bnext, &pmix_server_globals.grp_collectives, grp_block_t) {
         account_departed(blk, proc);
+    }
+}
+
+/* A connection has closed, however it came to. Release each block still
+ * collecting that it called on if no other caller of that block is still
+ * connected: there is nobody to answer, and the members that have not
+ * called may never do so. The host has not been told of such a block. A
+ * member that does call later starts the operation again.
+ *
+ * While another caller is connected, the block and the closed connection's
+ * call both stand (Case A). Call this once peer->closed is set, and after
+ * any loss has been accounted for, which may send a block to the host. */
+void pmix_server_grp_peer_closed(const pmix_peer_t *peer)
+{
+    grp_block_t *blk, *bnext;
+    grp_trk_t *trk;
+    pmix_server_caddy_t *scd;
+    bool called, live;
+
+    PMIX_LIST_FOREACH_SAFE (blk, bnext, &pmix_server_globals.grp_collectives, grp_block_t) {
+        if (blk->host_called) {
+            continue;
+        }
+        called = false;
+        live = false;
+        PMIX_LIST_FOREACH (trk, &blk->mbrs, grp_trk_t) {
+            PMIX_LIST_FOREACH (scd, &trk->local_cbs, pmix_server_caddy_t) {
+                if (scd->peer == peer) {
+                    called = true;
+                } else if (!scd->peer->closed) {
+                    live = true;
+                }
+            }
+        }
+        if (called && !live) {
+            pmix_output_verbose(2, pmix_server_globals.group_output,
+                                "group %s: every local caller has gone", blk->id);
+            pmix_list_remove_item(&pmix_server_globals.grp_collectives, &blk->super);
+            /* this stops its timer */
+            PMIX_RELEASE(blk);
+        }
     }
 }
 

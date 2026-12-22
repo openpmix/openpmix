@@ -307,6 +307,38 @@ info from the host result, stores group info via
 queues it, then removes and releases the block.
 
 
+When nobody is left to answer
+-----------------------------
+
+A block still collecting its local callers is released once none of them is
+connected any more, whether they finalized or were lost
+(``pmix_server_grp_peer_closed()``, called for every connection that closes).
+The host was never told of it, so there is nothing to cancel. A member that
+calls afterwards starts the operation again. While any caller is still
+connected, the block stands, and so do the calls of those that have gone. A
+member that reconnects and calls again replaces the call it made on its
+closed connection.
+
+One connection may have at most 1024 group calls waiting to be answered, on
+this server or at the host (``PMIX_SERVER_MAX_GROUP_CALLS`` in
+``src/server/pmix_server_group.c``). A further call is refused with
+``PMIX_ERR_OUT_OF_RESOURCE``. The limit is fixed: it is far above what an
+application has under way at once.
+
+
+Who may be named in a group
+---------------------------
+
+**The host decides whether a group may be formed of the processes it names.**
+The server checks that a caller is one of the participants, and nothing about
+the others: a construct may name processes of other jobs and of other users.
+The ``group`` up-call is made for all of its participants, so it names no
+requester. A host that restricts who may be grouped together must check the
+participants themselves, against its own record of who owns each job, and
+fail the operation if it does not allow it. See
+:doc:`/hosts/authorization`.
+
+
 Fault tolerance: identity-based accounting
 ------------------------------------------
 
@@ -322,7 +354,8 @@ the two lost-participant rules are:
   this collective. The contribution stands, its data stays in the assembled
   result, and ``nlocal`` is not reduced. The dead peer's queued reply is
   harmless (its socket is closed). This is the rule that fixes the historical
-  early-completion / data-loss bug.
+  early-completion / data-loss bug. It holds while another caller of the
+  operation is still connected; see `When nobody is left to answer`_.
 
 * **Case B — the participant had not yet contributed.** It never will, so
   record it on ``departed`` (once, deduplicated). Completion is then

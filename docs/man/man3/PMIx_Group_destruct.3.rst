@@ -157,6 +157,8 @@ returned.
   group.
 * ``PMIX_ERR_TIMEOUT`` |mdash| the group did not destruct within the time specified
   by ``PMIX_TIMEOUT``.
+* ``PMIX_ERR_OUT_OF_RESOURCE`` |mdash| the caller already has as many group
+  operations waiting to complete as the server allows one connection (1024).
 * ``PMIX_ERR_NOT_SUPPORTED`` |mdash| the host environment does not support group
   operations.
 * ``PMIX_ERR_INIT`` |mdash| the PMIx library has not been initialized.
