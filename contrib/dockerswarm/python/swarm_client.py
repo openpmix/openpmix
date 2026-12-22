@@ -160,6 +160,11 @@ def main():
     check("get_relative_locality returns a list of bits",
           PMIX_SUCCESS == rc and isinstance(loc, list) and len(loc) > 0, loc)
 
+    # the fence above collected nothing, so a slower peer may still be about
+    # to fetch our data, and our server drops it once we have finalized
+    rc = client.fence(procs, [])
+    check("fence before finalize", PMIX_SUCCESS == rc, rc)
+
     rc = client.finalize([])
     check("finalize", PMIX_SUCCESS == rc, rc)
     # A final DONE line is what lets the driver tell "every check passed" from
