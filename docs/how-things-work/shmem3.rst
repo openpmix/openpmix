@@ -252,10 +252,9 @@ so the layout does not move.
 .. important::
 
    The ``size`` a client must attach with is the **mapped footprint** —
-   the value the creator's handle carried after
-   ``pmix_shmem_segment_create()`` returned, which is
-   ``pmix_shmem_utils_segment_footprint()`` of the requested data size,
-   not the requested size. Pass the smaller number and the mapping ends
+   the value the creator's handle carries once the segment is sealed,
+   which is ``pmix_shmem_utils_segment_footprint()`` of the data it
+   holds, not the size of the data. Pass the smaller number and the mapping ends
    a page short of the data region, which nothing can detect until a
    reader faults on the tail. That is why the creator's ``shmem->size``
    goes on the wire.
@@ -301,13 +300,25 @@ Two properties are easy to undo by accident:
   memfd is always new: its name is only a label, so nothing an earlier
   run left behind can be picked up.
 
+A segment is made before it is known what it will hold, from a generous
+estimate, and cut to what was allocated in it just before it is sealed.
+So the size of a published segment is the size of what is in it, however
+large the estimate was.
+
 A segment never grows. When a build overflows its segment, the
 allocation fails and the allocator marks the build as out of room. Every
 segment the server builds is unpublished while it is written, so its
-owner gives the segment back and builds it again at twice the size,
-until it fits or a segment that size cannot be made. That holds for
-every kind: job, session, modex and local data. The estimates still
-matter: each rebuild is another full build.
+owner gives the segment back and builds it again at twice the size or
+more, until it fits or has filled the largest segment allowed. An
+estimate above that largest size is built at that size: only data that
+really does not fit is refused. That holds for every kind: job, session,
+modex and local data. The estimates still matter: each rebuild is another
+full build.
+
+What is allocated counts, used or not. A modex segment's key index is
+sized for as many keys as the first rank's data could hold, which can take
+several times the space of that data. The unused part takes no memory, but
+it is part of the segment's size and counts toward the largest allowed.
 
 .. warning::
 
@@ -541,6 +552,9 @@ Four things about it are load-bearing:
   ``job_destruct()`` unmaps the arena wholesale, so a session placed
   inside it would go away under a live holder.
 
+A generation whose estimate is larger than a slot is still built in one
+first, when its data is likely to fit.
+
 If the arena cannot be reserved, or a generation does not fit its slot,
 every segment places itself independently exactly as before — degraded,
 never broken.
@@ -717,7 +731,7 @@ progress thread:
    segment's own key index.
 #. If either segment ran out of room, ``release_registration_build()``
    gives both build slots back (and the arena the attempt reserved), and
-   the two steps above run again with segments twice the size. Any other
+   the two steps above run again with the full one twice the size. Any other
    failure gives the slots back too, and leaves the job's tracker in
    place, so the next client to connect builds again.
 #. ``publish_registration()`` marks the segments ``READY_FOR_USE`` and
@@ -1834,14 +1848,15 @@ MCA Parameters
      - Meaning
    * - ``gds_shmem3_segment_size_multiplier``
      - ``1.0``
-     - Scales the computed segment sizes. A segment that overflows is
+     - Scales the estimate a segment is first built at; the published
+       segment is cut to what it holds. A segment that overflows is
        built again at twice the size; raise this if that happens often
        (each rebuild is reported at verbose level).
    * - ``gds_shmem3_max_segment_size``
      - ``0``
-     - The largest a segment may be, in bytes. A segment that keeps
-       outgrowing its estimate stops here, and its data is not stored;
-       the refusal is reported. ``0`` sets no fixed ceiling: a segment
+     - The largest a segment may be, in bytes. This limits the data, not
+       the estimate: a larger estimate is built at this size, and only if
+       that fills is the data not stored and the refusal reported. ``0`` sets no fixed ceiling: a segment
        may grow to the node's physical memory. Whatever this is set to,
        a segment never grows past the process's file-size limit
        (``RLIMIT_FSIZE``), since growing one past it would raise

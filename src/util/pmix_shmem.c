@@ -483,6 +483,43 @@ pmix_shmem_segment_detach(
 }
 
 pmix_status_t
+pmix_shmem_segment_trim(
+    pmix_shmem_t *shmem,
+    size_t size
+) {
+    if (NULL == shmem || !shmem->creator || !shmem->attached || shmem->sealed ||
+        0 > shmem->wfd) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    const size_t keep = pmix_shmem_utils_segment_footprint(size);
+    if (keep >= shmem->size) {
+        return PMIX_SUCCESS;
+    }
+    /* The mapping first: were the file cut first and this then failed,
+     * part of the mapping would have nothing behind it. */
+    void *const tail = (void *)((uintptr_t)shmem->hdr_address + keep);
+    const size_t ntail = shmem->size - keep;
+    if (shmem->in_reservation) {
+        /* back to a placeholder, as pmix_shmem_segment_detach() does */
+        if (PMIX_SUCCESS != pmix_vmem_restore((uintptr_t)tail, ntail)) {
+            return PMIX_ERROR;
+        }
+    }
+    else if (0 != munmap(tail, ntail)) {
+        return PMIX_ERROR;
+    }
+    shmem->size = keep;
+    /* Nothing maps past the cut now, and no one is told of it, so a file
+     * that stays long is only untidy: its unused pages hold no memory. */
+    if (0 != ftruncate(shmem->wfd, (off_t)keep)) {
+        pmix_output_verbose(2, pmix_globals.debug_output,
+                            "shmem: cannot shorten %s to %zu B: %s",
+                            shmem->backing_path, keep, strerror(errno));
+    }
+    return PMIX_SUCCESS;
+}
+
+pmix_status_t
 pmix_shmem_segment_seal(
     pmix_shmem_t *shmem
 ) {

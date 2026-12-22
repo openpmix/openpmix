@@ -1749,6 +1749,11 @@ The memory goes back when the last of them goes. Consequences:
   read-only. A kernel before 6.7 also refuses a read-only shared mapping
   of a write-sealed memfd through a writable descriptor, which is why
   readers are handed the read-only one and never `wfd`.
+- **A segment can be cut to what it holds before it is sealed.**
+  `pmix_shmem_segment_trim()` gives back the address space past the data
+  kept - to the reservation, if the segment was mapped over one - shortens
+  the file, and sets `shmem->size` to the new footprint. After the seal
+  the kernel refuses to resize it.
 - **After the seal no one can write the segment** - not the creator,
   not a process that reopens the memfd for writing (its owner can, and
   root can), whatever modes it changes. Every write, writable mapping,
@@ -1783,8 +1788,8 @@ the segment to all of this, and skips where `pmix_shmem_probe()` fails.
 **Two fields of the handle are inputs to `pmix_shmem_segment_attach()`**,
 and a process attaching to somebody else's segment fills them in itself:
 `fd`, and `size` — where `size` is the mapped *footprint*, the
-number the creator's handle carried afterwards, not the number it asked
-to store. `gds/shmem3` puts the creator's `shmem->size` on the wire for
+number the creator's handle carried once it had trimmed and sealed the
+segment, not the number it asked to store. `gds/shmem3` puts the creator's `shmem->size` on the wire for
 that reason. Passing the smaller number maps a page short of the end of
 the data region, which nothing here can detect.
 

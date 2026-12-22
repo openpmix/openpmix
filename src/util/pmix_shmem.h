@@ -151,10 +151,11 @@ pmix_shmem_segment_create(
  *
  * Two fields of the handle are INPUTS here, and a process attaching to a
  * segment somebody else created has to fill them in itself: fd, the
- * descriptor it was given, and size. "size" is the mapped footprint - the value the CREATOR's
- * handle carried after pmix_shmem_segment_create() returned, which is
- * pmix_shmem_utils_segment_footprint() of what it asked to store, not
- * what it asked to store. Pass the smaller number and the mapping ends a
+ * descriptor it was given, and size. "size" is the mapped footprint - the
+ * value the CREATOR's handle carries once it has trimmed and sealed the
+ * segment, which is pmix_shmem_utils_segment_footprint() of the data
+ * kept, not the size of the data. A size from before the trim reaches
+ * past the end of the segment. Pass the size of the data and the mapping ends a
  * page short of the data region, which nothing here can detect: the tail
  * of the segment is simply not there, and the reader faults on it later.
  * gds/shmem3 puts the creator's shmem->size on the wire for exactly this
@@ -196,6 +197,24 @@ pmix_shmem_segment_attach(
 PMIX_EXPORT pmix_status_t
 pmix_shmem_segment_detach(
     pmix_shmem_t *shmem
+);
+
+/**
+ * Cut a segment its creator has finished writing to "size" bytes of data,
+ * giving back the address space and the length past them. A segment is
+ * created before it is known what it will hold, so it is usually made far
+ * larger. The part past the cut goes back to the reservation the segment
+ * was mapped over, if it was mapped over one, and the handle's size
+ * becomes the new footprint - what a reader has to be told.
+ *
+ * Only the creator, attached, before it seals; anything else is refused
+ * with PMIX_ERR_BAD_PARAM. A size the segment does not exceed changes
+ * nothing. On failure the segment is as it was, and can still be sealed.
+ */
+PMIX_EXPORT pmix_status_t
+pmix_shmem_segment_trim(
+    pmix_shmem_t *shmem,
+    size_t size
 );
 
 /**

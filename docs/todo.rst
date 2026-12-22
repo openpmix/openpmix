@@ -359,7 +359,9 @@ Coverage gaps
   ``chain_overlaps()`` and ``note_retired_overlap()`` now use the size
   as sent. A test needs forked clients attaching to a modex generation
   whose footprint is exactly one slot: one run to learn the footprint,
-  and a second with ``gds_shmem3_arena_slot_size`` set to it.
+  and a second with ``gds_shmem3_arena_slot_size`` set to it, and with
+  ``gds_shmem3_segment_size_multiplier`` low enough that the estimate is
+  no larger - otherwise the segment is not built in a slot.
 
 * **Three findings from the** ``src/hwloc`` **review have no test.**
   Their reasoning is in ``src/hwloc/AGENTS.md`` items 21, 22 and 29; what

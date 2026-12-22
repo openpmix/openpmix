@@ -132,10 +132,10 @@ gds_shmem3_component_register(void)
     varidx = pmix_mca_base_component_var_register(
         &pmix_mca_gds_shmem3_component.super,
         "segment_size_multiplier",
-        "Multiplier that influences the ultimate sizes of the shared-memory "
-        "segments used for gds data storage. As a percentage, values less or "
-        "greater than 1.0 decrease or increase the final segment sizes, "
-        "respectively.",
+        "Scales the estimate a shared-memory segment is first built at. A "
+        "published segment is cut to what it holds, so this does not set "
+        "its size: a value above 1.0 makes it less likely that a segment "
+        "fills and has to be built again, and one below 1.0 more likely.",
         PMIX_MCA_BASE_VAR_TYPE_DOUBLE,
         &pmix_gds_shmem3_segment_size_multiplier
     );
@@ -206,9 +206,12 @@ gds_shmem3_component_register(void)
         &pmix_mca_gds_shmem3_component.super,
         "max_segment_size",
         "The largest a shared-memory segment may be, in bytes. A segment "
-        "is sized from an estimate of what it will hold; one that "
-        "outgrows it is built again at twice the size, until it fits or "
-        "would pass this, and then its data is not stored. 0, the "
+        "is built at an estimate of what it will hold, or at this if that "
+        "is smaller, and cut to what it holds. One that fills is built "
+        "again larger; if it fills at this size its data is not stored. What "
+        "a segment holds includes its index of keys, which for data from a "
+        "fence is sized from the first rank's and can be several times as "
+        "large. 0, the "
         "default, sets no fixed limit: a segment may grow to the node's "
         "physical memory. A segment never grows past the process's "
         "file-size limit (RLIMIT_FSIZE), whatever this is set to.",
