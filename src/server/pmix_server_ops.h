@@ -1181,6 +1181,10 @@ PMIX_EXPORT void pmix_server_trk_peer_lost(pmix_peer_t *peer);
 
 PMIX_EXPORT void pmix_server_grp_peer_lost(pmix_peer_t *peer);
 
+/* a connection has closed, whether its process finalized or was lost: let
+ * go of the group operations that only it was waiting on */
+PMIX_EXPORT void pmix_server_grp_peer_closed(const pmix_peer_t *peer);
+
 /* the same two, for a process the caller has already judged lost and may
  * know only by name */
 PMIX_EXPORT void pmix_server_trk_proc_lost(const pmix_proc_t *proc);

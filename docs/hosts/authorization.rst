@@ -221,6 +221,18 @@ on the targets of these up-calls**:
    * - :ref:`get_credential <man5-pmix_server_module_t-get_credential>`, :ref:`validate_credential <man5-pmix_server_module_t-validate_credential>`
      - whether to issue or check a credential for the requester.
 
+**Collectives: the host decides who may take part together.** For
+:ref:`fence_nb <man5-pmix_server_module_t-fence_nb>`,
+:ref:`connect <man5-pmix_server_module_t-connect>`,
+:ref:`disconnect <man5-pmix_server_module_t-disconnect>` and
+:ref:`group <man5-pmix_server_module_t-group>`, PMIx checks only that each
+local caller is one of the participants it names. It does not check the
+others, which may be processes of other jobs and other users. These
+up-calls are made for all of the participants, so they carry no requester
+identity. A host that restricts which jobs or users may be combined must
+check the participants against its own record of who owns each job, and
+fail the operation if it does not allow it.
+
 A host that is linked with the library can apply exactly the library's
 rule by calling ``pmix_server_access_check()`` with its own copies of a
 job's access list and the requester's groups. See "What a host needs to

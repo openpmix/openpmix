@@ -352,6 +352,8 @@ was successfully accepted for processing; the final status is delivered to
   add-members leader naming the same leaders.
 * ``PMIX_ERR_BAD_PARAM`` |mdash| a required argument was invalid (e.g., a ``NULL``
   or over-length group identifier).
+* ``PMIX_ERR_OUT_OF_RESOURCE`` |mdash| the caller already has as many group
+  operations waiting to complete as the server allows one connection (1024).
 * ``PMIX_ERR_NOT_SUPPORTED`` |mdash| the host environment does not support group
   operations.
 * ``PMIX_ERR_INIT`` |mdash| the PMIx library has not been initialized.
