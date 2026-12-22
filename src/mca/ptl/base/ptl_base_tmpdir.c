@@ -35,14 +35,25 @@
  * ptl_base_tmpdir_check=warn, or does not look, with "silent": for a
  * container whose tmpdir is a world-writable volume no other user shares,
  * such as a Kubernetes emptyDir at /tmp.
+ *
+ * A server running as root opens its report file (ptl_base_report_uri,
+ * PMIX_TCP_REPORT_URI) under a rule of the same kind, and the same
+ * parameter. Every directory on the file's path, the one it is in
+ * included, must pass the rule for the directories above a tmpdir. Links
+ * are not resolved first: the path is opened a component at a time, each
+ * directory judged by what was opened, and a symbolic link on it is
+ * followed only if root owns it. The file is opened from the last of
+ * them. A server of any other user opens the name it was given.
  */
 
 #include "src/include/pmix_config.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
 #include <pwd.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -51,7 +62,9 @@
 
 #include "src/include/pmix_globals.h"
 #include "src/mca/ptl/base/base.h"
+#include "src/util/pmix_fd.h"
 #include "src/util/pmix_getid.h"
+#include "src/util/pmix_os_dirpath.h"
 #include "src/util/pmix_output.h"
 #include "src/util/pmix_printf.h"
 #include "src/util/pmix_show_help.h"
@@ -151,12 +164,28 @@ static bool unresolved(const char *what, const char *tmpdir, const char *dir, in
     return warn;
 }
 
+/* judge a directory by its stat. *why is set to say what is wrong with
+ * one that fails */
+static bool dir_ok(const struct stat *st, bool last, const char **why)
+{
+    pmix_ptl_dir_verdict_t v;
+
+    v = pmix_ptl_base_judge_dir(st->st_uid, st->st_mode, last, geteuid(), unmapped(st->st_uid),
+                                0 != (st->st_mode & S_IWGRP) &&
+                                    pmix_ptl_base_private_group(st->st_uid, st->st_gid));
+    if (PMIX_PTL_DIR_OK == v) {
+        return true;
+    }
+    *why = (PMIX_PTL_DIR_OWNER == v) ? "not owned by root or this server's user"
+                                     : "others may write it, and it is not sticky";
+    return false;
+}
+
 /* judge one directory of the path, reporting a failure */
 static bool check_dir(const char *what, const char *tmpdir, const char *dir, bool last, bool warn)
 {
     struct stat st;
-    pmix_ptl_dir_verdict_t v;
-    const char *why;
+    const char *why = NULL;
 
     if (0 != lstat(dir, &st)) {
         if (ENOENT == errno) {
@@ -166,14 +195,9 @@ static bool check_dir(const char *what, const char *tmpdir, const char *dir, boo
         /* there, but we cannot see what it is */
         return unresolved(what, tmpdir, dir, errno, warn);
     }
-    v = pmix_ptl_base_judge_dir(st.st_uid, st.st_mode, last, geteuid(), unmapped(st.st_uid),
-                                0 != (st.st_mode & S_IWGRP) &&
-                                    pmix_ptl_base_private_group(st.st_uid, st.st_gid));
-    if (PMIX_PTL_DIR_OK == v) {
+    if (dir_ok(&st, last, &why)) {
         return true;
     }
-    why = (PMIX_PTL_DIR_OWNER == v) ? "not owned by root or this server's user"
-                                    : "others may write it, and it is not sticky";
     if (warn) {
         pmix_show_help("help-ptl-base.txt", "tmpdir-unsafe-warn", true, what, tmpdir, dir,
                        (unsigned long) st.st_uid, (unsigned) (st.st_mode & 07777), why);
@@ -242,20 +266,39 @@ static bool check_one(const char *what, const char *tmpdir, bool warn)
     return check_dir(what, tmpdir, resolved, exists, warn);
 }
 
+/* ptl_base_tmpdir_check: whether to check at all, and whether a failure is
+ * only reported. False, having said so, for a value that is none of the
+ * three */
+static bool read_setting(bool *check, bool *warn)
+{
+    const char *val = pmix_ptl_base.tmpdir_check;
+
+    *check = true;
+    *warn = false;
+    if (NULL == val || 0 == strcmp(val, "refuse")) {
+        return true;
+    }
+    if (0 == strcmp(val, "warn")) {
+        *warn = true;
+        return true;
+    }
+    if (0 == strcmp(val, "silent")) {
+        *check = false;
+        return true;
+    }
+    pmix_show_help("help-ptl-base.txt", "tmpdir-check-bad", true, val);
+    return false;
+}
+
 pmix_status_t pmix_ptl_base_check_tmpdirs(void)
 {
-    bool warn, ok = true;
+    bool check, warn, ok = true;
 
-    if (NULL == pmix_ptl_base.tmpdir_check || 0 == strcmp(pmix_ptl_base.tmpdir_check, "refuse")) {
-        warn = false;
-    } else if (0 == strcmp(pmix_ptl_base.tmpdir_check, "warn")) {
-        warn = true;
-    } else if (0 == strcmp(pmix_ptl_base.tmpdir_check, "silent")) {
-        return PMIX_SUCCESS;
-    } else {
-        pmix_show_help("help-ptl-base.txt", "tmpdir-check-bad", true,
-                       pmix_ptl_base.tmpdir_check);
+    if (!read_setting(&check, &warn)) {
         return PMIX_ERR_SILENT;
+    }
+    if (!check) {
+        return PMIX_SUCCESS;
     }
     if (NULL != pmix_ptl_base.session_tmpdir) {
         ok = check_one("session", pmix_ptl_base.session_tmpdir, warn);
@@ -266,4 +309,233 @@ pmix_status_t pmix_ptl_base_check_tmpdirs(void)
         ok = check_one("system", pmix_ptl_base.system_tmpdir, warn);
     }
     return (ok || warn) ? PMIX_SUCCESS : PMIX_ERR_SILENT;
+}
+
+/* the most symbolic links followed on one path, as Linux has it */
+#define MAX_LINKS 40
+
+/* open the directory `name` in `dirfd`, a link at the name not followed */
+static int open_dir_at(int dirfd, const char *name)
+{
+    int fd;
+
+    fd = openat(dirfd, name, PMIX_O_TRAVERSE | O_DIRECTORY | O_NOFOLLOW | PMIX_O_CLOEXEC);
+    if (0 <= fd && 0 == PMIX_O_CLOEXEC) {
+        (void) pmix_fd_set_cloexec(fd);
+    }
+    return fd;
+}
+
+/* `head`/`tail` in memory of its own, or errno set and NULL */
+static char *join(const char *head, const char *tail)
+{
+    char *path = NULL;
+
+    if (0 > pmix_asprintf(&path, "%s/%s", head, tail)) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    return path;
+}
+
+int pmix_ptl_base_open_safe_dir(const char *dir, pmix_ptl_unsafe_dir_t *bad)
+{
+    char buf[PATH_MAX], *rest, *next, *comp, *at = NULL, *p;
+    struct stat st;
+    int fd = -1, nfd, nlinks = 0, save;
+    ssize_t n;
+
+    memset(bad, 0, sizeof(*bad));
+    /* a relative path starts from the directory we are in, whose own path
+     * is walked with it */
+    if ('/' == dir[0]) {
+        rest = strdup(dir);
+    } else {
+        rest = (NULL == getcwd(buf, sizeof(buf))) ? NULL : join(buf, dir);
+    }
+    if (NULL == rest) {
+        return -1;
+    }
+    next = rest;
+    /* `at` is where `fd` is, for a message: no link is ever part of it */
+    at = strdup("");
+    fd = (NULL == at) ? -1 : open_dir_at(AT_FDCWD, "/");
+    if (0 > fd || 0 != fstat(fd, &st)) {
+        goto fail;
+    }
+    if (!dir_ok(&st, false, &bad->why)) {
+        goto unsafe;
+    }
+
+    while (true) {
+        while ('/' == *next) {
+            ++next;
+        }
+        if ('\0' == *next) {
+            break;
+        }
+        comp = next;
+        next += strcspn(next, "/");
+        if ('\0' != *next) {
+            *next++ = '\0';
+        }
+        if (0 == strcmp(comp, ".")) {
+            continue;
+        }
+        nfd = open_dir_at(fd, comp);
+        if (0 <= nfd) {
+            close(fd);
+            fd = nfd;
+            if (0 == strcmp(comp, "..")) {
+                p = strrchr(at, '/');
+                if (NULL != p) {
+                    *p = '\0';
+                }
+            } else {
+                p = join(at, comp);
+                if (NULL == p) {
+                    goto fail;
+                }
+                free(at);
+                at = p;
+            }
+            if (0 != fstat(fd, &st)) {
+                goto fail;
+            }
+            if (!dir_ok(&st, false, &bad->why)) {
+                goto unsafe;
+            }
+            continue;
+        }
+
+        /* not a directory: a link to follow, or the end of the walk */
+        save = errno;
+        if (0 != fstatat(fd, comp, &st, AT_SYMLINK_NOFOLLOW) || !S_ISLNK(st.st_mode)) {
+            errno = save;
+            goto fail;
+        }
+        if (0 != st.st_uid && geteuid() != st.st_uid && !unmapped(st.st_uid)) {
+            bad->why = "a symbolic link not owned by root or this server's user";
+            p = join(at, comp);
+            if (NULL == p) {
+                bad->why = NULL;
+                goto fail;
+            }
+            free(at);
+            at = p;
+            goto unsafe;
+        }
+        if (MAX_LINKS < ++nlinks) {
+            errno = ELOOP;
+            goto fail;
+        }
+        n = readlinkat(fd, comp, buf, sizeof(buf) - 1);
+        if (0 >= n) {
+            goto fail;
+        }
+        if ((ssize_t) sizeof(buf) - 1 == n) {
+            errno = ENAMETOOLONG;
+            goto fail;
+        }
+        buf[n] = '\0';
+        /* what it leads to, then what was left */
+        p = join(buf, next);
+        if (NULL == p) {
+            goto fail;
+        }
+        free(rest);
+        rest = next = p;
+        if ('/' == buf[0]) {
+            /* from the root again, which has been judged */
+            nfd = open_dir_at(AT_FDCWD, "/");
+            if (0 > nfd) {
+                goto fail;
+            }
+            close(fd);
+            fd = nfd;
+            at[0] = '\0';
+        }
+    }
+    free(at);
+    free(rest);
+    return fd;
+
+unsafe:
+    bad->uid = st.st_uid;
+    bad->mode = st.st_mode & 07777;
+    pmix_string_copy(bad->path, ('\0' == at[0]) ? "/" : at, sizeof(bad->path));
+    errno = EPERM;
+
+fail:
+    save = errno;
+    if (0 <= fd) {
+        close(fd);
+    }
+    free(at);
+    free(rest);
+    errno = save;
+    return -1;
+}
+
+int pmix_ptl_base_open_report_file(const char *path, int flags, mode_t mode, pmix_status_t *status)
+{
+    pmix_ptl_unsafe_dir_t bad;
+    const char *base;
+    char *dir;
+    bool check, warn;
+    int dirfd, fd, save;
+
+    *status = PMIX_ERR_FILE_OPEN_FAILURE;
+    if (!read_setting(&check, &warn)) {
+        *status = PMIX_ERR_SILENT;
+        return -1;
+    }
+    base = strrchr(path, '/');
+    base = (NULL == base) ? path : base + 1;
+    if (0 != geteuid() || !check || '\0' == *base) {
+        fd = pmix_os_dirpath_open_file(path, flags, mode);
+        goto done;
+    }
+
+    /* the directory: "" for a bare name is the one we are in */
+    dir = strdup(path);
+    if (NULL == dir) {
+        *status = PMIX_ERR_NOMEM;
+        return -1;
+    }
+    /* leave the separator, so that "/name" is in "/" */
+    dir[base - path] = '\0';
+    dirfd = pmix_ptl_base_open_safe_dir(dir, &bad);
+    save = errno;
+    free(dir);
+    if (0 > dirfd) {
+        if (NULL == bad.why) {
+            /* not there, or not one we can open */
+            errno = save;
+            return -1;
+        }
+        if (warn) {
+            pmix_show_help("help-ptl-base.txt", "report-dir-unsafe-warn", true, path, bad.path,
+                           (unsigned long) bad.uid, (unsigned) bad.mode, bad.why);
+            fd = pmix_os_dirpath_open_file(path, flags, mode);
+            goto done;
+        }
+        pmix_show_help("help-ptl-base.txt", "report-dir-unsafe", true, path, bad.path,
+                       (unsigned long) bad.uid, (unsigned) bad.mode, bad.why);
+        *status = PMIX_ERR_SILENT;
+        return -1;
+    }
+    fd = openat(dirfd, base, flags | O_NOFOLLOW | PMIX_O_CLOEXEC, mode);
+    save = errno;
+    close(dirfd);
+    if (0 <= fd && 0 == PMIX_O_CLOEXEC) {
+        (void) pmix_fd_set_cloexec(fd);
+    }
+    errno = save;
+
+done:
+    if (0 <= fd) {
+        *status = PMIX_SUCCESS;
+    }
+    return fd;
 }

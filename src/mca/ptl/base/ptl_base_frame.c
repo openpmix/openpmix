@@ -408,8 +408,10 @@ static int pmix_ptl_register(pmix_mca_base_register_flag_t flags)
     pmix_ptl_base.tmpdir_check = "refuse";
     (void) pmix_mca_base_var_register("pmix", "ptl", "base", "tmpdir_check",
                                       "What a server does when another user could change its "
-                                      "tmpdirs - a directory on their path is not root's or its "
-                                      "own, or others may write it without the sticky bit: "
+                                      "tmpdirs - or, for a server running as root, the directory "
+                                      "of its report file (a directory on their path is not "
+                                      "root's or its own, or others may write it without the "
+                                      "sticky bit): "
                                       "\"refuse\" to start (the default), \"warn\" and run on, or "
                                       "\"silent\": do not check - for a container's own "
                                       "world-writable volume, such as a Kubernetes emptyDir. "

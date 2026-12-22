@@ -625,6 +625,46 @@ will not start.
 Name a file in a directory of your own, or have the file's owner remove
 it.
 #
+[report-dir-unsafe]
+This PMIx server runs as root, and was asked to report its URI in the
+file
+
+  %s
+
+The path of that file goes through
+
+  Name:   %s
+  Owner:  uid %lu
+  Mode:   %04o
+  Why:    %s
+
+which a server running as root does not go through to write a file. So
+the server will not start.
+
+Every directory on the path must be owned by root and writable by nobody
+else - unless it has the sticky bit, as /tmp does, or its group's only
+member is its owner. A symbolic link on the path must be owned by root.
+
+Name a file in such a directory. Where no other user shares the
+directory, set the MCA parameter ptl_base_tmpdir_check to "warn" to
+start anyway and say so, or to "silent" not to check.
+#
+[report-dir-unsafe-warn]
+This PMIx server runs as root, and was asked to report its URI in the
+file
+
+  %s
+
+The path of that file goes through
+
+  Name:   %s
+  Owner:  uid %lu
+  Mode:   %04o
+  Why:    %s
+
+The server runs on and writes the file, as ptl_base_tmpdir_check=warn
+says; "silent" would not check.
+#
 [role-needs-tool-support]
 The PMIx server on %s was asked to be
 %s, and also told not to support tools

@@ -2001,10 +2001,14 @@ pmix_status_t pmix_ptl_base_setup_listener(pmix_info_t info[], size_t ninfo)
                 /* anyone may read it; only we write it. Opened without
                  * blocking, so that a FIFO at the name - which a blocking
                  * open for writing waits on for a reader - is refused by
-                 * the type check below rather than holding init */
-                fd = pmix_os_dirpath_open_file(pmix_ptl_base.report_uri,
-                                               O_WRONLY | O_CREAT | O_NONBLOCK,
-                                               S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+                 * the type check below rather than holding init. As root,
+                 * the directories on its path are checked too */
+                fd = pmix_ptl_base_open_report_file(pmix_ptl_base.report_uri,
+                                                    O_WRONLY | O_CREAT | O_NONBLOCK,
+                                                    S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH, &rc);
+                if (0 > fd && PMIX_ERR_SILENT == rc) {
+                    goto sockerror;
+                }
                 if (0 <= fd) {
                     /* One already there is reused only if it is ours: a
                      * file of anyone else's - root's too, unless we are
