@@ -22,6 +22,7 @@
 #include "src/include/pmix_config.h"
 #include "include/pmix_stdint.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #ifdef HAVE_UNISTD_H
 #    include <unistd.h>
@@ -403,9 +404,129 @@ static void await_host(pmix_pending_connection_t *pnd)
     }
 }
 
+/* What the host answers with: the cbdata of its up-call. It is not the
+ * connection itself, because the server may be finalized with the host's
+ * answer outstanding. The connection is then released with everything
+ * else, and the answer, when it comes, finds that this no longer has one.
+ *
+ * A request is on the list from when the host is asked until its answer is
+ * acted on, and is freed with its connection - or, once it has none, by
+ * the host's answer. The answer may come on any thread, and at any time:
+ * the lock keeps it from posting an event for a connection that
+ * pmix_ptl_base_abandon_host_requests() is releasing */
+typedef struct host_request {
+    struct host_request *prev;
+    struct host_request *next;
+    pmix_pending_connection_t *pnd;
+    bool listed;
+    bool posted; // the answer is on its way to the progress thread
+} host_request_t;
+
+static host_request_t *host_requests = NULL;
+static pthread_mutex_t host_requests_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* with the lock held */
+static void unlist_request(host_request_t *req)
+{
+    if (!req->listed) {
+        return;
+    }
+    if (NULL != req->prev) {
+        req->prev->next = req->next;
+    } else {
+        host_requests = req->next;
+    }
+    if (NULL != req->next) {
+        req->next->prev = req->prev;
+    }
+    req->prev = NULL;
+    req->next = NULL;
+    req->listed = false;
+}
+
+/* The host is about to be asked about this connection */
+static pmix_status_t add_host_request(pmix_pending_connection_t *pnd)
+{
+    host_request_t *req = (host_request_t *) calloc(1, sizeof(host_request_t));
+
+    if (NULL == req) {
+        return PMIX_ERR_NOMEM;
+    }
+    req->pnd = pnd;
+    pnd->host_req = req;
+    pthread_mutex_lock(&host_requests_lock);
+    req->next = host_requests;
+    if (NULL != host_requests) {
+        host_requests->prev = req;
+    }
+    host_requests = req;
+    req->listed = true;
+    pthread_mutex_unlock(&host_requests_lock);
+    return PMIX_SUCCESS;
+}
+
+void pmix_ptl_base_free_host_request(pmix_pending_connection_t *pnd)
+{
+    host_request_t *req = (host_request_t *) pnd->host_req;
+
+    if (NULL == req) {
+        return;
+    }
+    pthread_mutex_lock(&host_requests_lock);
+    unlist_request(req);
+    pthread_mutex_unlock(&host_requests_lock);
+    pnd->host_req = NULL;
+    free(req);
+}
+
+void pmix_ptl_base_abandon_host_requests(void)
+{
+    host_request_t *req;
+    pmix_pending_connection_t *pnd;
+    uint32_t u32;
+
+    for (;;) {
+        pthread_mutex_lock(&host_requests_lock);
+        req = host_requests;
+        if (NULL == req) {
+            pthread_mutex_unlock(&host_requests_lock);
+            return;
+        }
+        unlist_request(req);
+        pnd = req->pnd;
+        if (!req->posted) {
+            /* the host's answer frees it */
+            req->pnd = NULL;
+            pnd->host_req = NULL;
+        }
+        pthread_mutex_unlock(&host_requests_lock);
+
+        if (NULL != pnd->host_req) {
+            /* answered, but the progress thread stopped before it got to it */
+            pmix_event_del(&pnd->ev);
+        }
+        if (0 <= pnd->sd) {
+            u32 = htonl((uint32_t) PMIX_ERR_UNREACH);
+            (void) pmix_ptl_base_send_blocking(pnd->sd, (char *) &u32, sizeof(uint32_t));
+        }
+        if (pnd->late_listed) {
+            pmix_list_remove_item(&pmix_ptl_base.tool_late, &pnd->super);
+            pnd->late_listed = false;
+        }
+        PMIX_RELEASE(pnd);
+    }
+}
+
 /* the host has answered: stop waiting for it */
 static void host_answered(pmix_pending_connection_t *pnd)
 {
+    host_request_t *req = (host_request_t *) pnd->host_req;
+
+    if (NULL != req) {
+        pthread_mutex_lock(&host_requests_lock);
+        unlist_request(req);
+        pthread_mutex_unlock(&host_requests_lock);
+    }
     if (pnd->timer_active) {
         pmix_event_evtimer_del(&pnd->timer);
         pnd->timer_active = false;
@@ -2338,6 +2459,32 @@ static bool first_answer(pmix_pending_connection_t *pnd)
     return true;
 }
 
+/* The host's answer, on whatever thread it gave it, for the progress thread
+ * to act on in `handler` - or, for a server finalized since it asked, for
+ * nobody. `proc` is the name it gives a tool */
+static void take_answer(host_request_t *req, pmix_status_t status, const pmix_proc_t *proc,
+                        void (*handler)(int sd, short args, void *cbdata))
+{
+    pmix_pending_connection_t *pnd;
+
+    pthread_mutex_lock(&host_requests_lock);
+    pnd = req->pnd;
+    if (NULL == pnd) {
+        pthread_mutex_unlock(&host_requests_lock);
+        free(req);
+        return;
+    }
+    if (first_answer(pnd)) {
+        pnd->status = status;
+        if (NULL != proc) {
+            PMIX_LOAD_PROCID(&pnd->assigned, proc->nspace, proc->rank);
+        }
+        req->posted = true;
+        PMIX_THREADSHIFT(pnd, handler);
+    }
+    pthread_mutex_unlock(&host_requests_lock);
+}
+
 /* What the up-call returned. The host answers through the callback when it
  * returns PMIX_SUCCESS (or, for a client, PMIX_OPERATION_SUCCEEDED with no
  * callback). Returns true if the caller is to act on `rc` itself */
@@ -2361,13 +2508,7 @@ static bool upcall_returned(pmix_pending_connection_t *pnd, pmix_status_t rc)
 /* the host's answer for a client, on whatever thread it gave it */
 static void client_host_cbfunc(pmix_status_t status, void *cbdata)
 {
-    pmix_pending_connection_t *pnd = (pmix_pending_connection_t *) cbdata;
-
-    if (!first_answer(pnd)) {
-        return;
-    }
-    pnd->status = status;
-    PMIX_THREADSHIFT(pnd, client_answered);
+    take_answer((host_request_t *) cbdata, status, NULL, client_answered);
 }
 
 /* The client is who its registration says. Ask the host */
@@ -2532,14 +2673,19 @@ static void client_identified(pmix_pending_connection_t *pnd, void *none, pmix_s
     pnd->connecting = true;
     PMIX_LOAD_PROCID(&proc, info->pname.nspace, info->pname.rank);
     if (NULL != pmix_host_server.client_connected2 || NULL != pmix_host_server.client_connected) {
+        rc = add_host_request(pnd);
+        if (PMIX_SUCCESS != rc) {
+            refuse(pnd, rc);
+            return;
+        }
         await_host(pnd);
     }
     if (NULL != pmix_host_server.client_connected2) {
         rc = pmix_host_server.client_connected2(&proc, info->server_object, pnd->info,
-                                                pnd->ninfo, client_host_cbfunc, pnd);
+                                                pnd->ninfo, client_host_cbfunc, pnd->host_req);
     } else if (NULL != pmix_host_server.client_connected) {
         rc = pmix_host_server.client_connected(&proc, info->server_object, client_host_cbfunc,
-                                               pnd);
+                                               pnd->host_req);
     } else {
         /* if neither is provided, then we simply assume the host is ready */
         rc = PMIX_OPERATION_SUCCEEDED;
@@ -3630,15 +3776,22 @@ static void tool_identified(pmix_pending_connection_t *pnd, void *ilist, pmix_st
         ++info->connecting;
         pnd->connecting = true;
     }
+    rc = add_host_request(pnd);
+    if (PMIX_SUCCESS != rc) {
+        tool_decided(pnd);
+        refuse(pnd, rc);
+        return;
+    }
     if (NULL == pmix_host_server.tool_connected && NULL == pmix_host_server.tool_connected2) {
         /* nothing to ask: a host that takes every tool */
-        cnct_cbfunc(PMIX_SUCCESS, &pnd->proc, (void *) pnd);
+        cnct_cbfunc(PMIX_SUCCESS, &pnd->proc, pnd->host_req);
         return;
     }
 
     await_host(pnd);
     if (NULL != pmix_host_server.tool_connected2) {
-        rc = pmix_host_server.tool_connected2(pnd->info, pnd->ninfo, cnct_cbfunc, pnd);
+        rc = pmix_host_server.tool_connected2(pnd->info, pnd->ninfo, cnct_cbfunc,
+                                              pnd->host_req);
         if (PMIX_OPERATION_SUCCEEDED == rc && !pmix_atomic_check_bool(&pnd->answered)) {
             /* a tool's identity can only come back through the callback */
             pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
@@ -3654,25 +3807,13 @@ static void tool_identified(pmix_pending_connection_t *pnd, void *ilist, pmix_st
         }
         return;
     }
-    pmix_host_server.tool_connected(pnd->info, pnd->ninfo, cnct_cbfunc, pnd);
+    pmix_host_server.tool_connected(pnd->info, pnd->ninfo, cnct_cbfunc, pnd->host_req);
 }
 
 /* receive the host's answer for a tool, on whatever thread it gave it */
 static void cnct_cbfunc(pmix_status_t status, pmix_proc_t *proc, void *cbdata)
 {
-    pmix_pending_connection_t *pnd = (pmix_pending_connection_t *) cbdata;
-
-    if (!first_answer(pnd)) {
-        return;
-    }
-    pnd->status = status;
-    if (NULL != proc) {
-        PMIX_LOAD_PROCID(&pnd->assigned, proc->nspace, proc->rank);
-    }
-    pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                        "pmix:tool:cnct_cbfunc returning %s:%d %s", pnd->assigned.nspace,
-                        pnd->assigned.rank, PMIx_Error_string(status));
-    PMIX_THREADSHIFT(pnd, tool_answered);
+    take_answer((host_request_t *) cbdata, status, proc, tool_answered);
 }
 
 /* Whether every process of a namespace is of this uid and gid */
