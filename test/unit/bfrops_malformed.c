@@ -28,6 +28,7 @@
 #include "include/pmix_server.h"
 #include "src/include/pmix_globals.h"
 #include "src/mca/bfrops/base/base.h"
+#include "src/mca/bfrops/base/bfrop_base_tma.h"
 #include "src/util/pmix_show_help.h"
 
 #include <stdio.h>
@@ -2336,6 +2337,132 @@ static void test_app_argv(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+
+/* an allocator that only counts what is released through it */
+static int nfreed = 0;
+
+static void counting_free(pmix_tma_t *tma, void *ptr)
+{
+    (void) tma;
+    ++nfreed;
+    free(ptr);
+}
+
+/* A query arrives in a value's union itself, with its keys and qualifiers
+ * in memory of their own. The value's destructor releases all of it */
+static void test_query_value_is_released(void)
+{
+    pmix_data_buffer_t buf;
+    pmix_query_t query, *got;
+    pmix_value_t in, out;
+    pmix_tma_t tma = {.tma_free = counting_free};
+    pmix_status_t rc;
+    int32_t cnt = 1;
+    bool ok;
+
+    PMIX_QUERY_CONSTRUCT(&query);
+    PMIx_Argv_append_nosize(&query.keys, "key.one");
+    PMIx_Argv_append_nosize(&query.keys, "key.two");
+    query.nqual = 1;
+    PMIX_INFO_CREATE(query.qualifiers, 1);
+    PMIX_INFO_LOAD(&query.qualifiers[0], "qual", "value", PMIX_STRING);
+    /* a value of one can only be put together by hand */
+    memset(&in, 0, sizeof(in));
+    in.type = PMIX_QUERY;
+    memcpy(&in.data, &query, sizeof(query));
+
+    PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+    rc = PMIx_Data_pack(NULL, &buf, &in, 1, PMIX_VALUE);
+    PMIX_QUERY_DESTRUCT(&query);
+    memset(&out, 0xff, sizeof(out));
+    if (PMIX_SUCCESS == rc) {
+        rc = PMIx_Data_unpack(NULL, &buf, &out, &cnt, PMIX_VALUE);
+    }
+    PMIX_DATA_BUFFER_DESTRUCT(&buf);
+    got = (pmix_query_t *) &out.data;
+    ok = (PMIX_SUCCESS == rc && PMIX_QUERY == out.type && 2 == PMIx_Argv_count(got->keys) &&
+          1 == got->nqual && 0 == strcmp(got->qualifiers[0].value.data.string, "value"));
+    report("a value holding a query unpacks", ok);
+    if (!ok) {
+        return;
+    }
+    /* two keys and their array, a string and the qualifiers' array */
+    nfreed = 0;
+    pmix_bfrops_base_tma_value_destruct(&out, &tma);
+    if (5 != nfreed) {
+        fprintf(stdout, "    %d of its 5 blocks were released\n", nfreed);
+    }
+    report("...and all of it is released with the value", 5 == nfreed && PMIX_UNDEF == out.type);
+}
+
+/* A string array is released up to its first NULL, so one with a NULL
+ * before its end is refused: a query's keys, and an attribute's
+ * description */
+static void test_null_in_string_array(void)
+{
+    static const pmix_data_type_t types[] = {PMIX_QUERY, PMIX_REGATTR};
+    const char *names[] = {"a NULL among a query's keys is refused",
+                           "a NULL in an attribute's description is refused"};
+    char *str = "string", *none = NULL;
+    int32_t one = 1, two = 2;
+    uint16_t strtype = PMIX_STRING;
+    size_t zero = 0, n;
+
+    for (n = 0; n < sizeof(types) / sizeof(types[0]); n++) {
+        wire_acc_t acc = {NULL, 0};
+        uint16_t tag = types[n];
+        pmix_data_buffer_t buf;
+        pmix_value_t val;
+        pmix_status_t rc = PMIX_SUCCESS;
+        int32_t cnt = 1;
+        bool ok;
+
+        /* [one value][its type], [name][string][type] for an attribute,
+         * then [two strings][NULL][a string], and no qualifiers */
+        ok = append_bare(&acc, &one, PMIX_INT32) && append_bare(&acc, &tag, PMIX_UINT16);
+        if (PMIX_REGATTR == types[n]) {
+            ok = ok && append_bare(&acc, &str, PMIX_STRING) &&
+                 append_bare(&acc, &str, PMIX_STRING) && append_bare(&acc, &strtype, PMIX_UINT16);
+        }
+        ok = ok && append_bare(&acc, &two, PMIX_INT32) && append_bare(&acc, &none, PMIX_STRING) &&
+             append_bare(&acc, &str, PMIX_STRING) && append_bare(&acc, &zero, PMIX_SIZE);
+        memset(&val, 0, sizeof(val));
+        if (ok) {
+            load_wire(&buf, (const unsigned char *) acc.bytes, acc.len);
+            rc = PMIx_Data_unpack(NULL, &buf, &val, &cnt, PMIX_VALUE);
+            PMIX_DATA_BUFFER_DESTRUCT(&buf);
+        }
+        free(acc.bytes);
+        report(names[n], ok && PMIX_SUCCESS != rc);
+        PMIX_VALUE_DESTRUCT(&val);
+    }
+}
+
+/* A value whose unpack is refused before it starts has its type and
+ * nothing else, whatever was in it before: the struct a PMIX_PROC value
+ * points to is past the unpack's size limit here */
+static void test_refused_value_holds_nothing(void)
+{
+    pmix_data_buffer_t buf;
+    pmix_proc_t proc;
+    pmix_value_t in, out;
+    pmix_status_t rc;
+
+    PMIX_LOAD_PROCID(&proc, "nspace", 3);
+    PMIX_VALUE_LOAD(&in, &proc, PMIX_PROC);
+    PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+    rc = PMIx_Data_pack(NULL, &buf, &in, 1, PMIX_VALUE);
+    PMIX_VALUE_DESTRUCT(&in);
+    memset(&out, 0xff, sizeof(out));
+    if (PMIX_SUCCESS == rc) {
+        rc = unpack_under_cap(&buf, 16, &out, 1, PMIX_VALUE);
+    }
+    PMIX_DATA_BUFFER_DESTRUCT(&buf);
+    report("a value refused before it is unpacked holds nothing",
+           PMIX_SUCCESS != rc && PMIX_PROC == out.type && NULL == out.data.proc);
+}
+
 int main(int argc, char **argv)
 {
     pmix_status_t rc;
@@ -2394,6 +2521,9 @@ int main(int argc, char **argv)
     test_sparse_array_counts();
     test_pointer_value_unpacks_null();
     test_app_argv();
+    test_query_value_is_released();
+    test_null_in_string_array();
+    test_refused_value_holds_nothing();
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
 

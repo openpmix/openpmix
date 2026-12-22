@@ -970,6 +970,9 @@ pmix_status_t pmix_bfrops_base_unpack_val(pmix_pointer_array_t *regtypes, pmix_b
 {
     pmix_status_t ret;
 
+    /* the value has its type already, and its destructor goes by that: it
+     * must find nothing there if the unpack stops before it starts */
+    memset(&val->data, 0, sizeof(val->data));
     if (!value_type_nests(val->type)) {
         return unpack_val(regtypes, buffer, val);
     }
@@ -1745,20 +1748,10 @@ pmix_status_t pmix_bfrops_base_unpack_query(pmix_pointer_array_t *regtypes, pmix
         if (PMIX_SUCCESS != ret) {
             return ret;
         }
-        if (0 < nkeys) {
-            if (!pmix_bfrop_bytes_fit(buffer, nkeys, sizeof(char *), PMIX_STRING)) {
-                return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
-            }
-            /* unpack the keys */
-            if (NULL == (ptr[i].keys = (char **) pmix_calloc(nkeys + 1, sizeof(char *)))) {
-                return PMIX_ERR_NOMEM;
-            }
-            /* unpack keys */
-            m = nkeys;
-            PMIX_BFROPS_UNPACK_TYPE(ret, buffer, ptr[i].keys, &m, PMIX_STRING, regtypes);
-            if (PMIX_SUCCESS != ret) {
-                return ret;
-            }
+        /* unpack the keys */
+        ret = unpack_argv(regtypes, buffer, nkeys, &ptr[i].keys);
+        if (PMIX_SUCCESS != ret) {
+            return ret;
         }
         /* unpack the number of qualifiers */
         m = 1;
@@ -1975,20 +1968,10 @@ pmix_status_t pmix_bfrops_base_unpack_regattr(pmix_pointer_array_t *regtypes, pm
             PMIX_ERROR_LOG(ret);
             return ret;
         }
-        if (0 < nd) {
-            if (!pmix_bfrop_bytes_fit(buffer, nd, sizeof(char *), PMIX_STRING)) {
-                return PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;
-            }
-            /* unpack the description */
-            if (NULL == (ptr[i].description = (char **) pmix_calloc(nd + 1, sizeof(char *)))) {
-                return PMIX_ERR_NOMEM;
-            }
-            m = nd;
-            PMIX_BFROPS_UNPACK_TYPE(ret, buffer, ptr[i].description, &m, PMIX_STRING, regtypes);
-            if (PMIX_SUCCESS != ret) {
-                PMIX_ERROR_LOG(ret);
-                return ret;
-            }
+        ret = unpack_argv(regtypes, buffer, nd, &ptr[i].description);
+        if (PMIX_SUCCESS != ret) {
+            PMIX_ERROR_LOG(ret);
+            return ret;
         }
     }
     return PMIX_SUCCESS;

@@ -3930,6 +3930,8 @@ pmix_status_t pmix_bfrops_base_tma_value_xfer(pmix_value_t *p,
     case PMIX_DATA_BUFFER:
         return pmix_bfrops_base_tma_copy_dbuf(&p->data.dbuf, src->data.dbuf, PMIX_DATA_BUFFER, tma);
     default:
+        /* the destination has the type, so it must hold nothing of it */
+        memset(&p->data, 0, sizeof(p->data));
         pmix_output(0, "PMIX-XFER-VALUE: UNSUPPORTED TYPE %d", (int) src->type);
         return PMIX_ERROR;
     }
@@ -4473,6 +4475,11 @@ void pmix_bfrops_base_tma_value_destruct(pmix_value_t *v,
             if (NULL != v->data.dbuf) {
                 pmix_bfrops_base_tma_data_buffer_release(v->data.dbuf, tma);
             }
+            break;
+        case PMIX_QUERY:
+            /* the union has no member for one, but the unpacker puts it
+             * there all the same: the query itself, not a pointer to it */
+            pmix_bfrops_base_tma_query_destruct((pmix_query_t *) &v->data, tma);
             break;
 
         default:

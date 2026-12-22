@@ -549,6 +549,27 @@ understands `PMIX_DATA_ARRAY`. Coverage: the info-array cases in
 `test/unit/bfrops_malformed.c`, which build the value with the
 component's own packer.
 
+**A query in a value.** `PMIX_QUERY` has no member in the union either,
+but its struct fits, so `unpack_val` writes the `pmix_query_t` itself
+into `val->data`. `pmix_bfrops_base_tma_value_destruct()` has an arm for
+it, which releases its keys and qualifiers. It is the only type that
+arrives in the union without a member there and owns memory; one added
+later needs its arm too.
+
+**A value refused early is empty.** `pmix_bfrops_base_unpack_val()`
+clears `val->data` before anything can fail, because the type is already
+set and the destructor goes by the type. `value_load` and `value_xfer`
+do the same for a type they do not support.
+
+**No string array holds a NULL before its end.** `argv_free` stops at the
+first NULL. An app's argv and env, a query's keys and an attribute's
+description are all read by `unpack_argv()`, which refuses one. Read a
+new string array with it.
+
+Coverage for the three: `test_query_value_is_released`,
+`test_refused_value_holds_nothing` and `test_null_in_string_array` in
+`test/unit/bfrops_malformed.c`.
+
 ## Defects found in the August 2026 review
 
 Recorded because each is a shape that will recur, not for history's
