@@ -1358,7 +1358,7 @@ static bool have_posted(pmix_namespace_t *nptr, pmix_rank_t rank, pmix_list_t *k
     }
     PMIX_LIST_FOREACH (info, &nptr->ranks, pmix_rank_info_t) {
         if (rank == info->pname.rank) {
-            return info->modex_recvd || info->lost;
+            return info->modex_recvd || pmix_server_rank_is_done(info);
         }
     }
     PMIX_LIST_FOREACH (dp, &nptr->departed, pmix_proclist_t) {

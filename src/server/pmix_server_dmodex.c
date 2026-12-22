@@ -146,6 +146,23 @@ pmix_status_t pmix_server_dmodex_answer(const pmix_proc_t *proc,
     return rc;
 }
 
+/* Is there no process behind this rank of ours to post anything more? Its
+ * process was lost, or has finalized and not initialized again: the entry of
+ * a client that finalized stays in the clients array until it does. */
+bool pmix_server_rank_is_done(const pmix_rank_info_t *info)
+{
+    pmix_peer_t *peer;
+
+    if (info->lost) {
+        return true;
+    }
+    if (0 > info->peerid) {
+        return false;
+    }
+    peer = (pmix_peer_t *) pmix_pointer_array_get_item(&pmix_server_globals.clients, info->peerid);
+    return (NULL != peer && peer->info == info && (peer->finalize_counted || peer->finalized));
+}
+
 static void _dmodex_req(int sd, short args, void *cbdata)
 {
     pmix_setup_caddy_t *cd = (pmix_setup_caddy_t *) cbdata;
@@ -158,6 +175,7 @@ static void _dmodex_req(int sd, short args, void *cbdata)
     pmix_buffer_t pbkt;
     pmix_kval_t *kv;
     pmix_cb_t cb;
+    bool done;
 
     PMIX_ACQUIRE_OBJECT(cd);
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
@@ -274,11 +292,14 @@ static void _dmodex_req(int sd, short args, void *cbdata)
         return;
     }
 
-    /* a rank whose process was lost publishes nothing more: answered as
-     * a departed rank is, rather than parked until the namespace goes */
-    if (info->lost && !info->modex_recvd) {
+    /* a rank whose process was lost or has finalized publishes nothing
+     * more: answered as a departed rank is, and as a request already
+     * parked when it finalized was, rather than parked until the
+     * namespace goes */
+    done = pmix_server_rank_is_done(info);
+    if (done && !info->modex_recvd) {
         pmix_output_verbose(2, pmix_server_globals.get_output,
-                            "%s:%d DMODEX FOR LOST PROC %s",
+                            "%s:%d DMODEX FOR LOST OR FINALIZED PROC %s",
                             pmix_globals.myid.nspace, pmix_globals.myid.rank,
                             PMIX_NAME_PRINT(&cd->proc));
         rc = PMIX_ERR_NOT_FOUND;
@@ -305,7 +326,7 @@ static void _dmodex_req(int sd, short args, void *cbdata)
         bool wait;
 
         rc = pmix_server_dmodex_answer(&cd->proc, cd->info, cd->ninfo, &data, &sz, &wait);
-        if (wait) {
+        if (wait && !done) {
             dcd = PMIX_NEW(pmix_dmdx_remote_t);
             if (NULL == dcd) {
                 rc = PMIX_ERR_NOMEM;
