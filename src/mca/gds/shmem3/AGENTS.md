@@ -981,6 +981,11 @@ is sized for as many keys as the first rank's blob could hold, so it can
 be much larger than the keys need. Its unused part takes no memory, but
 it does count toward the ceiling and the slot.
 
+After a modex or local store of 16 MB or more the server calls
+`malloc_trim()`, where the C library has it (`return_freed_memory()`). The data passed
+through the heap on its way to the segment, and glibc otherwise keeps what
+was freed.
+
 ### A segment that outgrows its estimate
 
 Every segment is sized before anything is stored in it, and the estimate
