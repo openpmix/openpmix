@@ -51,8 +51,9 @@
 #     (prun, not prterun: prterun brings up a DVM of its own, while prun
 #     attaches to the persistent one as a tool, which is the shape we
 #     want.)
-#   * a server on another node, which a tool must refuse to dial and say
-#     so - PMIX_ERR_UNREACH - rather than hang or reach the wrong server.
+#   * a server on another node, given to a tool by its TCP address, which
+#     the tool must refuse and say why - PMIX_ERR_NOT_SUPPORTED - rather
+#     than hang or reach the wrong server.
 #
 # The switching bookkeeping (toolswitch: attach-as-primary -> get_servers
 # -> set_server -> disconnect -> finalize) needs two servers the tool can
@@ -221,16 +222,17 @@ test_linux() {
     # ------------------------------------------------------------------
     # A server on another node cannot be reached. A server listens only
     # on its own node - its local socket, or a loopback TCP address for
-    # peers of earlier releases - and a tool does not dial an address
-    # that is not its own node's. DVM B reports its local socket by
-    # default, whose path on node1 leads nowhere, so a tool handed that
-    # fails for another reason: hand it node2's IPv4 address instead,
-    # with DVM B's port when it has a TCP one, and require the refusal
-    # to say why.
+    # peers of earlier releases - and a tool given a TCP address alone
+    # refuses it before looking at whose it is. DVM B reports its local
+    # socket by default, whose path on node1 leads nowhere, so a tool
+    # handed that fails for another reason: hand it node2's IPv4 address
+    # instead, with DVM B's port when it has a TCP one, and require the
+    # refusal to say why. (That an address of another host is not dialled
+    # when a file names it is in test/unit/ptl_unnamed.c.)
     # ------------------------------------------------------------------
     banner "a server on another node cannot be reached"
     # examples/tool exits with its PMIx_tool_init status, as a byte
-    UNREACH=231         # PMIX_ERR_UNREACH, -25
+    NOT_SUPPORTED=209   # PMIX_ERR_NOT_SUPPORTED, -47
     n2addr="$(ON 2 "hostname -I 2>/dev/null || hostname -i" | tr ' ' '\n' \
               | grep -E '^[0-9]+(\.[0-9]+){3}$' | grep -v '^127\.' | head -1)"
     case "$uri_b" in
@@ -243,10 +245,10 @@ test_linux() {
     else
         OUT="$(ON 1 "timeout 60 $TESTDIR/tool -u '$nsp_b.0;tcp4://$n2addr:$port_b' 2>&1")"
         RC=$?
-        if [ "$RC" = "$UNREACH" ] && echo "$OUT" | grep -q "not this host's"; then
-            ok "a DVM on another node cannot be reached: PMIX_ERR_UNREACH, not this host's"
+        if [ "$RC" = "$NOT_SUPPORTED" ] && echo "$OUT" | grep -q "TCP address alone"; then
+            ok "a DVM on another node cannot be reached: PMIX_ERR_NOT_SUPPORTED for its TCP address"
         else
-            bad "a DVM on another node: exit $RC, not PMIX_ERR_UNREACH saying not this host's ($(echo "$OUT" | tr '\n' ' ' | tail -c 200))"
+            bad "a DVM on another node: exit $RC, not PMIX_ERR_NOT_SUPPORTED for a TCP address alone ($(echo "$OUT" | tr '\n' ' ' | tail -c 200))"
         fi
     fi
 

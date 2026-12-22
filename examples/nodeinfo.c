@@ -110,7 +110,13 @@ int main(int argc, char **argv)
         hostname = strdup(val->data.string);
         PMIX_VALUE_RELEASE(val);
 
-        if (PMIX_SUCCESS != (rc = PMIx_Get(&proc, PMIX_FABRIC_COORDINATES, NULL, 0, &val))) {
+        /* only a fabric plugin provides coordinates, so not finding any
+         * is an answer, and not a failure */
+        rc = PMIx_Get(&proc, PMIX_FABRIC_COORDINATES, NULL, 0, &val);
+        if (PMIX_ERR_NOT_FOUND == rc) {
+            fprintf(stderr, "Client ns %s rank %d: No coordinates available for rank %u\n",
+                    myproc.nspace, myproc.rank, proc.rank);
+        } else if (PMIX_SUCCESS != rc) {
             fprintf(stderr, "Client ns %s rank %d: PMIx_Get coordinates for rank %u failed: %s\n",
                     myproc.nspace, myproc.rank, proc.rank, PMIx_Error_string(rc));
             coords_ok = false;
@@ -129,16 +135,20 @@ int main(int argc, char **argv)
         rc = PMIx_Get(&proc, PMIX_FABRIC_COORDINATES, info, 2, &val);
         PMIX_INFO_DESTRUCT(&info[0]);
         PMIX_INFO_DESTRUCT(&info[1]);
-        if (PMIX_SUCCESS != rc) {
+        if (PMIX_ERR_NOT_FOUND == rc) {
+            fprintf(stderr, "Client ns %s rank %d: No coordinates available for host %s\n",
+                    myproc.nspace, myproc.rank, hostname);
+        } else if (PMIX_SUCCESS != rc) {
             fprintf(stderr, "Client ns %s rank %d: PMIx_Get coordinates with directive for host %s failed: %s\n",
                     myproc.nspace, myproc.rank, hostname, PMIx_Error_string(rc));
             goto done;
+        } else {
+            tmp = PMIx_Value_string(val);
+            fprintf(stderr, "Client ns %s rank %d: Host %s has coordinates\n    %s\n",
+                    myproc.nspace, myproc.rank, hostname, tmp);
+            free(tmp);
+            PMIX_VALUE_RELEASE(val);
         }
-        tmp = PMIx_Value_string(val);
-        fprintf(stderr, "Client ns %s rank %d: Host %s has coordinates\n    %s\n",
-                myproc.nspace, myproc.rank, hostname, tmp);
-        free(tmp);
-        PMIX_VALUE_RELEASE(val);
     }
     /* every failure above jumps past this, but for the first
      * coordinates check, which goes on to try the directive form */
