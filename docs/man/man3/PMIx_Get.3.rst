@@ -66,7 +66,7 @@ INPUT PARAMETERS
   namespace is the caller's own.
 * ``key``: A NULL-terminated string, no longer than ``PMIX_MAX_KEYLEN``
   characters, naming the value to retrieve. A ``NULL`` key requests **all** data
-  associated with the identified process.
+  associated with the identified process (see `ALL DATA OF A PROCESS`_).
 * ``info``: Pointer to an array of :ref:`pmix_info_t(5) <man5-pmix_info_t>`
   structures conveying directives that qualify the operation (see `DIRECTIVES`_).
   A ``NULL`` value is supported when no directives are desired.
@@ -227,6 +227,30 @@ values the caller may see. A key the target posted at only one of
 ``PMIX_LOCAL`` and ``PMIX_REMOTE`` is returned. A key it posted at both returns
 ``PMIX_ERR_DUPLICATE_KEY`` rather than a value that may be the wrong one; a
 ``PMIX_DATA_SCOPE`` saying where the target is picks between them.
+
+
+ALL DATA OF A PROCESS
+---------------------
+
+A ``NULL`` key returns a ``PMIX_DATA_ARRAY`` of ``pmix_info_t`` holding what the
+host environment provided about the process together with what the process
+posted, as far as the caller may see it.
+
+The local data store cannot tell whether it holds everything another process
+posted, so the library asks the PMIx server every time. As with a key that has
+not been posted yet, the request waits for a process that has not yet called
+``PMIx_Commit``. The directives control this:
+
+* ``PMIX_OPTIONAL`` returns what the local data store holds, which may be only
+  what the host environment provided.
+* ``PMIX_IMMEDIATE`` asks the server, and returns what it holds at that moment.
+* ``PMIX_TIMEOUT`` limits the wait.
+
+What the process posted is no longer available once it has finalized, unless a
+fence collected it. The request then returns what remains, and
+``PMIX_ERR_NOT_FOUND`` if nothing does. A process asking about itself is
+answered without asking the server, and sees what it has posted whether or not
+it has committed it.
 
 
 KEYS THAT NAME NO PROCESS
