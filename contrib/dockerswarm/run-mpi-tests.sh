@@ -12,16 +12,24 @@
 #
 #   OMPI_SRC=/path/to/ompi ./build.sh && docker compose up -d
 #   ./run-mpi-tests.sh
+#   ./run-mpi-tests.sh cluster  # on a real cluster: README section 23
 #
 # Prints PASS/FAIL per test and a summary; exits non-zero if anything failed.
 # See README section 22.
 
 set -uo pipefail
 
-pass=0 fail=0
+mode="${1:-linux}"
+pass=0 fail=0 skip=0
 ok()   { pass=$((pass+1)); printf '  \033[32mPASS\033[0m %s\n' "$1"; }
 bad()  { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; }
+skp()  { skip=$((skip+1)); printf '  \033[33mSKIP\033[0m %s\n' "$1"; }
 banner() { printf '\n=== %s ===\n' "$1"; }
+
+case "$mode" in
+    linux|cluster) ;;
+    *) echo "usage: $0 [linux|cluster]" >&2; exit 2 ;;
+esac
 
 . "$(dirname "$0")/swarm-common.sh"
 
@@ -39,7 +47,18 @@ MPIRUN() {
 }
 show() { echo "$OUT" | tail -40 | sed 's/^/       | /'; }
 
-swarm_up_or_die
+finish() {
+    printf '\n================  %d passed, %d failed, %d skipped  ================\n' \
+           "$pass" "$fail" "$skip"
+    [ "$fail" -eq 0 ]
+    exit
+}
+
+suite_preflight 4 || finish
+if [ "$HARNESS_MODE" = cluster ] && [ -z "${PMIX_CLUSTER_OMPI_PREFIX:-}" ]; then
+    skp "no Open MPI named: set PMIX_CLUSTER_OMPI_PREFIX"
+    finish
+fi
 
 banner "preflight: Open MPI uses the PMIx and PRRTE under test"
 if ! RUN "test -x $BIN/mpirun && test -x $BIN/ring_c && test -x $BIN/mpi_exchange"; then
@@ -55,9 +74,12 @@ if [ -z "$libs" ]; then
 else
     bad "Open MPI installed its own: $(echo "$libs" | tr '\n' ' ')"
 fi
+# by its real path, since either may be reached through a link
+want="$(RUN 'cd /opt/prte/pmix/lib && pwd -P')/"
 lib="$(RUN "env -u LD_LIBRARY_PATH ldd $BIN/ring_c $BIN/../lib/libopen-pal.so" | awk '/libpmix\.so/ {print $3}' | sort -u)"
+[ -z "$lib" ] || lib="$(RUN "readlink -f $lib" | sort -u)"
 case "$lib" in
-    /opt/prte/pmix/lib/libpmix.so*) ok "MPI programs load $lib" ;;
+    "$want"libpmix.so*) ok "MPI programs load $lib" ;;
     *) bad "MPI programs load '$lib', not the PMIx under test" ;;
 esac
 
@@ -100,12 +122,16 @@ exchange() {        # $1 = pmix_base_collect_data; sets DMODX
 }
 
 banner "all-to-all exchange across 8 nodes"
-if ! exchange 1; then
+if ! have_nodes 8; then
+    skp "both exchanges need 8 nodes, and there are $NNODES"
+elif ! exchange 1; then
     bad "exchange with a collecting fence (rc=$RC)"; show
 else
     ok "fence collects the modex ($DMODX direct modex requests)"
 fi
-if ! exchange 0; then
+if ! have_nodes 8; then
+    :
+elif ! exchange 0; then
     bad "exchange with direct modex (rc=$RC)"; show
 elif [ "$DMODX" -lt 56 ]; then
     bad "exchange passed with $DMODX direct modex requests, not the 56 it needs"
@@ -122,5 +148,4 @@ else
 fi
 cleanup_swarm
 
-printf '\n================  %d passed, %d failed  ================\n' "$pass" "$fail"
-[ "$fail" -eq 0 ]
+finish

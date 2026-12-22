@@ -11,6 +11,8 @@ It is **not** a Docker Swarm in the orchestration sense — just ten plain
 `ubuntu:24.04` containers on one bridge network, each acting as a node. "Swarm"
 is only the nickname.
 
+The suites also run on a real cluster, without containers: see §23.
+
 > This harness is adapted from PRRTE's `contrib/dockerswarm`, inverted to be
 > **PMIx-centric**: the code under test is *your live openpmix working tree*
 > (bind-mounted, built out-of-tree, never stale, no commit required). PRRTE is
@@ -49,7 +51,9 @@ is only the nickname.
 | `run-tool-tests.sh` | Runs `src/tool` against two DVMs on different nodes: a server on another node is refused, and output reaches a tool from remote nodes. See §20. |
 | `run-spawn-iof.sh` | Checks where the output of a job spawned by a client goes, with the tool, the spawner, and the child on different daemons. Linux only. See §21. |
 | `run-mpi-tests.sh` | Runs **Open MPI** jobs across the swarm, on the PMIx and PRRTE under test. Needs a build with `OMPI_SRC` set. See §22. |
-| `swarm-common.sh` | Sourced by all the scripts above: which swarm to drive (`PMIX_SWARM`), how to reach a node, and how to clean one. The three runners each carried their own copy of that once, and the copies drifted. |
+| `swarm-common.sh` | Sourced by all the scripts above: which swarm to drive (`PMIX_SWARM`), how to reach a node, how to clean one, what is checked before a suite starts, and how a suite compiles its programs. The runners each carried their own copy of that once, and the copies drifted. |
+| `cluster-common.sh` | Sourced by `swarm-common.sh` in `cluster` mode: the same things, done over `ssh` on real nodes. See §23. |
+| `cluster-setup.sh` | Prepares and checks a real cluster for `./run-*.sh cluster`. See §23. |
 | `python/` | The swarm's own Python clients (`swarm_client.py`, `swarm_group.py`, `swarm_cpuset.py`, `swarm_datatypes.py`, `swarm_nonblocking.py`). |
 | `Dockerfile` | Base image: toolchain, PRRTE master *source* (autogen'd), SSH wiring, node entrypoint. It contains **no** PMIx and **no** built PRRTE. |
 | `docker-compose.yml` | The ten nodes `pmix-node1`..`pmix-node10`, each mounting the shared `pmix-build` volume. Every one of those names derives from `$PMIX_SWARM`, so two clones can each run a swarm — see §4. |
@@ -1543,3 +1547,79 @@ runs a full MPI suite, on one node. There is no macOS mode.
 on pull requests to `master`, with PRRTE `master` and Open MPI `main`. On a
 failure it keeps the logs of the builds and the tests as an artifact named
 `multinode-logs`.
+
+## 23. On a real cluster (`./run-*.sh cluster`)
+
+The same suites run on real nodes, reached with `ssh`. Nothing here needs
+Docker, root, or a copy of the harness on the other nodes.
+
+```sh
+# PMIx, and PRRTE built with it, installed where every node sees them
+./cluster-setup.sh --prefix /shared/pmix --prrte /shared/prrte \
+                   --nodes cn01,cn02,cn03,cn04
+# export the settings that it prints, then
+./run-tests.sh cluster
+./run-gds-tests.sh cluster
+```
+
+### What it needs
+
+- **At least two nodes.** Eight run everything. A case that names more nodes
+  than there are is skipped, and says so.
+- **`ssh` that asks for nothing** from the first node to the rest, and from
+  the machine you run it on to every node, unless that is the first node.
+- **The same paths on every node** for PMIx, PRRTE, and the directory that
+  the test programs are compiled into. Build PRRTE with
+  `--enable-prte-prefix-by-default`, so its daemons are found on nodes where
+  it is not on your `PATH`.
+- **A `/tmp` of its own on each node.** The preflight checks this.
+- **The nodes to yourself.** Between cases, every `prted`, `prte`, `prterun`,
+  `prun` and `pterm` of yours on those nodes is killed, and the session
+  directories they left in `/tmp` are removed. Other users' are not touched.
+
+The source has to be visible on the machine you run it on, and nowhere else.
+
+### Settings
+
+`cluster-setup.sh` takes an option for the ones it can, and prints what to
+export.
+
+| Variable | Meaning | Default |
+|----------|---------|---------|
+| `PMIX_CLUSTER_NODES` | The nodes, separated by commas, with the one that runs the tools first | See below |
+| `PMIX_CLUSTER_HOSTFILE` | The same, one per line | |
+| `PMIX_CLUSTER_PREFIX` | The PMIx under test | The one that `prted` loads |
+| `PMIX_CLUSTER_PRRTE_PREFIX` | PRRTE | From `prte` on `PATH` |
+| `PMIX_CLUSTER_OMPI_PREFIX` | Open MPI, for `run-mpi-tests.sh` | None, and that suite is skipped |
+| `PMIX_CLUSTER_STAGE` | Where the test programs go: shared, and writable by you | `<PMIx prefix>/cluster-tests` |
+| `PMIX_CLUSTER_RSH` | How to reach a node | `ssh`, with no prompts |
+| `PMIX_CLUSTER_LOCAL_HEAD` | 1 if the first node is this machine, 0 if not | By comparing names |
+| `PMIX_CLUSTER_ENV_FILE` | A file every command sources first, say to load a module | |
+| `PMIX_CLUSTER_KEEP_RM_ENV` | 1 to keep the scheduler's environment | 0 |
+
+With no nodes named, they come from the Slurm, PBS or LSF allocation you are
+in. The scheduler's variables are then hidden from PRRTE, which would
+otherwise use the allocation in place of the hosts that a case names, so
+PRRTE launches with `ssh` there too.
+
+The nodes also do not see any `PMIX_*`, `PRTE_*` or `OMPI_*` variable you
+have set, because the containers start without them. To set one for a run, put
+it in `PMIX_CLUSTER_ENV_FILE`.
+
+### What does not run
+
+| Suite | On a cluster |
+|-------|--------------|
+| `run-class-tests.sh`, `run-mca-tests.sh` | Nothing: they build PMIx in other configurations and run its unit tests, on one node |
+| `run-bfrops-tests.sh`, `run-gds-tests.sh`, `run-runtime-tests.sh` | All but the stages that do the same |
+| `run-python.sh` | Needs the bindings: configure PMIx with `--enable-python-bindings`, and give its build directory to `cluster-setup.sh --pmix-build` |
+| `run-mpi-tests.sh` | Needs `PMIX_CLUSTER_OMPI_PREFIX`, with Open MPI's `ring_c` example compiled into its `bin` |
+| `run-server-tests.sh` | The valgrind stage needs `valgrind` on the first node; it is not installed for you |
+
+### How it works
+
+A case is written once, for the swarm. Its commands go through `RUN`, `ON`
+and `RAW`, and in `cluster` mode those replace `node<N>`, `/opt/prte/...` and
+`/pmix-src` with the real names and paths, and turn real host names in the
+output back into `node<N>`. The comment at the top of `cluster-common.sh`
+has the rules that a new case has to follow for that to work.

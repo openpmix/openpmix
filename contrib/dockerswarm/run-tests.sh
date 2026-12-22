@@ -12,6 +12,7 @@
 #
 #   ./run-tests.sh linux    # full suite in the 10-container swarm
 #                           #   (requires: ./build.sh && docker compose up -d)
+#   ./run-tests.sh cluster  # on a real cluster: README section 23
 #   ./run-tests.sh macos    # single-host subset natively on this host
 #                           #   (requires: ./build.sh macos)
 #
@@ -83,39 +84,7 @@ launch() {
 }
 
 test_linux() {
-    swarm_up_or_die
-
-    banner "preflight: install present in shared volume"
-    if RUN 'command -v prterun prte prun pterm >/dev/null'; then
-        ok "prterun/prte/prun/pterm on PATH"
-    else
-        bad "tools missing -- did ./build.sh run?"; return
-    fi
-
-    # The nodes are long-lived containers while the install they read is
-    # replaced under them, and the LAUNCHER is baked into the image as source.
-    # So a rebuilt image -- which is how the baked PRRTE moves forward -- does
-    # not reach the running containers until they are recreated: build.sh then
-    # compiles PMIx and PRRTE inside a NEW container and installs them into the
-    # volume the OLD containers read.  What you see is an undefined symbol, or a
-    # launcher that does not understand an option this PMIx now needs, in
-    # whichever case happens to reach it first -- and nothing in the message
-    # mentions containers.
-    banner "preflight: containers are running the current image"
-    imgid=$(docker images --no-trunc --format '{{.ID}}' "$IMAGE" 2>/dev/null | head -1)
-    stalenodes=""
-    for imgn in $(seq 1 10); do
-        cimg=$(docker inspect "$NODE$imgn" --format '{{.Image}}' 2>/dev/null)
-        [ "$cimg" = "$imgid" ] || stalenodes="$stalenodes node$imgn"
-    done
-    if [ -z "$stalenodes" ]; then
-        ok "all 10 containers are on the current $IMAGE"
-    else
-        bad "containers predate $IMAGE:$stalenodes"
-        echo "     Recreate them: ${SWARM_ENV}docker compose up -d --force-recreate" >&2
-        echo "     (from contrib/dockerswarm, so the pinned project name applies)" >&2
-        return
-    fi
+    suite_preflight 4 || return
 
     banner "multi-node launch smoke (real cross-daemon RML)"
     cleanup_swarm
@@ -266,9 +235,9 @@ test_macos() {
 ########################################################################
 
 case "$mode" in
-    linux) test_linux ;;
+    linux|cluster) test_linux ;;
     macos) test_macos ;;
-    *) echo "usage: $0 [linux|macos]" >&2; exit 2 ;;
+    *) echo "usage: $0 [linux|cluster|macos]" >&2; exit 2 ;;
 esac
 
 printf '\n================  %d passed, %d failed, %d skipped  ================\n' "$pass" "$fail" "$skip"
