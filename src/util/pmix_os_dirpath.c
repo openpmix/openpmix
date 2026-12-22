@@ -55,26 +55,6 @@
 
 static const char path_sep[] = PMIX_PATH_SEP;
 
-/* The flag that opens a directory for *traversal* rather than for
- * reading it.
- *
- * The whole point of the walk below is to hold a descriptor on every
- * component, and a plain O_RDONLY would demand the read bit on each of
- * them - which would refuse a traverse-only (0711) intermediate
- * directory that the old path-based code handled without complaint.
- * POSIX.1-2008 spells the "execute permission is enough" open O_SEARCH;
- * Linux spells the same idea O_PATH. Both yield a descriptor that
- * openat()/mkdirat()/fstatat()/unlinkat() accept as their dirfd, which
- * is all we ask of an intermediate. Where neither exists we fall back
- * to O_RDONLY and accept the stricter requirement. */
-#if defined(O_SEARCH)
-#    define PMIX_O_TRAVERSE O_SEARCH
-#elif defined(O_PATH)
-#    define PMIX_O_TRAVERSE O_PATH
-#else
-#    define PMIX_O_TRAVERSE O_RDONLY
-#endif
-
 /* Close-on-exec at open time where the platform can do it
  * (PMIX_O_CLOEXEC, from pmix_fd.h), so there is no window in which
  * another thread's fork/exec inherits the descriptor. Elsewhere

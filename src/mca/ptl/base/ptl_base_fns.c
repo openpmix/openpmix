@@ -65,6 +65,7 @@
 #include "src/util/pmix_fd.h"
 #include "src/util/pmix_name_fns.h"
 #include "src/util/pmix_net.h"
+#include "src/util/pmix_os_dirpath.h"
 #include "src/util/pmix_os_path.h"
 #include "src/util/pmix_if.h"
 #include "src/util/pmix_printf.h"
@@ -94,17 +95,8 @@ static pmix_status_t build_credential(pmix_peer_t *peer, pmix_info_t *iptr, size
                                       char **msgout, size_t *sz);
 static pmix_status_t construct_message(pmix_peer_t *peer, char **msgout, size_t *sz,
                                        pmix_info_t *iptr, size_t niptr);
-/* What one search for servers' files has used of its limits */
-typedef struct {
-    size_t nread;          // bytes read from the files found
-    struct timeval start;  // when it began, by pmix_ptl_base_monotime
-} search_walk_t;
-
-/* `walk` is the search that found the file; NULL for a file that was named
- * or is at a fixed name */
-static pmix_status_t parse_conn_file(char *filename, bool optional, search_walk_t *walk,
-                                     bool regular_only, pmix_list_t *connections);
-static bool search_candidate(const char *path, bool *isdir);
+static pmix_status_t parse_conn_file(char *filename, bool optional, bool regular_only,
+                                     pmix_list_t *connections);
 static bool local_addr(const struct sockaddr_storage *addr);
 
 pmix_status_t pmix_ptl_base_set_peer(pmix_peer_t *peer, char **evar)
@@ -336,32 +328,49 @@ pmix_status_t pmix_ptl_base_parse_version(const char *vers, uint8_t *major,
 #    define O_NOCTTY 0
 #endif
 
-FILE *pmix_ptl_base_open_regular(const char *filename, off_t max)
-{
-    int fd, save;
-    struct stat st;
+/* A contact file open for reading. `name` is its name relative to `dirfd` -
+ * the directory a search found it in, or AT_FDCWD - and `path` the one
+ * messages give. `st` describes the file opened, and is what every check
+ * of the file goes by. `budget` is what may still be read of it */
+typedef struct {
     FILE *fp;
+    struct stat st;
+    int dirfd;
+    const char *name;
+    const char *path;
+    size_t budget;
+} conn_file_t;
 
-    if (NULL == filename) {
-        errno = EINVAL;
-        return NULL;
-    }
-    /* O_NONBLOCK: a FIFO or a device at the name does not hold the open.
-     * O_NOFOLLOW: nor is a symbolic link at the name followed */
-    fd = open(filename, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_NOCTTY | PMIX_O_CLOEXEC);
-    if (0 > fd) {
-        return NULL;
-    }
-    if (0 == PMIX_O_CLOEXEC) {
+/* open(2) flags for a contact file. O_NONBLOCK: a FIFO or a device at the
+ * name does not hold the open. O_NOFOLLOW: nor is a symbolic link at the
+ * name followed */
+#define CONN_FILE_FLAGS (O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_NOCTTY | PMIX_O_CLOEXEC)
+
+static int open_at(int dirfd, const char *name, int flags)
+{
+    int fd;
+
+    fd = openat(dirfd, name, flags);
+    if (0 <= fd && 0 == PMIX_O_CLOEXEC) {
         (void) pmix_fd_set_cloexec(fd);
     }
-    /* the descriptor is what is checked - the file actually opened */
-    if (0 != fstat(fd, &st) || !S_ISREG(st.st_mode)) {
+    return fd;
+}
+
+/* A stream on `fd`, opened with CONN_FILE_FLAGS and described by `st`, if
+ * it is a regular file of no more than `max` bytes (0: of any size). NULL
+ * with errno set, and `fd` closed, otherwise */
+static FILE *regular_stream(int fd, const struct stat *st, off_t max)
+{
+    FILE *fp;
+    int save;
+
+    if (!S_ISREG(st->st_mode)) {
         close(fd);
         errno = EINVAL;
         return NULL;
     }
-    if (0 < max && max < st.st_size) {
+    if (0 < max && max < st->st_size) {
         close(fd);
         errno = EFBIG;
         return NULL;
@@ -379,14 +388,43 @@ FILE *pmix_ptl_base_open_regular(const char *filename, off_t max)
     return fp;
 }
 
-/* Open a connection file for reading - a regular file at the name, by
- * pmix_ptl_base_open_regular. A file found by walking a directory, or at
- * one of the fixed rendezvous names, is also kept only if it is no larger
- * than any server writes; one the caller named is read only as far as
- * that (pmix_ptl_base_getline's budget). */
-static FILE *open_conn_file(const char *filename, bool regular_only)
+static FILE *open_regular(const char *filename, off_t max, struct stat *st)
 {
-    return pmix_ptl_base_open_regular(filename, regular_only ? PMIX_PTL_MAX_CONN_FILE : 0);
+    int fd;
+
+    if (NULL == filename) {
+        errno = EINVAL;
+        return NULL;
+    }
+    fd = open_at(AT_FDCWD, filename, CONN_FILE_FLAGS);
+    if (0 > fd) {
+        return NULL;
+    }
+    /* the descriptor is what is checked - the file actually opened */
+    if (0 != fstat(fd, st)) {
+        close(fd);
+        errno = EINVAL;
+        return NULL;
+    }
+    return regular_stream(fd, st, max);
+}
+
+FILE *pmix_ptl_base_open_regular(const char *filename, off_t max)
+{
+    struct stat st;
+
+    return open_regular(filename, max, &st);
+}
+
+/* Open the contact file `file` names. One at a fixed rendezvous name
+ * (`regular_only`) is also kept only if it is no larger than any server
+ * writes; one the caller named is read only as far as that
+ * (pmix_ptl_base_getline's budget). False, with errno set, otherwise */
+static bool open_conn_file(conn_file_t *file, bool regular_only)
+{
+    file->fp = open_regular(file->name, regular_only ? PMIX_PTL_MAX_CONN_FILE : 0, &file->st);
+    file->budget = PMIX_PTL_MAX_CONN_FILE;
+    return NULL != file->fp;
 }
 
 /* What the user is told of a connection file that could not be opened */
@@ -395,7 +433,7 @@ static const char *open_failure(int err)
     if (EACCES == err) {
         return "access denied";
     }
-    if (ENOENT == err) {
+    if (ENOENT == err || ENOTDIR == err) {
         return "could not be found";
     }
     return "is not a regular file (a symbolic link, FIFO, device or directory is not read)";
@@ -756,86 +794,6 @@ pmix_ptl_lock_state_t pmix_ptl_base_lock_state(int dirfd, const char *name, uid_
     return state;
 }
 
-/* Decide what a directory-walk entry is. Only a real directory is
- * descended into: a symbolic link is never followed to one, because a
- * link back up the tree ("ln -s . a") makes the walk revisit everything
- * beneath it at every level, and two such links make it exponential -
- * again, in a directory anyone can write to. A link to a regular file is
- * still read. Returns false for anything that is neither. */
-static bool search_candidate(const char *path, bool *isdir)
-{
-    struct stat st;
-
-    *isdir = false;
-    if (0 != lstat(path, &st)) {
-        return false;
-    }
-    if (S_ISDIR(st.st_mode)) {
-        *isdir = true;
-        return true;
-    }
-    if (S_ISLNK(st.st_mode) && 0 != stat(path, &st)) {
-        return false;
-    }
-    return S_ISREG(st.st_mode);
-}
-
-static void walk_start(search_walk_t *walk)
-{
-    walk->nread = 0;
-    pmix_ptl_base_monotime(&walk->start);
-}
-
-/* Whether a search ends here: `nentries` have been looked at in `dirname`,
- * or it has read as much, or run as long, as one search may */
-static bool walk_spent(const search_walk_t *walk, const char *dirname, size_t nentries)
-{
-    struct timeval now;
-    const char *what = NULL;
-    int64_t msecs;
-
-    if (pmix_ptl_base.search_max_entries <= nentries) {
-        what = "entries in one directory";
-    } else if (pmix_ptl_base.search_max_bytes <= walk->nread) {
-        what = "bytes read";
-    } else {
-        pmix_ptl_base_monotime(&now);
-        msecs = ((int64_t) now.tv_sec - (int64_t) walk->start.tv_sec) * 1000 +
-                ((int64_t) now.tv_usec - (int64_t) walk->start.tv_usec) / 1000;
-        if ((int64_t) pmix_ptl_base.search_max_msecs <= msecs) {
-            what = "time";
-        }
-    }
-    if (NULL == what) {
-        return false;
-    }
-    pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                        "ptl:base: the search of %s ends at its limit on %s", dirname, what);
-    return true;
-}
-
-/* Open a directory for a search, if its owner is one whose directories a
- * search reads. The directory opened is the one checked */
-static DIR *open_search_dir(const char *dirname)
-{
-    DIR *dirp;
-    struct stat st;
-
-    dirp = opendir(dirname);
-    if (NULL == dirp) {
-        return NULL;
-    }
-    if (0 != fstat(dirfd(dirp), &st) ||
-        !pmix_ptl_base_search_dir_ok(st.st_uid, "/proc/self/uid_map")) {
-        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                            "ptl:base: not searching %s - its owner is not a user whose "
-                            "directories are searched", dirname);
-        closedir(dirp);
-        return NULL;
-    }
-    return dirp;
-}
-
 static pmix_status_t refuse_outdated(pmix_peer_t *peer, const char *uri);
 
 /* Our highest wire format named for a release no later than major.minor -
@@ -974,23 +932,19 @@ pmix_status_t pmix_ptl_base_parse_uri_file(char *filename,
                                            bool optional,
                                            pmix_list_t *connections)
 {
-    return parse_conn_file(filename, optional, NULL, false, connections);
+    return parse_conn_file(filename, optional, false, connections);
 }
 
 pmix_status_t pmix_ptl_base_parse_rndz_file(char *filename,
                                             bool optional,
                                             pmix_list_t *connections)
 {
-    return parse_conn_file(filename, optional, NULL, true, connections);
+    return parse_conn_file(filename, optional, true, connections);
 }
 
-bool pmix_ptl_base_rndz_file_sound(const char *filename, const struct stat *st)
+bool pmix_ptl_base_rndz_file_sound(const struct stat *st)
 {
-    struct stat lst;
-
-    return (NULL != st && 0 == lstat(filename, &lst) && S_ISREG(lst.st_mode) &&
-            lst.st_dev == st->st_dev && lst.st_ino == st->st_ino && 1 == st->st_nlink &&
-            0 == (st->st_mode & (S_IWGRP | S_IWOTH)));
+    return S_ISREG(st->st_mode) && 1 == st->st_nlink && 0 == (st->st_mode & (S_IWGRP | S_IWOTH));
 }
 
 /* Whether the kernel's answer names an id we can make sense of: one
@@ -1008,7 +962,7 @@ bool pmix_ptl_base_named_file_vouches(const char *filename, const struct stat *s
 {
     bool ok;
 
-    if (!pmix_ptl_base_rndz_file_sound(filename, st)) {
+    if (!pmix_ptl_base_rndz_file_sound(st)) {
         ok = false;
     } else {
         /* the user we were told to expect, or one whose server this
@@ -1027,14 +981,13 @@ bool pmix_ptl_base_named_file_vouches(const char *filename, const struct stat *s
     return ok;
 }
 
-static pmix_status_t parse_conn_file(char *filename, bool optional, search_walk_t *walk,
-                                     bool regular_only, pmix_list_t *connections)
+/* Read the rest of a contact file whose first line, `srvr`, has been read,
+ * and add its server to `connections`. `searched`: a search found the file;
+ * `named`: the caller named it. `srvr` is freed and the file closed */
+static pmix_status_t read_conn_file(conn_file_t *file, char *srvr, bool searched, bool named,
+                                    pmix_list_t *connections)
 {
-    const bool found_by_search = (NULL != walk);
-    FILE *fp;
-    char *srvr, *p = NULL;
-    struct timeval tv;
-    int retries;
+    char *p = NULL;
     pmix_status_t rc;
     pmix_connection_t *cn;
     char *nspace = NULL;
@@ -1046,123 +999,19 @@ static pmix_status_t parse_conn_file(char *filename, bool optional, search_walk_
     const char *tag;
     size_t taglen;
     char *lock = NULL;
-    bool gone, owned, believed;
+    bool gone;
     pid_t pid = 0;
     int nlines = 0;
-    size_t budget = PMIX_PTL_MAX_CONN_FILE;
-    struct stat st;
-
-    /* if we cannot open the file, then the server must not
-     * be configured to support tool connections, or this
-     * user isn't authorized to access it - or it may just
-     * not exist yet! Check for existence */
-    /* coverity[TOCTOU] */
-    if (0 != access(filename, R_OK)) {
-        if (ENOENT == errno && !optional && !found_by_search &&
-            PMIX_PTL_FILE_DEFER == pmix_ptl_base.file_wait) {
-            /* the caller looks again from a timer, rather than this
-             * thread - the progress thread - waiting here */
-            return PMIX_ERR_TEMP_UNAVAILABLE;
-        }
-        if (ENOENT == errno && !optional && !found_by_search &&
-            PMIX_PTL_FILE_WAIT == pmix_ptl_base.file_wait) {
-            /* the file does not exist, so give it
-             * a little time to see if the server
-             * is still starting up. Not for a file a directory walk
-             * just listed - that one is not late, it is gone */
-            retries = 0;
-            do {
-                ++retries;
-                pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                                    "WAITING FOR CONNECTION FILE %s", filename);
-                if (0 < pmix_ptl_base.wait_to_connect) {
-                    tv.tv_sec = pmix_ptl_base.wait_to_connect;
-                    tv.tv_usec = 0;
-                } else {
-                    tv.tv_sec = 0;
-                    tv.tv_usec = 10000; // use 0.01 sec as default
-                }
-                retry_wait(&tv);
-                /* coverity[TOCTOU] */
-                if (0 == access(filename, R_OK)) {
-                    goto process;
-                }
-            } while (retries < pmix_ptl_base.max_retries);
-            /* otherwise, mark it as unreachable */
-        }
-        if (!optional) {
-            if (EACCES == errno) {
-                pmix_show_help("help-ptl-base.txt", "file-not-found", true,
-                               filename, "access denied");
-            } else {
-                pmix_show_help("help-ptl-base.txt", "file-not-found", true,
-                               filename, "could not be found");
-            }
-        }
-        return PMIX_ERR_UNREACH;
-    }
-
-process:
-    fp = open_conn_file(filename, regular_only);
-    if (NULL == fp) {
-        /* a candidate a search found that cannot be read is passed over,
-         * as one that cannot be parsed is */
-        if (!optional && !found_by_search) {
-            pmix_show_help("help-ptl-base.txt", "file-not-found", true,
-                           filename, open_failure(errno));
-        }
-        return PMIX_ERR_UNREACH;
-    }
-    /* a file a search found is read only if its owner, and the file, are
-     * ones the search would keep */
-    if (found_by_search &&
-        (0 != fstat(fileno(fp), &st) || !pmix_ptl_base_rndz_file_sound(filename, &st) ||
-         !pmix_ptl_base_search_uid_ok(st.st_uid, true))) {
-        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                            "pmix:tool: passing over %s - not a file with one name that only "
-                            "its owner can write, or not one of a user whose server this "
-                            "process takes", filename);
-        fclose(fp);
-        return PMIX_ERR_NOT_FOUND;
-    }
-    /* get the URI - might seem crazy, but there is actually
-     * a race condition here where the server may have created
-     * the file but not yet finished writing into it. So give
-     * us a chance to get the required info. A file a search found is
-     * read once: an empty one is passed over, not waited for */
-    for (retries = 0; retries < 3; retries++) {
-        srvr = pmix_ptl_base_getline(fp, &budget);
-        if (NULL != srvr || found_by_search) {
-            break;
-        }
-        fclose(fp);
-        tv.tv_sec = 0;
-        tv.tv_usec = 10000; // use 0.01 sec as default
-        retry_wait(&tv);
-        fp = open_conn_file(filename, regular_only);
-        if (NULL == fp) {
-            return PMIX_ERR_UNREACH;
-        }
-    }
-    if (NULL == srvr) {
-        if (found_by_search) {
-            walk->nread += PMIX_PTL_MAX_CONN_FILE - budget;
-        } else if (!optional) {
-            pmix_show_help("help-ptl-base.txt", "file-not-found", true,
-                           filename, "could not be read");
-        }
-        fclose(fp);
-        return PMIX_ERR_UNREACH;
-    }
 
     /* see if this file contains the server's version */
-    p = pmix_ptl_base_getline(fp, &budget);
+    p = pmix_ptl_base_getline(file->fp, &file->budget);
     /* and the wire formats and security mechanisms it accepts, its local
      * transport and its lock. They follow every line
      * a released reader takes by position, and are found by their tag
      * rather than by where they fall. The first of each counts */
     if (NULL != p) {
-        while (nlines++ < PMIX_PTL_MAX_TAG_LINES && NULL != (line = pmix_ptl_base_getline(fp, &budget))) {
+        while (nlines++ < PMIX_PTL_MAX_TAG_LINES &&
+               NULL != (line = pmix_ptl_base_getline(file->fp, &file->budget))) {
             /* the line after the version is its writer's pid */
             if (1 == nlines && pmix_ptl_base_rndz_pid(line, &pid)) {
                 free(line);
@@ -1192,41 +1041,18 @@ process:
             free(line);
         }
     }
-    if (found_by_search) {
-        walk->nread += PMIX_PTL_MAX_CONN_FILE - budget;
-    }
-    /* whose file it is - and, for a search, whether the server that
-     * wrote it is gone: it passes over such a file, so that the file of
-     * one still running is the one found */
-    owned = (0 == fstat(fileno(fp), &st));
-    gone = found_by_search && owned &&
-           pmix_ptl_base_server_gone(AT_FDCWD, filename, st.st_uid, lock, pid);
-    /* a file the caller named vouches for its server; one found by a
-     * search, or at a fixed name, never does */
-    believed = !gone && !regular_only &&
-               pmix_ptl_base_named_file_vouches(filename, owned ? &st : NULL,
-                                                "/proc/self/uid_map");
+    /* for a search, whether the server that wrote it is gone: it passes
+     * over such a file, so that the file of one still running is the one
+     * found */
+    gone = searched && pmix_ptl_base_server_gone(file->dirfd, file->name, file->st.st_uid, lock,
+                                                 pid);
     free(lock);
-    fclose(fp);
-    /* A file we searched for, or found at a fixed name, says whose server
-     * it is by its owner - so it must be the file at the name, with one
-     * name, that only its owner can write. Any other is passed over */
-    if (!gone && (found_by_search || regular_only) &&
-        !pmix_ptl_base_rndz_file_sound(filename, owned ? &st : NULL)) {
-        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                            "pmix:tool: passing over %s - not a file only its owner can write, "
-                            "with one name", filename);
-        free(srvr);
-        free(p);
-        free(local);
-        free(bfrops);
-        free(psec);
-        return PMIX_ERR_NOT_FOUND;
-    }
+    fclose(file->fp);
+    file->fp = NULL;
     if (gone) {
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                             "pmix:tool: passing over %s - the server that wrote it is gone",
-                            filename);
+                            file->path);
         free(srvr);
         free(p);
         free(local);
@@ -1255,9 +1081,12 @@ process:
         cn->rank = rank;
         cn->uri = uri;
         cn->version = p;
-        cn->vouched = believed;
-        cn->owner_known = owned;
-        cn->owner = owned ? st.st_uid : (uid_t) -1;
+        /* a file the caller named vouches for its server; one found by a
+         * search, or at a fixed name, never does */
+        cn->vouched = named && pmix_ptl_base_named_file_vouches(file->path, &file->st,
+                                                                "/proc/self/uid_map");
+        cn->owner_known = true;
+        cn->owner = file->st.st_uid;
         cn->bfrops = bfrops;
         cn->psec = psec;
         /* the local address is "<host>;<uri>": used only on the server's
@@ -1292,88 +1121,359 @@ process:
     return rc;
 }
 
-/* depth is how many more directories below this one may be entered. The
- * walk holds a directory stream open for every level it is in, and runs
- * wherever its caller does - for a server's query, the progress thread -
- * so a tree deeper than any server places its files is not followed.
- * `walk` is shared by every level: one search, one set of limits. */
-static pmix_status_t df_search(char *dirname, char *prefix, bool exact,
-                               pmix_info_t info[], size_t ninfo,
-                               bool optional, pmix_list_t *connections, int depth,
-                               search_walk_t *walk)
+/* Read a contact file that was named, or is at a fixed rendezvous name
+ * (`regular_only`) */
+static pmix_status_t parse_conn_file(char *filename, bool optional, bool regular_only,
+                                     pmix_list_t *connections)
 {
-    char *newdir;
-    DIR *cur_dirp;
-    struct dirent *dir_entry;
-    pmix_status_t rc;
-    bool isdir;
-    size_t nentries = 0;
+    conn_file_t file = {.fp = NULL, .dirfd = AT_FDCWD, .name = filename, .path = filename};
+    struct timeval tv;
+    char *srvr = NULL;
+    int retries, waits = 0, err;
 
-    if (NULL == (cur_dirp = open_search_dir(dirname))) {
-        return PMIX_ERR_NOT_FOUND;
+    /* if we cannot open the file, then the server must not
+     * be configured to support tool connections, or this
+     * user isn't authorized to access it - or it may just
+     * not exist yet! */
+    while (!open_conn_file(&file, regular_only)) {
+        err = errno;
+        if (ENOENT == err && !optional && PMIX_PTL_FILE_DEFER == pmix_ptl_base.file_wait) {
+            /* the caller looks again from a timer, rather than this
+             * thread - the progress thread - waiting here */
+            return PMIX_ERR_TEMP_UNAVAILABLE;
+        }
+        if (ENOENT == err && !optional && PMIX_PTL_FILE_WAIT == pmix_ptl_base.file_wait &&
+            (0 == waits || waits < pmix_ptl_base.max_retries)) {
+            /* the file does not exist, so give it
+             * a little time to see if the server
+             * is still starting up */
+            ++waits;
+            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                "WAITING FOR CONNECTION FILE %s", filename);
+            if (0 < pmix_ptl_base.wait_to_connect) {
+                tv.tv_sec = pmix_ptl_base.wait_to_connect;
+                tv.tv_usec = 0;
+            } else {
+                tv.tv_sec = 0;
+                tv.tv_usec = 10000; // use 0.01 sec as default
+            }
+            retry_wait(&tv);
+            continue;
+        }
+        if (!optional) {
+            pmix_show_help("help-ptl-base.txt", "file-not-found", true, filename,
+                           open_failure(err));
+        }
+        return PMIX_ERR_UNREACH;
     }
+    /* get the URI - might seem crazy, but there is actually
+     * a race condition here where the server may have created
+     * the file but not yet finished writing into it. So give
+     * us a chance to get the required info */
+    for (retries = 0; retries < 3; retries++) {
+        /* A file at a fixed name says whose server it is by its owner -
+         * so it must have one name, and only its owner may write it. Any
+         * other is passed over */
+        if (regular_only && !pmix_ptl_base_rndz_file_sound(&file.st)) {
+            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                "pmix:tool: passing over %s - not a file only its owner can "
+                                "write, with one name", filename);
+            fclose(file.fp);
+            return PMIX_ERR_NOT_FOUND;
+        }
+        srvr = pmix_ptl_base_getline(file.fp, &file.budget);
+        if (NULL != srvr) {
+            break;
+        }
+        fclose(file.fp);
+        tv.tv_sec = 0;
+        tv.tv_usec = 10000; // use 0.01 sec as default
+        retry_wait(&tv);
+        if (!open_conn_file(&file, regular_only)) {
+            return PMIX_ERR_UNREACH;
+        }
+    }
+    if (NULL == srvr) {
+        if (!optional) {
+            pmix_show_help("help-ptl-base.txt", "file-not-found", true,
+                           filename, "could not be read");
+        }
+        fclose(file.fp);
+        return PMIX_ERR_UNREACH;
+    }
+    return read_conn_file(&file, srvr, false, !regular_only, connections);
+}
 
+/* One search for servers' files, and what it has used of its limits. The
+ * files wanted are those whose name begins with `prefix`, or with `exact`
+ * is `prefix`: one name can be the start of another ("tool.12" of
+ * "tool.123"). Every file is, with a NULL prefix. `found` is handed each,
+ * open and not yet read, and closes it; anything but PMIX_SUCCESS ends the
+ * search. `results` is the list it adds to */
+typedef struct search_walk_t {
+    const char *prefix;
+    bool exact;
+    pmix_status_t (*found)(conn_file_t *file, pmix_list_t *results);
+    pmix_list_t *results;
+    size_t nread;          // bytes read from the files found
+    struct timeval start;  // when it began, by pmix_ptl_base_monotime
+} search_walk_t;
+
+/* Whether a search ends here: `nentries` have been looked at in `dirname`,
+ * or it has read as much, or run as long, as one search may */
+static bool walk_spent(const search_walk_t *walk, const char *dirname, size_t nentries)
+{
+    struct timeval now;
+    const char *what = NULL;
+    int64_t msecs;
+
+    if (pmix_ptl_base.search_max_entries <= nentries) {
+        what = "entries in one directory";
+    } else if (pmix_ptl_base.search_max_bytes <= walk->nread) {
+        what = "bytes read";
+    } else {
+        pmix_ptl_base_monotime(&now);
+        msecs = ((int64_t) now.tv_sec - (int64_t) walk->start.tv_sec) * 1000 +
+                ((int64_t) now.tv_usec - (int64_t) walk->start.tv_usec) / 1000;
+        if ((int64_t) pmix_ptl_base.search_max_msecs <= msecs) {
+            what = "time";
+        }
+    }
+    if (NULL == what) {
+        return false;
+    }
     pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                        "pmix:ptl: searching directory %s", dirname);
+                        "ptl:base: the search of %s ends at its limit on %s", dirname, what);
+    return true;
+}
 
-    /* search the entries for something that starts with the provided prefix */
-    while (NULL != (dir_entry = readdir(cur_dirp))) {
+/* Whether a search reads the directory `st` describes, by its owner */
+static bool search_dir_ok(const struct stat *st, const char *path)
+{
+    if (pmix_ptl_base_search_dir_ok(st->st_uid, "/proc/self/uid_map")) {
+        return true;
+    }
+    pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                        "ptl:base: not searching %s - its owner is not a user whose "
+                        "directories are searched", path);
+    return false;
+}
+
+/* The part of `dirname` below a directory that servers' own directories are
+ * made in - the system tmpdir, $XDG_RUNTIME_DIR, /run - with *len the
+ * length of the part above it. NULL if it is not below one */
+static const char *search_tail(const char *dirname, size_t *len)
+{
+    const char *roots[4] = {pmix_ptl_base.system_tmpdir, getenv("XDG_RUNTIME_DIR"), "/run",
+                            "/var/run"};
+    const char *tail = NULL;
+    size_t n, rlen;
+
+    *len = 0;
+    for (n = 0; n < 4; n++) {
+        if (NULL == roots[n]) {
+            continue;
+        }
+        rlen = strlen(roots[n]);
+        while (1 < rlen && PMIX_PATH_SEP[0] == roots[n][rlen - 1]) {
+            --rlen;
+        }
+        /* the longest that holds it. "/" is none: everything is below it */
+        if (2 > rlen || rlen <= *len || 0 != strncmp(dirname, roots[n], rlen) ||
+            (PMIX_PATH_SEP[0] != dirname[rlen] && '\0' != dirname[rlen])) {
+            continue;
+        }
+        *len = rlen;
+        tail = dirname + rlen;
+    }
+    while (NULL != tail && PMIX_PATH_SEP[0] == *tail) {
+        ++tail;
+    }
+    return (NULL == tail || '\0' == *tail) ? NULL : tail;
+}
+
+/* Open the directory a search starts from. The directory servers' own are
+ * made in is resolved the ordinary way - on macOS /tmp is a link. Below it,
+ * each component is opened in turn from the one above, without following a
+ * link, and each must have an owner whose directories a search reads.
+ * Returns a descriptor for reading the directory, or -1 */
+static int open_search_dir(const char *dirname)
+{
+    const char *tail;
+    char *path, *comp, *next;
+    struct stat st;
+    size_t len;
+    int fd, nfd;
+
+    tail = search_tail(dirname, &len);
+    if (NULL == tail) {
+        fd = open_at(AT_FDCWD, dirname, O_RDONLY | O_DIRECTORY | PMIX_O_CLOEXEC);
+        if (0 <= fd && (0 != fstat(fd, &st) || !search_dir_ok(&st, dirname))) {
+            close(fd);
+            fd = -1;
+        }
+        return fd;
+    }
+    path = strdup(dirname);
+    if (NULL == path) {
+        return -1;
+    }
+    comp = path + (tail - dirname);
+    path[len] = '\0';
+    fd = open_at(AT_FDCWD, path, PMIX_O_TRAVERSE | O_DIRECTORY | PMIX_O_CLOEXEC);
+    while (0 <= fd && NULL != comp) {
+        /* end this component, and find the next */
+        next = strchr(comp, PMIX_PATH_SEP[0]);
+        while (NULL != next && PMIX_PATH_SEP[0] == *next) {
+            *next++ = '\0';
+        }
+        if (NULL != next && '\0' == *next) {
+            next = NULL;
+        }
+        nfd = open_at(fd, comp, (NULL == next ? O_RDONLY : PMIX_O_TRAVERSE) | O_DIRECTORY |
+                                    O_NOFOLLOW | PMIX_O_CLOEXEC);
+        close(fd);
+        fd = nfd;
+        if (0 <= fd && (0 != fstat(fd, &st) || !search_dir_ok(&st, dirname))) {
+            close(fd);
+            fd = -1;
+        }
+        comp = next;
+    }
+    free(path);
+    return fd;
+}
+
+/* Search one directory, open as `fd`, which is closed. `depth` is how many
+ * more directories below this one may be entered: the walk holds a
+ * directory open for every level it is in, and runs wherever its caller
+ * does - for a server's query, the progress thread - so a tree deeper than
+ * any server places its files is not followed.
+ *
+ * Every entry is opened from the directory it was listed in, and judged by
+ * what was opened. No symbolic link is followed: a link back up the tree
+ * ("ln -s . a") would make the walk revisit everything beneath it at every
+ * level. An entry that is not wanted by name is opened only as a directory,
+ * so that no FIFO or device of another program is. */
+static pmix_status_t walk_dir(search_walk_t *walk, int fd, const char *dirname, int depth)
+{
+    DIR *dirp;
+    struct dirent *entry;
+    conn_file_t file;
+    size_t nentries = 0;
+    pmix_status_t rc = PMIX_SUCCESS;
+    bool wanted;
+    char *path;
+    int efd;
+
+    dirp = fdopendir(fd);
+    if (NULL == dirp) {
+        close(fd);
+        return PMIX_SUCCESS;
+    }
+    pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                        "ptl:base: searching directory %s", dirname);
+
+    while (PMIX_SUCCESS == rc && NULL != (entry = readdir(dirp))) {
         /* ignore the . and .. entries */
-        if (0 == strcmp(dir_entry->d_name, ".") || 0 == strcmp(dir_entry->d_name, "..")) {
+        if (0 == strcmp(entry->d_name, ".") || 0 == strcmp(entry->d_name, "..")) {
             continue;
         }
         if (walk_spent(walk, dirname, nentries)) {
             break;
         }
         ++nentries;
-        newdir = pmix_os_path(false, dirname, dir_entry->d_name, NULL);
-        if (NULL == newdir) {
-            /* nesting has taken the assembled name past PMIX_PATH_MAX,
-             * or we are out of memory - either way there is nothing to
-             * hand opendir() but a NULL */
+        wanted = NULL == walk->prefix ||
+                 (walk->exact ? 0 == strcmp(entry->d_name, walk->prefix)
+                              : 0 == strncmp(entry->d_name, walk->prefix, strlen(walk->prefix)));
+        if (!wanted && 0 >= depth) {
             continue;
         }
-        if (!search_candidate(newdir, &isdir)) {
-            free(newdir);
+        efd = open_at(dirfd(dirp), entry->d_name,
+                      wanted ? CONN_FILE_FLAGS
+                             : (O_RDONLY | O_DIRECTORY | O_NOFOLLOW | PMIX_O_CLOEXEC));
+        if (0 > efd) {
             continue;
         }
-        /* if it is a directory, down search - as far as we may */
-        if (isdir) {
-            if (0 < depth) {
-                df_search(newdir, prefix, exact, info, ninfo, optional, connections, depth - 1,
-                          walk);
+        /* NULL if nesting has taken the assembled name past PMIX_PATH_MAX,
+         * or we are out of memory */
+        path = pmix_os_path(false, dirname, entry->d_name, NULL);
+        if (NULL == path || 0 != fstat(efd, &file.st)) {
+            close(efd);
+            free(path);
+            continue;
+        }
+        if (S_ISDIR(file.st.st_mode)) {
+            /* down search - as far as we may */
+            if (0 < depth && search_dir_ok(&file.st, path)) {
+                rc = walk_dir(walk, efd, path, depth - 1);
+            } else {
+                close(efd);
             }
-            free(newdir);
+            free(path);
             continue;
         }
-        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                            "pmix:tool: checking %s vs %s", dir_entry->d_name, prefix);
-        /* see if it is the file we want - by its whole name when a
-         * particular server was asked for, since one name can be the start
-         * of another ("tool.12" of "tool.123") */
-        if (exact ? (0 == strcmp(dir_entry->d_name, prefix))
-                  : (0 == strncmp(dir_entry->d_name, prefix, strlen(prefix)))) {
-            /* try to read this file. One we cannot read or parse is
-             * passed over rather than ending the search: a server killed
-             * partway thru writing its file leaves exactly that behind,
-             * and stopping at it hid any live server that readdir()
-             * happened to list after it */
+        file.fp = regular_stream(efd, &file.st, PMIX_PTL_MAX_CONN_FILE);
+        if (NULL != file.fp) {
             pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                                "pmix:tool: reading file %s", newdir);
-            rc = parse_conn_file(newdir, optional, walk, true, connections);
-            if (PMIX_ERR_NOMEM == rc) {
-                free(newdir);
-                closedir(cur_dirp);
-                return rc;
-            }
+                                "ptl:base: reading file %s", path);
+            file.dirfd = dirfd(dirp);
+            file.name = entry->d_name;
+            file.path = path;
+            file.budget = PMIX_PTL_MAX_CONN_FILE;
+            rc = walk->found(&file, walk->results);
+            walk->nread += PMIX_PTL_MAX_CONN_FILE - file.budget;
         }
-        free(newdir);
+        free(path);
     }
-    closedir(cur_dirp);
-    if (0 == pmix_list_get_size(connections)) {
-        return PMIX_ERR_NOT_FOUND;
+    closedir(dirp);
+    return rc;
+}
+
+/* Search `dirname`, and `depth` levels of directories below it */
+static pmix_status_t search_files(const char *dirname, const char *prefix, bool exact, int depth,
+                                  pmix_status_t (*found)(conn_file_t *file, pmix_list_t *results),
+                                  pmix_list_t *results)
+{
+    search_walk_t walk = {.prefix = prefix, .exact = exact, .found = found, .results = results,
+                          .nread = 0};
+    int fd;
+
+    fd = open_search_dir(dirname);
+    if (0 > fd) {
+        return PMIX_SUCCESS;
     }
-    return PMIX_SUCCESS;
+    pmix_ptl_base_monotime(&walk.start);
+    return walk_dir(&walk, fd, dirname, depth);
+}
+
+/* A file a tool's search found. One we cannot read or parse is passed over
+ * rather than ending the search: a server killed partway thru writing its
+ * file leaves exactly that behind, and stopping at it hid any live server
+ * that readdir() happened to list after it. It is read once - an empty one
+ * is not waited for - and only if its owner, and the file, are ones the
+ * search would keep */
+static pmix_status_t server_found(conn_file_t *file, pmix_list_t *connections)
+{
+    char *srvr;
+
+    if (!pmix_ptl_base_rndz_file_sound(&file->st) ||
+        !pmix_ptl_base_search_uid_ok(file->st.st_uid, true)) {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "pmix:tool: passing over %s - not a file with one name that only "
+                            "its owner can write, or not one of a user whose server this "
+                            "process takes", file->path);
+        fclose(file->fp);
+        return PMIX_SUCCESS;
+    }
+    srvr = pmix_ptl_base_getline(file->fp, &file->budget);
+    if (NULL == srvr) {
+        fclose(file->fp);
+        return PMIX_SUCCESS;
+    }
+    return (PMIX_ERR_NOMEM == read_conn_file(file, srvr, true, false, connections))
+               ? PMIX_ERR_NOMEM
+               : PMIX_SUCCESS;
 }
 
 pmix_status_t pmix_ptl_base_df_search(char *dirname, char *prefix, bool exact,
@@ -1388,10 +1488,15 @@ pmix_status_t pmix_ptl_base_df_search_depth(char *dirname, char *prefix, bool ex
                                             pmix_info_t info[], size_t ninfo, bool optional,
                                             pmix_list_t *connections, int depth)
 {
-    search_walk_t walk;
+    pmix_status_t rc;
 
-    walk_start(&walk);
-    return df_search(dirname, prefix, exact, info, ninfo, optional, connections, depth, &walk);
+    PMIX_HIDE_UNUSED_PARAMS(info, ninfo, optional);
+
+    rc = search_files(dirname, prefix, exact, depth, server_found, connections);
+    if (PMIX_SUCCESS == rc && 0 == pmix_list_get_size(connections)) {
+        rc = PMIX_ERR_NOT_FOUND;
+    }
+    return rc;
 }
 
 bool pmix_ptl_base_is_tcp_uri(const char *uri)
@@ -4279,9 +4384,11 @@ static bool add_info(pmix_list_t *list, const char *key, const void *val,
     return true;
 }
 
-static void check_server(char *filename, pmix_list_t *servers, search_walk_t *walk)
+/* A file the search behind PMIX_QUERY_AVAIL_SERVERS found: add its server
+ * to the answer. Always PMIX_SUCCESS - one file is no reason to end it */
+static pmix_status_t query_found(conn_file_t *file, pmix_list_t *servers)
 {
-    FILE *fp;
+    FILE *fp = file->fp;
     char *srvr, *p, *p2;
     pmix_info_t *sdata;
     size_t ndata, n;
@@ -4294,56 +4401,37 @@ static void check_server(char *filename, pmix_list_t *servers, search_walk_t *wa
     bool ok, gone;
     pid_t pid = 0;
     char *lock = NULL;
-    struct stat st;
-    size_t budget = PMIX_PTL_MAX_CONN_FILE;
 
-    /* this file was just listed by the directory walk, so it cannot be
-     * a server that is "still starting up" - if it is gone or unreadable
-     * now, its server went away in between or it is not ours to read.
-     * Waiting for it here would only stall the progress thread, which is
-     * where a PMIX_QUERY_AVAIL_SERVERS walk runs */
-    /* coverity[TOCTOU] */
-    if (0 != access(filename, R_OK)) {
-        return;
-    }
-
-    fp = open_conn_file(filename, true);
-    if (NULL == fp) {
-        return;
-    }
     /* Read only a file with one name that only its owner can write, whose
      * owner is a user whose server this process takes: the owner and
      * soundness tests the tool's own search applies */
-    if (0 != fstat(fileno(fp), &st) ||
-        !pmix_ptl_base_named_file_vouches(filename, &st, "/proc/self/uid_map")) {
+    if (!pmix_ptl_base_named_file_vouches(file->path, &file->st, "/proc/self/uid_map")) {
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                             "pmix:tcp: passing over %s - not a file of a user whose server "
                             "this process takes, or others can write it",
-                            filename);
+                            file->path);
         fclose(fp);
-        return;
+        return PMIX_SUCCESS;
     }
     /* Read once. A server still writing its file is not waited for: this
      * runs on the progress thread. A server that is starting is found by
      * the next query */
-    srvr = pmix_ptl_base_getline(fp, &budget);
+    srvr = pmix_ptl_base_getline(fp, &file->budget);
     /* an empty or malformed "pmix.*" file is to be expected in a
      * directory anyone can write to - not an error worth reporting */
     if (NULL == srvr) {
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                            "pmix:tcp: %s is empty", filename);
-        walk->nread += PMIX_PTL_MAX_CONN_FILE - budget;
+                            "pmix:tcp: %s is empty", file->path);
         fclose(fp);
-        return;
+        return PMIX_SUCCESS;
     }
     rc = pmix_ptl_base_parse_uri(srvr, &nspace, &rank, NULL);
     if (PMIX_SUCCESS != rc) {
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                            "pmix:tcp: %s holds no server URI", filename);
-        walk->nread += PMIX_PTL_MAX_CONN_FILE - budget;
+                            "pmix:tcp: %s holds no server URI", file->path);
         fclose(fp);
         free(srvr);
-        return;
+        return PMIX_SUCCESS;
     }
 
     /* see if we already have this server in our list */
@@ -4352,11 +4440,10 @@ static void check_server(char *filename, pmix_list_t *servers, search_walk_t *wa
         sdata = (pmix_info_t *) iptr->info.value.data.darray->array;
         if (0 == strcmp(sdata[0].value.data.string, nspace) && sdata[1].value.data.rank == rank) {
             /* already have this one */
-            walk->nread += PMIX_PTL_MAX_CONN_FILE - budget;
             fclose(fp);
             free(srvr);
             free(nspace);
-            return;
+            return PMIX_SUCCESS;
         }
     }
 
@@ -4373,7 +4460,7 @@ static void check_server(char *filename, pmix_list_t *servers, search_walk_t *wa
     /* see if this file contains the server's version - every server
      * since v2.1 writes one, so a file without it came from a v2.0
      * server, which the connection will then refuse */
-    p2 = pmix_ptl_base_getline(fp, &budget);
+    p2 = pmix_ptl_base_getline(fp, &file->budget);
     if (NULL == p2) {
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output, "V20 SERVER DETECTED");
         ok = add_info(&mylist, PMIX_VERSION_INFO, "v2.0", PMIX_STRING);
@@ -4389,7 +4476,7 @@ static void check_server(char *filename, pmix_list_t *servers, search_walk_t *wa
 
     /* see if the file contains the pid - and, below, leave out a server
      * that is gone */
-    p2 = pmix_ptl_base_getline(fp, &budget);
+    p2 = pmix_ptl_base_getline(fp, &file->budget);
     if (NULL == p2) {
         goto complete;
     }
@@ -4403,7 +4490,7 @@ static void check_server(char *filename, pmix_list_t *servers, search_walk_t *wa
     }
 
     /* check for uid:gid */
-    p2 = pmix_ptl_base_getline(fp, &budget);
+    p2 = pmix_ptl_base_getline(fp, &file->budget);
     if (NULL == p2) {
         goto complete;
     }
@@ -4427,7 +4514,7 @@ static void check_server(char *filename, pmix_list_t *servers, search_walk_t *wa
     }
 
     /* check for timestamp */
-    p2 = pmix_ptl_base_getline(fp, &budget);
+    p2 = pmix_ptl_base_getline(fp, &file->budget);
     if (NULL == p2) {
         goto complete;
     }
@@ -4440,22 +4527,21 @@ static void check_server(char *filename, pmix_list_t *servers, search_walk_t *wa
 complete:
     /* whether its server holds it locked is on a tagged line, after the
      * timestamp */
-    for (n = 0; n < PMIX_PTL_MAX_TAG_LINES && NULL != (p2 = pmix_ptl_base_getline(fp, &budget)); n++) {
+    for (n = 0; n < PMIX_PTL_MAX_TAG_LINES &&
+                NULL != (p2 = pmix_ptl_base_getline(fp, &file->budget)); n++) {
         if (NULL == lock && 0 == strncmp(p2, PMIX_PTL_LOCK_TAG, strlen(PMIX_PTL_LOCK_TAG))) {
             lock = strdup(p2 + strlen(PMIX_PTL_LOCK_TAG));
         }
         free(p2);
     }
-    gone = (0 == fstat(fileno(fp), &st) &&
-            pmix_ptl_base_server_gone(AT_FDCWD, filename, st.st_uid, lock, pid));
+    gone = pmix_ptl_base_server_gone(file->dirfd, file->name, file->st.st_uid, lock, pid);
     free(lock);
-    walk->nread += PMIX_PTL_MAX_CONN_FILE - budget;
     fclose(fp);
     if (gone) {
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                            "pmix:tcp: %s was written by a server that is gone", filename);
+                            "pmix:tcp: %s was written by a server that is gone", file->path);
         PMIX_LIST_DESTRUCT(&mylist);
-        return;
+        return PMIX_SUCCESS;
     }
 
     /* convert the list to an array */
@@ -4463,7 +4549,7 @@ complete:
     ians = PMIX_NEW(pmix_infolist_t);
     if (NULL == ians) {
         PMIX_LIST_DESTRUCT(&mylist);
-        return;
+        return PMIX_SUCCESS;
     }
     PMIX_LOAD_KEY(ians->info.key, PMIX_SERVER_INFO_ARRAY);
     ians->info.value.type = PMIX_DATA_ARRAY;
@@ -4472,7 +4558,7 @@ complete:
         ians->info.value.type = PMIX_UNDEF;
         PMIX_RELEASE(ians);
         PMIX_LIST_DESTRUCT(&mylist);
-        return;
+        return PMIX_SUCCESS;
     }
     sdata = (pmix_info_t *) ians->info.value.data.darray->array;
     n = 0;
@@ -4482,102 +4568,24 @@ complete:
     }
     PMIX_LIST_DESTRUCT(&mylist);
     pmix_list_append(servers, &ians->super);
-    return;
+    return PMIX_SUCCESS;
 
 nomem:
     /* this server is left out of the answer - the rest of the directory
      * walk still reports whatever else it finds */
     PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
-    walk->nread += PMIX_PTL_MAX_CONN_FILE - budget;
     fclose(fp);
     PMIX_LIST_DESTRUCT(&mylist);
+    return PMIX_SUCCESS;
 }
 
-/* depth: as for df_search() above. The files read are those whose name
- * begins with `prefix` - every file, with NULL, as in a directory of the
- * rendezvous tree */
-static void query_tree(char *dirname, const char *prefix, pmix_list_t *servers, int depth,
-                       search_walk_t *walk)
+/* One search of a place servers write in, under limits of its own: one that
+ * ends at a limit takes nothing from the next. The files read are those
+ * whose name begins with `prefix` - every file, with NULL, as in a
+ * directory of the rendezvous tree */
+static void query_servers(const char *dirname, const char *prefix, pmix_list_t *servers, int depth)
 {
-    char *newdir, *dname;
-    DIR *cur_dirp;
-    struct dirent *dir_entry;
-    bool isdir;
-    size_t nentries = 0;
-
-    /* search the system tmpdir directory tree for files
-     * beginning with "pmix." as these can be potential
-     * servers */
-
-    if (NULL == dirname) {
-        /* we first check the system tmpdir to see if a system-level
-         * server is present */
-        dname = pmix_ptl_base.system_tmpdir;
-    } else {
-        dname = dirname;
-    }
-    cur_dirp = open_search_dir(dname);
-    if (NULL == cur_dirp) {
-        return;
-    }
-
-    pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                        "pmix:tcp: searching directory %s",
-                        (NULL == dirname) ? pmix_ptl_base.system_tmpdir : dirname);
-
-    /* search the entries for something that starts with the "pmix." prefix */
-    while (NULL != (dir_entry = readdir(cur_dirp))) {
-        /* ignore the . and .. entries */
-        if (0 == strcmp(dir_entry->d_name, ".") || 0 == strcmp(dir_entry->d_name, "..")) {
-            continue;
-        }
-        if (walk_spent(walk, dname, nentries)) {
-            break;
-        }
-        ++nentries;
-        newdir = pmix_os_path(false, dname, dir_entry->d_name, NULL);
-        if (NULL == newdir) {
-            /* as in pmix_ptl_base_df_search() above */
-            continue;
-        }
-        /* see search_candidate() for why links to directories are
-         * not followed and only regular files are read */
-        if (!search_candidate(newdir, &isdir)) {
-            free(newdir);
-            continue;
-        }
-        /* if it is a directory, down search - as far as we may */
-        if (isdir) {
-            if (0 < depth) {
-                query_tree(newdir, prefix, servers, depth - 1, walk);
-            }
-            free(newdir);
-            continue;
-        }
-        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                            "pmix:tcp: checking %s",
-                            dir_entry->d_name);
-        /* see if it starts with our prefix */
-        if (NULL == prefix || 0 == strncmp(dir_entry->d_name, prefix, strlen(prefix))) {
-            /* try to read this file */
-            pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                                "pmix:tcp: reading file %s", newdir);
-            check_server(newdir, servers, walk);
-        }
-        free(newdir);
-    }
-    closedir(cur_dirp);
-}
-
-/* One search: a tree of directories, under one set of limits. Each place
- * servers write in is a search of its own, so one that ends at a limit
- * takes nothing from the next */
-static void query_servers(char *dirname, const char *prefix, pmix_list_t *servers, int depth)
-{
-    search_walk_t walk;
-
-    walk_start(&walk);
-    query_tree(dirname, prefix, servers, depth, &walk);
+    (void) search_files(dirname, prefix, false, depth, query_found, servers);
 }
 
 static void _local_relcb(void *cbdata)
@@ -4620,7 +4628,8 @@ void pmix_ptl_base_query_servers(int sd, short args, void *cbdata)
     PMIx_Argv_free(more);
     legacy = pmix_ptl_base_legacy_walk();
     if (legacy) {
-        query_servers(NULL, "pmix.", &servers, pmix_ptl_base.search_depth);
+        query_servers(pmix_ptl_base.system_tmpdir, "pmix.", &servers,
+                      pmix_ptl_base.search_depth);
     }
     len = strlen(pmix_ptl_base.system_tmpdir);
     for (n = 0; NULL != dirs && NULL != dirs[n]; n++) {

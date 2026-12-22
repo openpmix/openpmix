@@ -58,6 +58,10 @@
  * a directory owned by root, our own user, a user whose server we take or
  * an id from outside our user namespace.
  *
+ * A search opens each directory below the system tmpdir from the one above
+ * it, following no symbolic link, and opens no FIFO but one of a name it
+ * looks for.
+ *
  * Every file these open is close-on-exec: a program a child execs has
  * none of them (pmix_ptl_base_open_regular, pmix_fd_fopen_cloexec,
  * pmix_os_dirpath_open_file).
@@ -1457,6 +1461,136 @@ static void test_dir_owner(void)
            "the good server was lost");
 }
 
+/* Below the system tmpdir each directory on the way to the files is opened
+ * from the one above it: none may be a symbolic link, and each must have an
+ * owner whose directories a search reads. The tree is
+ * <searchdir>/pmix-user.<uid>/<host>/session, with one running server's
+ * file in it; the same files are then reached through a link in place of
+ * each directory in turn */
+static void test_walk_components(void)
+{
+    char *udir, *kpath = NULL, host[PMIX_PATH_MAX], aside[PMIX_PATH_MAX + 32];
+    char path[PMIX_PATH_MAX + 160];
+    const char *what[3] = {"pmix-user", "host", "session"};
+    char *level[3];
+    uid_t other = (4242 == geteuid()) ? 4243 : 4242;
+    char msg[128];
+    size_t ns, nq;
+    bool ok;
+    FILE *fp;
+    int n;
+
+    udir = pmix_ptl_base_user_dir(geteuid());
+    if (NULL != udir) {
+        kpath = pmix_ptl_base_rndz_kind_path(udir, PMIX_PTL_RNDZ_SESSION_DIR);
+    }
+    if (NULL == kpath) {
+        report("walk components: setup", 0, "no path");
+        free(udir);
+        return;
+    }
+    snprintf(host, sizeof(host), "%s/%s", udir, pmix_globals.hostname);
+    level[0] = udir;
+    level[1] = host;
+    level[2] = kpath;
+    ok = true;
+    for (n = 0; n < 3; n++) {
+        ok = (0 == mkdir(level[n], 0755) || EEXIST == errno) && ok;
+    }
+    snprintf(path, sizeof(path), "%s/77", kpath);
+    fp = ok ? fopen(path, "w") : NULL;
+    if (NULL == fp) {
+        report("walk components: setup", 0, "could not make the tree");
+        goto done;
+    }
+    fprintf(fp, "compns.0;tcp4://127.0.0.1:4297\n6.1.0\n%lu\n0:0\nnow\n",
+            (unsigned long) getppid());
+    fclose(fp);
+
+    ns = count_searched(kpath, "77");
+    nq = count_queried("compns");
+    report("walk components: the file is found by both searches", 1 == ns && 1 == nq,
+           "it is not");
+
+    snprintf(aside, sizeof(aside), "%s/moved", searchdir);
+    for (n = 0; n < 3; n++) {
+        if (0 != rename(level[n], aside) || 0 != symlink(aside, level[n])) {
+            report("walk components: setup", 0, "could not put a link in place");
+            goto done;
+        }
+        ns = count_searched(kpath, "77");
+        nq = count_queried("compns");
+        (void) unlink(level[n]);
+        ok = (0 == rename(aside, level[n]));
+        snprintf(msg, sizeof(msg), "walk components: the tool search follows no link at the %s "
+                 "directory", what[n]);
+        report(msg, ok && 0 == ns, "the link was followed");
+        snprintf(msg, sizeof(msg), "walk components: the query follows no link at the %s "
+                 "directory", what[n]);
+        report(msg, ok && 0 == nq, "the link was followed");
+    }
+
+    if (0 != geteuid()) {
+        fprintf(stdout, "  (not running as root: a directory of another uid above the files is "
+                        "not checked)\n");
+    } else if (0 != chown(udir, other, (gid_t) -1)) {
+        report("walk components: setup", 0, "could not give the directory away");
+    } else {
+        ns = count_searched(kpath, "77");
+        nq = count_queried("compns");
+        ok = (0 == chown(udir, geteuid(), (gid_t) -1));
+        report("walk components: nothing below another uid's directory is read",
+               ok && 0 == ns && 0 == nq, "it was read");
+        report("walk components: and it is once the directory is ours",
+               1 == count_searched(kpath, "77"), "it is not");
+    }
+
+done:
+    (void) unlink(path);
+    for (n = 2; 0 <= n; n--) {
+        (void) rmdir(level[n]);
+    }
+    free(kpath);
+    free(udir);
+}
+
+/* A FIFO of another program's in the directory is not opened: a writer that
+ * waits for a reader waits on */
+static void test_walk_skips_fifo(void)
+{
+    char path[PMIX_PATH_MAX + 128];
+    pid_t pid;
+    int st = 0, fd;
+    size_t n;
+    struct timespec pause = {0, 200000000};
+
+    snprintf(path, sizeof(path), "%s/other.program", searchdir);
+    if (0 != mkfifo(path, 0600)) {
+        report("walk fifo: setup", 0, "mkfifo failed");
+        return;
+    }
+    pid = fork();
+    if (0 == pid) {
+        /* returns only when something opens the other end */
+        fd = open(path, O_WRONLY);
+        _exit((0 <= fd) ? 3 : 4);
+    }
+    if (0 > pid) {
+        report("walk fifo: setup", 0, "fork failed");
+        (void) unlink(path);
+        return;
+    }
+    (void) nanosleep(&pause, NULL);
+    n = count_searched(searchdir, "pmix.test.");
+    (void) count_queried("goodns");
+    (void) nanosleep(&pause, NULL);
+    report("walk fifo: the search passes a FIFO of another name by without opening it",
+           1 == n && 0 == waitpid(pid, &st, WNOHANG), "its writer was let go");
+    (void) kill(pid, SIGKILL);
+    (void) waitpid(pid, &st, 0);
+    (void) unlink(path);
+}
+
 static void cleanup(void)
 {
     char cmd[3 * PMIX_PATH_MAX];
@@ -1537,6 +1671,8 @@ int main(int argc, char **argv)
     test_df_search_empty();
     test_nonblocking();
     test_dir_owner();
+    test_walk_components();
+    test_walk_skips_fifo();
     test_rndz_file();
     test_named_file();
     test_cloexec(argv[0]);
