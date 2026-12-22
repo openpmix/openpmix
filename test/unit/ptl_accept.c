@@ -6848,6 +6848,138 @@ static int case_second_fails(void)
     return CHILD_PASS;
 }
 
+/* A rank that connected and finalized leaves a tombstone at its clients
+ * slot and goes on pointing at it. It reconnects, the server reads the
+ * request and asks the host, but the socket resets before the host's yes
+ * returns - so the accept fails after the tombstone has been reclaimed
+ * and the slot emptied. The rank must no longer name that slot: the next
+ * connection takes it, and a rank left pointing there would reach
+ * through to a stranger. */
+static int case_stale_peerid_cleared(void)
+{
+    pmix_byte_object_t blob;
+    struct linger lg = {1, 0};
+    pmix_namespace_t *ns;
+    pmix_rank_info_t *info;
+    char *msg;
+    size_t sz;
+    int sd = -1, n;
+    uint32_t index;
+    pmix_status_t reply;
+
+    if (PMIX_SUCCESS != start_server(&mymodule, true, getuid()) || !build_blob(&blob)) {
+        return CHILD_SETUP;
+    }
+    /* connect and finalize, leaving a tombstone the rank still points at */
+    msg = build_ack(PMIX_SIMPLE_CLIENT, AC_NSPACE, 0, "native", &blob, false, &sz);
+    reply = send_ack(msg, sz, &sd);
+    if (PMIX_SUCCESS != reply || !read_u32(sd, &index) || !send_finalize(sd, index)) {
+        free(msg);
+        free(blob.bytes);
+        return CHILD_SETUP;
+    }
+    close(sd);
+    sd = -1;
+    usleep(300000);
+    ns = find_ns(AC_NSPACE);
+    info = (NULL == ns) ? NULL : (pmix_rank_info_t *) pmix_list_get_first(&ns->ranks);
+    if (NULL == info) {
+        free(msg);
+        free(blob.bytes);
+        return CHILD_SETUP;
+    }
+    /* reconnect with the host holding its answer, so the server has read
+     * the request (and reclaimed the tombstone) by the time the answer
+     * comes. Reset the socket while the answer is held, so the index-send
+     * that follows the yes fails. */
+    host_mode = HOST_DEFERS;
+    if (!open_ack(msg, sz, &sd)) {
+        free(msg);
+        free(blob.bytes);
+        return CHILD_SETUP;
+    }
+    free(msg);
+    free(blob.bytes);
+    usleep(300000);
+    if (0 == ndeferred) {
+        fprintf(stdout, "    the host was not asked about the reconnect\n");
+        return CHILD_FAIL;
+    }
+    setsockopt(sd, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
+    close(sd);
+    sd = -1;
+    for (n = 0; n < ndeferred; n++) {
+        deferred_cb[n](PMIX_SUCCESS, deferred_cbdata[n]);
+    }
+    usleep(500000);
+    if (-1 != info->peerid) {
+        fprintf(stdout, "    the rank still points at slot %d after a failed reconnect\n",
+                info->peerid);
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+
+/* Deregistering a rank acts only on a peer that is the rank's. A rank
+ * whose peerid names a slot now occupied by another namespace's peer (a
+ * tool here) must not reach through to it: deregistering the rank leaves
+ * that peer connected. The stale peerid is set directly, standing in for
+ * a slot the rank was left pointing at and another connection reused. */
+static int case_remove_client_foreign(void)
+{
+    pmix_namespace_t *ns;
+    pmix_rank_info_t *info;
+    pmix_peer_t *tool = NULL;
+    pmix_nspace_t nsname;
+    char *msg;
+    size_t sz;
+    int sd = -1, n, slot = -1;
+    pmix_status_t reply;
+
+    if (PMIX_SUCCESS != start_server(&mymodule, true, getuid())) {
+        return CHILD_SETUP;
+    }
+    /* a tool of its own namespace connects and becomes a peer */
+    msg = build_ack(PMIX_TOOL_GIVEN_ID, AC_TOOLNS, 0, "native", NULL, false, &sz);
+    reply = send_ack(msg, sz, &sd);
+    free(msg);
+    if (PMIX_SUCCESS != reply || PMIX_SUCCESS != tool_replies(sd)) {
+        return CHILD_SETUP;
+    }
+    usleep(200000);
+    for (n = 0; n < pmix_server_globals.clients.size; n++) {
+        pmix_peer_t *pr = (pmix_peer_t *) pmix_pointer_array_get_item(&pmix_server_globals.clients,
+                                                                      n);
+        if (NULL != pr && NULL != pr->info && PMIx_Check_nspace(pr->info->pname.nspace,
+                                                                AC_TOOLNS)) {
+            tool = pr;
+            slot = n;
+            break;
+        }
+    }
+    if (NULL == tool || 0 > slot) {
+        fprintf(stdout, "    the tool did not take a clients slot\n");
+        return CHILD_FAIL;
+    }
+    /* point a registered client rank at the tool's slot, as a failed
+     * reconnect once left it, then deregister that rank's namespace */
+    ns = find_ns(AC_NSPACE);
+    info = (NULL == ns) ? NULL : (pmix_rank_info_t *) pmix_list_get_first(&ns->ranks);
+    if (NULL == info) {
+        return CHILD_SETUP;
+    }
+    info->peerid = slot;
+    PMIX_LOAD_NSPACE(nsname, AC_NSPACE);
+    PMIx_server_deregister_nspace(nsname, NULL, NULL);
+    usleep(500000);
+    if (tool != (pmix_peer_t *) pmix_pointer_array_get_item(&pmix_server_globals.clients, slot) ||
+        tool->finalized || tool->closed || 0 > tool->sd) {
+        fprintf(stdout, "    the tool's connection was disturbed by deregistering the client\n");
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+
 /* A process whose finalize the host has yet to answer still holds its
  * rank: a second connection from it is refused, its finalize is counted
  * once, and every local process of the job finalizing is noticed */
@@ -7281,6 +7413,10 @@ int main(int argc, char **argv)
              case_second_fails);
     run_case("a process whose finalize is unanswered holds its rank, and is counted once",
              case_finalizing_holds);
+    run_case("a rank whose reconnect fails no longer points at the freed clients slot",
+             case_stale_peerid_cleared);
+    run_case("deregistering a rank leaves another namespace's peer in a reused slot connected",
+             case_remove_client_foreign);
 
     fprintf(stdout, "\n%d passed, %d failed\n", npass, nfail);
     return (0 == nfail) ? 0 : 1;
