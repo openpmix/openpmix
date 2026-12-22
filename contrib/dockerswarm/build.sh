@@ -229,8 +229,8 @@ build_linux() {
         "$IMAGE" bash -euo pipefail -c '
             jobs=$(nproc)
 
-            # legacy peers in both directions: the ptl suite runs a server
-            # that takes them
+            # legacy peers in both directions, so that the code for peers of
+            # earlier releases is built and loaded in every suite
             opts="--enable-legacy-peers"
             [ "$PYTHON_BINDINGS" = yes ] && opts="$opts --enable-python-bindings"
 

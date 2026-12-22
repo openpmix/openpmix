@@ -296,6 +296,12 @@ def main():
             check("lookup_nb finds a peer's published key", False,
                   "rc=%d status=%s" % (rc, comp.status))
 
+    # a peer may not have looked our key up yet, and its lookup waits for a
+    # key that is not there: hold every key until all have been read
+    rc = client.fence(everyone, [])
+    check("fence before unpublish", PMIX_SUCCESS == rc, rc)
+
+    if published:
         comp = Completion()
         rc = client.unpublish_nb([key], [], comp.op)
         check("unpublish_nb",
