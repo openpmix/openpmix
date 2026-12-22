@@ -986,6 +986,13 @@ static void reclaim_tombstone(pmix_rank_info_t *info)
                                                         info->peerid);
     if (NULL != stale && (stale->finalized || stale->closed)) {
         pmix_pointer_array_set_item(&pmix_server_globals.clients, info->peerid, NULL);
+        /* The slot is empty now and will be handed to the next connection,
+         * which may be another job's or user's. The rank no longer has a
+         * peer, so drop its reference to the slot: were the accept that
+         * follows to fail before it adopts a fresh peer (it sets peerid
+         * again only on success), a stale peerid here would otherwise name
+         * whatever connection later reused the slot. */
+        info->peerid = -1;
         /* the count is on the tombstone's namespace - that is the one its
          * finalize raised. A peer that died without one raised none */
         if ((stale->finalized || stale->finalize_counted) && NULL != stale->nptr &&
