@@ -1450,25 +1450,36 @@ Things to keep straight:
 ### Searching a directory for a server
 
 `pmix_ptl_base_df_search` (behind `trysearch` in `connect_to_peer`) and
-`query_servers` (behind `PMIX_QUERY_AVAIL_SERVERS`) walk a directory tree
+`query_servers` (behind `PMIX_QUERY_AVAIL_SERVERS`) search a directory tree
 for `pmix.*` contact files. **That tree is the system tmpdir, which
 defaults to `$TMPDIR` or `/tmp` and is shared by everything on the
 node**, so the walk makes no assumption about what it finds there,
 including what kind of file each entry is. These rules, each of which
 was once broken:
 
-- **Only a real directory is descended into.** An entry is classified
-  with `lstat()`; a symbolic link is never followed to a directory. A
-  link back up the tree makes the walk revisit everything below it at
-  every level until the path length runs out, and two of them make that
-  exponential — the walk never came back. A link to a regular file is
-  not read either: the open does not follow it.
-- **Only a regular file is read.** `fopen()` on a FIFO blocks until
-  something opens the other end. The walk skips anything that is not a
-  regular file, and `open_conn_file()` then opens the file through
-  `pmix_ptl_base_open_regular()` - `O_NONBLOCK | O_NOFOLLOW | O_NOCTTY |
-  O_CLOEXEC` - and checks the *descriptor* with `fstat()`, so the type
-  checked is the type of the file actually opened. A file the caller
+- **Both searches are one walk, and it works by descriptor.**
+  `search_files()` opens the directory it starts from and `walk_dir()`
+  opens each entry from the directory it was listed in; what is then
+  checked is the descriptor, by `fstat()`. Nothing is looked at by path
+  first and opened after. What to do with a file is the caller's:
+  `server_found()` for a tool, `query_found()` for the query, each handed
+  a `conn_file_t` - the open file, its `stat`, and the directory
+  descriptor and name its lock is looked for by.
+- **No symbolic link is followed below the directory servers' own are made
+  in.** `open_search_dir()` resolves that one - the system tmpdir,
+  `$XDG_RUNTIME_DIR`, `/run`, `/var/run` - the ordinary way, since on
+  macOS `/tmp` is a link, and opens each component below it `O_NOFOLLOW`
+  from the one above, checking each one's owner. A path below none of
+  them is resolved the ordinary way. In the walk, a link back up the tree
+  would make it revisit everything below at every level until the path
+  length ran out, and two of them made that exponential - the walk never
+  came back.
+- **Only a regular file is read, and only a wanted name is opened as a
+  file.** Any other entry is opened only as a directory, and only where
+  the walk may go deeper, so a FIFO or device of another program is never
+  opened. A wanted name is opened `O_NONBLOCK | O_NOFOLLOW | O_NOCTTY |
+  O_CLOEXEC` (`CONN_FILE_FLAGS`), and the type checked is that of the file
+  opened. A file the caller
   named explicitly (`PMIX_TOOL_ATTACHMENT_FILE`, `file:<path>`, a fixed
   rendezvous name) is opened the same way: a FIFO, a device or a
   symbolic link at the name fails the read at once, with the
@@ -1480,18 +1491,24 @@ was once broken:
   check for an existing `PMIX_LAUNCHER_RENDEZVOUS_FILE` takes only a
   regular file at the name as one; anything else there is handled by
   `write_rndz_file` as for any role.
-- **Only a directory of an accepted owner is read.** `open_search_dir()`
-  checks the owner of the directory it opened
+- **Only a directory of an accepted owner is read.** `search_dir_ok()`
+  checks the owner of each directory opened
   (`pmix_ptl_base_search_dir_ok()`): root, our own user, a user whose
   server this process takes, or an id from outside our user namespace,
-  counted as root as `pmix_ptl_base_check_tmpdirs()` counts it. A system
-  tmpdir a host gives a root server but another user owns is therefore
-  not searched, though files are still written there and still found at
-  their fixed names.
+  counted as root as `pmix_ptl_base_check_tmpdirs()` counts it. The
+  directory that servers' own are made in - the system tmpdir,
+  `$XDG_RUNTIME_DIR`, `/run` - is not judged when the search is of one
+  below it (`open_search_dir()`). So where a host gives a root server a
+  system tmpdir another user owns, the files directly in it are not
+  searched, nor is the walk for earlier releases' files made, though
+  files are still written there and still found at their fixed names;
+  root's `pmix-user.0` below it is searched as anywhere else.
 - **A file's owner and soundness are checked before it is read**, by both
-  walks: `check_server` through `pmix_ptl_base_named_file_vouches()`,
-  `parse_conn_file` through `pmix_ptl_base_rndz_file_sound()` and
-  `pmix_ptl_base_search_uid_ok()`.
+  searches: `query_found()` through `pmix_ptl_base_named_file_vouches()`,
+  `server_found()` through `pmix_ptl_base_rndz_file_sound()` and
+  `pmix_ptl_base_search_uid_ok()`. Soundness is judged by the `stat` of
+  the open file alone: it was opened without following a link, so with
+  one name it is the file at that name.
 - **One search has one set of limits**, shared by every level it descends
   (`search_walk_t`, `walk_spent()`): entries per directory, bytes read,
   time (`PMIX_PTL_MAX_DIR_ENTRIES`, `PMIX_PTL_MAX_SEARCH_BYTES`,
@@ -2157,9 +2174,8 @@ Two regimes, described in the framework doc. What matters *here*:
   `pmix_ptl_base_parse_uri_file` pauses between looks at a connection
   file — once while it does not exist yet, and again while it exists but
   is still being written. A file a directory walk has just listed is
-  never waited for at all: `check_server` (`query_servers`, on the
-  progress thread) and `parse_conn_file` (`df_search`, a tool's search)
-  read it once, and an empty one is not a server. Each used to look at
+  never waited for at all: `query_found` (on the progress thread) and
+  `server_found` (a tool's search) read it once, and an empty one is not a server. Each used to look at
   an empty file three more times, 10 ms apart: 30 ms for every empty
   `pmix.*` file. A server still writing its file is found by the next
   query or search instead. The pause is normally an
@@ -2188,7 +2204,7 @@ Two regimes, described in the framework doc. What matters *here*:
 | `test/unit/ptl_listener.c` | accept out of descriptors pauses the listener and it accepts again; finalize while paused; the retry policy for each kind of accept error; mistyped, out-of-range and empty directives; a directive-named report file is removed; the report file has no group or other write bit |
 | `test/unit/rndz_dirs.c` | (among its cases) a `pmix-user` directory others can write: the tool files go in `$XDG_RUNTIME_DIR/pmix` and a tool finds the server there, and an `XDG_RUNTIME_DIR` others can write is not used; as root, a singleton passes over a system file at the system tmpdir owned by a user it does not take and reaches the server whose file is in root's `pmix-user` directory |
 | `test/unit/rndz_stale.c` | reclaiming (or refusing to reclaim) a rendezvous file, including one whose pid does not fit a `pid_t`; a directory at the lock's name: the server starts with a lock of a name of its own, which a reader finds held while it runs and gone after, a server taking the usual lock meanwhile refuses its file, and the next server reclaims the file and removes both its own lock and the dead one's, leaving the directory; `pmix_ptl_base_lock_alt_ok` takes only the name a server chooses |
-| `test/unit/ptl_search.c` | `test_search_owner`: two running servers' files of our own are `too-many-conns`, and with one another user's it is passed over and ours taken; both tmpdir walks survive a FIFO, symlink loops and unreadable contact files, and still find the valid one, each passing fifty empty contact files without waiting; `test_limits`: each walk ends at its limit on entries, bytes and time; `test_nonblocking`: the descriptor read is non-blocking; `test_dir_owner`: whose directories are searched, and as root that neither walk reads another uid's; `test_query_foreign_owner`: as root, the query does not list another uid's file; `test_vouched`: a named file vouches for its server whatever release it names and whether or not its lock is held; not group-writable, nor at a fixed name nobody named; as root, not another known user's, nor one whose owner is from outside the user namespace (a fake map), and yes for another user `PMIX_SERVER_UID` names but not where it names someone else; `test_named_file`: a FIFO or a symbolic link given as a named file is refused at once, the file itself read; `test_cloexec`: a contact file, `pmix_fd_fopen_cloexec` (read and append) and `pmix_os_dirpath_open_file` give descriptors an exec'd child does not have |
+| `test/unit/ptl_search.c` | `test_search_owner`: two running servers' files of our own are `too-many-conns`, and with one another user's it is passed over and ours taken; both tmpdir walks survive a FIFO, symlink loops and unreadable contact files, and still find the valid one, each passing fifty empty contact files without waiting; `test_limits`: each walk ends at its limit on entries, bytes and time; `test_nonblocking`: the descriptor read is non-blocking; `test_dir_owner`: whose directories are searched, and as root that neither walk reads another uid's; `test_query_foreign_owner`: as root, the query does not list another uid's file; `test_walk_components`: neither search follows a link put in place of the `pmix-user`, host or session directory, nor, as root, reads below another uid's; `test_walk_skips_fifo`: a FIFO of a name not looked for is not opened; `test_vouched`: a named file vouches for its server whatever release it names and whether or not its lock is held; not group-writable, nor at a fixed name nobody named; as root, not another known user's, nor one whose owner is from outside the user namespace (a fake map), and yes for another user `PMIX_SERVER_UID` names but not where it names someone else; `test_named_file`: a FIFO or a symbolic link given as a named file is refused at once, the file itself read; `test_cloexec`: a contact file, `pmix_fd_fopen_cloexec` (read and append) and `pmix_os_dirpath_open_file` give descriptors an exec'd child does not have |
 | `test/unit/ptl_accept.c` | (among its cases) a rank's token bound to the first client pid on the local socket: that pid connects again, a client in a forked child is refused before the host is asked (after a lost connection or a finalize), and preparing, re-registering, or deregistering and preparing the rank again lets another pid connect; a tool on the rank is taken from the bound pid once the rank has no live connection and gets `PMIX_ERR_EXISTS` from another pid, gets `PMIX_ERR_EXISTS` while a client of it is live, and binds nothing, so a client in another pid connecting after it binds the token; connections still sending their connect-ack hold no more than `ptl_base_max_pending_bytes` between them, the oldest are dropped with `PMIX_ERR_OUT_OF_RESOURCE` to make room for a newer one's step, one that outgrows the limit alone is dropped itself, the total returns to zero, and a client still connects; a uid other than the server's and root's has a quarter of the waiting-tool cap, root and the server's uid fill it, and the host's `PMIX_USERID` waits beyond the share; three foreign uids at their shares fill three quarters of it, a fourth is refused, and the server's uid still gets in; without `PMIX_SERVER_ALLOW_FOREIGN_TOOLS` a tool of the host's `PMIX_USERID`, or root's, is put to the host and one of another uid refused; `next_tool` passes over a queue of tools of one name once per run; a client naming an unregistered namespace or rank is answered `PMIX_ERR_INVALID_CRED`; a connect-ack naming 263.0.0, 6.1.256 or 255.255.255 is `PMIX_ERR_BAD_PARAM`; a client of an earlier release over TCP is taken with its rank's token in its process's environment (the test reads its own, `pmix_util_proc_getenv_test_current`) and refused with none there, with the token under another server's name, or with another token; the host is given the pid of the process holding the connection; tools of other uids over TCP are faked with `pmix_util_getid_test_owner`; a 7.0 client and a tool on its rank are taken from the bound pid even when the process looks as if it took the pid later (`pmix_util_proc_start_test_shift`): their binding is the pid alone; a rankless tool whose process the server may not look for (`pmix_util_getpid_test_denied`) is taken and the host given no pid, not the one its info sent; with the search held two seconds (`pmix_ptl_base_legacy_search_test_delay`) a 7.0 client on the local socket is accepted within one and the legacy tool after; a named legacy tool refused once looked for makes way for one of its name queued behind it, which is taken; a server finalized with three searches queued finishes only the one under way (under two seconds, not three), tells all three peers `PMIX_ERR_UNREACH`, never asks the host and has no search thread after; a tool whose handshake wait is over before its search begins is refused `PMIX_ERR_TIMEOUT`, and one that closes its connection first is never put to the host; with `ptl_base_legacy_search_max_fds` 1 a legacy client is refused `PMIX_ERR_INVALID_CRED`; a server taking no legacy clients has no search thread |
 | `test/unit/ptl_stalled_peer.c` | with no timeout, a server keeps servicing requests past an idle, one-byte or partial connection; a connect-ack in pieces is waited for and parsed, an oversized one refused on its header; finalize closes the unfinished ones; the timeout drops them; at the pending-connection cap the oldest is dropped, and the default cap follows the descriptor limit |
 | `test/unit/ptl_nosigpipe.c` | a blocking send and a vector write to a peer that has reset return an error, with `SIGPIPE` at its default action |
