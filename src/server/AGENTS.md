@@ -2105,6 +2105,14 @@ callback with a status before discarding the tracker: those requesters are
 same reference-counting trap as the one below - the difference is only
 whether the waiters deserve to be told.
 
+A tracker for job, node or application data names `PMIX_RANK_WILDCARD`, and
+one proc departing is *not* its target departing: only the whole namespace
+going ends it. `PMIX_CHECK_NAMES` and `PMIX_CHECK_PROCID` take a wildcard on
+either side for a match, so `target_departed` compares the ranks instead.
+With the macros, any local proc finalizing told every other local proc
+waiting on such data that it did not exist, while the host was still
+fetching it. Covered by `test_departures` in `test/unit/server_get.c`.
+
 **And that includes finalize, where a `PMIX_LIST_DESTRUCT` of
 `local_reqs` does nothing at all.** Destructing the list drops only each
 tracker's *creation* reference, and every request parked on it holds one

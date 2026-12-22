@@ -1403,6 +1403,19 @@ PMIX_EXPORT pmix_status_t PMIx_server_register_nspace(const pmix_nspace_t nspace
     return PMIX_SUCCESS;
 }
 
+/* Was the departed proc, or namespace, the one this request is waiting on?
+ * A request for job, node or application data names the WILDCARD rank, and
+ * no one proc's departure ends that: only the whole namespace going does,
+ * which is a departed rank of WILDCARD. So the ranks are not compared with
+ * PMIX_CHECK_NAMES or PMIX_CHECK_PROCID, which take a WILDCARD on either
+ * side for a match. */
+static bool target_departed(const char *nspace, pmix_rank_t rank,
+                            const pmix_proc_t *target)
+{
+    return PMIX_CHECK_NSPACE(nspace, target->nspace) &&
+           (PMIX_RANK_WILDCARD == rank || rank == target->rank);
+}
+
 void pmix_server_purge_events(pmix_peer_t *peer, pmix_proc_t *proc,
                               pmix_status_t status)
 {
@@ -1471,9 +1484,9 @@ void pmix_server_purge_events(pmix_peer_t *peer, pmix_proc_t *proc,
 
     /* see if this proc is involved in any direct modex requests */
     PMIX_LIST_FOREACH_SAFE (dlcd, dnxt, &pmix_server_globals.local_reqs, pmix_dmdx_local_t) {
-        if ((NULL != peer && NULL != peer->info
-             && PMIX_CHECK_NAMES(&peer->info->pname, &dlcd->proc))
-            || (NULL != proc && PMIX_CHECK_PROCID(proc, &dlcd->proc))) {
+        if ((NULL != peer && NULL != peer->info &&
+             target_departed(peer->info->pname.nspace, peer->info->pname.rank, &dlcd->proc)) ||
+            (NULL != proc && target_departed(proc->nspace, proc->rank, &dlcd->proc))) {
             /* The proc this request is waiting on has departed, so the
              * data is never coming. Tell everyone parked on it rather than
              * dropping the tracker on the floor: each parked request holds
