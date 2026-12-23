@@ -1709,8 +1709,16 @@ the full size. Three things follow, and each is a contract:
   and the attach's is the one marked `MADV_DONTFORK`. It is mapped
   `PROT_NONE`, marked, and only then made writable
   (`writable_dontfork()`), so it is never writable in a child - nor is
-  the one the seal puts back when sealing fails. A child holding one
-  would also make the seal fail.
+  the one the seal puts back when sealing fails.
+- **A child can still hold the seal up, briefly.** One that another
+  thread forks between the attach's `mmap()` and its mark inherits the
+  mapping. It is `PROT_NONE`, but the kernel counts any shared mapping
+  made through a writable descriptor, so it answers the seal with `EBUSY`
+  until that child execs or exits. PRRTE forks on worker threads while
+  the progress thread builds segments, so this happens. `add_seals()`
+  therefore tries again on `EBUSY`, for up to a second. Any other errno
+  fails at once, and a failure is printed with its errno, except from
+  `pmix_shmem_probe()`.
 - **Where a sealable memfd cannot be made, there are no segments.**
   Without `memfd_create()` and the seals (`PMIX_HAVE_MEMFD` is 0, as on
   macOS) the create returns `PMIX_ERR_NOT_SUPPORTED`, and so does a

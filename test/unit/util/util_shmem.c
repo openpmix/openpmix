@@ -421,6 +421,46 @@ static void test_fork_does_not_block_the_seal(void)
     PMIX_RELEASE(shmem);
 }
 
+/* A child forked after the segment is mapped and before the mapping is
+ * marked not to be inherited does hold a writable mapping of it, until it
+ * execs or exits. The seal waits for that rather than failing. The
+ * child is given such a mapping here through one that is never marked. */
+static void test_seal_waits_for_a_child(void)
+{
+    pmix_shmem_t *shmem = PMIX_NEW(pmix_shmem_t);
+    void *other;
+    pid_t child;
+    int status;
+
+    if (PMIX_SUCCESS != pmix_shmem_segment_create(shmem, 4096, "pmix-test.wait", 1) ||
+        PMIX_SUCCESS != pmix_shmem_segment_attach(shmem, (uintptr_t) NULL, 0, 1)) {
+        report("seal wait: fixture", 0);
+        PMIX_RELEASE(shmem);
+        return;
+    }
+    other = mmap(NULL, shmem->size, PROT_NONE, MAP_SHARED, shmem->wfd, 0);
+    if (MAP_FAILED == other) {
+        report("seal wait: fixture", 0);
+        PMIX_RELEASE(shmem);
+        return;
+    }
+    child = fork();
+    if (0 == child) {
+        usleep(200000);
+        _exit(0);
+    }
+    munmap(other, shmem->size);
+    if (0 > child) {
+        report("seal wait: fixture", 0);
+        PMIX_RELEASE(shmem);
+        return;
+    }
+    report("seal wait: sealed once a child holding a writable mapping has gone",
+           PMIX_SUCCESS == pmix_shmem_segment_seal(shmem) && shmem->sealed);
+    waitpid(child, &status, 0);
+    PMIX_RELEASE(shmem);
+}
+
 /* A seal that cannot be added leaves the handle as it was: unsealed, and
  * its creator's to write. Another writable mapping of the segment is
  * what keeps the kernel from adding it */
@@ -646,6 +686,7 @@ int main(int argc, char **argv)
     test_reader();
     test_reader_needs_a_descriptor();
     test_fork_does_not_block_the_seal();
+    test_seal_waits_for_a_child();
     test_failed_seal_leaves_it_writable();
     test_reader_refuses_unsealed();
     test_not_executable();
