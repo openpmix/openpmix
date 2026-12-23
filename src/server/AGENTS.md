@@ -1209,7 +1209,10 @@ The completion status is recorded into the tracker's info array by
 `pmix_server_set_collective_status`, which locates the
 `PMIX_LOCAL_COLLECTIVE_STATUS` slot **by key, never by position** —
 connect appends per-participant endpoint info and job-level info *after*
-that slot, so a positional write would clobber it.
+that slot, so a positional write would clobber it. For the key to name one
+slot, a participant's own entry under it has to be removed on arrival
+(`pmix_server_is_collective_key()`): the caller's entries come first in the
+array, so theirs would be the one found.
 
 **Every collective upcall names who took part.** Just before each
 `fence_nb`, `connect`, `disconnect` and `group` upcall (nine tracker sites
@@ -4054,9 +4057,10 @@ misbehave by design).
 
   The collectives are the other way round: fence, connect, disconnect and
   group are made for all of their participants, so their up-calls name
-  no requester, and any identity a participant sent
-  (`pmix_server_is_identity_key()`) is removed. Fence, connect and disconnect use
-  `pmix_server_strip_requester_id()`, which keeps the seeded slots
+  no requester, and any identity a participant sent is removed - as is a
+  `PMIX_LOCAL_COLLECTIVE_STATUS`, which is this server's to seed
+  (`pmix_server_is_collective_key()`). Fence, connect and disconnect use
+  `pmix_server_strip_collective_keys()`, which keeps the seeded slots
   closing the array (fence reads its status slot by position); group
   drops them in the loop that already compacts its array. Two up-calls have no process
   argument - `iof_pull` (registration and the `PMIX_IOF_STOP` deregistration)

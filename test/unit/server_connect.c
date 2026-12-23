@@ -76,6 +76,8 @@ static int connect_calls = 0;
 static void *connect_cbdata = NULL;
 /* whether the last up-call was handed a PMIX_USERID or PMIX_GRPID */
 static bool upcall_has_id = false;
+/* how many PMIX_LOCAL_COLLECTIVE_STATUS entries it was handed */
+static size_t upcall_nstatus = 0;
 
 static bool has_id(const pmix_info_t info[], size_t ninfo)
 {
@@ -89,6 +91,18 @@ static bool has_id(const pmix_info_t info[], size_t ninfo)
     return false;
 }
 
+static size_t count_key(const pmix_info_t info[], size_t ninfo, const char *key)
+{
+    size_t n, cnt = 0;
+
+    for (n = 0; NULL != info && n < ninfo; n++) {
+        if (PMIX_CHECK_KEY(&info[n], key)) {
+            ++cnt;
+        }
+    }
+    return cnt;
+}
+
 static pmix_status_t stub_connect(const pmix_proc_t procs[], size_t nprocs,
                                   const pmix_info_t info[], size_t ninfo,
                                   pmix_op_cbfunc_t cbfunc, void *cbdata)
@@ -100,6 +114,7 @@ static pmix_status_t stub_connect(const pmix_proc_t procs[], size_t nprocs,
     ++connect_calls;
     connect_cbdata = cbdata;
     upcall_has_id = has_id(info, ninfo);
+    upcall_nstatus = count_key(info, ninfo, PMIX_LOCAL_COLLECTIVE_STATUS);
     return PMIX_SUCCESS;
 }
 
@@ -117,6 +132,7 @@ static pmix_status_t stub_disconnect(const pmix_proc_t procs[], size_t nprocs,
 
     ++disconnect_calls;
     upcall_has_id = has_id(info, ninfo);
+    upcall_nstatus = count_key(info, ninfo, PMIX_LOCAL_COLLECTIVE_STATUS);
     return PMIX_ERR_NOT_SUPPORTED;
 }
 
@@ -148,8 +164,8 @@ typedef struct {
      * rather than the inert stub - the teardown of a failed collective
      * runs through that callback, so a stub cannot observe it */
     bool real_cb;
-    /* add a PMIX_USERID and PMIX_GRPID to the one directive, packed as
-     * one array of three - ninf must say 3 */
+    /* add a PMIX_USERID, a PMIX_GRPID and a PMIX_LOCAL_COLLECTIVE_STATUS to
+     * the one directive, packed as one array of four - ninf must say 4 */
     bool ids;
     pmix_status_t status;
     size_t ncollectives;  /* trackers left on the list afterwards */
@@ -201,14 +217,15 @@ static void do_op(int sd, short args, void *cbdata)
         PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, &r->ninf, 1, PMIX_SIZE);
     }
     if (PMIX_SUCCESS == rc && r->ids) {
-        pmix_info_t dirs[3];
+        pmix_info_t dirs[4];
         uint32_t id = 4242;
 
         PMIX_INFO_LOAD(&dirs[0], PMIX_EMBED_BARRIER, &flag, PMIX_BOOL);
         PMIX_INFO_LOAD(&dirs[1], PMIX_USERID, &id, PMIX_UINT32);
         PMIX_INFO_LOAD(&dirs[2], PMIX_GRPID, &id, PMIX_UINT32);
-        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, dirs, 3, PMIX_INFO);
-        for (n = 0; n < 3; n++) {
+        PMIX_INFO_LOAD(&dirs[3], PMIX_LOCAL_COLLECTIVE_STATUS, "mine", PMIX_STRING);
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, dirs, 4, PMIX_INFO);
+        for (n = 0; n < 4; n++) {
             PMIX_INFO_DESTRUCT(&dirs[n]);
         }
     }
@@ -497,13 +514,15 @@ int main(int argc, char **argv)
         connect_cbdata = NULL;
         upcall_has_id = true;
         next_ids = true;
-        st = drive_full(false, 7, 7, 3, 3, false, true, true);
+        st = drive_full(false, 7, 7, 4, 4, false, true, true);
         next_ids = false;
         progress_barrier();
         report("a connect carrying an identity reaches the host",
                PMIX_SUCCESS == st && 1 == connect_calls);
         report("the participant's PMIX_USERID and PMIX_GRPID are not passed up to connect",
                !upcall_has_id);
+        report("nor its PMIX_LOCAL_COLLECTIVE_STATUS, only the server's",
+               1 == upcall_nstatus);
         if (NULL != connect_cbdata) {
             pmix_server_cnct_cbfunc(PMIX_SUCCESS, connect_cbdata);
             progress_barrier();
@@ -512,12 +531,14 @@ int main(int argc, char **argv)
         disconnect_calls = 0;
         upcall_has_id = true;
         next_ids = true;
-        st = drive_full(true, 7, 7, 3, 3, false, true, true);
+        st = drive_full(true, 7, 7, 4, 4, false, true, true);
         next_ids = false;
         progress_barrier();
         report("a disconnect carrying an identity reaches the host", 1 == disconnect_calls);
         report("the participant's PMIX_USERID and PMIX_GRPID are not passed up to disconnect",
                !upcall_has_id);
+        report("nor its PMIX_LOCAL_COLLECTIVE_STATUS there, only the server's",
+               1 == upcall_nstatus);
         report("neither leaves a tracker behind",
                before == pmix_list_get_size(&pmix_server_globals.collectives));
         (void) st;

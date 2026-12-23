@@ -179,6 +179,8 @@ static bool group_status_last = false;
 /* whether the host was handed a PMIX_USERID or PMIX_GRPID, and whether
  * drive_group puts both after its first directive */
 static bool group_has_id = false;
+/* how many PMIX_LOCAL_COLLECTIVE_STATUS entries the host was handed */
+static size_t group_nstatus = 0;
 static bool next_ids = false;
 /* the PMIX_GROUP_INFO the host was given: its leading proc and size */
 static bool group_contrib_seen = false;
@@ -211,6 +213,7 @@ static pmix_status_t stub_group(pmix_group_operation_t op, char grp[],
     group_status_last = false;
     group_contrib_seen = false;
     group_has_id = false;
+    group_nstatus = 0;
     group_part_seen = false;
     group_npart = 0;
     group_local_status = PMIX_SUCCESS;
@@ -220,6 +223,9 @@ static pmix_status_t stub_group(pmix_group_operation_t op, char grp[],
         if (PMIX_CHECK_KEY(&directives[d], PMIX_LOCAL_COLLECTIVE_STATUS) &&
             PMIX_STATUS == directives[d].value.type) {
             group_local_status = directives[d].value.data.status;
+        }
+        if (PMIX_CHECK_KEY(&directives[d], PMIX_LOCAL_COLLECTIVE_STATUS)) {
+            ++group_nstatus;
         }
 
         if (PMIX_CHECK_KEY(&directives[d], PMIX_LOCAL_PARTICIPANTS) &&
@@ -420,6 +426,8 @@ static void do_group(int sd, short args, void *cbdata)
 
                 PMIX_INFO_LOAD(&dirs[n], (1 == n) ? PMIX_USERID : PMIX_GRPID, &id,
                                PMIX_UINT32);
+            } else if (r->ids && 3 == n) {
+                PMIX_INFO_LOAD(&dirs[n], PMIX_LOCAL_COLLECTIVE_STATUS, "mine", PMIX_STRING);
             } else if (0 < r->tmo && n == r->ninf_real - 1) {
                 PMIX_INFO_LOAD(&dirs[n], PMIX_TIMEOUT, &r->tmo, PMIX_UINT32);
             } else if (NULL != r->addmbrs) {
@@ -1745,11 +1753,12 @@ int main(int argc, char **argv)
      * a member sends is not passed up */
     group_has_id = true;
     next_ids = true;
-    rc = drive_group("grput.ids", GRPUT_NSPACE, 1, 1, 3, 3);
+    rc = drive_group("grput.ids", GRPUT_NSPACE, 1, 1, 4, 4);
     next_ids = false;
     report("a construct carrying an identity reached the host",
            PMIX_SUCCESS == rc && group_fired);
     report("the member's PMIX_USERID and PMIX_GRPID are not passed up", !group_has_id);
+    report("nor its PMIX_LOCAL_COLLECTIVE_STATUS, only the server's", 1 == group_nstatus);
     report("the rest of its directives and the status slot are",
            3 == group_ninfo && group_status_last);
     report("and it parks nothing", nothing_parked());
