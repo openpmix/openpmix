@@ -54,7 +54,8 @@ INPUT PARAMETERS
   :ref:`PMIx_Get(3) <man3-PMIx_Get>`, such as ``PMIX_UNIV_SIZE`` and
   ``PMIX_MAX_PROCS`` (see the session-realm list in
   :ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`).
-  May be ``NULL``.
+  It may also give the session's owner and access list (see
+  `WHO MAY READ A SESSION`_). May be ``NULL``.
 * ``ninfo``: Number of elements in ``info``.
 * ``cbfunc``: Callback function of type
   :ref:`pmix_op_cbfunc_t <man5-pmix_op_cbfunc_t>` invoked when the
@@ -109,6 +110,41 @@ It supports a non-blocking and a blocking mode, selected by ``cbfunc``:
   the registration is complete, with its result.
 
 
+WHO MAY READ A SESSION
+----------------------
+
+A process can ask for the values of any session by naming it with
+``PMIX_SESSION_ID``. The library checks each such request, and refuses
+it with ``PMIX_ERR_NO_PERMISSIONS`` unless the process that made it is:
+
+* running as root, or as the server's own user;
+* running as the session's owner, or as a user - or with a group - on
+  the session's access list; or
+* allowed to access a job registered with this server in that session.
+
+The host gives the owner and the access list in ``info``, with the
+attributes it uses for a job:
+
+* ``PMIX_USERID`` (uint32_t) and ``PMIX_GRPID`` (uint32_t) |mdash| the
+  user and group that own the session, each as a number or a name
+  (``char*``).
+* ``PMIX_ACCESS_PERMISSIONS`` (pmix_data_array_t\*) |mdash| the other
+  users and groups that may read it, as an array of
+  :ref:`pmix_info_t <man5-pmix_info_t>` holding ``PMIX_ACCESS_USERIDS``,
+  ``PMIX_ACCESS_GRPIDS`` or both.
+
+All are optional. A later registration of the session that gives one of
+them replaces it - a list as a whole - and one that does not keeps what
+the library has. A session registered with no owner can be read by the users of its jobs,
+root and the server's own user. A malformed access list, or a name that
+does not resolve, fails the registration and changes nothing.
+
+A process reading its *own* job's session need not name it, and is not
+checked against the session's owner. ``PMIX_CAP_SESSION_ACCESS`` in
+``pmix_version.h`` says the library does all of this. See
+:doc:`/hosts/access-control`.
+
+
 RETURN VALUE
 ------------
 
@@ -118,7 +154,10 @@ RETURN VALUE
 * ``PMIX_ERR_INIT`` |mdash| the PMIx server library is not initialized.
 * ``PMIX_ERR_NOT_AVAILABLE`` |mdash| the library's progress engine has
   already been stopped.
-* ``PMIX_ERR_BAD_PARAM`` |mdash| ``sessionID`` is ``UINT32_MAX``.
+* ``PMIX_ERR_BAD_PARAM`` |mdash| ``sessionID`` is ``UINT32_MAX``, or
+  ``PMIX_ACCESS_PERMISSIONS`` is malformed.
+* ``PMIX_ERR_NOT_FOUND`` |mdash| a user or group given by name does not
+  exist.
 * ``PMIX_ERR_NOMEM`` |mdash| the request could not be allocated.
 
 Other negative values report a failure to record the session's

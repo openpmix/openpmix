@@ -385,7 +385,8 @@ pmix_status_t pmix_server_access_check(pmix_user_t *requester, const pmix_access
     return PMIX_ERR_NO_PERMISSIONS;
 }
 
-bool pmix_server_access_permitted(uid_t uid, gid_t gid, const pmix_namespace_t *nptr)
+/* pmix_server_access_permitted, for any access record */
+static bool id_permitted(uid_t uid, gid_t gid, const pmix_access_t *acc)
 {
     pmix_user_t *user, single;
     gid_t one = gid;
@@ -395,14 +396,14 @@ bool pmix_server_access_permitted(uid_t uid, gid_t gid, const pmix_namespace_t *
     if (0 == uid || geteuid() == uid) {
         return true;
     }
-    if (NULL == nptr) {
+    if (NULL == acc) {
         return false;
     }
     /* the groups the host registered for this user - else the one group
      * the request is made under, and no other */
     user = pmix_server_user_find(uid);
     if (NULL != user) {
-        return (PMIX_SUCCESS == pmix_server_access_check(user, &nptr->access));
+        return (PMIX_SUCCESS == pmix_server_access_check(user, acc));
     }
     PMIX_CONSTRUCT(&single, pmix_user_t);
     single.uid = uid;
@@ -410,12 +411,17 @@ bool pmix_server_access_permitted(uid_t uid, gid_t gid, const pmix_namespace_t *
         single.gids = &one;
         single.ngids = 1;
     }
-    ok = (PMIX_SUCCESS == pmix_server_access_check(&single, &nptr->access));
+    ok = (PMIX_SUCCESS == pmix_server_access_check(&single, acc));
     /* the gid was borrowed */
     single.gids = NULL;
     single.ngids = 0;
     PMIX_DESTRUCT(&single);
     return ok;
+}
+
+bool pmix_server_access_permitted(uid_t uid, gid_t gid, const pmix_namespace_t *nptr)
+{
+    return id_permitted(uid, gid, (NULL == nptr) ? NULL : &nptr->access);
 }
 
 void pmix_server_process_groups(const pmix_kernel_groups_t *kg, uid_t uid, const gid_t *egid,
@@ -453,30 +459,23 @@ bool pmix_server_process_in_group(const pmix_kernel_groups_t *kg, uid_t uid, gid
     return false;
 }
 
-bool pmix_server_peer_permitted(const pmix_peer_t *peer, const pmix_namespace_t *nptr)
+/* Whether a connected peer's user, with its process's groups, is allowed
+ * by an access record - NULL for none, which allows only root and us */
+static bool peer_id_permitted(const pmix_peer_t *peer, const pmix_access_t *acc)
 {
     pmix_user_t proc;
     const gid_t *gids;
     size_t ngids;
     bool ok;
 
-    if (NULL == peer || NULL == peer->info) {
-        return false;
-    }
-    /* a job's own processes always access their own job, and the
-     * server's own namespace describes the server, not anyone's job */
-    if (NULL != nptr && (peer->nptr == nptr ||
-                         (NULL != pmix_globals.mypeer && pmix_globals.mypeer->nptr == nptr))) {
-        return true;
-    }
     if (!peer->kgroups.read) {
-        return pmix_server_access_permitted(peer->info->uid, peer->info->gid, nptr);
+        return id_permitted(peer->info->uid, peer->info->gid, acc);
     }
     /* on the local socket: the process's own groups */
     if (0 == peer->info->uid || geteuid() == peer->info->uid) {
         return true;
     }
-    if (NULL == nptr) {
+    if (NULL == acc) {
         return false;
     }
     pmix_server_process_groups(&peer->kgroups, peer->info->uid, &peer->kgroups.gid, &gids,
@@ -486,11 +485,25 @@ bool pmix_server_peer_permitted(const pmix_peer_t *peer, const pmix_namespace_t 
     /* borrowed for the check */
     proc.gids = (gid_t *) gids;
     proc.ngids = (uint16_t) ((UINT16_MAX < ngids) ? UINT16_MAX : ngids);
-    ok = (PMIX_SUCCESS == pmix_server_access_check(&proc, &nptr->access));
+    ok = (PMIX_SUCCESS == pmix_server_access_check(&proc, acc));
     proc.gids = NULL;
     proc.ngids = 0;
     PMIX_DESTRUCT(&proc);
     return ok;
+}
+
+bool pmix_server_peer_permitted(const pmix_peer_t *peer, const pmix_namespace_t *nptr)
+{
+    if (NULL == peer || NULL == peer->info) {
+        return false;
+    }
+    /* a job's own processes always access their own job, and the
+     * server's own namespace describes the server, not anyone's job */
+    if (NULL != nptr && (peer->nptr == nptr ||
+                         (NULL != pmix_globals.mypeer && pmix_globals.mypeer->nptr == nptr))) {
+        return true;
+    }
+    return peer_id_permitted(peer, (NULL == nptr) ? NULL : &nptr->access);
 }
 
 bool pmix_server_peer_may_access_nspace(const pmix_peer_t *peer, const char *nspace)
@@ -1263,4 +1276,92 @@ bool pmix_server_access_owner_fits(const pmix_namespace_t *nptr, uid_t uid, gid_
         return false;
     }
     return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* sessions                                                            */
+/* ------------------------------------------------------------------ */
+
+static void sescon(pmix_server_session_t *p)
+{
+    p->sid = UINT32_MAX;
+    pmix_server_access_construct(&p->access);
+}
+static void sesdes(pmix_server_session_t *p)
+{
+    pmix_server_access_destruct(&p->access);
+}
+PMIX_CLASS_INSTANCE(pmix_server_session_t, pmix_list_item_t, sescon, sesdes);
+
+static pmix_server_session_t *find_session(uint32_t sid)
+{
+    pmix_server_session_t *s;
+
+    PMIX_LIST_FOREACH (s, &pmix_server_globals.sessions, pmix_server_session_t) {
+        if (sid == s->sid) {
+            return s;
+        }
+    }
+    return NULL;
+}
+
+pmix_status_t pmix_server_session_prepare(uint32_t sid, const pmix_info_t *info, size_t ninfo,
+                                          pmix_access_change_t *chg)
+{
+    pmix_server_session_t *s = find_session(sid);
+    pmix_access_t fresh;
+
+    if (NULL != s) {
+        return check(&s->access, NULL, info, ninfo, chg, NULL, NULL);
+    }
+    pmix_server_access_construct(&fresh);
+    return check(&fresh, NULL, info, ninfo, chg, NULL, NULL);
+}
+
+pmix_status_t pmix_server_session_apply(uint32_t sid, pmix_access_change_t *chg)
+{
+    pmix_server_session_t *s = find_session(sid);
+
+    if (NULL == s) {
+        s = PMIX_NEW(pmix_server_session_t);
+        if (NULL == s) {
+            pmix_server_access_change_free(chg);
+            return PMIX_ERR_NOMEM;
+        }
+        s->sid = sid;
+        pmix_list_append(&pmix_server_globals.sessions, &s->super);
+    }
+    apply(&s->access, NULL, chg);
+    return PMIX_SUCCESS;
+}
+
+void pmix_server_session_remove(uint32_t sid)
+{
+    pmix_server_session_t *s = find_session(sid);
+
+    if (NULL != s) {
+        pmix_list_remove_item(&pmix_server_globals.sessions, &s->super);
+        PMIX_RELEASE(s);
+    }
+}
+
+bool pmix_server_peer_may_read_session(const pmix_peer_t *peer, uint32_t sid)
+{
+    pmix_server_session_t *s;
+    pmix_namespace_t *ns;
+
+    if (NULL == peer || NULL == peer->info) {
+        return false;
+    }
+    s = find_session(sid);
+    if (peer_id_permitted(peer, (NULL == s) ? NULL : &s->access)) {
+        return true;
+    }
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (sid == ns->sessionid && ns->access.registered &&
+            pmix_server_peer_permitted(peer, ns)) {
+            return true;
+        }
+    }
+    return false;
 }
