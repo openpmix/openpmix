@@ -1823,12 +1823,21 @@ registers whatever it finds under `PMIX_PROC_INFO_ARRAY` or
 names, on every node hosting a participant. A directive under either key
 was indistinguishable from an endpoint entry, and was neither built nor
 shape-checked here. `pmix_server_connect()` therefore strips both keys from
-the directives, next to the requester-id strip, and accepts a job-level
-entry from the tail only when it has the shape the client library builds -
-a data array of info whose first element is `PMIX_NSPACE` - naming the
-**sender's own** namespace. A tail entry that does not fails the connect,
-rather than being dropped like an unknown key: no client built from this
-library sends one.
+the directives, next to `pmix_server_strip_collective_keys()`.
+
+**The job-level entry is built here too.** A client that provides its
+namespace's job data sends it as a `PMIX_JOB_INFO_ARRAY` in the tail. The
+host registers the entry as an update on every server of the operation, and
+a registration reads the job's owner, the owner's groups, the access lists
+and the session's values out of such an array - so its contents have to be
+the server's word. The client's entry is taken as a request and nothing
+more: `build_job_info()` builds the one the host is given from what this
+server holds of the job, once for each namespace, without the values
+`registration_only()` names - those every server has from its own host's
+registration. An entry that is not the shape the client library builds - a
+data array of info whose first element is `PMIX_NSPACE` - or that names a
+namespace other than the **sender's own** fails the connect: no client built
+from this library sends one. Any other key in the tail is dropped.
 
 **The async group paths run here too.** `PMIx_Group_invite` and
 `PMIx_Group_join` send `PMIX_GROUP_INVITE_CMD` / `PMIX_GROUP_JOIN_CMD`,

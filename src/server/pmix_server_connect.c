@@ -399,8 +399,8 @@ cleanup:
  * one participant's data to the others: the host registers each entry it
  * finds under them, as an update to the namespace the entry's first element
  * names, on every node that hosts a participant. This server builds the
- * process entries itself from what each rank committed, and takes the
- * job-level one from the optional tail below - but the host receives them
+ * process entries itself from what each rank committed, and the job-level
+ * ones from what it holds of each job - but the host receives them
  * in the SAME array as the caller's directives, so a directive under either
  * key was indistinguishable from an endpoint entry, though nothing here
  * built or checked it. Remove them, in the place and the
@@ -432,9 +432,10 @@ static size_t strip_endpoint_directives(pmix_info_t *info, size_t nfrom, size_t 
 /* Does a job-level entry from the optional tail describe the sender's own
  * namespace? The client library builds it as a data array of info whose
  * first element is PMIX_NSPACE, holding the sender's namespace (see
- * pmix_client_connect.c), and the host registers the entry against
- * whatever the first element says - so an entry naming any other namespace
- * is refused, along with one that is not that shape at all. */
+ * pmix_client_connect.c). We build the entry the host is given ourselves
+ * (build_job_info), for the sender's namespace, so one naming any other
+ * namespace asks for something we do not do, and is refused along with one
+ * that is not that shape at all. */
 static bool job_info_is_senders(const pmix_info_t *endpt, const pmix_peer_t *peer)
 {
     const pmix_data_array_t *darray;
@@ -458,6 +459,103 @@ static bool job_info_is_senders(const pmix_info_t *endpt, const pmix_peer_t *pee
         return false;
     }
     return PMIx_Check_nspace_strict(*first->value.data.nspace, peer->info->pname.nspace);
+}
+
+/* Is this one of the values a job's registration alone decides - its owner
+ * and the owner's groups, who else may access it, and what its session
+ * holds? Every server hosting a participant has them from its own host */
+static bool registration_only(const char *key)
+{
+    return (pmix_server_is_identity_key(key) ||
+            PMIx_Check_key(key, PMIX_USER_GRPIDS) ||
+            PMIx_Check_key(key, PMIX_ACCESS_PERMISSIONS) ||
+            PMIx_Check_key(key, PMIX_ACCESS_USERIDS) ||
+            PMIx_Check_key(key, PMIX_ACCESS_GRPIDS) ||
+            PMIx_Check_key(key, PMIX_SESSION_ID) ||
+            PMIx_Check_key(key, PMIX_SESSION_INFO_ARRAY) ||
+            pmix_check_session_info(key));
+}
+
+/* Does the tracker already carry the job-level entry of this namespace? */
+static bool have_job_info(const pmix_server_trkr_t *trk, const char *nspace)
+{
+    const pmix_info_t *first;
+    size_t n;
+
+    for (n = 0; n < trk->ninfo; n++) {
+        /* only build_job_info makes these, so the shape is known */
+        if (PMIx_Check_key(trk->info[n].key, PMIX_JOB_INFO_ARRAY)) {
+            first = (const pmix_info_t *) trk->info[n].value.data.darray->array;
+            if (PMIx_Check_nspace_strict(*first->value.data.nspace, nspace)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* Build the job-level entry of a participant's namespace from what this
+ * server holds of the job: a PMIX_JOB_INFO_ARRAY whose first element is the
+ * namespace, then the job's data less what registration_only names. Sets
+ * *have false, and leaves xfer untouched, when we hold none; that is not an
+ * error. */
+static pmix_status_t build_job_info(pmix_peer_t *peer, pmix_info_t *xfer, bool *have)
+{
+    pmix_data_array_t darray;
+    pmix_status_t rc;
+    pmix_kval_t *kv;
+    pmix_proc_t proc;
+    pmix_cb_t cb;
+    void *ilist;
+
+    *have = false;
+    PMIX_LOAD_PROCID(&proc, peer->info->pname.nspace, PMIX_RANK_WILDCARD);
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    cb.proc = &proc;
+    cb.scope = PMIX_SCOPE_UNDEF;
+    cb.copy = false;
+    PMIX_GDS_FETCH_KV(rc, peer, &cb);
+    if (PMIX_SUCCESS != rc) {
+        /* a fetch may append and then fail - start the second from an
+         * empty list */
+        PMIX_LIST_DESTRUCT(&cb.kvs);
+        PMIX_CONSTRUCT(&cb.kvs, pmix_list_t);
+        PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+    }
+    if (PMIX_SUCCESS != rc || 0 == pmix_list_get_size(&cb.kvs)) {
+        PMIX_DESTRUCT(&cb);
+        return (PMIX_ERR_NOMEM == rc) ? rc : PMIX_SUCCESS;
+    }
+
+    ilist = PMIx_Info_list_start();
+    if (NULL == ilist) {
+        PMIX_DESTRUCT(&cb);
+        return PMIX_ERR_NOMEM;
+    }
+    rc = PMIx_Info_list_add(ilist, PMIX_NSPACE, proc.nspace, PMIX_PROC_NSPACE);
+    PMIX_LIST_FOREACH (kv, &cb.kvs, pmix_kval_t) {
+        if (PMIX_SUCCESS != rc) {
+            break;
+        }
+        if (PMIx_Check_key(kv->key, PMIX_NSPACE) || registration_only(kv->key)) {
+            continue;
+        }
+        /* one entry for each key, as the client library builds its own: a
+         * job has an array for every node and process, and each server has
+         * them all from its registration of the job */
+        rc = PMIx_Info_list_add_value_unique(ilist, kv->key, kv->value, true);
+    }
+    PMIX_DESTRUCT(&cb);
+    if (PMIX_SUCCESS == rc) {
+        rc = PMIx_Info_list_convert(ilist, &darray);
+        if (PMIX_SUCCESS == rc) {
+            rc = PMIx_Info_load(xfer, PMIX_JOB_INFO_ARRAY, &darray, PMIX_DATA_ARRAY);
+            *have = (PMIX_SUCCESS == rc);
+        }
+        PMIX_DATA_ARRAY_DESTRUCT(&darray);
+    }
+    PMIx_Info_list_release(ilist);
+    return rc;
 }
 
 /* Append one info to a tracker's array. The array is rebuilt rather than
@@ -512,7 +610,7 @@ pmix_status_t pmix_server_connect(pmix_server_caddy_t *cd,
     pmix_proc_t *procs = NULL;
     pmix_info_t *info = NULL, endpt;
     size_t nprocs, ninfo, ninf, nstrip;
-    bool haveendpt;
+    bool haveendpt, wantjob = false;
     pmix_server_trkr_t *trk;
     struct timeval tv = {0, 0};
 
@@ -685,7 +783,13 @@ pmix_status_t pmix_server_connect(pmix_server_caddy_t *cd,
          * own endpoint data (this server now builds that itself, below) is
          * exactly that case. Unknown keys are dropped rather than refused:
          * this is an optional tail, and a peer of another release may put
-         * something here we have no use for. */
+         * something here we have no use for.
+         *
+         * The one we act on is PMIX_JOB_INFO_ARRAY, and only as a request.
+         * A client sends its job's data when it is the one to provide it
+         * for its namespace, but it was given that data by this server, so
+         * the entry is built from what we hold (build_job_info) and the
+         * client's copy is let go. */
         while (true) {
             cnt = 1;
             PMIX_BFROPS_UNPACK(rc, cd->peer, buf, &endpt, &cnt, PMIX_INFO);
@@ -702,15 +806,12 @@ pmix_status_t pmix_server_connect(pmix_server_caddy_t *cd,
                 PMIX_INFO_DESTRUCT(&endpt);
                 goto trkerr;
             }
-            if (PMIX_CHECK_KEY(&endpt, PMIX_PROC_INFO_ARRAY)) {
-                /* An older client still sends its own puts. We no longer take
-                 * them: what a process has made public is what it committed,
-                 * and this server has that on the rank's modex log - reading
-                 * it there also keeps data the client never committed out of
-                 * the exchange. Discard theirs rather than contribute both. */
-                PMIX_INFO_DESTRUCT(&endpt);
-                continue;
-            }
+            /* An older client still sends its own puts, as a
+             * PMIX_PROC_INFO_ARRAY. We no longer take them, so they go the
+             * way of an unknown key: what a process has made public is what
+             * it committed, and this server has that on the rank's modex
+             * log - reading it there also keeps data the client never
+             * committed out of the exchange. */
             if (PMIX_CHECK_KEY(&endpt, PMIX_JOB_INFO_ARRAY) &&
                 !job_info_is_senders(&endpt, cd->peer)) {
                 /* not dropped like an unknown key: the key is known and the
@@ -723,10 +824,25 @@ pmix_status_t pmix_server_connect(pmix_server_caddy_t *cd,
                 rc = PMIX_ERR_BAD_PARAM;
                 goto trkerr;
             }
-            rc = add_trk_info(trk, &endpt);
+            if (PMIX_CHECK_KEY(&endpt, PMIX_JOB_INFO_ARRAY)) {
+                wantjob = true;
+            }
             PMIX_INFO_DESTRUCT(&endpt);
+        }
+
+        /* this job's data, once for the namespace */
+        if (wantjob && !have_job_info(trk, cd->peer->info->pname.nspace)) {
+            rc = build_job_info(cd->peer, &endpt, &haveendpt);
             if (PMIX_SUCCESS != rc) {
+                PMIX_ERROR_LOG(rc);
                 goto trkerr;
+            }
+            if (haveendpt) {
+                rc = add_trk_info(trk, &endpt);
+                PMIX_INFO_DESTRUCT(&endpt);
+                if (PMIX_SUCCESS != rc) {
+                    goto trkerr;
+                }
             }
         }
 

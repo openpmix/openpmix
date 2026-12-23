@@ -84,8 +84,11 @@ Service :ref:`PMIx_Connect(3) <man3-PMIx_Connect>` and
 
 **PMIx:** for ``connect``, adds to the request, for each local
 participant, the data it posted for remote access
-(``PMIX_PROC_INFO_ARRAY``), and passes on the job information each
-participant supplied (``PMIX_JOB_INFO_ARRAY``). When the host completes
+(``PMIX_PROC_INFO_ARRAY``), and, for a connect across jobs, what this
+server holds of a participating job (``PMIX_JOB_INFO_ARRAY``). PMIx builds
+both itself. The job's owner and groups, its access lists and its session's
+values are not in the latter: they come only from the registrations each
+host makes with its own server. When the host completes
 the operation, PMIx gives each local participant the job-level
 information of every participating job, from what it holds.
 

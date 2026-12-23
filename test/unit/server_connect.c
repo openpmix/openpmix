@@ -41,11 +41,15 @@
 #include "src/class/pmix_list.h"
 #include "src/include/pmix_globals.h"
 #include "src/mca/bfrops/bfrops.h"
+#include "src/client/pmix_client_ops.h"
+#include "src/mca/ptl/base/base.h"
 #include "src/server/pmix_server_ops.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 static int npass = 0;
 static int nfail = 0;
@@ -103,6 +107,15 @@ static size_t count_key(const pmix_info_t info[], size_t ninfo, const char *key)
     return cnt;
 }
 
+/* the PMIX_JOB_INFO_ARRAY entries the host was handed for a connect: how
+ * many, and a copy of the last. connect_decline has the stub refuse, which
+ * tears the tracker down without a reply to the stand-in client */
+static size_t njob_entries = 0;
+static pmix_info_t job_entry;
+static bool connect_decline = false;
+static size_t upcall_nother = 0;
+#define OTHER_KEY "connect.ut.other"
+
 static pmix_status_t stub_connect(const pmix_proc_t procs[], size_t nprocs,
                                   const pmix_info_t info[], size_t ninfo,
                                   pmix_op_cbfunc_t cbfunc, void *cbdata)
@@ -115,7 +128,18 @@ static pmix_status_t stub_connect(const pmix_proc_t procs[], size_t nprocs,
     connect_cbdata = cbdata;
     upcall_has_id = has_id(info, ninfo);
     upcall_nstatus = count_key(info, ninfo, PMIX_LOCAL_COLLECTIVE_STATUS);
-    return PMIX_SUCCESS;
+    upcall_nother = count_key(info, ninfo, OTHER_KEY);
+    njob_entries = 0;
+    PMIX_INFO_DESTRUCT(&job_entry);
+    PMIX_INFO_CONSTRUCT(&job_entry);
+    for (size_t n = 0; n < ninfo; n++) {
+        if (PMIX_CHECK_KEY(&info[n], PMIX_JOB_INFO_ARRAY)) {
+            ++njob_entries;
+            PMIX_INFO_DESTRUCT(&job_entry);
+            PMIX_INFO_XFER(&job_entry, &info[n]);
+        }
+    }
+    return connect_decline ? PMIX_ERR_NOT_SUPPORTED : PMIX_SUCCESS;
 }
 
 /* records, then declines - the handler tears the tracker down */
@@ -351,6 +375,315 @@ static void progress_barrier(void)
     PMIX_VALUE_DESTRUCT(&v);
 }
 
+/* --- the job-level entry of a connect ---
+ *
+ * A client that provides its namespace's job data sends a
+ * PMIX_JOB_INFO_ARRAY after its directives. The entry the host is given is
+ * the server's own: built from the job's registration, once, and without
+ * the job's owner, groups, access lists or session values, whatever the
+ * client's holds. */
+#define JOB_NS    "connect.ut.job"
+#define JOB_KEY   "connect.ut.jobkey"
+#define JOB_SIZE  4
+
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    const char *entry_ns; /* the namespace the client's entry names */
+    size_t nentries;      /* how many times to send it */
+    pmix_status_t status;
+} job_req_t;
+
+static void do_job_connect(int sd, short args, void *cbdata)
+{
+    job_req_t *r = (job_req_t *) cbdata;
+    pmix_namespace_t *ns, *nptr = NULL;
+    pmix_server_caddy_t *cd;
+    pmix_peer_t *peer;
+    pmix_buffer_t buf;
+    pmix_proc_t procs[2];
+    pmix_info_t info, other;
+    pmix_info_t *ip;
+    pmix_data_array_t *da;
+    size_t n, nprocs = 2, ninfo = 0;
+    uint32_t u32 = 99;
+    gid_t gid = 4242;
+    pmix_data_array_t gids = {.type = PMIX_UINT32, .size = 1, .array = &gid};
+    pmix_status_t rc;
+
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (0 == strcmp(ns->nspace, JOB_NS)) {
+            nptr = ns;
+        }
+    }
+    if (NULL == nptr || 0 == pmix_list_get_size(&nptr->ranks)) {
+        r->status = PMIX_ERR_NOT_FOUND;
+        PMIX_WAKEUP_THREAD(&r->lock);
+        return;
+    }
+    /* a client of the job, with no socket */
+    nptr->compat = pmix_globals.mypeer->nptr->compat;
+    peer = PMIX_NEW(pmix_peer_t);
+    PMIX_RETAIN(nptr);
+    peer->nptr = nptr;
+    peer->info = (pmix_rank_info_t *) pmix_list_get_first(&nptr->ranks);
+    PMIX_RETAIN(peer->info);
+    memcpy(&peer->proc_type, &pmix_globals.mypeer->proc_type, sizeof(pmix_proc_type_t));
+
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    PMIX_LOAD_PROCID(&procs[0], JOB_NS, 0);
+    PMIX_LOAD_PROCID(&procs[1], "connect.ut.ns", 0);
+    PMIX_BFROPS_PACK(rc, peer, &buf, &nprocs, 1, PMIX_SIZE);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, peer, &buf, procs, 2, PMIX_PROC);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, peer, &buf, &ninfo, 1, PMIX_SIZE);
+    }
+    /* what the client says of its job: wrong where the server knows
+     * better, and with the values only a registration gives */
+    PMIX_DATA_ARRAY_CREATE(da, 8, PMIX_INFO);
+    ip = (pmix_info_t *) da->array;
+    PMIX_INFO_LOAD(&ip[0], PMIX_NSPACE, r->entry_ns, PMIX_PROC_NSPACE);
+    PMIX_INFO_LOAD(&ip[1], PMIX_JOB_SIZE, &u32, PMIX_UINT32);
+    PMIX_INFO_LOAD(&ip[2], PMIX_USERID, &u32, PMIX_UINT32);
+    PMIX_INFO_LOAD(&ip[3], PMIX_GRPID, &u32, PMIX_UINT32);
+    PMIX_INFO_LOAD(&ip[4], PMIX_USER_GRPIDS, &gids, PMIX_DATA_ARRAY);
+    PMIX_INFO_LOAD(&ip[5], PMIX_ACCESS_USERIDS, &gids, PMIX_DATA_ARRAY);
+    PMIX_INFO_LOAD(&ip[6], PMIX_UNIV_SIZE, &u32, PMIX_UINT32);
+    PMIX_INFO_LOAD(&ip[7], OTHER_KEY, &u32, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info, PMIX_JOB_INFO_ARRAY, da, PMIX_DATA_ARRAY);
+    PMIX_DATA_ARRAY_FREE(da);
+    PMIX_INFO_LOAD(&other, OTHER_KEY, &u32, PMIX_UINT32);
+    for (n = 0; PMIX_SUCCESS == rc && n < r->nentries; n++) {
+        PMIX_BFROPS_PACK(rc, peer, &buf, &info, 1, PMIX_INFO);
+        if (PMIX_SUCCESS == rc) {
+            PMIX_BFROPS_PACK(rc, peer, &buf, &other, 1, PMIX_INFO);
+        }
+    }
+    PMIX_INFO_DESTRUCT(&info);
+    PMIX_INFO_DESTRUCT(&other);
+
+    if (PMIX_SUCCESS == rc) {
+        cd = PMIX_NEW(pmix_server_caddy_t);
+        PMIX_RETAIN(peer);
+        cd->peer = peer;
+        cd->hdr.tag = 0;
+        rc = pmix_server_connect(cd, &buf, pmix_server_cnct_cbfunc);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_RELEASE(cd);
+        }
+    }
+    PMIX_DESTRUCT(&buf);
+    PMIX_RELEASE(peer);
+    r->status = rc;
+    PMIX_WAKEUP_THREAD(&r->lock);
+}
+
+static pmix_status_t job_connect(const char *entry_ns, size_t nentries)
+{
+    job_req_t req;
+    pmix_status_t rc;
+
+    memset(&req, 0, sizeof(req));
+    PMIX_CONSTRUCT_LOCK(&req.lock);
+    req.entry_ns = entry_ns;
+    req.nentries = nentries;
+    connect_calls = 0;
+    connect_decline = true;
+    PMIX_THREADSHIFT(&req, do_job_connect);
+    PMIX_WAIT_THREAD(&req.lock);
+    rc = req.status;
+    PMIX_DESTRUCT_LOCK(&req.lock);
+    progress_barrier();
+    connect_decline = false;
+    return rc;
+}
+
+static void test_job_entry(void)
+{
+    static const char *left_out[] = {PMIX_USERID, PMIX_GRPID, PMIX_USER_GRPIDS,
+                                     PMIX_ACCESS_USERIDS, PMIX_SESSION_ID, PMIX_UNIV_SIZE,
+                                     PMIX_SESSION_INFO_ARRAY, NULL};
+    pmix_info_t info[5];
+    const pmix_info_t *ip = NULL;
+    pmix_proc_t proc;
+    pmix_status_t rc;
+    uint32_t u32, size = 0, val = 0;
+    size_t n, nitems = 0, nout = 0;
+    size_t before;
+
+    u32 = JOB_SIZE;
+    PMIX_INFO_LOAD(&info[0], PMIX_JOB_SIZE, &u32, PMIX_UINT32);
+    u32 = 17;
+    PMIX_INFO_LOAD(&info[1], JOB_KEY, &u32, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[2], PMIX_SESSION_ID, &u32, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[3], PMIX_UNIV_SIZE, &u32, PMIX_UINT32);
+    u32 = (uint32_t) geteuid();
+    PMIX_INFO_LOAD(&info[4], PMIX_USERID, &u32, PMIX_UINT32);
+    PMIX_LOAD_PROCID(&proc, JOB_NS, 0);
+    rc = PMIx_server_register_nspace(proc.nspace, 1, info, 5, NULL, NULL);
+    if (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) {
+        rc = PMIx_server_register_client(&proc, geteuid(), getegid(), NULL, NULL, NULL);
+    }
+    report("a job is registered", PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc);
+    for (n = 0; n < 5; n++) {
+        PMIX_INFO_DESTRUCT(&info[n]);
+    }
+
+    before = pmix_list_get_size(&pmix_server_globals.collectives);
+    (void) job_connect(JOB_NS, 2);
+    report("a connect with job-level entries reaches the host", 1 == connect_calls);
+    report("the host is given one for the namespace, however many were sent",
+           1 == njob_entries);
+    if (1 == njob_entries && PMIX_DATA_ARRAY == job_entry.value.type) {
+        ip = (const pmix_info_t *) job_entry.value.data.darray->array;
+        nitems = job_entry.value.data.darray->size;
+    }
+    report("it leads with the namespace",
+           0 < nitems && PMIX_CHECK_KEY(&ip[0], PMIX_NSPACE) &&
+               PMIX_PROC_NSPACE == ip[0].value.type &&
+               0 == strcmp(*ip[0].value.data.nspace, JOB_NS));
+    for (n = 0; n < nitems; n++) {
+        if (PMIX_CHECK_KEY(&ip[n], PMIX_JOB_SIZE)) {
+            (void) PMIx_Value_get_number(&ip[n].value, &size, PMIX_UINT32);
+        } else if (PMIX_CHECK_KEY(&ip[n], JOB_KEY)) {
+            (void) PMIx_Value_get_number(&ip[n].value, &val, PMIX_UINT32);
+        }
+        for (size_t k = 0; NULL != left_out[k]; k++) {
+            if (PMIX_CHECK_KEY(&ip[n], left_out[k])) {
+                fprintf(stdout, "    holds %s\n", left_out[k]);
+                ++nout;
+            }
+        }
+    }
+    report("its values are the registration's, not the client's", JOB_SIZE == size && 17 == val);
+    report("without the owner, groups, access lists or session values", 0 < nitems && 0 == nout);
+    report("a value only the client gave is not in it", 0 < nitems && 0 == count_key(ip, nitems, OTHER_KEY));
+    report("and any other key after the directives is dropped", 0 == upcall_nother);
+
+    rc = job_connect("connect.ut.ns", 1);
+    report("an entry naming another namespace is refused",
+           PMIX_ERR_BAD_PARAM == rc && 0 == connect_calls);
+    report("neither leaves a tracker behind",
+           before == pmix_list_get_size(&pmix_server_globals.collectives));
+
+    PMIX_INFO_DESTRUCT(&job_entry);
+    PMIx_server_deregister_nspace(proc.nspace, NULL, NULL);
+}
+
+/* --- what a connect reply holds ---
+ *
+ * The reply carries a blob for each namespace, led by its name, which the
+ * client stores under that name. A NULL string is a legal thing to unpack,
+ * so a blob that holds one names no namespace, and the connect reports it
+ * rather than storing it. The request goes to a stand-in server on a socket
+ * nobody reads, and the reply is handed to our receive path on the tag the
+ * request used. */
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    pmix_peer_t *server;
+    pmix_status_t status;
+} reply_req_t;
+
+static pmix_status_t reply_status = PMIX_SUCCESS;
+static bool reply_answered = false;
+
+static void reply_cb(pmix_status_t status, void *cbdata)
+{
+    PMIX_HIDE_UNUSED_PARAMS(cbdata);
+    reply_status = status;
+    reply_answered = true;
+}
+
+static void deliver_reply(int sd, short args, void *cbdata)
+{
+    reply_req_t *r = (reply_req_t *) cbdata;
+    pmix_ptl_recv_t *msg;
+    pmix_buffer_t bkt, *reply;
+    pmix_byte_object_t bo;
+    pmix_status_t rc, ret = PMIX_SUCCESS;
+    char *nspace = NULL;
+    size_t nbytes = 0;
+
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    PMIX_CONSTRUCT(&bkt, pmix_buffer_t);
+    reply = PMIX_NEW(pmix_buffer_t);
+    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &bkt, &nspace, 1, PMIX_STRING);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, reply, &ret, 1, PMIX_STATUS);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_UNLOAD_BUFFER(&bkt, bo.bytes, bo.size);
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, reply, &bo, 1, PMIX_BYTE_OBJECT);
+        PMIX_BYTE_OBJECT_DESTRUCT(&bo);
+    }
+    PMIX_DESTRUCT(&bkt);
+    if (PMIX_SUCCESS == rc) {
+        msg = PMIX_NEW(pmix_ptl_recv_t);
+        PMIX_RETAIN(r->server);
+        msg->peer = r->server;
+        msg->hdr.tag = r->server->dyn_tags_current;
+        PMIX_UNLOAD_BUFFER(reply, msg->data, nbytes);
+        msg->hdr.nbytes = (uint32_t) nbytes;
+        pmix_ptl_base_process_msg(-1, 0, msg);
+    }
+    PMIX_RELEASE(reply);
+    r->status = rc;
+    PMIX_WAKEUP_THREAD(&r->lock);
+}
+
+static void test_reply(void)
+{
+    pmix_peer_t *server, *saved = pmix_client_globals.myserver;
+    reply_req_t req;
+    pmix_proc_t procs[2];
+    pmix_status_t rc;
+    int sv[2];
+
+    if (0 != socketpair(AF_UNIX, SOCK_STREAM, 0, sv)) {
+        report("a socket pair for the stand-in server", false);
+        return;
+    }
+    server = PMIX_NEW(pmix_peer_t);
+    PMIX_RETAIN(pmix_globals.mypeer->nptr);
+    server->nptr = pmix_globals.mypeer->nptr;
+    PMIX_RETAIN(pmix_globals.mypeer->info);
+    server->info = pmix_globals.mypeer->info;
+    memcpy(&server->proc_type, &pmix_globals.mypeer->proc_type, sizeof(pmix_proc_type_t));
+    server->sd = sv[0];
+
+    pmix_client_globals.myserver = server;
+    pmix_atomic_set_bool(&pmix_globals.connected);
+    PMIX_LOAD_PROCID(&procs[0], pmix_globals.myid.nspace, pmix_globals.myid.rank);
+    PMIX_LOAD_PROCID(&procs[1], "connect.ut.ns", 0);
+    rc = PMIx_Connect_nb(procs, 2, NULL, 0, reply_cb, NULL);
+    report("a connect request goes out", PMIX_SUCCESS == rc);
+    progress_barrier();
+
+    if (PMIX_SUCCESS == rc) {
+        memset(&req, 0, sizeof(req));
+        PMIX_CONSTRUCT_LOCK(&req.lock);
+        req.server = server;
+        PMIX_THREADSHIFT(&req, deliver_reply);
+        PMIX_WAIT_THREAD(&req.lock);
+        PMIX_DESTRUCT_LOCK(&req.lock);
+        progress_barrier();
+    }
+    report("a reply whose blob names no namespace fails the connect",
+           reply_answered && PMIX_ERR_BAD_PARAM == reply_status);
+
+    pmix_atomic_unset_bool(&pmix_globals.connected);
+    pmix_client_globals.myserver = saved;
+    PMIX_RELEASE(server);
+    progress_barrier();
+    close(sv[1]);
+}
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
@@ -543,6 +876,9 @@ int main(int argc, char **argv)
                before == pmix_list_get_size(&pmix_server_globals.collectives));
         (void) st;
     }
+
+    test_job_entry();
+    test_reply();
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
 
