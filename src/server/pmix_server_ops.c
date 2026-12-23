@@ -737,12 +737,18 @@ pmix_status_t pmix_server_add_requester_proc(pmix_peer_t *peer, pmix_info_t **in
     return PMIX_SUCCESS;
 }
 
-size_t pmix_server_strip_requester_id(pmix_info_t *info, size_t nfrom, size_t ninfo)
+bool pmix_server_is_collective_key(const char *key)
+{
+    return (pmix_server_is_identity_key(key) ||
+            PMIx_Check_key(key, PMIX_LOCAL_COLLECTIVE_STATUS));
+}
+
+size_t pmix_server_strip_collective_keys(pmix_info_t *info, size_t nfrom, size_t ninfo)
 {
     size_t n, m = 0;
 
     for (n = 0; n < ninfo; n++) {
-        if (n < nfrom && pmix_server_is_identity_key(info[n].key)) {
+        if (n < nfrom && pmix_server_is_collective_key(info[n].key)) {
             PMIx_Info_destruct(&info[n]);
             continue;
         }

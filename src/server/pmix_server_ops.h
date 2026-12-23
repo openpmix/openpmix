@@ -753,16 +753,19 @@ PMIX_EXPORT pmix_status_t pmix_server_normalize_ids(const pmix_info_t *info, siz
 PMIX_EXPORT pmix_status_t pmix_server_add_requester_proc(pmix_peer_t *peer, pmix_info_t **info,
                                                          size_t *ninfo);
 
-/* A collective (fence, connect, disconnect) is made for all of its
- * participants, so its up-call names no requester: remove any
- * PMIX_USERID, PMIX_GRPID, PMIX_REQUESTOR_PID or PMIX_REQUESTED_GRPID
- * among the first nfrom entries of info - the
- * ones a participant sent - and move the entries after them, through
- * ninfo, down to close the gap. The slots freed at the end are left
- * empty. Returns how many were removed, which the caller takes off both
- * its counts. */
-PMIX_EXPORT size_t pmix_server_strip_requester_id(pmix_info_t *info, size_t nfrom,
-                                                  size_t ninfo);
+/* Is this a key a participant in a collective may not give? The up-call is
+ * made for all of the participants, so it names no requester
+ * (pmix_server_is_identity_key), and PMIX_LOCAL_COLLECTIVE_STATUS is this
+ * server's to say: it finds its own entry again by that key */
+PMIX_EXPORT bool pmix_server_is_collective_key(const char *key);
+
+/* Remove any such entry among the first nfrom entries of info - the ones a
+ * participant in a fence, connect or disconnect sent - and move the entries
+ * after them, through ninfo, down to close the gap. The slots freed at the
+ * end are left empty. Returns how many were removed, which the caller takes
+ * off both its counts. */
+PMIX_EXPORT size_t pmix_server_strip_collective_keys(pmix_info_t *info, size_t nfrom,
+                                                     size_t ninfo);
 
 PMIX_EXPORT pmix_status_t pmix_server_query(pmix_peer_t *peer, pmix_buffer_t *buf,
                                             pmix_info_cbfunc_t cbfunc, void *cbdata);

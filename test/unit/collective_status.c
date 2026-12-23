@@ -169,6 +169,30 @@ static void test_status_absent(void)
     PMIX_INFO_FREE(info, ninfo);
 }
 
+/* An entry under the key that is not a status is not the slot */
+static void test_other_type(void)
+{
+    pmix_info_t *info;
+    size_t ninfo = 2;
+    pmix_status_t seed = PMIX_SUCCESS;
+
+    PMIX_INFO_CREATE(info, 2);
+    PMIX_INFO_LOAD(&info[0], PMIX_LOCAL_COLLECTIVE_STATUS, "not a status", PMIX_STRING);
+    PMIX_INFO_LOAD(&info[1], PMIX_LOCAL_COLLECTIVE_STATUS, &seed, PMIX_STATUS);
+
+    pmix_server_set_collective_status(info, ninfo, PMIX_ERR_LOST_CONNECTION);
+
+    report("another type under the key: the status slot is the one set",
+           PMIX_ERR_LOST_CONNECTION == info[1].value.data.status);
+    report("another type under the key: the status slot is the one read",
+           PMIX_ERR_LOST_CONNECTION == pmix_server_get_collective_status(info, ninfo));
+    report("another type under the key: that entry is untouched",
+           PMIX_STRING == info[0].value.type &&
+               0 == strcmp("not a status", info[0].value.data.string));
+
+    PMIX_INFO_FREE(info, ninfo);
+}
+
 static void test_degenerate(void)
 {
     pmix_info_t *info;
@@ -206,6 +230,7 @@ int main(int argc, char **argv)
     test_connect_layout();
     test_fence_layout();
     test_status_absent();
+    test_other_type();
     test_degenerate();
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);

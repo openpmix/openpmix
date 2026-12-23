@@ -242,8 +242,9 @@ pmix_status_t pmix_server_disconnect(pmix_server_caddy_t *cd, pmix_buffer_t *buf
             goto cleanup;
         }
         /* a collective is made for all of its participants, not for
-         * one requester, so it carries no requester's identity */
-        nstrip = pmix_server_strip_requester_id(info, ninf, ninfo);
+         * one requester, so it carries no requester's identity - nor a
+         * collective status but the one seeded above */
+        nstrip = pmix_server_strip_collective_keys(info, ninf, ninfo);
         ninf -= nstrip;
         ninfo -= nstrip;
         /* check for a timeout */
@@ -403,7 +404,7 @@ cleanup:
  * in the SAME array as the caller's directives, so a directive under either
  * key was indistinguishable from an endpoint entry, though nothing here
  * built or checked it. Remove them, in the place and the
- * manner pmix_server_strip_requester_id() removes the identity keys: only
+ * manner pmix_server_strip_collective_keys() removes its keys: only
  * the first "nfrom" entries are the caller's, and the survivors are moved
  * down. Returns the number removed. */
 static size_t strip_endpoint_directives(pmix_info_t *info, size_t nfrom, size_t ninfo)
@@ -603,8 +604,9 @@ pmix_status_t pmix_server_connect(pmix_server_caddy_t *cd,
             goto cleanup;
         }
         /* a collective is made for all of its participants, not for
-         * one requester, so it carries no requester's identity */
-        nstrip = pmix_server_strip_requester_id(info, ninf, ninfo);
+         * one requester, so it carries no requester's identity - nor a
+         * collective status but the one seeded above */
+        nstrip = pmix_server_strip_collective_keys(info, ninf, ninfo);
         ninf -= nstrip;
         ninfo -= nstrip;
         /* ...nor any endpoint data of the caller's own making */

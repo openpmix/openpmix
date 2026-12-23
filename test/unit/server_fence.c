@@ -197,6 +197,8 @@ static bool fence_sorted_next_to_last = false;
 /* whether the host was handed a PMIX_USERID or PMIX_GRPID, and whether
  * do_fence adds both to the directives it packs */
 static bool fence_has_id = false;
+/* how many PMIX_LOCAL_COLLECTIVE_STATUS entries the host was handed */
+static size_t fence_nstatus = 0;
 static bool pack_ids = false;
 /* the in-flight cases below need a host that ACCEPTS the operation, so
  * the tracker is left with the host owning it - that is the state the
@@ -229,12 +231,16 @@ static pmix_status_t stub_fence_nb(const pmix_proc_t procs[], size_t nprocs,
         fence_sorted_next_to_last = PMIX_CHECK_KEY(&info[ninfo - 2], PMIX_SORTED_PROC_ARRAY);
     }
     fence_has_id = false;
+    fence_nstatus = 0;
     fence_part_self = false;
     fence_local_status = PMIX_SUCCESS;
     for (size_t k = 0; NULL != info && k < ninfo; k++) {
         if (PMIX_CHECK_KEY(&info[k], PMIX_LOCAL_COLLECTIVE_STATUS) &&
             PMIX_STATUS == info[k].value.type) {
             fence_local_status = info[k].value.data.status;
+        }
+        if (PMIX_CHECK_KEY(&info[k], PMIX_LOCAL_COLLECTIVE_STATUS)) {
+            ++fence_nstatus;
         }
         if (PMIX_CHECK_KEY(&info[k], PMIX_USERID) || PMIX_CHECK_KEY(&info[k], PMIX_GRPID)) {
             fence_has_id = true;
@@ -332,16 +338,18 @@ static void do_fence(int sd, short args, void *cbdata)
         PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, &r->ninf, 1, PMIX_SIZE);
     }
     if (PMIX_SUCCESS == rc && pack_ids) {
-        /* the directive and an identity the participant claims, in one
-         * pack - three separate packs are three one-element arrays */
-        pmix_info_t dirs[3];
+        /* the directive, an identity the participant claims and a
+         * collective status of its own, in one pack - separate packs are
+         * that many one-element arrays */
+        pmix_info_t dirs[4];
         uint32_t id = 4242;
 
         PMIX_INFO_LOAD(&dirs[0], PMIX_COLLECT_DATA, &collect, PMIX_BOOL);
         PMIX_INFO_LOAD(&dirs[1], PMIX_USERID, &id, PMIX_UINT32);
         PMIX_INFO_LOAD(&dirs[2], PMIX_GRPID, &id, PMIX_UINT32);
-        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, dirs, 3, PMIX_INFO);
-        for (n = 0; n < 3; n++) {
+        PMIX_INFO_LOAD(&dirs[3], PMIX_LOCAL_COLLECTIVE_STATUS, "mine", PMIX_STRING);
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, dirs, 4, PMIX_INFO);
+        for (n = 0; n < 4; n++) {
             PMIX_INFO_DESTRUCT(&dirs[n]);
         }
     }
@@ -2312,11 +2320,12 @@ int main(int argc, char **argv)
     fence_status_last = false;
     fence_has_id = true;
     pack_ids = true;
-    rc = drive_fence(1, 1, 3, 3);
+    rc = drive_fence(1, 1, 4, 4);
     pack_ids = false;
     progress_barrier();
     report("a fence carrying an identity reaches the host", fence_fired);
     report("the participant's PMIX_USERID and PMIX_GRPID are not passed up", !fence_has_id);
+    report("nor its PMIX_LOCAL_COLLECTIVE_STATUS, only the server's", 1 == fence_nstatus);
     report("the rest of its directives, the participants and the two seeded slots are",
            4 == fence_ninfo);
     report("PMIX_LOCAL_COLLECTIVE_STATUS is still the last slot",

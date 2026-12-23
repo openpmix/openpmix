@@ -2679,8 +2679,9 @@ pmix_status_t pmix_server_fence(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
             goto cleanup;
         }
         /* a collective is made for all of its participants, not for
-         * one requester, so it carries no requester's identity */
-        nstrip = pmix_server_strip_requester_id(info, ninf, ninfo);
+         * one requester, so it carries no requester's identity - nor a
+         * collective status but the one seeded above */
+        nstrip = pmix_server_strip_collective_keys(info, ninf, ninfo);
         ninf -= nstrip;
         ninfo -= nstrip;
         /* see if we are to collect data or enforce a timeout - we don't internally care
@@ -3294,7 +3295,10 @@ size_t pmix_server_trk_accounted(pmix_server_trkr_t *trk)
  * (for cross-namespace connects) job-level info AFTER that slot (see
  * pmix_server_connect), so a positional write to info[ninfo-1] would clobber
  * the appended info and leave the real status slot stale. Locating by key is
- * correct for every family and cannot underflow when info is unset. If the
+ * correct for every family and cannot underflow when info is unset. The key
+ * alone would find an entry a participant sent under it as well, so those are
+ * removed as they arrive (pmix_server_is_collective_key), and only a value of
+ * the type we seed is taken for the slot. If the
  * slot is absent this is a no-op. Shared with the collective-status unit test
  * (test/unit/collective_status.c). */
 void pmix_server_set_collective_status(pmix_info_t *info, size_t ninfo,
@@ -3306,7 +3310,8 @@ void pmix_server_set_collective_status(pmix_info_t *info, size_t ninfo,
         return;
     }
     for (n = 0; n < ninfo; n++) {
-        if (PMIX_CHECK_KEY(&info[n], PMIX_LOCAL_COLLECTIVE_STATUS)) {
+        if (PMIX_CHECK_KEY(&info[n], PMIX_LOCAL_COLLECTIVE_STATUS) &&
+            PMIX_STATUS == info[n].value.type) {
             info[n].value.data.status = status;
             return;
         }
@@ -3327,7 +3332,8 @@ pmix_status_t pmix_server_get_collective_status(pmix_info_t *info, size_t ninfo)
         return PMIX_SUCCESS;
     }
     for (n = 0; n < ninfo; n++) {
-        if (PMIX_CHECK_KEY(&info[n], PMIX_LOCAL_COLLECTIVE_STATUS)) {
+        if (PMIX_CHECK_KEY(&info[n], PMIX_LOCAL_COLLECTIVE_STATUS) &&
+            PMIX_STATUS == info[n].value.type) {
             return info[n].value.data.status;
         }
     }
