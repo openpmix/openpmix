@@ -459,8 +459,9 @@ static void lost_connection(pmix_peer_t *peer)
          * never reaches. */
         if (peer == pmix_client_globals.myserver) {
             pmix_atomic_unset_bool(&pmix_globals.connected);
-        } else if (!PMIX_PEER_IS_TOOL(peer)) {
-            /* cleanup any sensors that are monitoring them */
+        } else {
+            /* end the liveness monitors it asked for - a tool can ask for
+             * them as a client can */
             pmix_psensor.stop(peer, NULL);
         }
         /* end the resource monitors this peer asked for, and stop

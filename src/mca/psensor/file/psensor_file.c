@@ -102,7 +102,7 @@ static void ft_destructor(file_tracker_t *ft)
         if (ft->claimed) {
             pmix_psensor_base_unclaim(ft->requestor);
         }
-        PMIX_RELEASE(ft->requestor);
+        pmix_psensor_base_release_peer(ft->requestor);
     }
     if (NULL != ft->id) {
         free(ft->id);
@@ -133,7 +133,7 @@ static void cd_con(file_caddy_t *p)
 static void cd_des(file_caddy_t *p)
 {
     if (NULL != (p->requestor)) {
-        PMIX_RELEASE(p->requestor);
+        pmix_psensor_base_release_peer(p->requestor);
     }
     if (NULL != p->id) {
         free(p->id);

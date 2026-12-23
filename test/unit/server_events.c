@@ -1880,6 +1880,81 @@ cleanup:
     }
 }
 
+/* --- a handler deregistered before its registration completes ---
+ *
+ * The handler is on the server's lists from the start, so it can be given
+ * an event, and be deregistered, while the host still has the request. The
+ * host's answer then finds no handler to remove or to replay events to. */
+#define SEUT_WAIT_CODE PMIX_EVENT_NODE_OFFLINE
+
+static volatile int waitreg_answers = 0;
+static pmix_status_t waitreg_status = PMIX_SUCCESS;
+
+static void waitreg_hdlr(size_t refid, pmix_status_t status, const pmix_proc_t *source,
+                         pmix_info_t info[], size_t ninfo, pmix_info_t results[],
+                         size_t nresults, pmix_event_notification_cbfunc_fn_t cbfunc,
+                         void *cbdata)
+{
+    PMIX_HIDE_UNUSED_PARAMS(refid, status, source, info, ninfo, results, nresults);
+    if (NULL != cbfunc) {
+        cbfunc(PMIX_EVENT_ACTION_COMPLETE, NULL, 0, NULL, NULL, cbdata);
+    }
+}
+
+static void waitreg_cb(pmix_status_t status, size_t refid, void *cbdata)
+{
+    PMIX_HIDE_UNUSED_PARAMS(refid, cbdata);
+    waitreg_status = status;
+    ++waitreg_answers;
+}
+
+/* directive: NULL, or the one that puts the handler in a slot of its own */
+static void test_dereg_while_waiting(const char *directive, pmix_status_t answer)
+{
+    pmix_status_t code = SEUT_WAIT_CODE, local = SEUT_CODE, rc;
+    pmix_data_range_t range = PMIX_RANGE_PROC_LOCAL;
+    pmix_info_t info;
+    size_t nactive, before;
+    char what[128];
+    int answers = waitreg_answers;
+    bool ok;
+
+    /* a registration that completes here says what the next one's
+     * reference is */
+    PMIX_INFO_LOAD(&info, PMIX_RANGE, &range, PMIX_DATA_RANGE);
+    rc = PMIx_Register_event_handler(&local, 1, &info, 1, waitreg_hdlr, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&info);
+    if (0 > rc) {
+        report("a local handler registers", false);
+        return;
+    }
+    before = pmix_list_get_size(&pmix_globals.events.actives);
+    host_regcb = NULL;
+    if (NULL != directive) {
+        PMIX_INFO_LOAD(&info, directive, NULL, PMIX_BOOL);
+    }
+    (void) PMIx_Register_event_handler(&code, 1, &info, (NULL == directive) ? 0 : 1,
+                                       waitreg_hdlr, waitreg_cb, NULL);
+    progress_barrier();
+    ok = (NULL != host_regcb && answers == waitreg_answers);
+    PMIx_Deregister_event_handler((size_t) rc + 1, NULL, NULL);
+    if (ok) {
+        host_regcb(answer, host_regcbdata);
+        host_regcb = NULL;
+    }
+    progress_barrier();
+    progress_barrier();
+    nactive = pmix_list_get_size(&pmix_globals.events.actives);
+    PMIx_Deregister_event_handler((size_t) rc, NULL, NULL);
+    snprintf(what, sizeof(what), "a handler%s deregistered before the host %s is let go once",
+             (NULL == directive) ? "" : " in a slot",
+             (PMIX_SUCCESS == answer) ? "accepts" : "refuses");
+    ok = ok && answers + 1 == waitreg_answers && nactive == before &&
+         ((PMIX_SUCCESS == answer) == (PMIX_SUCCESS == waitreg_status)) &&
+         NULL == pmix_globals.events.first;
+    report(what, ok);
+}
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
@@ -1907,6 +1982,11 @@ int main(int argc, char **argv)
     codes[0] = SEUT_CODE;
     syscodes[0] = SEUT_SYSCODE;
     PMIX_INFO_LOAD(&dir, "server-events-ut.dir", "value", PMIX_STRING);
+
+    test_dereg_while_waiting(NULL, PMIX_SUCCESS);
+    test_dereg_while_waiting(NULL, PMIX_ERR_NOT_SUPPORTED);
+    test_dereg_while_waiting(PMIX_EVENT_HDLR_FIRST, PMIX_SUCCESS);
+    test_dereg_while_waiting(PMIX_EVENT_HDLR_FIRST, PMIX_ERR_NOT_SUPPORTED);
 
     /* --- counts that do not survive the trip through int32_t ---------- */
     rc = do_register(1, codes, SEUT_WRAPPING_COUNT, 1, &dir);

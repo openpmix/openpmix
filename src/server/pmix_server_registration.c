@@ -1897,8 +1897,9 @@ static void remove_client(pmix_namespace_t *nptr, pmix_proc_t *p)
                 if (!PMIX_PEER_IS_TOOL(peer)) {
                     pmix_pnet.child_finalized(&proc);
                     pmix_pgpu.child_finalized(&proc);
-                    pmix_psensor.stop(peer, NULL);
                 }
+                /* a tool can have asked for monitors, though */
+                pmix_psensor.stop(peer, NULL);
                 if (purge) {
                     /* its event and IOF registrations, the requests parked
                      * on its data, and the notifications cached for it -

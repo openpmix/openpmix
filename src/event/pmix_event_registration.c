@@ -78,6 +78,59 @@ PMIX_CLASS_INSTANCE(pmix_rshift_caddy_t,
 static void check_cached_events(pmix_rshift_caddy_t *cd);
 static void _remove_hdlr_actives(pmix_rshift_caddy_t *cd);
 
+/* A registration waiting on our server or our host - what _add_hdlr made -
+ * is done with. Its reference on the handler goes here, on the progress
+ * thread, rather than in the caddy's destructor: the caddy it was made from
+ * is released by the thread that registered. */
+static void release_request(pmix_rshift_caddy_t *rb)
+{
+    if (NULL != rb->hdlr) {
+        PMIX_RELEASE(rb->hdlr);
+        rb->hdlr = NULL;
+    }
+    /* any info we brought along was internally generated and not
+     * provided by the caller */
+    if (NULL != rb->info) {
+        PMIX_INFO_FREE(rb->info, rb->ninfo);
+    }
+    // the caddy it was made from is released by the destructor
+    PMIX_RELEASE(rb);
+}
+
+/* The registration was not accepted: take the handler off its list or slot,
+ * and give back the active-code counts _add_hdlr recorded for it, so a
+ * later registration for these codes is sent to the server again. The
+ * handler could be given an event while it waited, and so could have been
+ * deregistered - by itself, or because it was a oneshot - which has done
+ * this already. Returns whether it was still registered. */
+static bool registration_failed(pmix_rshift_caddy_t *rb)
+{
+    pmix_rshift_caddy_t *cd = (pmix_rshift_caddy_t *) rb->cd;
+    pmix_event_hdlr_t *hdlr = rb->hdlr;
+
+    if (hdlr->removed) {
+        if (NULL != cd && NULL == cd->codes) {
+            /* deregistering a default handler leaves its count */
+            _remove_hdlr_actives(cd);
+        }
+        return false;
+    }
+    pmix_event_hdlr_unlink(rb->list, hdlr);
+    if (NULL == rb->list) {
+        if (rb->firstoverall) {
+            pmix_globals.events.first = NULL;
+        } else {
+            pmix_globals.events.last = NULL;
+        }
+    }
+    /* the list's reference, or the slot's */
+    PMIX_RELEASE(hdlr);
+    if (NULL != cd) {
+        _remove_hdlr_actives(cd);
+    }
+    return true;
+}
+
 /* catch the event registration response message from the
  * server and process it */
 static void regevents_cbfunc(struct pmix_peer_t *peer,
@@ -99,29 +152,9 @@ static void regevents_cbfunc(struct pmix_peer_t *peer,
     cnt = 1;
     PMIX_BFROPS_UNPACK(rc, peer, buf, &ret, &cnt, PMIX_STATUS);
     if ((PMIX_SUCCESS != rc) || (PMIX_SUCCESS != ret)) {
-        /* remove the err handler and call the error handler
-         * reg completion callback fn so the requestor
-         * doesn't hang */
-        if (NULL == rb->list) {
-            if (NULL != rb->hdlr) {
-                pmix_event_hdlr_unlink(NULL, rb->hdlr);
-                PMIX_RELEASE(rb->hdlr);
-            }
-            if (rb->firstoverall) {
-                pmix_globals.events.first = NULL;
-            } else {
-                pmix_globals.events.last = NULL;
-            }
-        } else if (NULL != rb->hdlr) {
-            pmix_event_hdlr_unlink(rb->list, rb->hdlr);
-            PMIX_RELEASE(rb->hdlr);
-        }
-        /* give back the active-code counts _add_hdlr recorded for this
-         * handler, so a later registration for these codes is sent to
-         * the server again */
-        if (NULL != cd) {
-            _remove_hdlr_actives(cd);
-        }
+        /* remove the handler and call the reg completion callback fn so
+         * the requestor doesn't hang */
+        (void) registration_failed(rb);
         ret = PMIX_ERR_SERVER_FAILED_REQUEST;
         index = SIZE_MAX;
     }
@@ -139,15 +172,7 @@ static void regevents_cbfunc(struct pmix_peer_t *peer,
         }
     }
 
-    /* release any info we brought along as they are
-     * internally generated and not provided by the caller */
-    if (NULL != rb->info) {
-        PMIX_INFO_FREE(rb->info, rb->ninfo);
-    }
-    if (NULL != rb->codes) {
-        free(rb->codes);
-    }
-    PMIX_RELEASE(rb);
+    release_request(rb);
 }
 
 static void _regcbfunc(int sd, short args, void *cbdata)
@@ -160,27 +185,12 @@ static void _regcbfunc(int sd, short args, void *cbdata)
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
     if (PMIX_SUCCESS != scd->status) {
-        /* if we failed to register, then remove this event */
-        if (NULL == rb->list) {
-            if (NULL != rb->hdlr) {
-                pmix_event_hdlr_unlink(NULL, rb->hdlr);
-                PMIX_RELEASE(rb->hdlr);
-            }
-            if (rb->firstoverall) {
-                pmix_globals.events.first = NULL;
-            } else {
-                pmix_globals.events.last = NULL;
-            }
-        } else if (NULL != rb->hdlr) {
-            pmix_event_hdlr_unlink(rb->list, rb->hdlr);
-            PMIX_RELEASE(rb->hdlr);
-        }
-        /* our host rejected the request, so give back the interest
-         * we recorded on its behalf when we made it, and the active-code
-         * counts _add_hdlr recorded for this handler */
-        if (NULL != cd) {
+        /* if we failed to register, then remove this event. Our host
+         * rejected the request, so give back the interest we recorded on
+         * its behalf when we made it - unless the handler has been
+         * deregistered since, which did that */
+        if (registration_failed(rb) && NULL != cd) {
             pmix_server_deactivate_events(cd->codes, cd->ncodes);
-            _remove_hdlr_actives(cd);
         }
         rc = PMIX_ERR_SERVER_FAILED_REQUEST;
         index = SIZE_MAX;
@@ -197,16 +207,7 @@ static void _regcbfunc(int sd, short args, void *cbdata)
         }
     }
 
-    /* release any info we brought along as they are
-     * internally generated and not provided by the caller */
-    if (NULL != rb->info) {
-        PMIX_INFO_FREE(rb->info, rb->ninfo);
-    }
-    if (NULL != rb->codes) {
-        free(rb->codes);
-    }
-    // cd is released by the rb destructor
-    PMIX_RELEASE(rb);
+    release_request(rb);
     PMIX_RELEASE(scd);
 }
 
@@ -365,6 +366,8 @@ static pmix_status_t _add_hdlr(pmix_rshift_caddy_t *cd, pmix_list_t *xfer)
     cd2->index = cd->index;
     cd2->firstoverall = cd->firstoverall;
     cd2->list = cd->list;
+    /* it can be deregistered before the answer comes */
+    PMIX_RETAIN(cd->hdlr);
     cd2->hdlr = cd->hdlr;
     PMIX_RETAIN(cd);
     cd2->cd = cd;
@@ -393,10 +396,7 @@ static pmix_status_t _add_hdlr(pmix_rshift_caddy_t *cd, pmix_list_t *xfer)
         if (PMIX_SUCCESS != (rc = _send_to_server(cd2))) {
             pmix_output_verbose(2, pmix_client_globals.event_output,
                                 "pmix: add_hdlr - pack send_to_server failed status=%d", rc);
-            if (NULL != cd2->info) {
-                PMIX_INFO_FREE(cd2->info, cd2->ninfo);
-            }
-            PMIX_RELEASE(cd2);
+            release_request(cd2);
             _remove_hdlr_actives(cd);
             return rc;
         }
@@ -423,10 +423,7 @@ static pmix_status_t _add_hdlr(pmix_rshift_caddy_t *cd, pmix_list_t *xfer)
             return PMIX_ERR_WOULD_BLOCK;
         }
         /* no callback will be coming - clean up ourselves */
-        if (NULL != cd2->info) {
-            PMIX_INFO_FREE(cd2->info, cd2->ninfo);
-        }
-        PMIX_RELEASE(cd2);
+        release_request(cd2);
         if (PMIX_OPERATION_SUCCEEDED != rc) {
             /* our host rejected the request, so give back the
              * interest we just recorded on its behalf */
@@ -437,10 +434,7 @@ static pmix_status_t _add_hdlr(pmix_rshift_caddy_t *cd, pmix_list_t *xfer)
         return PMIX_SUCCESS;
     }
 
-    if (NULL != cd2->info) {
-        PMIX_INFO_FREE(cd2->info, cd2->ninfo);
-    }
-    PMIX_RELEASE(cd2);
+    release_request(cd2);
 
     return PMIX_SUCCESS;
 }
@@ -1374,6 +1368,7 @@ pmix_status_t pmix_deregister_event_hdlr(size_t event_hdlr_ref,
         if (evhdlr->index == event_hdlr_ref) {
             /* found it */
             pmix_list_remove_item(&pmix_globals.events.observers, &evhdlr->super);
+            evhdlr->removed = true;
             rc = release_active_codes(evhdlr, msg);
             release_enviro_codes(evhdlr);
             PMIX_RELEASE(evhdlr);

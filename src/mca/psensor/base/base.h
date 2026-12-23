@@ -71,6 +71,13 @@ PMIX_EXPORT pmix_status_t pmix_psensor_base_stop(pmix_peer_t *requestor, char *i
  * library's progress thread, as start is. */
 PMIX_EXPORT pmix_event_base_t *pmix_psensor_base_get_evbase(void);
 
+/* Give back a reference on a peer that a component took. The last one
+ * destructs the peer, which belongs to the library's progress thread, and a
+ * component gives most of its references back on the monitor thread - so
+ * this hands the release to the progress thread. Callable from any
+ * thread. */
+PMIX_EXPORT void pmix_psensor_base_release_peer(pmix_peer_t *peer);
+
 /* Count one more monitor held by peer, unless it already holds
  * psensor_base_max_monitors_per_peer of them - then
  * PMIX_ERR_OUT_OF_RESOURCE. A component claims before it builds a
