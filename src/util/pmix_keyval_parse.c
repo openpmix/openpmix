@@ -938,6 +938,32 @@ static const char *paramfile_unsound(int fd, const char *path)
     return NULL;
 }
 
+const char *pmix_util_plugin_dir_unsound(const char *dir)
+{
+    struct stat st;
+    char real[PATH_MAX];
+    const char *why;
+
+    if (0 != stat(dir, &st)) {
+        return (ENOENT == errno) ? NULL : "it could not be checked";
+    }
+    pmix_mutex_lock(&keyval_mutex);
+    /* held to the rule for a file: the sticky bit keeps others from
+     * replacing what a directory holds, but not from adding to it */
+    why = writers_unsound(&st, false);
+    /* and then the directory holding it - and, where the name leads
+     * through a link, the one holding what it names */
+    if (NULL == why) {
+        why = directory_unsound(dir);
+    }
+    if (NULL == why) {
+        why = (NULL == realpath(dir, real)) ? "it could not be checked"
+                                            : directory_unsound(real);
+    }
+    pmix_mutex_unlock(&keyval_mutex);
+    return why;
+}
+
 int pmix_util_keyval_parse(const char *filename, pmix_keyval_parse_fn_t callback,
                            void *cbdata)
 {

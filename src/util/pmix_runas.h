@@ -36,6 +36,10 @@ BEGIN_C_DECLS
  *     drop, and fn never runs. Credentials are per process, so dropping
  *     in place would run the whole server as the user meanwhile.
  *
+ * In the child, every signal the calling process handles is set back to
+ * its default action before anything else is done, and one it ignores
+ * stays ignored: its handlers are not run there.
+ *
  * fn returns a descriptor it opened (>= 0), or -1. With want_fd, that
  * descriptor is the result: from a child it is passed back over a
  * socketpair (SCM_RIGHTS), and the caller owns it. Without, the result

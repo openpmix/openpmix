@@ -266,7 +266,9 @@ socket directory makes the process fail to start, with a message.
 
 **What to do.** Check parameter files (``pmix-mca-params.conf``) and
 ``PMIX_MCA_*`` settings in module files and job scripts against this
-list.
+list. For a process that runs as root, also check each directory
+``mca_base_component_path`` names: one that others can write, or that is
+owned by an ordinary user, stops it from starting (see :doc:`/mca`).
 
 .. list-table::
    :header-rows: 1

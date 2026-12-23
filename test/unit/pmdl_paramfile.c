@@ -30,6 +30,11 @@
  * child first opens the terminal that way itself, and the case reports
  * SKIP where that leaves no controlling terminal: there the case would
  * pass whatever flags the component used.
+ *
+ * As root on Linux, a job of another user: the file is opened as that
+ * user, so it is read where they can reach it, and not where only root
+ * can. The user's home comes from getpwuid(), which this program defines
+ * for the purpose.
  */
 
 #include "src/include/pmix_config.h"
@@ -42,6 +47,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,6 +58,19 @@
 #include <unistd.h>
 
 #define MARKER "OMPI_MCA_pmdlut_marker"
+
+/* the user of the other-user cases */
+#define USER_ID 65534
+
+#if defined(__linux__)
+static struct passwd user_entry;
+
+/* exported, for the library to call it: symbols are hidden by default */
+PMIX_EXPORT struct passwd *getpwuid(uid_t uid)
+{
+    return (USER_ID == uid && NULL != user_entry.pw_dir) ? &user_entry : NULL;
+}
+#endif
 
 /* how a child reports */
 #define C_READ    0  /* the file's value reached the environment */
@@ -67,7 +86,9 @@ typedef enum {
     CASE_FOREIGN,
     CASE_LARGE,         /* past the size limit */
     CASE_LARGE_NOLIMIT, /* the same file, with no limit set */
-    CASE_TTY            /* a symlink to a terminal */
+    CASE_TTY,           /* a symlink to a terminal */
+    CASE_USER,          /* another user's own file, where they can reach it */
+    CASE_USER_SHUT      /* the same, in a directory they cannot enter */
 } pfcase_t;
 
 /* the size limit each case runs with - the large file is twice it */
@@ -119,9 +140,9 @@ static bool write_large_params(const char *path)
 }
 
 /* child: harvest the job environment and look for the file's value */
-static int harvest(const char *home, const char *cap)
+static int harvest_for(uint32_t uid, const char *home, const char *cap)
 {
-    pmix_info_t info[2];
+    pmix_info_t info[3];
     pmix_list_t ilist;
     pmix_kval_t *kv;
     pmix_status_t rc;
@@ -135,10 +156,12 @@ static int harvest(const char *home, const char *cap)
     }
     PMIX_INFO_LOAD(&info[0], PMIX_PROGRAMMING_MODEL, "ompi", PMIX_STRING);
     PMIX_INFO_LOAD(&info[1], PMIX_SETUP_APP_ENVARS, &yes, PMIX_BOOL);
+    PMIX_INFO_LOAD(&info[2], PMIX_USERID, &uid, PMIX_UINT32);
     PMIX_CONSTRUCT(&ilist, pmix_list_t);
-    rc = pmix_pmdl.harvest_envars("pmdl-paramfile", info, 2, &ilist);
+    rc = pmix_pmdl.harvest_envars("pmdl-paramfile", info, 3, &ilist);
     PMIX_INFO_DESTRUCT(&info[0]);
     PMIX_INFO_DESTRUCT(&info[1]);
+    PMIX_INFO_DESTRUCT(&info[2]);
     if (PMIX_SUCCESS != rc && PMIX_ERR_TAKE_NEXT_OPTION != rc) {
         PMIX_LIST_DESTRUCT(&ilist);
         PMIx_server_finalize();
@@ -154,6 +177,11 @@ static int harvest(const char *home, const char *cap)
     PMIX_LIST_DESTRUCT(&ilist);
     PMIx_server_finalize();
     return found ? C_READ : C_SKIPPED;
+}
+
+static int harvest(const char *home, const char *cap)
+{
+    return harvest_for((uint32_t) geteuid(), home, cap);
 }
 
 /* child: harvest from a new session, then say whether the session has
@@ -242,6 +270,14 @@ static int run_case(pfcase_t which, char *home)
             return -1;
         }
         break;
+    case CASE_USER:
+    case CASE_USER_SHUT:
+        if (!write_params(file) || 0 != chown(file, USER_ID, USER_ID) ||
+            0 != chmod(home, 0711) ||
+            0 != chmod(dir, (CASE_USER == which) ? 0711 : 0700)) {
+            return -1;
+        }
+        break;
     case CASE_LARGE:
     case CASE_LARGE_NOLIMIT:
         if (!write_large_params(file)) {
@@ -278,6 +314,14 @@ static int run_case(pfcase_t which, char *home)
         if (CASE_TTY == which) {
             _exit(harvest_in_session(home));
         }
+#if defined(__linux__)
+        if (CASE_USER == which || CASE_USER_SHUT == which) {
+            user_entry.pw_dir = home;
+            user_entry.pw_uid = USER_ID;
+            user_entry.pw_gid = USER_ID;
+            _exit(harvest_for(USER_ID, "/nonexistent", PFCAP_STR));
+        }
+#endif
         _exit(harvest(home, (CASE_LARGE_NOLIMIT == which) ? "0" : PFCAP_STR));
     }
     for (i = 0; i < 300; i++) {
@@ -348,6 +392,10 @@ int main(int argc, char **argv)
           CASE_TTY, home, C_SKIPPED);
     if (0 == geteuid()) {
         check("a file belonging to another user is skipped", CASE_FOREIGN, home, C_SKIPPED);
+#if defined(__linux__)
+        check("another user's job has that user's file read", CASE_USER, home, C_READ);
+        check("...but not one that user cannot reach", CASE_USER_SHUT, home, C_SKIPPED);
+#endif
     } else {
         fprintf(stdout, "  SKIP: a file belonging to another user (needs root)\n");
     }

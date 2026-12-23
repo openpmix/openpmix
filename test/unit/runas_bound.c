@@ -39,6 +39,10 @@
  *                                         it was waited for with no bound
  *   a helper that opens a file         -> the descriptor
  *   the helper's groups                -> ours: nothing is dropped
+ *   the helper's signal handlers       -> none: a signal we handle has its
+ *                                         default action there, one we
+ *                                         ignore is ignored, and our own
+ *                                         handler and mask are untouched
  *
  * and as root:
  *
@@ -122,7 +126,7 @@ typedef struct {
     int what;
 } helper_t;
 
-enum { H_HANG, H_STOP, H_FAIL, H_OK, H_OPEN, H_GROUPS, H_ROOTFILE, H_OURGROUPS };
+enum { H_HANG, H_STOP, H_FAIL, H_OK, H_OPEN, H_GROUPS, H_ROOTFILE, H_OURGROUPS, H_HANDLERS };
 
 /* for H_OURGROUPS: ours, read before the helper runs */
 static gid_t our_groups[1024];
@@ -154,6 +158,38 @@ static int has_groups(void)
     return -1;
 }
 
+static volatile sig_atomic_t nhandled = 0;
+
+static void on_signal(int sig)
+{
+    (void) sig;
+    ++nhandled;
+}
+
+static void on_siginfo(int sig, siginfo_t *si, void *ctx)
+{
+    (void) sig;
+    (void) si;
+    (void) ctx;
+    ++nhandled;
+}
+
+/* what the signals self_handlers() set up do in the helper */
+static int handlers_default(void)
+{
+    struct sigaction sa;
+    sigset_t mask;
+
+    if (0 != sigaction(SIGUSR1, NULL, &sa) || SIG_DFL != sa.sa_handler ||
+        0 != sigaction(SIGUSR2, NULL, &sa) || 0 != (sa.sa_flags & SA_SIGINFO) ||
+        SIG_DFL != sa.sa_handler || 0 != sigaction(SIGHUP, NULL, &sa) ||
+        SIG_IGN != sa.sa_handler || 0 != sigprocmask(SIG_SETMASK, NULL, &mask) ||
+        0 != sigismember(&mask, SIGUSR1) || 1 != sigismember(&mask, SIGALRM)) {
+        return -1;
+    }
+    return 0;
+}
+
 static int helper(void *arg)
 {
     helper_t *h = (helper_t *) arg;
@@ -179,6 +215,8 @@ static int helper(void *arg)
         return 0;
     case H_GROUPS:
         return has_groups();
+    case H_HANDLERS:
+        return handlers_default();
     case H_OURGROUPS: {
         gid_t mine[1024];
         int n = getgroups(1024, mine);
@@ -383,6 +421,39 @@ static int self_groups(void)
     return (0 == pmix_util_run_as_child(geteuid(), getegid(), NULL, 0, 0, helper, &h)) ? 0 : 1;
 }
 
+static int self_handlers(void)
+{
+    struct sigaction sa;
+    sigset_t block, mask;
+    helper_t h;
+
+    memset(&sa, 0, sizeof(sa));
+    sigemptyset(&sa.sa_mask);
+    sa.sa_handler = on_signal;
+    sigaction(SIGUSR1, &sa, NULL);
+    sa.sa_handler = SIG_IGN;
+    sigaction(SIGHUP, &sa, NULL);
+    sa.sa_flags = SA_SIGINFO;
+    sa.sa_sigaction = on_siginfo;
+    sigaction(SIGUSR2, &sa, NULL);
+    /* a mask of ours, to see it in the helper and after */
+    sigemptyset(&block);
+    sigaddset(&block, SIGALRM);
+    sigprocmask(SIG_BLOCK, &block, NULL);
+
+    h.pidfd = -1;
+    h.what = H_HANDLERS;
+    pmix_util_runas_timeout = TIMEOUT;
+    if (0 != pmix_util_run_as_child(geteuid(), getegid(), NULL, 0, 0, helper, &h)) {
+        return 1;
+    }
+    raise(SIGUSR1);
+    raise(SIGUSR2);
+    sigprocmask(SIG_SETMASK, NULL, &mask);
+    return (2 == nhandled && 1 == sigismember(&mask, SIGALRM) &&
+            0 == sigismember(&mask, SIGUSR1)) ? 0 : 1;
+}
+
 static int hang_nofd(void)
 {
     return stalled(H_HANG, 0);
@@ -565,6 +636,7 @@ int main(int argc, char **argv)
     run_case("...and when it was to return a descriptor", self_hang_fd);
     run_case("...whose descriptor comes back", self_opens);
     run_case("...and which has our groups", self_groups);
+    run_case("...and in which our signal handlers are not set", self_handlers);
     if (0 != geteuid()) {
         fprintf(stdout, "  SKIP: not running as root, so this process cannot become another user\n");
         fprintf(stdout, "runas_bound: %d passed, %d failed\n", npass, nfail);

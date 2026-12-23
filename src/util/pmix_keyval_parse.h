@@ -102,6 +102,17 @@ PMIX_EXPORT int pmix_util_keyval_parse_stream(FILE *fp, const char *filename,
                                               void *cbdata);
 
 /**
+ * Whether a directory may be searched for components, by the rule a
+ * parameter file is held to: only root, the user we run as, those who
+ * could have changed the library we run and - unless we are root - our own
+ * groups may be able to write it, or the directory holding it.
+ *
+ * @return NULL if it may, or if there is no such directory; else what is
+ *         wrong with it, for a message.
+ */
+PMIX_EXPORT const char *pmix_util_plugin_dir_unsound(const char *dir);
+
+/**
  * Ready this file's process-global state (the serializing lock).
  * Must be called before the first pmix_util_keyval_parse(); paired
  * with pmix_util_keyval_parse_finalize(), which releases the lock and

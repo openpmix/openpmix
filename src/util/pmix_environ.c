@@ -276,13 +276,17 @@ const char *pmix_home_directory(uid_t uid)
      * with its real uid. */
     if ((uid_t) -1 == uid || UINT_MAX == uid || uid == geteuid()) {
         home = getenv("HOME");
+        /* an empty one names no directory: it is as good as unset */
+        if (NULL != home && '\0' == home[0]) {
+            home = NULL;
+        }
     }
     if (NULL == home) {
         struct passwd *pw = getpwuid(uid);
         /* getpwuid returns NULL when there is no passwd entry for uid
          * (e.g. inside a container whose /etc/passwd lacks the running
          * UID) - avoid dereferencing it */
-        if (NULL != pw) {
+        if (NULL != pw && NULL != pw->pw_dir && '\0' != pw->pw_dir[0]) {
             home = pw->pw_dir;
         }
     }

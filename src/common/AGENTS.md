@@ -447,6 +447,11 @@ progress thread one timeout per chunk. `test_stalled()` in
 `pmix_util_runas_test_stall` - `test_stalled()` as root for another
 user's job, `test_stalled_self()` without root for our own.
 
+The child starts by setting every signal the host handles back to its
+default action (`default_handlers()`), with all signals blocked from
+before the fork until that is done: a handler is the host's code, and is
+not run in the child. A signal the host ignores stays ignored.
+
 `pmix_util_run_as_child()` is the same call without the in-place case:
 `fn` always runs in a forked child, and when we already are the user the
 child simply does not drop anything (an unprivileged process could not
