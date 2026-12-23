@@ -37,9 +37,28 @@ static void cbfunc(pmix_status_t status, pmix_info_t info[], size_t ninfo, void 
     DEBUG_WAKEUP_THREAD(&q->lock);
 }
 
+/* print the keys returned and the answers to the three queries */
+static void print_results(pmix_info_t *info, size_t ninfo)
+{
+    pmix_info_t *found;
+    size_t i;
+
+    for (i = 0; i < ninfo; ++i) {
+        printf("--> KEY: %s\n", info[i].key);
+    }
+    if (NULL != (found = examples_query_find(info, ninfo, PMIX_QUERY_STABLE_ABI_VERSION))) {
+        printf("----> ABI (Stable): String: %s\n", found->value.data.string);
+    }
+    if (NULL != (found = examples_query_find(info, ninfo, PMIX_QUERY_PROVISIONAL_ABI_VERSION))) {
+        printf("----> ABI (Provisional): String: %s\n", found->value.data.string);
+    }
+    if (NULL != (found = examples_query_find(info, ninfo, PMIX_QUERY_NAMESPACES))) {
+        printf("----> Namespaces: String: %s\n", found->value.data.string);
+    }
+}
+
 int main(int argc, char **argv) {
     int rc;
-    size_t i;
     size_t ninfo, nqueries;
     pmix_info_t *info = NULL;
     pmix_query_t *query = NULL;
@@ -68,21 +87,7 @@ int main(int argc, char **argv) {
     }
 
     printf("--> Query returned (ninfo %d)\n", (int)ninfo);
-    for(i = 0; i < ninfo; ++i) {
-        printf("--> KEY: %s\n", info[i].key);
-        if (PMIX_CHECK_KEY(&info[i], PMIX_QUERY_STABLE_ABI_VERSION)) {
-            printf("----> ABI (Stable): String: %s\n",
-                   info[i].value.data.string);
-        }
-        else if (PMIX_CHECK_KEY(&info[i], PMIX_QUERY_PROVISIONAL_ABI_VERSION)) {
-            printf("----> ABI (Provisional): String: %s\n",
-                   info[i].value.data.string);
-        }
-        else if (PMIX_CHECK_KEY(&info[i], PMIX_QUERY_NAMESPACES)) {
-            printf("----> Namespaces: String: %s\n",
-                   info[i].value.data.string);
-        }
-    }
+    print_results(info, ninfo);
 
     // now do it with the non-blocking form
     DEBUG_CONSTRUCT_MYQUERY(&q);
@@ -94,21 +99,7 @@ int main(int argc, char **argv) {
     DEBUG_WAIT_THREAD(&q.lock);
 
     printf("--> Query_nb returned %s (ninfo %d)\n", PMIx_Error_string(q.status), (int)q.ninfo);
-    for(i = 0; i < q.ninfo; ++i) {
-        printf("--> KEY: %s\n", q.info[i].key);
-        if (PMIX_CHECK_KEY(&q.info[i], PMIX_QUERY_STABLE_ABI_VERSION)) {
-            printf("----> ABI (Stable): String: %s\n",
-                   q.info[i].value.data.string);
-        }
-        else if (PMIX_CHECK_KEY(&q.info[i], PMIX_QUERY_PROVISIONAL_ABI_VERSION)) {
-            printf("----> ABI (Provisional): String: %s\n",
-                   q.info[i].value.data.string);
-        }
-        else if (PMIX_CHECK_KEY(&q.info[i], PMIX_QUERY_NAMESPACES)) {
-            printf("----> Namespaces: String: %s\n",
-                   q.info[i].value.data.string);
-        }
-    }
+    print_results(q.info, q.ninfo);
 
 
     /*

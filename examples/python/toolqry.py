@@ -78,14 +78,12 @@ def main():
         eprint("Query returned error:", tool.error_string(mydata.status))
         return done(tool, rc)
 
-    # should be in the first key
-    if (not mydata.info
-            or PMIX_QUERY_NAMESPACE_INFO != mydata.info[0]['key']):
-        eprint("Query returned wrong info key at first posn: %s"
-               % (mydata.info[0]['key'] if mydata.info else None))
+    # the answer is in the results of our one query
+    darray = find_query_answer(mydata.info, PMIX_QUERY_NAMESPACE_INFO)
+    if darray is None:
+        eprint("Query did not return %s" % PMIX_QUERY_NAMESPACE_INFO)
         return done(tool, PMIX_ERROR)
 
-    darray = mydata.info[0]['value']
     if darray is None or 0 == len(darray.get('array', [])):
         eprint("No namespaces active")
         return done(tool, PMIX_ERROR)

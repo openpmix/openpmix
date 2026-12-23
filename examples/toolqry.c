@@ -47,7 +47,7 @@ int main(int argc, char **argv)
 	pmix_status_t rc;
 	char *kptr;
 	pmix_rank_t rank = 0;
-	pmix_info_t info[3], *iptr, *ip;
+	pmix_info_t info[3], *iptr, *ip, *found;
 	pmix_proc_t myproc, proc;
 	char hostname[1024];
 	pmix_value_t *val = NULL;
@@ -106,9 +106,10 @@ int main(int argc, char **argv)
     rc = mydata.lock.status;
     /* find the response */
     if (PMIX_SUCCESS == rc) {
-        /* should be in the first key */
-        if (PMIX_CHECK_KEY(&mydata.info[0], PMIX_QUERY_NAMESPACE_INFO)) {
-            darray = mydata.info[0].value.data.darray;
+        /* the answer is in the results of our one query */
+        found = examples_query_find(mydata.info, mydata.ninfo, PMIX_QUERY_NAMESPACE_INFO);
+        if (NULL != found) {
+            darray = found->value.data.darray;
             if (NULL == darray || 0 == darray->size || NULL == darray->array) {
                 fprintf(stderr, "No namespaces active\n");
                 rc = PMIX_ERROR;
@@ -149,8 +150,7 @@ int main(int argc, char **argv)
                 }
             }
         } else {
-            fprintf(stderr, "Query returned wrong info key at first posn: %s\n",
-                    mydata.info[0].key);
+            fprintf(stderr, "Query did not return %s\n", PMIX_QUERY_NAMESPACE_INFO);
             rc = PMIX_ERROR;
             goto done;
         }

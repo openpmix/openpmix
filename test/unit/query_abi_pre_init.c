@@ -49,10 +49,21 @@ static bool holds(const pmix_info_t *info, const char *key, const char *val)
            NULL != info->value.data.string && 0 == strcmp(info->value.data.string, val);
 }
 
+/* the answer to one query: a PMIX_QUERY_RESULTS of size entries */
+static pmix_info_t *answer(const pmix_info_t *info, size_t size)
+{
+    if (!PMIX_CHECK_KEY(info, PMIX_QUERY_RESULTS) || PMIX_DATA_ARRAY != info->value.type ||
+        NULL == info->value.data.darray || PMIX_INFO != info->value.data.darray->type ||
+        size != info->value.data.darray->size) {
+        return NULL;
+    }
+    return (pmix_info_t *) info->value.data.darray->array;
+}
+
 int main(void)
 {
     pmix_query_t *query;
-    pmix_info_t *info;
+    pmix_info_t *info, *ans;
     size_t ninfo;
     pmix_status_t rc;
 
@@ -66,10 +77,11 @@ int main(void)
     ninfo = 0;
     rc = PMIx_Query_info(query, 2, &info, &ninfo);
     report("the two ABI keys are answered before init", PMIX_SUCCESS == rc);
-    report("one result per key, in the order asked",
-           2 == ninfo && NULL != info &&
-           holds(&info[0], PMIX_QUERY_PROVISIONAL_ABI_VERSION, PMIX_STD_ABI_PROVISIONAL_VERSION) &&
-           holds(&info[1], PMIX_QUERY_STABLE_ABI_VERSION, PMIX_STD_ABI_STABLE_VERSION));
+    report("the results of each query, in the order asked",
+           2 == ninfo && NULL != info && NULL != (ans = answer(&info[0], 1)) &&
+           holds(&ans[0], PMIX_QUERY_PROVISIONAL_ABI_VERSION, PMIX_STD_ABI_PROVISIONAL_VERSION) &&
+           NULL != (ans = answer(&info[1], 1)) &&
+           holds(&ans[0], PMIX_QUERY_STABLE_ABI_VERSION, PMIX_STD_ABI_STABLE_VERSION));
     if (NULL != info) {
         PMIX_INFO_FREE(info, ninfo);
     }
@@ -83,9 +95,10 @@ int main(void)
     ninfo = 0;
     rc = PMIx_Query_info(query, 1, &info, &ninfo);
     report("both keys in one query are answered",
-           PMIX_SUCCESS == rc && 2 == ninfo && NULL != info &&
-           holds(&info[0], PMIX_QUERY_STABLE_ABI_VERSION, PMIX_STD_ABI_STABLE_VERSION) &&
-           holds(&info[1], PMIX_QUERY_PROVISIONAL_ABI_VERSION, PMIX_STD_ABI_PROVISIONAL_VERSION));
+           PMIX_SUCCESS == rc && 1 == ninfo && NULL != info &&
+           NULL != (ans = answer(&info[0], 2)) &&
+           holds(&ans[0], PMIX_QUERY_STABLE_ABI_VERSION, PMIX_STD_ABI_STABLE_VERSION) &&
+           holds(&ans[1], PMIX_QUERY_PROVISIONAL_ABI_VERSION, PMIX_STD_ABI_PROVISIONAL_VERSION));
     if (NULL != info) {
         PMIX_INFO_FREE(info, ninfo);
     }

@@ -29,12 +29,15 @@ def report(client, label, status, info):
           % (label, client.error_string(status), len(info)))
     for item in info:
         print("--> KEY: %s" % item['key'])
-        if PMIX_QUERY_STABLE_ABI_VERSION == item['key']:
-            print("----> ABI (Stable): String: %s" % item['value'])
-        elif PMIX_QUERY_PROVISIONAL_ABI_VERSION == item['key']:
-            print("----> ABI (Provisional): String: %s" % item['value'])
-        elif PMIX_QUERY_NAMESPACES == item['key']:
-            print("----> Namespaces: String: %s" % item['value'])
+    value = find_query_answer(info, PMIX_QUERY_STABLE_ABI_VERSION)
+    if value is not None:
+        print("----> ABI (Stable): String: %s" % value)
+    value = find_query_answer(info, PMIX_QUERY_PROVISIONAL_ABI_VERSION)
+    if value is not None:
+        print("----> ABI (Provisional): String: %s" % value)
+    value = find_query_answer(info, PMIX_QUERY_NAMESPACES)
+    if value is not None:
+        print("----> Namespaces: String: %s" % value)
 
 
 def main():

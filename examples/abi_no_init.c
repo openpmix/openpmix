@@ -21,7 +21,7 @@ int main(int argc, char **argv) {
     int rc;
     size_t i;
     size_t ninfo, nqueries;
-    pmix_info_t *info = NULL;
+    pmix_info_t *info = NULL, *found;
     pmix_query_t *query = NULL;
     EXAMPLES_HIDE_UNUSED_PARAMS(argc, argv);
 
@@ -40,14 +40,12 @@ int main(int argc, char **argv) {
     printf("--> Query returned (ninfo %d)\n", (int)ninfo);
     for(i = 0; i < ninfo; ++i) {
         printf("--> KEY: %s\n", info[i].key);
-        if (PMIX_CHECK_KEY(&info[i], PMIX_QUERY_STABLE_ABI_VERSION)) {
-            printf("----> ABI (Stable): String: %s\n",
-                   info[i].value.data.string);
-        }
-        else if (PMIX_CHECK_KEY(&info[i], PMIX_QUERY_PROVISIONAL_ABI_VERSION)) {
-            printf("----> ABI (Provisional): String: %s\n",
-                   info[i].value.data.string);
-        }
+    }
+    if (NULL != (found = examples_query_find(info, ninfo, PMIX_QUERY_STABLE_ABI_VERSION))) {
+        printf("----> ABI (Stable): String: %s\n", found->value.data.string);
+    }
+    if (NULL != (found = examples_query_find(info, ninfo, PMIX_QUERY_PROVISIONAL_ABI_VERSION))) {
+        printf("----> ABI (Provisional): String: %s\n", found->value.data.string);
     }
 
     /*

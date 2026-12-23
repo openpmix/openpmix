@@ -369,6 +369,10 @@ typedef uint32_t pmix_rank_t;
                                                                     //          process sets in which the given process is a member.
 #define PMIX_PSET_MEMBERS                   "pmix.pset.mems"        // (pmix_data_array_t*) An array of pmix_proc_t containing
                                                                     //          the members of the newly defined process set.
+#define PMIX_PSET_INFO                      "pmix.pset.info"        // (pmix_data_array_t*) Array of pmix_info_t structures containing
+                                                                    //          attributes associated with the specified PSet.
+#define PMIX_PSET_MEMBERSHIPS               "pmix.pset.memships"    // (pmix_data_array_t*) An array of pmix_data_array_t of pmix_proc_t containing
+                                                                    //          the members of the process sets.
 #define PMIX_REINCARNATION                  "pmix.reinc"            // (uint32_t) number of times this process has been instantiated - i.e.,
                                                                     //            tracks the number of times it has been restarted
 
@@ -436,6 +440,7 @@ typedef uint32_t pmix_rank_t;
 #define PMIX_PROC_PID                       "pmix.ppid"             // (pid_t) pid of specified proc
 #define PMIX_SESSION_ID                     "pmix.session.id"       // (uint32_t) session identifier
 #define PMIX_NODE_LIST                      "pmix.nlist"            // (char*) comma-delimited list of nodes running procs for the specified nspace
+#define PMIX_NODE_LIST_SUB                  "pmix.nlist.sub"        // (char*) comma-delimited list of nodes where processes are removed
 #define PMIX_ALLOCATED_NODELIST             "pmix.alist"            // (char*) comma-delimited list of all nodes in this allocation regardless of
                                                                     //         whether or not they currently host procs.
 #define PMIX_HOSTNAME                       "pmix.hname"            // (char*) name of the host the specified proc is on
@@ -642,6 +647,11 @@ typedef uint32_t pmix_rank_t;
 #define PMIX_DISPLAY_PARSEABLE_OUTPUT       "pmix.dispparse"        // (bool) display requested info in a format more amenable
                                                                     //        to machine parsing
 #define PMIX_PPR                            "pmix.ppr"              // (char*) #procs to spawn on each identified resource
+#define PMIX_PPR_SUB                        "pmix.ppr.sub"          // (char*) #procs to remove on each identified resource
+#define PMIX_NUM_PROCS_ADD                  "pmix.num.padd"         // (uint32_t) #procs to be added in a (set) operation
+#define PMIX_NUM_PROCS_SUB                  "pmix.num.psub"         // (uint32_t) #procs to be removed in a (set) operation
+#define PMIX_SUB_HOST                       "pmix.subhost"          // (char*) comma-delimited list of hosts to remove from allocation
+#define PMIX_SUB_HOSTFILE                   "pmix.subhostfile"      // (char*) hostfile to remove from existing allocation
 #define PMIX_MAPBY                          "pmix.mapby"            // (char*) mapping policy
 #define PMIX_RANKBY                         "pmix.rankby"           // (char*) ranking policy
 #define PMIX_BINDTO                         "pmix.bindto"           // (char*) binding policy
@@ -816,6 +826,12 @@ typedef uint32_t pmix_rank_t;
 #define PMIX_QUERY_PSET_NAMES               "pmix.qry.psets"        // (char*) returns a comma-delimited list of the names of the
                                                                     //         psets defined in the specified range (defaults to session)
                                                                     //         SUPPORTED QUALIFIERS: PMIX_RANGE whose info is being requested
+#define PMIX_QUERY_LAUNCH_PSET              "pmix.qry.lpset"        // (char*) return the name of the PSet the specified process was launched in
+#define PMIX_QUERY_PSET_SOURCE_OP           "pmix.qry.psetsop"      // (pmix_alloc_directive_t) return the type of the set operation the specified PSet
+                                                                    //          was created by
+#define PMIX_QUERY_PSETOP_TYPE              "pmix_qry.psetop.type"  // (pmix_alloc_directive_t) return the type of the pending set operation
+#define PMIX_QUERY_PSETOP_INPUT             "pmix.qry.psetop.in"    // (pmix_data_array_t*) return the names of the input psets of the operation
+#define PMIX_QUERY_PSETOP_OUTPUT            "pmix.qry.psetop.out"   // (pmix_data_array_t*) return the names of the output psets of the operation
 #define PMIX_QUERY_PSET_MEMBERSHIP          "pmix.qry.pmems"        // (pmix_data_array_t*) Return an array of pmix_proc_t containing the members of
                                                                     //         the specified process set.
 #define PMIX_QUERY_NUM_GROUPS               "pmix.qry.pgrpnum"      // (size_t) Return the number of process groups defined in the specified range
@@ -1254,6 +1270,16 @@ typedef uint32_t pmix_rank_t;
                                                                     //         owning namespace the allocation becomes unreserved and remains
                                                                     //         available within the owning session rather than being released
                                                                     //         back to the scheduler
+
+/* set operation (DPP) attributes - see PMIX_ALLOC_SETOP */
+#define PMIX_PSETOP_ID                      "pmix.psetop.id"        // (char*) String ID of a set operation
+#define PMIX_PSETOP_TYPE                    "pmix.psetop.type"      // (pmix_alloc_directive_t) The type of a set operation (PMIX_PSETOP_*)
+#define PMIX_PSETOP_INPUT                   "pmix.psetop.in"        // (char*) Comma-delimited names of the input process sets of a set operation
+#define PMIX_PSETOP_OUTPUT                  "pmix.psetop.out"       // (char*) Comma-delimited names of the output process sets of a set
+                                                                    //         operation. An empty name denotes the empty set
+#define PMIX_PSETOP_COL                     "pmix.psetop.col"       // (pmix_data_array_t*) An array of pmix_info_t describing the constraints,
+                                                                    //         mappings and performance models of a set operation, passed
+                                                                    //         untouched between the application and the scheduler
 
 /* job control attributes */
 #define PMIX_JOB_CTRL_ID                    "pmix.jctrl.id"         // (char*) provide a string identifier for this request
@@ -2005,6 +2031,10 @@ typedef int pmix_status_t;
 #define PMIX_PROCESS_SET_DEFINE                     -55
 #define PMIX_PROCESS_SET_DELETE                     -56
 
+/* Set operation (DPP) */
+#define PMIX_ERR_ALLOC_CANCELED                     -78     // the set operation offered with PMIx_Allocation_request was canceled
+#define PMIX_PSETOP_FINALIZED                       -79     // a set operation has been finalized
+
 /* Debugger ops */
 #define PMIX_DEBUGGER_RELEASE                       -3      // replaced deprecated PMIX_ERR_DEBUGGER_RELEASE
 #define PMIX_READY_FOR_DEBUG                        -58     // accompanied by PMIX_BREAKPOINT indicating where proc is waiting
@@ -2314,9 +2344,34 @@ typedef uint8_t pmix_alloc_directive_t;
                                     // scheduler and nothing is added to the allocation, so this may be honored
                                     // where a request for new resources cannot be
 
+#define PMIX_ALLOC_SETOP        7   // offer a set operation on process sets (PMIX_PSETOP_TYPE, PMIX_PSETOP_INPUT,
+                                    // PMIX_PSETOP_COL): the scheduler decides whether, when and how it is carried
+                                    // out, and the host answers with the output process sets (PMIX_PSETOP_OUTPUT)
+
 /* define a value boundary beyond which implementers are free
  * to define their own directive values */
 #define PMIX_ALLOC_EXTERNAL     128
+
+/* define a set of values of PMIX_PSETOP_TYPE: the type of a set operation */
+#define PMIX_PSETOP_NULL            0   // no set operation
+#define PMIX_PSETOP_ADD             1   // processes are added
+#define PMIX_PSETOP_SUB             2   // processes are removed
+#define PMIX_PSETOP_REPLACE         3   // processes are added and/or removed
+#define PMIX_PSETOP_MALLEABLE       4   // processes are added or removed depending on the scheduler's decision
+#define PMIX_PSETOP_GROW            5   // ADD + UNION
+#define PMIX_PSETOP_SHRINK          6   // SUB + DIFFERENCE
+#define PMIX_PSETOP_UNION           7   // the union of the input sets
+#define PMIX_PSETOP_DIFFERENCE      8   // the difference of the input sets
+#define PMIX_PSETOP_INTERSECTION    9   // the intersection of the input sets
+#define PMIX_PSETOP_MULTI           10  // multiple operations specified in the info object
+#define PMIX_PSETOP_DEFINE          11  // define a set with the given processes
+#define PMIX_PSETOP_SPLIT           12  // create subsets of the input set
+#define PMIX_PSETOP_CANCEL          13  // cancel set operations not yet carried out on these input sets
+#define PMIX_PSETOP_UPDATE          14  // update the COL of a pending set operation
+#define PMIX_PSETOP_FT              15  // fault-tolerant change of the input set
+/* define a value boundary beyond which implementers are free
+ * to define their own set operation types */
+#define PMIX_PSETOP_EXTERNAL     128
 
 /* define a datatype for specifying inheritance of an allocation */
 typedef uint8_t pmix_alloc_inheritance_t;

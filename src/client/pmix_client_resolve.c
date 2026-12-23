@@ -524,8 +524,8 @@ PMIX_EXPORT pmix_status_t PMIx_Resolve_peers(const char *nodename, const pmix_ns
             if (PMIX_SUCCESS == rc) {
                 // string return should be in first info
                 if (0 < cb.ninfo) {
-                    val = &cb.info[0].value;
-                    if (PMIX_DATA_ARRAY != val->type ||
+                    val = pmix_query_answer_value(cb.info, cb.ninfo, PMIX_QUERY_RESOLVE_PEERS);
+                    if (NULL == val || PMIX_DATA_ARRAY != val->type ||
                         NULL == val->data.darray ||
                         PMIX_PROC != val->data.darray->type) {
                         PMIX_ERROR_LOG(PMIX_ERR_INVALID_VAL);
@@ -925,8 +925,8 @@ PMIX_EXPORT pmix_status_t PMIx_Resolve_nodes(const pmix_nspace_t nspace, char **
             if (PMIX_SUCCESS == rc) {
                 // string return should be in first info
                 if (0 < cb.ninfo) {
-                    val = &cb.info[0].value;
-                    if (PMIX_STRING != val->type || NULL == val->data.string) {
+                    val = pmix_query_answer_value(cb.info, cb.ninfo, PMIX_QUERY_RESOLVE_NODE);
+                    if (NULL == val || PMIX_STRING != val->type || NULL == val->data.string) {
                         PMIX_ERROR_LOG(PMIX_ERR_INVALID_VAL);
                     } else {
                         *nodelist = strdup(val->data.string);

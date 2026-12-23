@@ -153,3 +153,23 @@ def find_key(info, key):
         if key == item['key']:
             return item['value']
     return None
+
+
+def find_query_answer(results, key):
+    """Return the answer to 'key' in the results of a query, or None.
+
+    The results of each query come in a PMIX_QUERY_RESULTS entry of their
+    own, whose value holds that query's info list (led by a
+    PMIX_QUERY_QUALIFIERS echo when the query had qualifiers). A server of
+    an earlier release returns the answers at the top level instead.
+    """
+    if results is None:
+        return None
+    for item in results:
+        if key == item['key']:
+            return item['value']
+        if PMIX_QUERY_RESULTS == item['key'] and isinstance(item['value'], dict):
+            value = find_key(item['value'].get('array'), key)
+            if value is not None:
+                return value
+    return None

@@ -150,7 +150,7 @@ int main(int argc, char **argv)
     pmix_query_t *query;
     size_t nq, ninfo = 0, n, m;
     myquery_data_t mydata;
-    pmix_info_t *info = NULL, *iptr;
+    pmix_info_t *info = NULL, *iptr, *found;
     char *server_uri = NULL;
     char *nspace = NULL;
     char *nodename = NULL;
@@ -237,13 +237,13 @@ int main(int argc, char **argv)
         DEBUG_WAIT_THREAD(&mydata.lock);
         /* find the response */
         if (PMIX_SUCCESS == mydata.lock.status) {
-            /* should be in the first key */
-            if (PMIX_CHECK_KEY(&mydata.info[0], PMIX_SERVER_URI)) {
+            /* the answer is in the results of our one query */
+            found = examples_query_find(mydata.info, mydata.ninfo, PMIX_SERVER_URI);
+            if (NULL != found) {
                 fprintf(stderr, "PMIx server URI for node %s: %s\n",
-                        (NULL == nodename) ? hostname : nodename, mydata.info[0].value.data.string);
+                        (NULL == nodename) ? hostname : nodename, found->value.data.string);
             } else {
-                fprintf(stderr, "Query returned wrong info key at first posn: %s\n",
-                        mydata.info[0].key);
+                fprintf(stderr, "Query did not return %s\n", PMIX_SERVER_URI);
             }
         } else {
             fprintf(stderr, "Query returned error: %s\n", PMIx_Error_string(mydata.lock.status));
@@ -299,9 +299,10 @@ int main(int argc, char **argv)
         DEBUG_WAIT_THREAD(&mydata.lock);
         /* find the response */
         if (PMIX_SUCCESS == mydata.lock.status) {
-            /* should be in the first key */
-            if (PMIX_CHECK_KEY(&mydata.info[0], PMIX_QUERY_NAMESPACE_INFO)) {
-                darray = mydata.info[0].value.data.darray;
+            /* the answer is in the results of our one query */
+            found = examples_query_find(mydata.info, mydata.ninfo, PMIX_QUERY_NAMESPACE_INFO);
+            if (NULL != found) {
+                darray = found->value.data.darray;
                 fprintf(stderr, "ACTIVE NSPACES:\n");
                 if (NULL == darray || 0 == darray->size || NULL == darray->array) {
                     fprintf(stderr, "\tNone\n");
@@ -329,8 +330,7 @@ int main(int argc, char **argv)
                     }
                 }
             } else {
-                fprintf(stderr, "Query returned wrong info key at first posn: %s\n",
-                        mydata.info[0].key);
+                fprintf(stderr, "Query did not return %s\n", PMIX_QUERY_NAMESPACE_INFO);
             }
         } else {
             fprintf(stderr, "Query returned error: %s\n", PMIx_Error_string(mydata.lock.status));
@@ -352,13 +352,13 @@ int main(int argc, char **argv)
         DEBUG_WAIT_THREAD(&mydata.lock);
         /* find the response */
         if (PMIX_SUCCESS == mydata.lock.status) {
-            /* should be in the first key */
-            if (PMIX_CHECK_KEY(&mydata.info[0], PMIX_JOB_SIZE)) {
+            /* the answer is in the results of our one query */
+            found = examples_query_find(mydata.info, mydata.ninfo, PMIX_JOB_SIZE);
+            if (NULL != found) {
                 fprintf(stderr, "JOB SIZE FOR NSPACE %s: %lu\n", nspace,
-                        (unsigned long) mydata.info[0].value.data.uint32);
+                        (unsigned long) found->value.data.uint32);
             } else {
-                fprintf(stderr, "Query returned wrong info key at first posn: %s\n",
-                        mydata.info[0].key);
+                fprintf(stderr, "Query did not return %s\n", PMIX_JOB_SIZE);
             }
         } else {
             fprintf(stderr, "Query returned error: %s\n", PMIx_Error_string(mydata.lock.status));

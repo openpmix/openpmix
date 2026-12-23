@@ -219,6 +219,8 @@ PMIX_EXPORT const char *PMIx_Alloc_directive_string(pmix_alloc_directive_t direc
         return "CANCEL REQUEST";
     case PMIX_ALLOC_ACTIVATE:
         return "ACTIVATE";
+    case PMIX_ALLOC_SETOP:
+        return "SET OPERATION";
     default:
         return "UNSPECIFIED";
     }

@@ -186,14 +186,16 @@ def main():
         return done(rc)
     myquery_data.wait()
 
-    # we should have received back two info structs, one containing a
+    # the results of our one query hold two answers, one containing a
     # comma-delimited list of PMIx spawn attributes the RM supports, and
     # the other containing a comma-delimited list of PMIx debugger
-    # attributes it supports
-    if 2 != len(myquery_data.info):
+    # attributes it supports. The results of each query come in a
+    # PMIX_QUERY_RESULTS entry of their own; we look the keys up in it
+    spawn = find_query_answer(myquery_data.info, PMIX_QUERY_SPAWN_SUPPORT)
+    debug = find_query_answer(myquery_data.info, PMIX_QUERY_DEBUG_SUPPORT)
+    if spawn is None or debug is None:
         # this is an error
-        eprint("PMIx Query returned an incorrect number of results: %lu"
-               % len(myquery_data.info))
+        eprint("PMIx Query did not return both answers")
         return done(rc)
 
     # we would like to co-spawn the debugger daemons with the app, but
@@ -202,18 +204,8 @@ def main():
     #
     # We will also check to see if "stop_on_exec" is supported. Few RMs
     # do so, which is why we have to check.
-    #
-    # Note that the PMIx reference server always returns the query results
-    # in the same order as the query keys. However, this is not
-    # guaranteed, so we search the returned info for the desired key
-    cospawn = False
-    stop_on_exec = False
-    for item in myquery_data.info:
-        if PMIX_QUERY_SPAWN_SUPPORT == item['key']:
-            # see if the cospawn attribute is included
-            cospawn = PMIX_COSPAWN_APP in item['value']
-        elif PMIX_QUERY_DEBUG_SUPPORT == item['key']:
-            stop_on_exec = PMIX_DEBUG_STOP_ON_EXEC in item['value']
+    cospawn = PMIX_COSPAWN_APP in spawn
+    stop_on_exec = PMIX_DEBUG_STOP_ON_EXEC in debug
 
     # if cospawn is true, then we can launch both the app and the debugger
     # daemons at the same time
