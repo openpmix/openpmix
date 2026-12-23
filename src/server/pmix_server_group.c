@@ -3126,13 +3126,14 @@ pmix_status_t pmix_server_group(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
      * also keeps anything the client never committed out of the exchange.
      * Drop theirs, closing the gap so the array stays contiguous. A group
      * operation is made for all of its members, not for one requester,
-     * so any identity a member sent (pmix_server_is_identity_key) is
-     * dropped too. */
+     * so any identity a member sent is dropped too, and so is a
+     * collective status, which is ours to seed below
+     * (pmix_server_is_collective_key). */
     ncontrib = 0;
     PMIX_LOAD_PROCID(&self, peer->info->pname.nspace, peer->info->pname.rank);
     for (n = 0; n < ninf; n++) {
         if (PMIX_CHECK_KEY(&info[n], PMIX_PROC_INFO_ARRAY) ||
-            pmix_server_is_identity_key(info[n].key)) {
+            pmix_server_is_collective_key(info[n].key)) {
             PMIX_INFO_DESTRUCT(&info[n]);
             continue;
         }
