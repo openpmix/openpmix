@@ -97,6 +97,7 @@ static void accept_client(pmix_pending_connection_t *pnd);
 static void accept_tool(pmix_pending_connection_t *pnd);
 static void kick_tool_queue(void);
 static bool local_peer(pmix_pending_connection_t *pnd);
+static bool is_tool(pmix_pending_connection_t *pnd);
 static bool nspace_is_tools(pmix_namespace_t *nptr, uid_t uid, gid_t gid);
 
 /* Turn a connection away: tell the peer why, in the status it reads next,
@@ -202,13 +203,43 @@ pmix_status_t pmix_ptl_base_read_groups(pmix_peer_t *peer)
     return PMIX_SUCCESS;
 }
 
-/* Validate the credential the peer sent */
+/* Whether a tool of this uid may connect. A tool of another user is
+ * refused unless allowed. Not another user's: one of the server's own uid,
+ * root's, or that of the user the host named to PMIx_server_init */
+static bool tool_user_ok(uid_t uid)
+{
+    if (pmix_ptl_base.allow_foreign_tools || pmix_ptl_base_host_side_uid(uid)) {
+        return true;
+    }
+    pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                        "refusing a tool of uid %lu - this server does not accept "
+                        "tools of other users",
+                        (unsigned long) uid);
+    return false;
+}
+
+/* Validate the credential the peer sent. A tool the kernel says is of a
+ * user whose tools are not taken is refused first: neither its credential
+ * nor its groups, which may have to be asked of the group database, are
+ * looked at. A peer whose uid the kernel does not give is left to the
+ * security module */
 static pmix_status_t validate(pmix_pending_connection_t *pnd)
 {
     pmix_psec_module_t *psec = (pmix_psec_module_t *) pnd->psecmod;
     pmix_peer_t *peer = (pmix_peer_t *) pnd->peer;
     pmix_byte_object_t cred;
     pmix_status_t rc;
+
+    if (is_tool(pnd)) {
+        if (local_peer(pnd)) {
+            if (!tool_user_ok(pnd->uid)) {
+                return PMIX_ERR_NOT_SUPPORTED;
+            }
+        } else if (peer->tcp_owner_asked && PMIX_SUCCESS == peer->tcp_owner_rc &&
+                   !tool_user_ok(peer->tcp_owner)) {
+            return PMIX_ERR_NOT_SUPPORTED;
+        }
+    }
 
     cred.bytes = pnd->cred;
     cred.size = pnd->len;
@@ -2262,15 +2293,22 @@ static pmix_status_t read_client_info(pmix_pending_connection_t *pnd)
         PMIX_INFO_FREE(iblob, nblob);
         return rc;
     }
+    /* a value of another type than its key's is ignored */
     for (n = 0; n < nblob; n++) {
         if (PMIx_Check_key(iblob[n].key, PMIX_PROC_PID)) {
-            pnd->pid = iblob[n].value.data.pid;
+            if (PMIX_PID == iblob[n].value.type) {
+                pnd->pid = iblob[n].value.data.pid;
+            }
         } else if (PMIx_Check_key(iblob[n].key, PMIX_REALUID)) {
-            pnd->realuid = iblob[n].value.data.uint32;
-            pnd->realuid_given = true;
+            if (PMIX_UINT32 == iblob[n].value.type) {
+                pnd->realuid = iblob[n].value.data.uint32;
+                pnd->realuid_given = true;
+            }
         } else if (PMIx_Check_key(iblob[n].key, PMIX_REALGID)) {
-            pnd->realgid = iblob[n].value.data.uint32;
-            pnd->realgid_given = true;
+            if (PMIX_UINT32 == iblob[n].value.type) {
+                pnd->realgid = iblob[n].value.data.uint32;
+                pnd->realgid_given = true;
+            }
         } else if (PMIx_Check_key(iblob[n].key, PMIX_PTL_TOKEN_KEY) && NULL == pnd->token &&
                    PMIX_STRING == iblob[n].value.type && NULL != iblob[n].value.data.string) {
             pnd->token = strdup(iblob[n].value.data.string);
@@ -2416,7 +2454,7 @@ static void accept_client(pmix_pending_connection_t *pnd)
  *
  * A socket can have closed before its receive handler has run to see it:
  * the close is read on the progress thread and a new connection arrives
- * on the listener thread, so a rank whose process died can connect again
+ * on it too, perhaps first, so a rank whose process died can connect again
  * - a process the host started again, say - before the server has seen
  * the first one go. Such a connection is handled as lost here, first, so
  * the new one is not refused as a second connection for the rank */
@@ -3132,6 +3170,12 @@ static pmix_status_t read_tool_info(pmix_pending_connection_t *pnd, void *ilist)
             }
             continue;
         }
+        if ((PMIx_Check_key(iptr[n].key, PMIX_REALUID) ||
+             PMIx_Check_key(iptr[n].key, PMIX_REALGID)) &&
+            PMIX_UINT32 != iptr[n].value.type) {
+            /* not a uid or gid: the host is not given it */
+            continue;
+        }
         PMIx_Info_list_xfer(ilist, &iptr[n]);
     }
     pmix_ptl_base_wipe_token_info(iptr, sz);
@@ -3198,14 +3242,9 @@ static void tool_settled(pmix_pending_connection_t *pnd, void *none, pmix_status
     PMIX_RELEASE(vpeer);
     pnd->peer = NULL;
 
-    /* a tool of another user is refused unless allowed. Not another
-     * user's: one of the server's own uid, root's, or that of the user
-     * the host named to PMIx_server_init */
-    if (!pmix_ptl_base.allow_foreign_tools && !pmix_ptl_base_host_side_uid(pnd->uid)) {
-        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                            "refusing a tool of uid %lu - this server does not accept "
-                            "tools of other users",
-                            (unsigned long) pnd->uid);
+    /* validate() has asked this of the uid the kernel gives; it holds of
+     * the identity settled on, too */
+    if (!tool_user_ok(pnd->uid)) {
         refuse(pnd, PMIX_ERR_NOT_SUPPORTED);
         return;
     }
