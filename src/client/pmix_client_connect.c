@@ -657,6 +657,12 @@ static pmix_status_t process_reply(pmix_buffer_t *buf)
             PMIX_DESTRUCT(&bkt);
             break;
         }
+        if (PMIX_UNLIKELY(NULL == nspace)) {
+            /* a blob for no namespace - give up here too */
+            rc = PMIX_ERR_BAD_PARAM;
+            PMIX_DESTRUCT(&bkt);
+            break;
+        }
         /* extract and process any proc-related info for this nspace */
         PMIX_GDS_STORE_JOB_INFO(rc, pmix_globals.mypeer, nspace, &bkt);
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {

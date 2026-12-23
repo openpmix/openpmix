@@ -1742,6 +1742,56 @@ static void test_mislabeled_info_arrays(void)
                PMIX_SUCCESS != rc);
         PMIX_RELEASE(buf);
     }
+    /* the two keys that carry a packed blob, with a value that is not one,
+     * and a map blob whose node entry is not a list of peers */
+    {
+        static const char *blobs[] = {PMIX_PROC_BLOB, PMIX_MAP_BLOB};
+        pmix_buffer_t *buf, map;
+        pmix_kval_t kv;
+        pmix_value_t val;
+        size_t one = 1, m;
+
+        for (m = 0; m < 2; m++) {
+            buf = PMIX_NEW(pmix_buffer_t);
+            val.type = PMIX_UINT32;
+            val.data.uint32 = 7;
+            kv.key = (char *) blobs[m];
+            kv.value = &val;
+            PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &kv, 1, PMIX_KVAL);
+            if (PMIX_SUCCESS == rc) {
+                PMIX_GDS_STORE_JOB_INFO(rc, pmix_globals.mypeer, "gds-nodeid-only", buf);
+            }
+            report(0 == m ? "job info whose PMIX_PROC_BLOB is not a byte object is rejected"
+                          : "job info whose PMIX_MAP_BLOB is not a byte object is rejected",
+                   PMIX_ERR_TYPE_MISMATCH == rc);
+            PMIX_RELEASE(buf);
+        }
+
+        PMIX_CONSTRUCT(&map, pmix_buffer_t);
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &map, &one, 1, PMIX_SIZE);
+        if (PMIX_SUCCESS == rc) {
+            val.type = PMIX_UINT32;
+            val.data.uint32 = 7;
+            kv.key = "gds-map-node";
+            kv.value = &val;
+            PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &map, &kv, 1, PMIX_KVAL);
+        }
+        buf = PMIX_NEW(pmix_buffer_t);
+        if (PMIX_SUCCESS == rc) {
+            val.type = PMIX_BYTE_OBJECT;
+            PMIX_UNLOAD_BUFFER(&map, val.data.bo.bytes, val.data.bo.size);
+            kv.key = PMIX_MAP_BLOB;
+            PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &kv, 1, PMIX_KVAL);
+            PMIX_BYTE_OBJECT_DESTRUCT(&val.data.bo);
+        }
+        if (PMIX_SUCCESS == rc) {
+            PMIX_GDS_STORE_JOB_INFO(rc, pmix_globals.mypeer, "gds-nodeid-only", buf);
+        }
+        report("job info whose PMIX_MAP_BLOB gives a node something other than a peer list "
+               "is rejected", PMIX_ERR_TYPE_MISMATCH == rc);
+        PMIX_RELEASE(buf);
+        PMIX_DESTRUCT(&map);
+    }
 }
 
 /* ------------------------------------------------------------------ */

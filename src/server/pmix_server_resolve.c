@@ -366,8 +366,10 @@ void pmix_server_locally_resolve_peers(int sd, short args, void *cbdata)
                 ++prs;
                 p = PMIx_Argv_split(prs, ',');
                 /* never write more entries than were allocated, whatever
-                 * the two passes make of a malformed peer list */
-                for (m = 0; NULL != p[m] && np < nalloc; m++) {
+                 * the two passes make of a malformed peer list - which may
+                 * hold a colon itself, leaving nothing after the last one
+                 * and so nothing to split */
+                for (m = 0; NULL != p && NULL != p[m] && np < nalloc; m++) {
                     PMIX_LOAD_NSPACE(pa[np].nspace, tmp[n]);
                     pa[np].rank = strtoul(p[m], NULL, 10);
                     ++np;
