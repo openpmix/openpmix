@@ -707,6 +707,8 @@ typedef struct {
     bool vouched;    // its file says it may be connected to unnamed - see pmix_ptl_base_check_server
     bool owner_known; // the file was opened, and its owner is...
     uid_t owner;      // ...this user - see pmix_ptl_base.rndz_owner_given
+    char *file;       // the file it was read from
+    bool gone;        // read from a fixed name, and the file says its server is gone
 } pmix_connection_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_connection_t);
 
@@ -768,6 +770,21 @@ PMIX_EXPORT pmix_status_t pmix_ptl_base_parse_uri_file(char *filename,
 PMIX_EXPORT pmix_status_t pmix_ptl_base_parse_rndz_file(char *filename,
                                                         bool optional,
                                                         pmix_list_t *connections);
+
+/* The servers whose files are at the system role's name `name` in the
+ * directories one is written in, in the order those are looked in - only
+ * sound files, of users whose system server this process takes, and the
+ * one to take is first: see pmix_ptl_base_running_first. Leaves
+ * `connections` empty when there is none; an error only for want of
+ * memory */
+PMIX_EXPORT pmix_status_t pmix_ptl_base_find_system(const char *name, pmix_list_t *connections);
+/* Where there is more than one connection, move the first whose server is
+ * not found to be gone to the front, leaving the rest in order. None is
+ * moved when all are. A server is gone when its file says so, or when
+ * nothing accepts connections at its local socket: that is connected to,
+ * and closed with nothing sent, only for a server whose wire formats and
+ * security mechanisms this process has one of */
+PMIX_EXPORT void pmix_ptl_base_running_first(pmix_list_t *connections);
 
 /* The address a URI names, from the transport whose scheme it has.
  * PMIX_ERR_NOT_SUPPORTED if no transport in use speaks it */

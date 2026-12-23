@@ -1043,13 +1043,14 @@ static pmix_status_t read_conn_file(conn_file_t *file, char *srvr, bool searched
     }
     /* for a search, whether the server that wrote it is gone: it passes
      * over such a file, so that the file of one still running is the one
-     * found */
-    gone = searched && pmix_ptl_base_server_gone(file->dirfd, file->name, file->st.st_uid, lock,
-                                                 pid);
+     * found. For a file at a fixed name it is only noted: the caller may
+     * have another to choose */
+    gone = !named && pmix_ptl_base_server_gone(file->dirfd, file->name, file->st.st_uid, lock,
+                                               pid);
     free(lock);
     fclose(file->fp);
     file->fp = NULL;
-    if (gone) {
+    if (gone && searched) {
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                             "pmix:tool: passing over %s - the server that wrote it is gone",
                             file->path);
@@ -1087,6 +1088,8 @@ static pmix_status_t read_conn_file(conn_file_t *file, char *srvr, bool searched
                                                                 "/proc/self/uid_map");
         cn->owner_known = true;
         cn->owner = file->st.st_uid;
+        cn->file = strdup(file->path);
+        cn->gone = gone;
         cn->bfrops = bfrops;
         cn->psec = psec;
         /* the local address is "<host>;<uri>": used only on the server's

@@ -1291,6 +1291,8 @@ static void ccon(pmix_connection_t *p)
     p->vouched = false;
     p->owner_known = false;
     p->owner = (uid_t) -1;
+    p->file = NULL;
+    p->gone = false;
 }
 static void dcon(pmix_connection_t *p)
 {
@@ -1306,6 +1308,7 @@ static void dcon(pmix_connection_t *p)
     free(p->local_uri);
     free(p->bfrops);
     free(p->psec);
+    free(p->file);
 }
 PMIX_EXPORT PMIX_CLASS_INSTANCE(pmix_connection_t,
                                 pmix_list_item_t,
