@@ -355,6 +355,12 @@ the callback's ``cbdata`` stays valid until it gives it - and until it
 does, the process's name stays held. A slow answer for a tool also
 delays every tool behind it.
 
+**Always answer, in the end.** The server keeps its record of a
+connection it asked about, with everything the process sent, until the
+host answers or the server is finalized. It neither limits nor reports
+how many it is keeping, so a host that loses requests without answering
+them makes the server grow by one record for each.
+
 A server finalized before the host has answered refuses the process with
 ``PMIX_ERR_UNREACH``. The host may still call the callback afterwards,
 once, as for any other answer; it does nothing but release the ``cbdata``.
@@ -437,8 +443,11 @@ synchronous call to the MUNGE daemon: while the daemon is slow to answer,
 the server handles nothing else - no other connection, and no request
 from a connected client. A credential a process of this release makes
 for the local socket is restricted to the server's uid, which the kernel
-names to it there (MUNGE's uid restriction). Over TCP - clients and tools
-of releases before v7.0 - the credential carries no such restriction.
+names to it there (MUNGE's uid restriction). The credential carries no such
+restriction over TCP - clients and tools of releases before v7.0 - nor
+where the process runs in a user namespace, a container's for one, that
+does not give the server's uid the same number as the namespace outside
+it: the MUNGE daemon could take the number for another user's.
 
 A server loads every component that is available and permitted, and
 uses for each peer the one that peer names. A server with no usable

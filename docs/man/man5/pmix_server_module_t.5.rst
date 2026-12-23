@@ -870,10 +870,13 @@ The array carries:
   kernel and against the client's registration.
 * ``PMIX_CRED_TYPE`` - the name of the security component that established
   them (``native``, ``munge``).
-* ``PMIX_PROC_PID`` - the client's pid. The client's PMIx library obtains it with
-  ``getpid()`` and sends it when it connects, since the kernel does not report the
-  pid at the other end of a TCP connection. A client in a container with its own
-  process-ID namespace sends its pid within that namespace.
+* ``PMIX_PROC_PID`` - the client's pid, as the server's kernel gives it, and so
+  one the host can use even where the client runs in a process-ID namespace of
+  its own. On the local socket it is the pid the kernel reports for the
+  connection; over TCP, where only a client of an earlier release connects, that
+  of the process the server found holding the connection. It is absent where
+  there is neither, as on a platform whose kernel reports none, and is never the
+  pid the client's library sent.
 * ``PMIX_REALUID`` and ``PMIX_REALGID`` - the client's real (as opposed to
   effective) user and group IDs, as the client's PMIx library sent them.
 * ``PMIX_TIMEOUT`` - the seconds the host is asked to answer within: what the

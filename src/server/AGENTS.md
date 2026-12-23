@@ -3639,18 +3639,15 @@ misbehave by design).
   borrowed member before releasing. Covered by
   `test/unit/singleton_register`.
 - **The server's own `mypeer->nptr` never reaches `pmix_globals.nspaces`,
-  and nothing depends on it.** The block in `PMIx_server_init` that would
-  prepend it is guarded on `NULL == mypeer->nptr`, which `pmix_rte_init`
-  has already made non-NULL — so it is dead, and the comment above it
-  ("ensure our own nspace is first on the list") describes an intent the
-  code does not carry out. This looks like it should break the
+  and nothing depends on it.** `pmix_rte_init` creates it, and
+  `PMIx_server_init` only fills it in. This looks like it should break the
   `PMIX_LAUNCHER_RNDZ_URI` path, where `job_data` stores our parent's
   reply under our own nspace and `hash_store_job_info` looks that nspace
   up on `pmix_globals.nspaces` before storing anything. It does not:
   `pmix_gds_hash_get_tracker(nspace, true)`, called immediately above
   that lookup, creates and appends the namespace itself. Verified by
-  instrumenting both sites. Do not "fix" the dead branch on the theory
-  that the lookup can fail.
+  instrumenting both sites. Do not add it to the list on the theory that
+  the lookup can fail.
 - **An unchecked `PMIX_*_CREATE` result followed straight by an unpack
   needs no NULL check.** `pmix_bfrops_base_unpack` screens `NULL == dst`
   and returns `PMIX_ERR_BAD_PARAM`, so the near-universal shape here —
