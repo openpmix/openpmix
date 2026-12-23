@@ -345,6 +345,20 @@ pmix_status_t pmix_pfexec_base_spawn_job(pmix_setup_caddy_t *fcd)
     return PMIX_SUCCESS;
 }
 
+/* Whether a namespace of this name is known here, or is that of a tool
+ * whose connection is waiting on the host */
+static bool nspace_taken(const char *name)
+{
+    pmix_namespace_t *nptr;
+
+    PMIX_LIST_FOREACH (nptr, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (NULL != nptr->nspace && 0 == strcmp(nptr->nspace, name)) {
+            return true;
+        }
+    }
+    return pmix_ptl_base_nspace_waiting(name);
+}
+
 void pmix_pfexec_base_spawn_proc(int sd, short args, void *cbdata)
 {
     pmix_setup_caddy_t *fcd = (pmix_setup_caddy_t *) cbdata;
@@ -400,12 +414,19 @@ void pmix_pfexec_base_spawn_proc(int sd, short args, void *cbdata)
         goto complete;
     }
 
-    /* create a namespace for the new job */
-    memset(tmp, 0, 2048);
-    (void) pmix_snprintf(tmp, 2047, "%s:%lu", pmix_globals.myid.nspace,
-                    (unsigned long) pmix_pfexec_globals.nextid);
+    /* create a namespace for the new job: ours and a number, passing over
+     * one that is taken. A name too long for a namespace would be cut
+     * short, and could then be another job's */
+    do {
+        (void) pmix_snprintf(tmp, sizeof(tmp), "%s:%lu", pmix_globals.myid.nspace,
+                             (unsigned long) pmix_pfexec_globals.nextid);
+        if (PMIX_MAX_NSLEN < strlen(tmp)) {
+            rc = PMIX_ERR_BAD_PARAM;
+            goto complete;
+        }
+        ++pmix_pfexec_globals.nextid;
+    } while (nspace_taken(tmp));
     PMIX_LOAD_NSPACE(nspace, tmp);
-    ++pmix_pfexec_globals.nextid;
 
     /* add the nspace to the server global list */
     nptr = PMIX_NEW(pmix_namespace_t);
