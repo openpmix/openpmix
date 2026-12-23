@@ -933,6 +933,10 @@ PMIX_EXPORT void pmix_server_peer_finalized(pmix_peer_t *peer);
  * builds them again */
 PMIX_EXPORT void pmix_server_tool_departed(pmix_peer_t *peer);
 
+/* Is any process connected to this server under this name? Progress
+ * thread only */
+PMIX_EXPORT bool pmix_server_tool_connected(const pmix_proc_t *proc);
+
 PMIX_EXPORT pmix_status_t pmix_server_fabric_register(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
                                                       pmix_info_cbfunc_t cbfunc);
 

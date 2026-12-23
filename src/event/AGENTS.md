@@ -448,10 +448,21 @@ Do not confuse them:
   limit replaces the source's own oldest entry, whether or not the
   cache is full. Entries are checked out (and
   released) when all custom targets have been notified, on eviction,
-  and - outside a server only - when replayed to a new local
+  when the self-started tool that generated them leaves (`from_tool`,
+  below), and - outside a server only - when replayed to a new local
   registration. A server keeps a replayed entry: its cache also holds
   the events it keeps for its local clients, and a handler the server
   registers for itself must not take an event from them.
+
+  `cd->from_tool` marks an event raised by or for a self-started tool
+  connected here; `notify_event` sets it. `pmix_server_tool_departed()`
+  drops those entries, matched by the source's exact name, once no
+  connection of that name is left. `_notify_client_event` does not cache
+  one whose tool has gone while it was queued. A
+  `PMIX_GROUP_CONSTRUCT_COMPLETE` or `_ABORT` raised for a tool is not
+  marked: it is the invitation's outcome, which the members wait on, and
+  an abort may be raised because the tool left. Covered by
+  `test/unit/tool_events.c`.
 
   Three places check an event in, and knowing which is which saves
   re-deriving it: `_notify_client_event` parks **every** event a server
@@ -555,7 +566,10 @@ Things that are easy to get wrong here:
   delivers has one.** `pmix_server_event_recvd_from_client` stamps a
   client's or tool's event with the connection's identity, replacing
   whatever it sent, before the event reaches
-  `pmix_server_notify_event_from_peer()`. A host relays that stamp to
+  `pmix_server_notify_event_from_peer()`. An event the server raises for a peer - a monitor's alert, a group
+  invitation, its outcome, or the answer to one - is stamped with
+  `pmix_server_add_requester_id()` by the code that raises it, which then
+  calls `pmix_server_notify_event_for_peer()`. A host relays that stamp to
   other servers. `notify_event` - the one place every server-side event
   enters - stamps any event that arrives without a `PMIX_USERID` with
   the server's own user, and its group if it names none: that is an

@@ -1916,16 +1916,24 @@ static pmix_server_invite_t *find_invite(const char *grpid)
     return NULL;
 }
 
-/* Raise one event, from the progress thread, on behalf of the leader. */
+/* Raise one event, from the progress thread, on behalf of the leader. The
+ * leader's identity is added to the info, which may move it */
 static void invite_raise(pmix_server_invite_t *inv, pmix_status_t code,
-                         pmix_info_t *info, size_t ninfo)
+                         pmix_info_t **info, size_t *ninfo)
 {
     pmix_status_t rc;
 
-    /* proxy: we raised this for the leader, so it has to be posted up to
-     * the host as well - the members are not all on this node */
-    rc = pmix_server_notify_event_proxy(code, &inv->leader, PMIX_RANGE_CUSTOM,
-                                        info, ninfo, true, NULL, NULL);
+    /* the user and groups of the leader decide which members the event may
+     * reach, here and on every node the host relays it to */
+    rc = pmix_server_add_requester_id(inv->leader_peer, info, ninfo);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        return;
+    }
+    /* we raised this for the leader, so it has to be posted up to the host
+     * as well - the members are not all on this node */
+    rc = pmix_server_notify_event_for_peer(inv->leader_peer, code, &inv->leader,
+                                           PMIX_RANGE_CUSTOM, *info, *ninfo, NULL, NULL);
     if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
         PMIX_ERROR_LOG(rc);
     }
@@ -2076,9 +2084,13 @@ static void invite_broadcast(pmix_server_invite_t *inv)
          * holds it here: the record said so. Abort for everyone who joined
          * rather than announce a second group under the one ID - info[0]
          * already ranges them */
-        PMIX_INFO_DESTRUCT(&info[1]);
+        while (1 < ninfo) {
+            --ninfo;
+            PMIX_INFO_DESTRUCT(&info[ninfo]);
+        }
         PMIX_INFO_LOAD(&info[1], PMIX_GROUP_ID, inv->grpid, PMIX_STRING);
-        invite_raise(inv, PMIX_GROUP_CONSTRUCT_ABORT, info, 2);
+        ninfo = 2;
+        invite_raise(inv, PMIX_GROUP_CONSTRUCT_ABORT, &info, &ninfo);
         PMIX_INFO_FREE(info, ninfo);
         PMIX_PROC_FREE(members, nmembers);
         invite_done(inv);
@@ -2087,7 +2099,7 @@ static void invite_broadcast(pmix_server_invite_t *inv)
         PMIX_ERROR_LOG(rc);
     }
 
-    invite_raise(inv, PMIX_GROUP_CONSTRUCT_COMPLETE, info, n);
+    invite_raise(inv, PMIX_GROUP_CONSTRUCT_COMPLETE, &info, &ninfo);
 
     PMIX_INFO_FREE(info, ninfo);
     PMIX_PROC_FREE(members, nmembers);
@@ -2176,6 +2188,7 @@ static void invite_ctxid_cb(pmix_status_t status, pmix_info_t *info, size_t ninf
 static void invite_abort(pmix_server_invite_t *inv)
 {
     pmix_info_t *info = NULL;
+    size_t ninfo = 2;
     pmix_status_t rc;
 
     inv->completed = true;
@@ -2197,8 +2210,8 @@ static void invite_abort(pmix_server_invite_t *inv)
         return;
     }
     PMIX_INFO_LOAD(&info[1], PMIX_GROUP_ID, inv->grpid, PMIX_STRING);
-    invite_raise(inv, PMIX_GROUP_CONSTRUCT_ABORT, info, 2);
-    PMIX_INFO_FREE(info, 2);
+    invite_raise(inv, PMIX_GROUP_CONSTRUCT_ABORT, &info, &ninfo);
+    PMIX_INFO_FREE(info, ninfo);
     invite_done(inv);
 }
 
@@ -2285,8 +2298,9 @@ static void invite_complete(pmix_server_invite_t *inv)
         }
         PMIX_INFO_LOAD(&info[1], PMIX_GROUP_ID, inv->grpid, PMIX_STRING);
         PMIX_INFO_LOAD(&info[2], PMIX_EVENT_AFFECTED_PROC, &inv->members[i], PMIX_PROC);
-        invite_raise(inv, PMIX_GROUP_INVITE_FAILED, info, 3);
-        PMIX_INFO_FREE(info, 3);
+        ninfo = 3;
+        invite_raise(inv, PMIX_GROUP_INVITE_FAILED, &info, &ninfo);
+        PMIX_INFO_FREE(info, ninfo);
         info = NULL;
     }
 
@@ -2495,6 +2509,7 @@ pmix_status_t pmix_server_group_invite(pmix_server_caddy_t *cd,
     bool optional = false, assignid = false, haveendpts = false;
     pmix_server_invite_t *inv = NULL;
     pmix_info_t *info = NULL;
+    size_t ninfo = 3;
     struct timeval tv;
     pmix_namespace_t *nptr, *ns;
 
@@ -2777,7 +2792,7 @@ pmix_status_t pmix_server_group_invite(pmix_server_caddy_t *cd,
      * Left on the list it answers nobody, refuses the group id with
      * PMIX_ERR_EXISTS for the life of the server, and - with no timeout
      * armed - never comes off again. */
-    PMIX_INFO_CREATE(info, 3);
+    PMIX_INFO_CREATE(info, ninfo);
     if (NULL == info) {
         rc = PMIX_ERR_NOMEM;
         invite_done(inv);
@@ -2794,7 +2809,7 @@ pmix_status_t pmix_server_group_invite(pmix_server_caddy_t *cd,
     /* only non-default handlers are interested */
     PMIX_INFO_LOAD(&info[1], PMIX_EVENT_NON_DEFAULT, NULL, PMIX_BOOL);
     PMIX_INFO_LOAD(&info[2], PMIX_GROUP_ID, inv->grpid, PMIX_STRING);
-    invite_raise(inv, PMIX_GROUP_INVITED, info, 3);
+    invite_raise(inv, PMIX_GROUP_INVITED, &info, &ninfo);
     rc = PMIX_SUCCESS;
 
     /* a single-member invitation is already resolved */
@@ -2805,7 +2820,7 @@ pmix_status_t pmix_server_group_invite(pmix_server_caddy_t *cd,
 
 done:
     if (NULL != info) {
-        PMIX_INFO_FREE(info, 3);
+        PMIX_INFO_FREE(info, ninfo);
     }
     if (NULL != inv) {
         /* never got as far as the list */
@@ -2934,9 +2949,16 @@ pmix_status_t pmix_server_group_join(pmix_server_caddy_t *cd,
     }
 
     PMIX_LOAD_PROCID(&source, cd->peer->info->pname.nspace, cd->peer->info->pname.rank);
-    /* proxy: raised for our client, and the leader is very likely on
-     * another node, so it has to go up to the host */
-    rc = pmix_server_notify_event_proxy(code, &source, range, info, ninfo, true, NULL, NULL);
+    /* the user and groups of the client that answered go with it */
+    rc = pmix_server_add_requester_id(cd->peer, &info, &ninfo);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        goto done;
+    }
+    /* raised for our client, and the leader is very likely on another
+     * node, so it has to go up to the host */
+    rc = pmix_server_notify_event_for_peer(cd->peer, code, &source, range, info, ninfo, NULL,
+                                           NULL);
     if (PMIX_OPERATION_SUCCEEDED == rc) {
         rc = PMIX_SUCCESS;
     }

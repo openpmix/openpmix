@@ -144,7 +144,9 @@ detail, so the ``info`` array may be ``NULL``.
 
 An event delivered by the process's PMIx server carries ``PMIX_USERID`` and
 ``PMIX_GRPID`` in its ``info``, naming the user who raised it |mdash| the
-server's own user for an event the server or its host raised. The server
+server's own user for an event the server or its host raised, except that a
+group invitation, its outcome, and an answer to one name the user of the
+process that invited or answered. The server
 delivers an event raised by another user only if that user may access this
 process's job (see :ref:`PMIx_Notify_event(3) <man3-PMIx_Notify_event>`), so
 registering a handler does not by itself admit events from other users'
