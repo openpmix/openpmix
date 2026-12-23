@@ -552,15 +552,12 @@ static int var_set_string(pmix_mca_base_var_t *var, char *value)
 
     /* Replace all instances of ~/ in a path-style string with the
        user's home directory. This may be handled by the enumerator
-       in the future. */
-    if (0 == strncmp(value, "~/", 2)) {
-        if (NULL != home) {
-            ret = pmix_asprintf(&value, "%s/%s", home, value + 2);
-            if (0 > ret) {
-                return PMIX_ERROR;
-            }
-        } else {
-            value = strdup(value + 2);
+       in the future. With no home directory the ~/ stays as it was given:
+       without it, the rest would be a path under the working directory */
+    if (NULL != home && 0 == strncmp(value, "~/", 2)) {
+        ret = pmix_asprintf(&value, "%s/%s", home, value + 2);
+        if (0 > ret) {
+            return PMIX_ERROR;
         }
     } else {
         value = strdup(value);
@@ -570,11 +567,11 @@ static int var_set_string(pmix_mca_base_var_t *var, char *value)
         return PMIX_ERR_OUT_OF_RESOURCE;
     }
 
-    while (NULL != (tmp = strstr(value, ":~/"))) {
+    while (NULL != home && NULL != (tmp = strstr(value, ":~/"))) {
         tmp[0] = '\0';
         tmp += 3;
 
-        ret = pmix_asprintf(&tmp, "%s:%s%s%s", value, home ? home : "", home ? "/" : "", tmp);
+        ret = pmix_asprintf(&tmp, "%s:%s/%s", value, home, tmp);
 
         free(value);
 

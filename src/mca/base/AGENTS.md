@@ -349,7 +349,7 @@ is the catalogue of loadable plugins, built once at
 `PMIX_HAVE_PDL_SUPPORT` is set — the entire file is `#if`'d, and the
 `#else` arms return `PMIX_ERR_NOT_SUPPORTED` or do nothing.
 
-Two things about it repay attention:
+Three things about it repay attention:
 
 - **`pmix_mca_base_component_path` is a `;`-delimited list of
   `project@path` entries**, not a plain path. It is assembled in
@@ -358,6 +358,14 @@ Two things about it repay attention:
   as `add_path` — so **its content is partly user-supplied** and the
   parser may not assume the `@` is present or that the project name fits
   any particular buffer.
+- **A process running as root checks two of those** when it opens, by the
+  rule a parameter file is held to (`pmix_util_plugin_dir_unsound()`):
+  `~/.pmix/components` is left out, with a message, if it fails, and a
+  directory the parameter names is reported and fails the open. A sticky
+  directory is no exception here - it keeps others from replacing what it
+  holds, not from adding to it. `$pmixlibdir` and `add_path` are not
+  checked. A build tree root tests from is named by that parameter, so its
+  directories may not be group-writable.
 - **A repository item's `project` string belongs to the caller.**
   `process_repository_item()` receives it as the `void *data` cookie of
   `pmix_pdl_foreachfile()`, and `pmix_mca_base_component_repository_init()`

@@ -142,6 +142,46 @@ static int drop_caps(void)
 }
 #    endif
 
+/* the highest signal number, where the platform says */
+#    if defined(NSIG)
+#        define PMIX_RUNAS_NSIG NSIG
+#    elif defined(_NSIG)
+#        define PMIX_RUNAS_NSIG _NSIG
+#    else
+#        define PMIX_RUNAS_NSIG 65
+#    endif
+
+/* Set every signal the process we are embedded in handles back to its
+ * default action. A handler belongs to that process: it acts on state the
+ * child has only a copy of, and descriptors the child shares. A signal
+ * that is ignored stays ignored. The numbers a platform keeps for itself
+ * are refused by sigaction(), and left */
+static void default_handlers(void)
+{
+    struct sigaction now, dfl;
+    int n, max = PMIX_RUNAS_NSIG;
+
+#    ifdef SIGRTMAX
+    /* not every platform counts the real-time signals in NSIG */
+    if (SIGRTMAX >= max) {
+        max = SIGRTMAX + 1;
+    }
+#    endif
+
+    memset(&dfl, 0, sizeof(dfl));
+    dfl.sa_handler = SIG_DFL;
+    (void) sigemptyset(&dfl.sa_mask);
+    for (n = 1; n < max; n++) {
+        if (0 != sigaction(n, NULL, &now)) {
+            continue;
+        }
+        if (0 != (now.sa_flags & SA_SIGINFO) ||
+            (SIG_DFL != now.sa_handler && SIG_IGN != now.sa_handler)) {
+            (void) sigaction(n, &dfl, NULL);
+        }
+    }
+}
+
 /* reap what has finished; keep what has not */
 static void sweep_unreaped(void)
 {
@@ -363,6 +403,7 @@ static int run_as(uid_t uid, gid_t gid, const gid_t *gids, size_t ngids, bool wa
     gid_t *glist;
     size_t gmax, nglist;
     bool same;
+    sigset_t all, mask;
 #endif
     int rc;
 
@@ -423,7 +464,14 @@ static int run_as(uid_t uid, gid_t gid, const gid_t *gids, size_t ngids, bool wa
         (void) pmix_fd_set_cloexec(sv[0]);
         (void) pmix_fd_set_cloexec(sv[1]);
     }
+    /* no signal is delivered to the child until default_handlers() has
+     * run there */
+    (void) sigfillset(&all);
+    (void) pthread_sigmask(SIG_SETMASK, &all, &mask);
     pid = fork();
+    if (0 != pid) {
+        (void) pthread_sigmask(SIG_SETMASK, &mask, NULL);
+    }
     if (0 > pid) {
         close(sv[0]);
         close(sv[1]);
@@ -436,6 +484,8 @@ static int run_as(uid_t uid, gid_t gid, const gid_t *gids, size_t ngids, bool wa
          * and running the parent's atexit handlers would tear down a
          * library that is still very much alive in the parent. */
         pmix_util_runas_child = true;
+        default_handlers();
+        (void) pthread_sigmask(SIG_SETMASK, &mask, NULL);
         close(sv[0]);
         if (same) {
             /* nothing to drop, and an unprivileged process could not
