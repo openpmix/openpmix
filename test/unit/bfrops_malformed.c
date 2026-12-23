@@ -1678,6 +1678,53 @@ static void test_payload_over_2gib(void)
 /* The refusal explains itself through show_help, and a topic missing
  * from the help file would replace that with "could not find that help
  * reference" on exactly the path an operator most needs to read */
+/* An integer packed at another width than ours is unpacked into an array
+ * of the sender's width and converted from there. That array is the
+ * unpack's own, so it is charged - and values that fit still arrive. A pid
+ * carries its width as a type code ahead of the values, and each value is
+ * packed the same way whatever the code says, so a buffer from such a
+ * sender is one of ours with the code changed. */
+static void test_converted_integers_are_charged(void)
+{
+    enum { NVALS = 16 };
+    const uint8_t other = (sizeof(pid_t) == sizeof(uint64_t)) ? PMIX_UINT32 : PMIX_UINT64;
+    const size_t held = NVALS * ((PMIX_UINT32 == other) ? sizeof(uint32_t) : sizeof(uint64_t));
+    unsigned int saved_k = pmix_bfrops_globals.max_unpack_expansion;
+    pid_t in[NVALS], out[NVALS];
+    pmix_data_buffer_t buf;
+    pmix_status_t rc, rc2 = PMIX_ERROR;
+    bool ok = false;
+    char *code;
+    int n;
+
+    for (n = 0; n < NVALS; n++) {
+        in[n] = n + 1;
+        out[n] = 0;
+    }
+    PMIX_DATA_BUFFER_CONSTRUCT(&buf);
+    rc = PMIx_Data_pack(NULL, &buf, in, NVALS, PMIX_PID);
+    if (PMIX_SUCCESS == rc && NVALS < buf.bytes_used) {
+        /* each of these small values is one byte, and the code the byte
+         * ahead of them */
+        code = buf.base_ptr + buf.bytes_used - NVALS - 1;
+        if (BFROP_TYPE_PID_T == code[0]) {
+            code[0] = (char) other;
+            pmix_bfrops_globals.max_unpack_expansion = 0;
+            rc = unpack_under_cap(&buf, held - 1, out, NVALS, PMIX_PID);
+            rc2 = unpack_under_cap(&buf, held, out, NVALS, PMIX_PID);
+            pmix_bfrops_globals.max_unpack_expansion = saved_k;
+            ok = (PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER == rc && PMIX_SUCCESS == rc2 &&
+                  0 == memcmp(in, out, sizeof(in)));
+        }
+    }
+    if (!ok) {
+        fprintf(stdout, "    under %lu bytes: %s; under %lu: %s\n", (unsigned long) held - 1,
+                PMIx_Error_string(rc), (unsigned long) held, PMIx_Error_string(rc2));
+    }
+    PMIX_DATA_BUFFER_DESTRUCT(&buf);
+    report("integers converted from another width are charged, and arrive", ok);
+}
+
 static void test_budget_help_topic(void)
 {
     char *s = pmix_show_help_string("help-pmix-runtime.txt", "bfrops:unpack_budget", false,
@@ -2500,6 +2547,7 @@ int main(int argc, char **argv)
     test_densest_valid_messages_unpack();
     test_size_cap_bounds_the_total();
     test_fixed_structs_are_charged();
+    test_converted_integers_are_charged();
     test_modex_under_default_limits();
     test_payloads_in_pieces();
     test_payload_over_2gib();
