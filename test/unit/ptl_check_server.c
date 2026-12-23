@@ -32,6 +32,9 @@
  * Where there is no table to ask (pmix_util_getid_test_no_tcp_table), a
  * server is refused unless its file vouches for it, and taken if it does.
  *
+ * A server that is taken is recorded as running as the user the kernel
+ * names, or as (uid_t) -1 where it names none.
+ *
  * And the decision itself (pmix_ptl_base_judge_server), apart from any
  * socket, with fake map files standing in for /proc/self/uid_map and
  * gid_map: an id mapped into our user namespace and one from outside it,
@@ -234,6 +237,10 @@ static void test_uid_lists(uid_t me)
     pmix_ptl_base.server_uids = saved;
 }
 
+/* what the last check recorded of the server's user */
+static uid_t noted_uid = 0;
+static gid_t noted_gid = 0;
+
 static pmix_status_t check_sd_as(int sd, bool vouched, const pmix_ptl_uid_list_t *required)
 {
     pmix_peer_t *peer;
@@ -242,7 +249,10 @@ static pmix_status_t check_sd_as(int sd, bool vouched, const pmix_ptl_uid_list_t
     peer = PMIX_NEW(pmix_peer_t);
     peer->sd = sd; /* closed when the peer is released */
     peer->transport = NULL;
+    peer->info = PMIX_NEW(pmix_rank_info_t);
     rc = pmix_ptl_base_check_server(peer, false, 0, 0, vouched, required);
+    noted_uid = peer->info->uid;
+    noted_gid = peer->info->gid;
     PMIX_RELEASE(peer);
     return rc;
 }
@@ -277,6 +287,8 @@ static void test_no_table(const struct sockaddr_in *addr, int ls)
     rc = (0 > sd) ? PMIX_ERROR : check_sd_vouched(sd, true);
     report("no table: a server its file vouches for is taken", PMIX_SUCCESS == rc,
            PMIx_Error_string(rc));
+    report("no table: ...and recorded as a user we do not know",
+           (uid_t) -1 == noted_uid && (gid_t) -1 == noted_gid, "recorded as one");
     if (0 <= as) {
         close(as);
     }
@@ -839,6 +851,8 @@ int main(void)
     rc = (0 > sd) ? PMIX_ERROR : check_sd_as(sd, false, UIDS(geteuid()));
     report("required: a server of the uid PMIX_SERVER_UID names is taken", PMIX_SUCCESS == rc,
            PMIx_Error_string(rc));
+    report("a server is recorded as the user the kernel names, with no group over TCP",
+           geteuid() == noted_uid && (gid_t) -1 == noted_gid, "recorded as another");
     if (0 <= as) {
         close(as);
     }

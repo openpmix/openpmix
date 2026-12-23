@@ -1163,6 +1163,13 @@ server path; a client has its own, simpler one (`ptl_base_client.c`).
   transport what the kernel says of the far end, and
   `pmix_ptl_base_judge_server()` decides - a function of the answer and
   the map files alone, so `ptl_check_server.c` tests it with fake maps:
+  - **The answer is recorded.** `record_server_user()` puts the uid and
+    gid the kernel gave in the server's `peer->info`, and `-1` for one it
+    did not name: the gid over TCP, and both for a server taken only
+    because its source vouches for it - not the 0 a new
+    `pmix_rank_info_t` has, which is a user. A launcher, a server as well
+    as a tool, reads them for a request from its own server
+    (`pmix_server_peer_may_relay`).
   - **Can the answer be used?** Not when there is none - over TCP, no
     table (`PMIX_ERR_NOT_SUPPORTED`, which
     `pmix_util_getid_test_no_tcp_table` makes every answer in a test,
