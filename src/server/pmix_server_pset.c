@@ -218,6 +218,28 @@ pmix_status_t PMIx_server_define_process_set(const pmix_proc_t *members, size_t 
     return rc;
 }
 
+/* see pmix_server_ops.h */
+void pmix_server_pset_purge(const char *nspace)
+{
+    pmix_pset_t *ps, *next;
+    size_t n, kept;
+
+    PMIX_LIST_FOREACH_SAFE (ps, next, &pmix_server_globals.psets, pmix_pset_t) {
+        /* compared exactly - PMIX_CHECK_NSPACE takes an empty name for a
+         * match of any */
+        for (n = 0, kept = 0; n < ps->nmembers; n++) {
+            if (0 != strncmp(ps->members[n].nspace, nspace, PMIX_MAX_NSLEN)) {
+                ps->members[kept++] = ps->members[n];
+            }
+        }
+        ps->nmembers = kept;
+        if (0 == kept) {
+            pmix_list_remove_item(&pmix_server_globals.psets, &ps->super);
+            PMIX_RELEASE(ps);
+        }
+    }
+}
+
 static void psetdel(int sd, short args, void *cbdata)
 {
     /* the PMIx server needs to delete the process set from its list */

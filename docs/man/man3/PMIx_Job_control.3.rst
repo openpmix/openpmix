@@ -182,8 +182,16 @@ Optional for supporting host environments:
   be provisioned.
 * ``PMIX_JOB_CTRL_PREEMPTIBLE`` (bool) |mdash| register the job as available for
   preemption.
-* ``PMIX_JOB_CTRL_DEFINE_PSET`` (char*) |mdash| process set name to be assigned
-  to the target processes.
+* ``PMIX_JOB_CTRL_DEFINE_PSET`` (char*) |mdash| define a process set with the
+  given name, whose members are the target processes. The host may refuse a name
+  that is already in use. The request completes once the set is defined, so its
+  name and members can be queried from then on.
+* ``PMIX_JOB_CTRL_DELETE_PSET`` (char*) |mdash| delete the process set with the
+  given name. The set is identified by its name alone, so any targets are
+  ignored, and its members are not affected. The request completes once the set
+  is gone, and the name can then be used again: to change the members of a set,
+  delete it and then define it with the new ones. Another requester may define a
+  set of that name in between.
 * ``PMIX_JOB_CTRL_SEP`` (bool) |mdash| separate the specified namespace from its
   parent |mdash| i.e., allow the two to terminate independently.
 * ``PMIX_REQUESTOR`` (pmix_proc_t\*) |mdash| identifier of the process on whose
@@ -209,6 +217,10 @@ for processing and the final status will be delivered to ``cbfunc``.
 * ``PMIX_ERR_NO_PERMISSIONS`` |mdash| cleanup directives name a job the
   caller's user may not access, or the host refused the request. See
   :doc:`/hosts/access-control`.
+* ``PMIX_ERR_EXISTS`` |mdash| the host refused to define a process set because
+  the name is in use.
+* ``PMIX_ERR_NOT_FOUND`` |mdash| the host has no process set of the name to be
+  deleted.
 * ``PMIX_ERR_NOT_SUPPORTED`` |mdash| the operation is not supported (for example,
   a server whose host environment provides no job control module).
 * ``PMIX_ERR_UNREACH`` |mdash| the local PMIx server could not be reached.
@@ -248,6 +260,9 @@ delivered to the affected processes.
    :ref:`PMIx_Process_monitor(3) <man3-PMIx_Process_monitor>`,
    :ref:`PMIx_Allocation_request(3) <man3-PMIx_Allocation_request>`,
    :ref:`PMIx_Session_control(3) <man3-PMIx_Session_control>`,
+   :ref:`PMIx_server_define_process_set(3) <man3-PMIx_server_define_process_set>`,
+   :ref:`PMIx_server_delete_process_set(3) <man3-PMIx_server_delete_process_set>`,
+   :ref:`pctrl(1) <man1-pctrl>`,
    :ref:`pmix_info_t(5) <man5-pmix_info_t>`,
    :ref:`pmix_status_t(5) <man5-pmix_status_t>`,
    :ref:`pmix_proc_t(5) <man5-pmix_proc_t>`

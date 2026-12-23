@@ -73,6 +73,7 @@ static struct option pctrlptions[] = {
     PMIX_OPTION_DEFINE(PMIX_CLI_RESTART, PMIX_ARG_REQD),
     PMIX_OPTION_DEFINE(PMIX_CLI_CHKPT, PMIX_ARG_REQD),
     PMIX_OPTION_DEFINE(PMIX_CLI_PSET_NAME, PMIX_ARG_REQD),
+    PMIX_OPTION_DEFINE(PMIX_CLI_DELETE_PSET, PMIX_ARG_REQD),
     PMIX_OPTION_DEFINE(PMIX_CLI_TARGETS, PMIX_ARG_REQD),
 
     PMIX_OPTION_END
@@ -112,7 +113,7 @@ int main(int argc, char **argv)
     void *options;
     pmix_cli_result_t results;
     pmix_cli_item_t *opt;
-    size_t n, ntargets;
+    size_t n, ntargets = 0;
     pmix_rank_t rank = 0;
     char hostname[PMIX_PATH_MAX], *kptr;
     int sigval;
@@ -157,19 +158,23 @@ int main(int argc, char **argv)
     }
 
     // check for common required command line option
-    if (NULL == (opt = pmix_cmd_line_get_param(&results, PMIX_CLI_TARGETS))) {
-        // must tell us the targets for the operation
+    opt = pmix_cmd_line_get_param(&results, PMIX_CLI_TARGETS);
+    if (NULL != opt) {
+        // save the targets
+        // convert the provided string to an array of pmix_proc_t
+        rc = convert_procs(opt->values[0], &darray);
+        if (PMIX_SUCCESS != rc) {
+            // report the error
+            exit(rc);
+        }
+        targets = (pmix_proc_t*)darray.array;
+        ntargets = darray.size;
+    } else if (NULL == pmix_cmd_line_get_param(&results, PMIX_CLI_DELETE_PSET)) {
+        // must tell us the targets for the operation - only the
+        // deletion of a pset has none, being named instead
+        fprintf(stderr, "%s: the --targets option is required\n", pmix_tool_basename);
         exit(1);
     }
-    // save the targets
-    // convert the provided string to an array of pmix_proc_t
-    rc = convert_procs(opt->values[0], &darray);
-    if (PMIX_SUCCESS != rc) {
-        // report the error
-        exit(rc);
-    }
-    targets = (pmix_proc_t*)darray.array;
-    ntargets = darray.size;
 
     // collect options for init
     options = PMIx_Info_list_start();
@@ -402,6 +407,16 @@ int main(int argc, char **argv)
     if (NULL != (opt = pmix_cmd_line_get_param(&results, PMIX_CLI_PSET_NAME))) {
         key = "DEFINE PSET";
         rc = PMIx_Info_list_add(options, PMIX_JOB_CTRL_DEFINE_PSET, opt->values[0], PMIX_STRING);
+        if (PMIX_SUCCESS != rc) {
+            fprintf(stderr, "PMIx info list add failed: %s\n", PMIx_Error_string(rc));
+            PMIx_Info_list_release(options);
+            goto done;
+        }
+    }
+
+    if (NULL != (opt = pmix_cmd_line_get_param(&results, PMIX_CLI_DELETE_PSET))) {
+        key = "DELETE PSET";
+        rc = PMIx_Info_list_add(options, PMIX_JOB_CTRL_DELETE_PSET, opt->values[0], PMIX_STRING);
         if (PMIX_SUCCESS != rc) {
             fprintf(stderr, "PMIx info list add failed: %s\n", PMIx_Error_string(rc));
             PMIx_Info_list_release(options);

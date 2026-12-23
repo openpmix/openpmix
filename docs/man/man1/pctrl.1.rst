@@ -98,7 +98,12 @@ OPTIONS
   when the processes were originally spawned.
 
 * ``--pset <arg0>``: Define a new process set (with the given name) whose
-  membership is comprised of the specified processes.
+  membership is comprised of the specified processes. The host may
+  refuse a name that is already in use. To change the membership of an existing
+  set, delete it and then define it again.
+
+* ``--delete-pset <arg0>``: Delete the process set with the given name. The
+  processes in the set are not affected. The ``--targets`` option is not needed.
 
 * ``--targets <arg0>``: Comma-delimited list of target processes for the
   requested job-control operation. Each process is identified as ``nspace:rank``;
@@ -126,6 +131,13 @@ Pause every process in the namespace ``myjob``::
 Forcibly terminate ranks 0 and 3 of ``myjob``::
 
    pctrl --targets myjob:0,myjob:3 --kill
+
+Define a process set, then change its members by deleting it and defining it
+again::
+
+   pctrl --targets myjob:0,myjob:1 --pset ocean
+   pctrl --delete-pset ocean
+   pctrl --targets myjob:0,myjob:1,myjob:2 --pset ocean
 
 
 .. seealso::

@@ -62,8 +62,7 @@ membership) so that it can later respond to client queries such as
 local clients to the new process set by generating a
 ``PMIX_PROCESS_SET_DEFINE`` event. Naming a process set that is already
 recorded *redefines* it: the previous membership is discarded and
-replaced by the one supplied here, which is the only way a host can
-change a set's membership. The event carries the ``PMIX_PSET_NAME``
+replaced by the one supplied here. The event carries the ``PMIX_PSET_NAME``
 attribute (the set name) and the ``PMIX_PSET_MEMBERS`` attribute (a
 ``pmix_data_array_t`` of the member ``pmix_proc_t`` identifiers).
 
@@ -100,6 +99,13 @@ NOTES
 This API is restricted to the server role and must be called only after a
 successful :ref:`PMIx_server_init(3) <man3-PMIx_server_init>`.
 
+A process can ask the host for a process set through
+:ref:`PMIx_Job_control(3) <man3-PMIx_Job_control>`, with the
+``PMIX_JOB_CTRL_DEFINE_PSET`` attribute. The host decides whether to grant
+the request, and calls this function on every server involved when it does.
+The library redefines a set whose name is already recorded, so a host that
+wants names to be unique must check for that before it calls.
+
 The host environment is responsible for ensuring consistent knowledge of
 process set membership across all involved PMIx servers, and for ensuring
 that process set names do not conflict with system-assigned namespaces
@@ -114,6 +120,7 @@ servers.
 .. seealso::
    :ref:`PMIx_server_init(3) <man3-PMIx_server_init>`,
    :ref:`PMIx_server_delete_process_set(3) <man3-PMIx_server_delete_process_set>`,
+   :ref:`PMIx_Job_control(3) <man3-PMIx_Job_control>`,
    :ref:`PMIx_Query_info(3) <man3-PMIx_Query_info>`,
    :ref:`pmix_proc_t(5) <man5-pmix_proc_t>`,
    :ref:`pmix_status_t(5) <man5-pmix_status_t>`

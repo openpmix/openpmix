@@ -246,9 +246,10 @@ not been posted yet, the request waits for a process that has not yet called
 * ``PMIX_IMMEDIATE`` asks the server, and returns what it holds at that moment.
 * ``PMIX_TIMEOUT`` limits the wait.
 
-What the process posted is no longer available once it has finalized, unless a
-fence collected it. The request then returns what remains, and
-``PMIX_ERR_NOT_FOUND`` if nothing does. A process asking about itself is
+Once the process has finalized, what it posted is no longer available from
+another node, unless a fence collected it. The request then returns what
+remains, and ``PMIX_ERR_NOT_FOUND`` if nothing does. On the process's own node,
+what it posted can be read until its namespace is deregistered. A process asking about itself is
 answered without asking the server, and sees what it has posted whether or not
 it has committed it.
 
@@ -431,8 +432,8 @@ available:
 
 **Process set membership**
 
-* ``PMIX_PSET_NAMES`` (pmix_data_array_t\*) |mdash| array of the string names of
-  the process sets in which the specified process is a member.
+* ``PMIX_PSET_NAMES`` (char*) |mdash| comma-delimited list of the names of the
+  process sets in which the specified process is a member.
 
 **Fabric locality**
 
