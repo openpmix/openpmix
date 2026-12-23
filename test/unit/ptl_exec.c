@@ -828,6 +828,31 @@ static int run_refused_script_tool(char *self)
     return case_script_tool(self, true);
 }
 
+/* one rank of a job is a client, and connected. Another, which has never
+ * connected, runs a tool with its environment. The tool comes up - as that
+ * rank where the job uses the datastore tools do, and otherwise under an
+ * identity the host gives it */
+static int run_other_rank_tool(char *self)
+{
+    client_t cl0, cl1;
+    int rc0, rc1;
+
+    refuse_new_tools = false;
+    if (PMIX_SUCCESS != start_server(2) || !start_client(self, 0, "holder", &cl0) ||
+        !hear(&cl0) || !start_client(self, 1, "idtool", &cl1)) {
+        return CHILD_SETUP;
+    }
+    rc1 = finish(&cl1);
+    if (!go(&cl0)) {
+        return CHILD_SETUP;
+    }
+    rc0 = finish(&cl0);
+    if (CHILD_PASS != rc0 || CHILD_PASS != rc1) {
+        return (CHILD_SETUP == rc0 || CHILD_SETUP == rc1) ? CHILD_SETUP : CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+
 /* a job script runs a client, which initializes and finalizes, then a
  * tool, both with the script's environment */
 static int run_script_client_tool(char *self)
@@ -1110,6 +1135,8 @@ int main(int argc, char **argv)
              run_script_tool, argv[0]);
     run_case("a tool with a connected rank's identity the host gives none is told it is taken",
              run_refused_script_tool, argv[0]);
+    run_case("a tool started as a rank of a job whose other rank is a client comes up",
+             run_other_rank_tool, argv[0]);
     run_case("a tool a job script runs after its client finalized is given an identity",
              run_script_client_tool, argv[0]);
     run_case("two tools a job script runs in turn, and no client, each take its rank",

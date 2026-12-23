@@ -691,7 +691,9 @@ is three messages:
    * the names of its ``psec`` components;
    * the names of its ``bfrops`` components, the one it prefers first;
    * the buffer type it prefers (one byte);
-   * the names of its ``gds`` components, the one it prefers first.
+   * the names of its ``gds`` components, the one it prefers first. A
+     tool, launcher or scheduler names ``hash`` alone, however it was
+     started.
 
    Each list is a one-byte count followed by that many names, each ending
    in a NUL. A list holds at most 16 names (``PMIX_PTL_OFFER_MAX_NAMES``)
@@ -715,9 +717,15 @@ is three messages:
      ``PMIX_ERR_NOT_SUPPORTED``. Otherwise - a new namespace, or a peer
      of another uid or gid - the first wire format the peer offers that
      the server has, and the peer's buffer type.
-   * **datastore:** the first the peer offers that the server has. It is
-     the peer's own; the first peer's also becomes its namespace's
-     default.
+   * **datastore:** the namespace's, if a peer of the namespace has
+     already connected and the peer is of that namespace, as for the wire
+     format - a client that does not offer it is refused with
+     ``PMIX_ERR_NOT_SUPPORTED``. Otherwise the first the peer offers that
+     the server has, which becomes its namespace's. A tool offers ``hash``
+     alone. One that names a namespace on another datastore - a job of
+     clients, whose environment the tool was started with - is told
+     ``PMIX_ERR_EXISTS``, as for a rank that is taken, and asks the host
+     for an identity of its own.
 
    The peer refuses a choice it did not offer: its init fails with
    ``PMIX_ERR_NOT_SUPPORTED``.

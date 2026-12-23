@@ -606,6 +606,23 @@ static pmix_rank_info_t *find_rank(pmix_namespace_t *nptr, pmix_rank_t rank)
     return NULL;
 }
 
+/* Whether a tool on the local socket uses the datastore of the namespace it
+ * is to join. One that does not has named a job of clients, as a tool a job
+ * script runs does, having the script's environment. A namespace holds
+ * tools or clients, not both, so the name is not the tool's to use */
+static bool datastore_fits(pmix_pending_connection_t *pnd, pmix_namespace_t *nptr)
+{
+    if (pnd->offered && NULL != nptr->compat.gds &&
+        nptr->compat.gds != (pmix_gds_base_module_t *) pnd->gdsmod) {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "tool %s:%u uses datastore %s, and its namespace %s",
+                            pnd->proc.nspace, pnd->proc.rank, pnd->gds,
+                            nptr->compat.gds->name);
+        return false;
+    }
+    return true;
+}
+
 /* A namespace's wire format is shared by all of its peers - what the
  * server packs for one it packs for every one. The first peer to connect
  * sets it, and a later one that disagrees cannot be served. */
@@ -1652,7 +1669,9 @@ static bool on_local_socket(pmix_pending_connection_t *pnd)
  *   with it: the namespace's, or the peer's;
  * - datastore: the namespace's if it has one and the peer is of that
  *   namespace, which the peer must then have offered, else the first the
- *   peer offered that the server has */
+ *   peer offered that the server has. A tool offers hash alone: where the
+ *   namespace it names has another, it is given hash, and refused that
+ *   name once its rank has been looked at (datastore_fits) */
 static pmix_status_t choose(pmix_pending_connection_t *pnd, char **psecs, char **bfrops,
                             char **gdss)
 {
@@ -1711,7 +1730,8 @@ static pmix_status_t choose(pmix_pending_connection_t *pnd, char **psecs, char *
         }
     }
 
-    if (NULL != nptr && NULL != nptr->compat.gds) {
+    if (NULL != nptr && NULL != nptr->compat.gds &&
+        (!is_tool(pnd) || offered(gdss, nptr->compat.gds->name))) {
         /* every peer of a namespace uses its datastore - and one that
          * needs the local socket cannot be used over another */
         if (nptr->compat.gds->local_only && !on_local_socket(pnd)) {
@@ -3816,6 +3836,13 @@ static void tool_identified(pmix_pending_connection_t *pnd, void *ilist, pmix_st
         pnd->nptr = nptr = fresh;
         pnd->nspace_created = true;
     }
+    /* A namespace on another datastore is one of clients. The tool is told
+     * what it is where a client has the rank, and falls back likewise to a
+     * namespace of its own */
+    if (!datastore_fits(pnd, nptr)) {
+        refuse(pnd, PMIX_ERR_EXISTS);
+        return;
+    }
     /* Its wire format must be its namespace's - checked after the rank, so
      * that a tool whose rank is taken is told that, and not that its
      * format does not fit: a tool started on a client's rank falls back
@@ -4075,6 +4102,10 @@ static void tool_answered(int sd, short args, void *cbdata)
     } else if (!nspace_listed(nptr)) {
         /* the host deregistered it while it decided */
         refuse_accepted(pnd, &id, PMIX_ERR_NOT_FOUND);
+        return;
+    }
+    if (!datastore_fits(pnd, nptr)) {
+        refuse_accepted(pnd, &id, PMIX_ERR_EXISTS);
         return;
     }
     if (!wire_format_fits(pnd, nptr)) {

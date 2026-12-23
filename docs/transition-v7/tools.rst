@@ -150,12 +150,24 @@ Launchers and output
   from a server of its own** - the one it connected to, or one it made
   its server with ``PMIx_tool_set_server`` - as it already did for
   output.
+* **A process that connected to the tool can be made its server only if
+  the tool would have connected to it**: it must run as the tool's own
+  user, or as one ``ptl_base_server_access`` names. Otherwise
+  ``PMIx_tool_set_server`` returns ``PMIX_ERR_INVALID_CRED``. A host that
+  makes a scheduler attached to it its server can name the users it
+  accepts, such as root, in the call, with ``PMIX_SERVER_UID``.
 * **The library does not relay on a tool's behalf any more.** A
   launcher that acts as a server for other tools passes their spawn and
   query requests to its own host's up-calls. With no up-call, a query
   is refused (``PMIX_ERR_NOT_SUPPORTED``). A spawn is started by a
   launcher attached to nothing, only for a requester of its own user,
   and refused by one attached to a server.
+* **Nor does it pass on events.** A tool that receives an event from a
+  server other than its primary runs its own handlers and sends the event
+  to the tools attached to it, but no longer sends it to its primary. To
+  pass one on, have the event handler give it to a thread of the tool's
+  own, which calls ``PMIx_tool_set_server`` and ``PMIx_Notify_event``. The
+  first of those cannot be called from the handler itself.
 * **stdin**: a tool forwarding stdin pauses on flow control from the
   server rather than failing.
 

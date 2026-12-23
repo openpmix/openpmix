@@ -27,8 +27,21 @@
  * itself not connected, since its primary is still itself; once it makes
  * that server its primary with PMIx_tool_set_server, it is connected.
  *
- * The tool runs in a forked child, which reports its own cases and exits
- * with the number that failed.
+ * Passing on: an event from another server, of a range that reaches past
+ * the node, runs the tool's handlers and goes no further: the tool's
+ * primary does not get it, though it does get one the tool raises after.
+ *
+ * Job data: a tool takes job data for its own namespace alone. A second
+ * tool's server answers its request with another namespace's name, and
+ * the tool's init fails with PMIX_ERR_INVALID_VAL.
+ *
+ * Datastore: a tool offers its server the hash datastore and no other,
+ * and refuses a choice of another. A third tool connects to a socket of
+ * ours, which reads the offer and chooses shmem3.
+ *
+ * Each tool runs in a forked child. The first reports its own cases and
+ * exits with the number that failed; the others hand back what their init
+ * returned.
  */
 
 #include "src/include/pmix_config.h"
@@ -39,12 +52,19 @@
 #include "src/client/pmix_client_ops.h"
 #include "src/include/pmix_globals.h"
 #include "src/mca/bfrops/bfrops.h"
+#include "src/mca/gds/base/base.h"
 #include "src/mca/ptl/base/base.h"
+#include "src/server/pmix_server_ops.h"
 
+#include <arpa/inet.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -54,6 +74,8 @@
 #define EV_KEY       "tool.servers.key"
 #define CODE_SAME    (PMIX_EXTERNAL_ERR_BASE - 31)
 #define CODE_OTHER   (PMIX_EXTERNAL_ERR_BASE - 32)
+#define CODE_PASSED  (PMIX_EXTERNAL_ERR_BASE - 33)
+#define CODE_OWN     (PMIX_EXTERNAL_ERR_BASE - 34)
 
 static int npass = 0;
 static int nfail = 0;
@@ -136,12 +158,12 @@ static pmix_peer_t *server_peer(const char *nspace, pmix_bfrops_module_t *bfrops
     return p;
 }
 
-static pmix_buffer_t *event_msg(pmix_peer_t *server, pmix_status_t code, const char *value)
+static pmix_buffer_t *event_msg(pmix_peer_t *server, pmix_status_t code, const char *value,
+                                pmix_data_range_t range)
 {
     pmix_buffer_t *msg = PMIX_NEW(pmix_buffer_t);
     pmix_cmd_t cmd = PMIX_NOTIFY_CMD;
     pmix_proc_t source;
-    pmix_data_range_t range = PMIX_RANGE_LOCAL;
     pmix_info_t info;
     size_t ninfo = 1;
     pmix_status_t rc;
@@ -176,6 +198,7 @@ static pmix_buffer_t *event_msg(pmix_peer_t *server, pmix_status_t code, const c
 
 static volatile int got_same = 0;
 static volatile int got_other = 0;
+static volatile int got_passed = 0;
 static char seen_same[64];
 static char seen_other[64];
 
@@ -205,6 +228,8 @@ static void count_events(size_t evhdlr_registration_id, pmix_status_t status,
     } else if (CODE_OTHER == status) {
         record(seen_other, info, ninfo);
         ++got_other;
+    } else if (CODE_PASSED == status) {
+        ++got_passed;
     }
     if (NULL != cbfunc) {
         cbfunc(PMIX_EVENT_ACTION_COMPLETE, NULL, 0, NULL, NULL, cbdata);
@@ -243,7 +268,7 @@ static void check_event_formats(void)
 
     /* a server speaking what the primary does */
     same = server_peer(OTHER_NSPACE "-same", me->compat.bfrops, me->compat.type);
-    msg = event_msg(same, CODE_SAME, "same");
+    msg = event_msg(same, CODE_SAME, "same", PMIX_RANGE_LOCAL);
     if (NULL == msg) {
         report("an event from a server of the primary's format", 0, "could not pack it");
     } else {
@@ -266,7 +291,7 @@ static void check_event_formats(void)
     other_type = (PMIX_BFROP_BUFFER_FULLY_DESC == me->compat.type) ? PMIX_BFROP_BUFFER_NON_DESC
                                                                    : PMIX_BFROP_BUFFER_FULLY_DESC;
     other = server_peer(OTHER_NSPACE, other_bfrops, other_type);
-    msg = event_msg(other, CODE_OTHER, "other");
+    msg = event_msg(other, CODE_OTHER, "other", PMIX_RANGE_LOCAL);
     if (NULL == msg) {
         report("an event from a server of another format", 0, "could not pack it");
     } else {
@@ -315,6 +340,177 @@ static void check_attach(int urifd)
            "PMIx_tool_is_connected answered false");
 }
 
+/* put a peer in the list of those connected to us, or take it out */
+typedef struct {
+    pmix_object_t super;
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    pmix_peer_t *peer;
+} listing_t;
+static PMIX_CLASS_INSTANCE(listing_t, pmix_object_t, NULL, NULL);
+
+static void list_cb(int sd, short args, void *cbdata)
+{
+    listing_t *l = (listing_t *) cbdata;
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    PMIX_ACQUIRE_OBJECT(l);
+    if (0 > l->peer->index) {
+        l->peer->index = pmix_pointer_array_add(&pmix_server_globals.clients, l->peer);
+    } else {
+        pmix_pointer_array_set_item(&pmix_server_globals.clients, l->peer->index, NULL);
+        l->peer->index = -1;
+    }
+    PMIX_WAKEUP_THREAD(&l->lock);
+}
+
+static void toggle_listed(pmix_peer_t *peer)
+{
+    listing_t *l = PMIX_NEW(listing_t);
+
+    PMIX_CONSTRUCT_LOCK(&l->lock);
+    l->peer = peer;
+    PMIX_THREADSHIFT(l, list_cb);
+    PMIX_WAIT_THREAD(&l->lock);
+    PMIX_DESTRUCT_LOCK(&l->lock);
+    PMIX_RELEASE(l);
+}
+
+/* make a process that connected to us, as the given user, our server; then
+ * go back to the one we had */
+static pmix_status_t switch_to(const char *nspace, uid_t uid, const char *named, bool *unchanged)
+{
+    pmix_info_t info;
+    pmix_peer_t *was = pmix_client_globals.myserver, *p;
+    pmix_proc_t old, new;
+    pmix_status_t rc;
+
+    p = server_peer(nspace, was->nptr->compat.bfrops, was->nptr->compat.type);
+    p->upstream = false;
+    p->index = -1;
+    p->info->uid = uid;
+    p->info->gid = (gid_t) -1;
+    toggle_listed(p);
+    PMIX_LOAD_PROCID(&old, was->info->pname.nspace, was->info->pname.rank);
+    PMIX_LOAD_PROCID(&new, nspace, 0);
+    if (NULL == named) {
+        rc = PMIx_tool_set_server(&new, NULL, 0);
+    } else {
+        PMIX_INFO_LOAD(&info, PMIX_SERVER_UID, named, PMIX_STRING);
+        rc = PMIx_tool_set_server(&new, &info, 1);
+        PMIX_INFO_DESTRUCT(&info);
+    }
+    *unchanged = (was == pmix_client_globals.myserver);
+    if (PMIX_SUCCESS == rc) {
+        (void) PMIx_tool_set_server(&old, NULL, 0);
+    }
+    toggle_listed(p);
+    PMIX_RELEASE(p);
+    return rc;
+}
+
+static void check_switch(void)
+{
+    uid_t other = geteuid() + 1, *uids = pmix_ptl_base.access_uids;
+    size_t nuids = pmix_ptl_base.naccess_uids;
+    pmix_proc_t server;
+    pmix_info_t info;
+    pmix_status_t rc;
+    bool unchanged;
+    char both[64], one[32];
+
+    rc = switch_to(OTHER_NSPACE "-stranger", other, NULL, &unchanged);
+    report("another user's process that connected to us is not made our server",
+           PMIX_ERR_INVALID_CRED == rc && unchanged, PMIx_Error_string(rc));
+    rc = switch_to(OTHER_NSPACE "-mine", geteuid(), NULL, &unchanged);
+    report("one of our own user's is", PMIX_SUCCESS == rc && !unchanged,
+           PMIx_Error_string(rc));
+    pmix_ptl_base.access_uids = &other;
+    pmix_ptl_base.naccess_uids = 1;
+    rc = switch_to(OTHER_NSPACE "-named", other, NULL, &unchanged);
+    report("and one of a user ptl_base_server_access names",
+           PMIX_SUCCESS == rc && !unchanged, PMIx_Error_string(rc));
+    pmix_ptl_base.access_uids = uids;
+    pmix_ptl_base.naccess_uids = nuids;
+
+    /* the users named in the call are the only ones taken */
+    snprintf(one, sizeof(one), "%lu", (unsigned long) other);
+    snprintf(both, sizeof(both), "%lu,%s", (unsigned long) geteuid(), one);
+    rc = switch_to(OTHER_NSPACE "-listed", other, both, &unchanged);
+    report("one of a user the call names is made our server", PMIX_SUCCESS == rc && !unchanged,
+           PMIx_Error_string(rc));
+    rc = switch_to(OTHER_NSPACE "-unlisted", geteuid(), one, &unchanged);
+    report("and one of our own user's is not, where the call names another",
+           PMIX_ERR_INVALID_CRED == rc && unchanged, PMIx_Error_string(rc));
+    rc = switch_to(OTHER_NSPACE "-bad", geteuid(), "root", &unchanged);
+    report("a list that names no uid is refused", PMIX_ERR_BAD_PARAM == rc && unchanged,
+           PMIx_Error_string(rc));
+    /* our present server is one we connected to */
+    PMIX_LOAD_PROCID(&server, pmix_client_globals.myserver->info->pname.nspace,
+                     pmix_client_globals.myserver->info->pname.rank);
+    PMIX_INFO_LOAD(&info, PMIX_SERVER_UID, one, PMIX_STRING);
+    rc = PMIx_tool_set_server(&server, &info, 1);
+    PMIX_INFO_DESTRUCT(&info);
+    report("the users named apply to a server we connected to",
+           PMIX_ERR_INVALID_CRED == rc && PMIx_tool_is_connected(), PMIx_Error_string(rc));
+}
+
+/* an event from a server that is not our primary, then one of our own:
+ * the primary is to get the second alone - it says which it got */
+static void check_not_passed_on(void)
+{
+    pmix_namespace_t *me = pmix_client_globals.myserver->nptr;
+    pmix_status_t code = CODE_PASSED, rc;
+    pmix_peer_t *other;
+    pmix_buffer_t *msg;
+
+    rc = PMIx_Register_event_handler(&code, 1, NULL, 0, count_events, NULL, NULL);
+    if (0 > rc) {
+        report("register for the other server's event", 0, PMIx_Error_string(rc));
+        return;
+    }
+    other = server_peer(OTHER_NSPACE "-session", me->compat.bfrops, me->compat.type);
+    msg = event_msg(other, CODE_PASSED, "session", PMIX_RANGE_SESSION);
+    if (NULL == msg) {
+        report("an event of session range from another server", 0, "could not pack it");
+    } else {
+        deliver(other, PMIX_PTL_TAG_NOTIFY, msg);
+        report("an event of session range from another server runs our handler",
+               1 == wait_for(&got_passed), "the handler did not run once");
+    }
+    PMIX_RELEASE(other);
+    rc = PMIx_Notify_event(CODE_OWN, NULL, PMIX_RANGE_SESSION, NULL, 0, NULL, NULL);
+    report("raise an event of our own", PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc,
+           PMIx_Error_string(rc));
+}
+
+/* a tool given its server's URI, handing back what its init returned */
+static int run_init_only(int urifd, int resultfd)
+{
+    pmix_proc_t myproc;
+    pmix_info_t info;
+    pmix_status_t rc;
+    char uri[2048];
+    ssize_t n;
+
+    n = read(urifd, uri, sizeof(uri) - 1);
+    if (0 >= n) {
+        return 1;
+    }
+    uri[n] = '\0';
+    alarm(60);
+    PMIX_INFO_LOAD(&info, PMIX_SERVER_URI, uri, PMIX_STRING);
+    rc = PMIx_tool_init(&myproc, &info, 1);
+    PMIX_INFO_DESTRUCT(&info);
+    if ((ssize_t) sizeof(rc) != write(resultfd, &rc, sizeof(rc))) {
+        return 1;
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIx_tool_finalize();
+    }
+    return 0;
+}
+
 static int run_tool(int urifd)
 {
     pmix_proc_t myproc;
@@ -331,6 +527,10 @@ static int run_tool(int urifd)
 
     check_event_formats();
     check_attach(urifd);
+    if (PMIx_tool_is_connected()) {
+        check_switch();
+        check_not_passed_on();
+    }
 
     rc = PMIx_tool_finalize();
     if (PMIX_SUCCESS != rc) {
@@ -351,9 +551,196 @@ static void tool_connected_fn(pmix_info_t *info, size_t ninfo,
     cbfunc(PMIX_SUCCESS, &proc, cbdata);
 }
 
+static volatile int host_passed = 0;
+static volatile int host_own = 0;
+
+static pmix_status_t notify_event_fn(pmix_status_t code, const pmix_proc_t *source,
+                                     pmix_data_range_t range, pmix_info_t info[], size_t ninfo,
+                                     pmix_op_cbfunc_t cbfunc, void *cbdata)
+{
+    PMIX_HIDE_UNUSED_PARAMS(source, range, info, ninfo, cbfunc, cbdata);
+
+    if (CODE_PASSED == code) {
+        ++host_passed;
+    } else if (CODE_OWN == code) {
+        ++host_own;
+    }
+    return PMIX_OPERATION_SUCCEEDED;
+}
+
 static pmix_server_module_t mymodule = {
-    .tool_connected = tool_connected_fn
+    .tool_connected = tool_connected_fn,
+    .notify_event = notify_event_fn
 };
+
+/* ---------- job data that names another namespace ---------- */
+
+static pmix_gds_base_module_register_job_info_fn_t real_job_info;
+
+/* the job data the datastore gives, under another namespace's name */
+static pmix_status_t other_job_info(struct pmix_peer_t *pr, pmix_buffer_t *reply)
+{
+    pmix_peer_t *peer = (pmix_peer_t *) pr;
+    pmix_buffer_t data;
+    char *nspace = NULL, *other = OTHER_NSPACE;
+    int32_t cnt = 1;
+    pmix_status_t rc;
+
+    PMIX_CONSTRUCT(&data, pmix_buffer_t);
+    rc = real_job_info(pr, &data);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_UNPACK(rc, peer, &data, &nspace, &cnt, PMIX_STRING);
+        free(nspace);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, peer, reply, &other, 1, PMIX_STRING);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_COPY_PAYLOAD(rc, peer, reply, &data);
+    }
+    PMIX_DESTRUCT(&data);
+    return rc;
+}
+
+typedef struct {
+    pid_t pid;
+    int urifd;    // we write its server's URI here
+    int resultfd; // and read what its init returned here
+} init_kid_t;
+
+static bool start_init_kid(init_kid_t *k)
+{
+    int up[2], rp[2];
+
+    if (0 != pipe(up) || 0 != pipe(rp)) {
+        return false;
+    }
+    k->pid = fork();
+    if (0 == k->pid) {
+        close(up[1]);
+        close(rp[0]);
+        _exit(run_init_only(up[0], rp[1]));
+    }
+    close(up[0]);
+    close(rp[1]);
+    k->urifd = up[1];
+    k->resultfd = rp[0];
+    return 0 < k->pid;
+}
+
+static bool send_uri(init_kid_t *k, const char *uri)
+{
+    bool ok = ((ssize_t) strlen(uri) == write(k->urifd, uri, strlen(uri)));
+
+    close(k->urifd);
+    return ok;
+}
+
+/* what the tool's init returned, or PMIX_ERROR if it did not say */
+static pmix_status_t finish_init_kid(init_kid_t *k)
+{
+    pmix_status_t rc = PMIX_ERROR;
+
+    if ((ssize_t) sizeof(rc) != read(k->resultfd, &rc, sizeof(rc))) {
+        rc = PMIX_ERROR;
+    }
+    close(k->resultfd);
+    waitpid(k->pid, NULL, 0);
+    return rc;
+}
+
+static void check_job_data(init_kid_t *k, const char *uri)
+{
+    pmix_gds_base_module_t *hash = pmix_globals.mypeer->nptr->compat.gds;
+    pmix_status_t rc;
+
+    real_job_info = hash->register_job_info;
+    hash->register_job_info = other_job_info;
+    if (!send_uri(k, uri)) {
+        report("hand the second tool the server's URI", 0, "a short write");
+    }
+    rc = finish_init_kid(k);
+    hash->register_job_info = real_job_info;
+    report("a tool refuses job data for another namespace", PMIX_ERR_INVALID_VAL == rc,
+           PMIx_Error_string(rc));
+}
+
+/* ---------- the datastores a tool offers ---------- */
+
+static bool read_all(int sd, char *buf, size_t len)
+{
+    size_t got = 0;
+    ssize_t n;
+
+    while (got < len) {
+        n = read(sd, buf + got, len - got);
+        if (0 >= n) {
+            return false;
+        }
+        got += (size_t) n;
+    }
+    return true;
+}
+
+static void check_offer(init_kid_t *k)
+{
+    /* the offer ends with its list of datastores: how many, and each name */
+    static const char hash_only[] = "\1" "hash";
+    /* security\0wire format\0<buffer type>datastore\0 */
+    static const char choice[] = "native\0" "v70\0" "\1" "shmem3";
+    struct sockaddr_un sa;
+    struct pollfd pfd;
+    pmix_ptl_hdr_t hdr;
+    char uri[256], buf[4096], detail[128];
+    pmix_status_t rc;
+    uint32_t u32;
+    bool have = false, only = false;
+    int lsd, sd = -1;
+
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    snprintf(sa.sun_path, sizeof(sa.sun_path), "/tmp/pmix-offer.%lu", (unsigned long) getpid());
+    unlink(sa.sun_path);
+    lsd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (0 > lsd || 0 != bind(lsd, (struct sockaddr *) &sa, sizeof(sa)) || 0 != listen(lsd, 1)) {
+        report("a tool offers the hash datastore alone", 0, "could not make the socket");
+        close(k->urifd);
+        (void) finish_init_kid(k);
+        return;
+    }
+    snprintf(uri, sizeof(uri), "%s.0;usock://%s", OTHER_NSPACE, sa.sun_path);
+    if (!send_uri(k, uri)) {
+        report("hand the third tool a URI", 0, "a short write");
+    }
+    pfd.fd = lsd;
+    pfd.events = POLLIN;
+    if (1 == poll(&pfd, 1, 20000)) {
+        sd = accept(lsd, NULL, NULL);
+    }
+    if (0 <= sd) {
+        have = read_all(sd, (char *) &hdr, sizeof(hdr)) && sizeof(hash_only) < hdr.nbytes &&
+               hdr.nbytes <= sizeof(buf) && read_all(sd, buf, hdr.nbytes);
+        only = have && 0 == memcmp(buf + hdr.nbytes - sizeof(hash_only), hash_only,
+                                   sizeof(hash_only));
+        u32 = htonl((uint32_t) PMIX_SUCCESS);
+        (void) !write(sd, &u32, sizeof(u32));
+        u32 = htonl((uint32_t) sizeof(choice));
+        (void) !write(sd, &u32, sizeof(u32));
+        (void) !write(sd, choice, sizeof(choice));
+        /* a tool that takes the choice sends its credential, and gets no
+         * answer to it */
+        pfd.fd = sd;
+        (void) poll(&pfd, 1, 20000);
+        close(sd);
+    }
+    close(lsd);
+    unlink(sa.sun_path);
+    rc = finish_init_kid(k);
+    report("a tool offers the hash datastore alone", only,
+           have ? "its offer does not end with that one name" : "no offer arrived");
+    snprintf(detail, sizeof(detail), "init returned %s", PMIx_Error_string(rc));
+    report("a tool refuses a datastore it did not offer", PMIX_ERR_NOT_SUPPORTED == rc, detail);
+}
 
 int main(int argc, char **argv)
 {
@@ -363,12 +750,19 @@ int main(int argc, char **argv)
     pid_t child;
     int status = 0;
     bool flag = true;
-    char *uri;
+    char *uri, detail[128];
+    init_kid_t kids[2];
     PMIX_HIDE_UNUSED_PARAMS(argc, argv);
 
     setvbuf(stdout, NULL, _IONBF, 0);
     fprintf(stdout, "tool_servers:\n");
+    signal(SIGPIPE, SIG_IGN);
 
+    /* every tool is forked before any PMIx call */
+    if (!start_init_kid(&kids[0]) || !start_init_kid(&kids[1])) {
+        fprintf(stdout, "  FAIL: could not start the tools\n");
+        return 1;
+    }
     if (0 != pipe(uripipe)) {
         fprintf(stdout, "  FAIL: pipe\n");
         return 1;
@@ -380,6 +774,10 @@ int main(int argc, char **argv)
     }
     if (0 == child) {
         close(uripipe[1]);
+        for (int n = 0; n < 2; n++) {
+            close(kids[n].urifd);
+            close(kids[n].resultfd);
+        }
         _exit(run_tool(uripipe[0]));
     }
     close(uripipe[0]);
@@ -393,6 +791,10 @@ int main(int argc, char **argv)
         report("server init", 0, PMIx_Error_string(rc));
         close(uripipe[1]);
         waitpid(child, &status, 0);
+        for (int n = 0; n < 2; n++) {
+            close(kids[n].urifd);
+            (void) finish_init_kid(&kids[n]);
+        }
         goto done;
     }
     uri = (NULL != pmix_ptl_base.listener.uri) ? pmix_ptl_base.listener.uri
@@ -403,6 +805,19 @@ int main(int argc, char **argv)
     close(uripipe[1]);
 
     waitpid(child, &status, 0);
+    progress_barrier();
+    snprintf(detail, sizeof(detail), "the host got it %d times, and the tool's own %d times",
+             host_passed, host_own);
+    report("an event from another server does not reach our primary",
+           0 == host_passed && 1 == host_own, detail);
+
+    if (NULL != uri) {
+        check_job_data(&kids[0], uri);
+    } else {
+        close(kids[0].urifd);
+        (void) finish_init_kid(&kids[0]);
+    }
+    check_offer(&kids[1]);
     PMIx_server_finalize();
 
 done:

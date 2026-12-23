@@ -108,10 +108,20 @@ There is no per-peer module. A job made of processes with different
 datastores has never been supported, any more than one mixing PMIx
 libraries.
 
+**A tool uses `hash`, always.** So does a launcher and a scheduler, and
+however it was started: `PMIx_tool_init` sets it for the tool's server,
+the local-socket offer names nothing else, and a server's choice of
+another is refused (`any_datastore()` in
+`src/mca/ptl/base/ptl_base_fns.c`). A namespace holds tools or clients,
+never both, so a tool's namespace is a `hash` one.
+
 **At connect.** The first peer of a namespace to connect sets its module
 (`adopt_modules()` in `src/mca/ptl/base/ptl_base_connection_hdlr.c`). A
-later peer must use the same one: `choose()` refuses a peer whose offered
-list does not name it, and `accept_client()` a peer that names another.
+later peer must use the same one: `choose()` refuses a client whose offered
+list does not name it, and `accept_client()` a peer that names another. A
+tool that names a namespace on another datastore - it was started with the
+environment of a client job - is refused that name with `PMIX_ERR_EXISTS`
+(`datastore_fits()`), and asks the host for an identity of its own.
 
 **When a client cannot map shmem3.** A client is sent its job data in its
 namespace's datastore, in answer to `PMIX_REQ_CMD`. If that is `shmem3`
