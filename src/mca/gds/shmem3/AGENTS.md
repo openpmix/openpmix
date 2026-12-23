@@ -1063,7 +1063,10 @@ one can write it.
   closed. The order is the kernel's: `F_SEAL_WRITE` is refused while a
   writable shared mapping exists, and a shared mapping made through a
   writable descriptor counts as one even if it is read-only, which is
-  why the remap goes through the read-only descriptor. After the seal
+  why the remap goes through the read-only descriptor. A child forked
+  while the segment was being mapped can hold such a mapping until it
+  execs, so the seal is tried again for up to a second - see
+  `src/util/AGENTS.md`. After the seal
   the kernel refuses every write, writable mapping and resize, through
   any descriptor - the server's own included. So **nothing may write a
   published segment**, not even to tidy up. That includes

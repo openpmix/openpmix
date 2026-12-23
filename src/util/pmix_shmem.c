@@ -24,6 +24,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <time.h>
 
 // MAP_FIXED_NOREPLACE (Linux 4.17+) may be unavailable on older systems; fall
 // back to a plain address hint, which the post-mmap address check validates.
@@ -64,7 +65,11 @@ data_offset(void)
  * mapping - a host launching something while a segment is being built -
  * would hold a writable mapping of its own until it execs, and the seal
  * is refused while any exists. Marked first, the mapping is never
- * writable in a child. 0, or -1 with errno */
+ * writable in a child. A child forked between the mmap() and the mark
+ * still inherits it, inaccessible, and that is enough to refuse the
+ * seal: the kernel counts every shared mapping made through a writable
+ * descriptor. There is no way to make a mapping already marked, so
+ * add_seals() waits such a child out. 0, or -1 with errno */
 static int writable_dontfork(void *addr, size_t size)
 {
 #ifdef MADV_DONTFORK
@@ -519,17 +524,67 @@ pmix_shmem_segment_trim(
     return PMIX_SUCCESS;
 }
 
-pmix_status_t
-pmix_shmem_segment_seal(
-    pmix_shmem_t *shmem
+#if PMIX_HAVE_MEMFD
+/* How long to wait for what refuses a seal to go away, and the longest
+ * pause between two attempts, in nanoseconds */
+#define PMIX_SHMEM_SEAL_WAIT_NS  1000000000LL
+#define PMIX_SHMEM_SEAL_PAUSE_NS 5000000L
+
+/* Seal a segment: no write, no writable mapping, no resize, and no
+ * taking any of that back - for anyone, this process included.
+ *
+ * The kernel answers EBUSY while a writable mapping exists, and a child
+ * that another thread forked as the segment was being mapped holds one
+ * until it execs or exits - see writable_dontfork(). That is a matter of
+ * milliseconds, so try again until it is gone. The wait is bounded, as
+ * it holds up the progress thread and something else might hold the
+ * mapping for good. 0, or -1 with errno */
+static int add_seals(int wfd)
+{
+    struct timespec start, now, pause = {.tv_sec = 0, .tv_nsec = 100000};
+    long long waited;
+
+    (void)clock_gettime(CLOCK_MONOTONIC, &start);
+    while (0 != fcntl(wfd, F_ADD_SEALS,
+                      F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)) {
+        if (EBUSY != errno) {
+            return -1;
+        }
+        (void)clock_gettime(CLOCK_MONOTONIC, &now);
+        waited = (long long)(now.tv_sec - start.tv_sec) * 1000000000LL +
+                 (now.tv_nsec - start.tv_nsec);
+        if (PMIX_SHMEM_SEAL_WAIT_NS <= waited) {
+            errno = EBUSY;
+            return -1;
+        }
+        (void)nanosleep(&pause, NULL);
+        if (PMIX_SHMEM_SEAL_PAUSE_NS > pause.tv_nsec) {
+            pause.tv_nsec *= 2;
+        }
+    }
+    return 0;
+}
+#endif
+
+/* Seal a segment, saying why if it cannot be. A probe only asks whether
+ * segments can be had here, so for it that is not an error to print. */
+static pmix_status_t
+segment_seal(
+    pmix_shmem_t *shmem,
+    bool probing
 ) {
     if (NULL == shmem || !shmem->creator || !shmem->attached || shmem->sealed ||
         0 > shmem->wfd || 0 > shmem->fd) {
         return PMIX_ERR_BAD_PARAM;
     }
 #if !PMIX_HAVE_MEMFD
+    PMIX_HIDE_UNUSED_PARAMS(probing);
     return PMIX_ERR_NOT_SUPPORTED;
 #else
+    /* what the verbose stream is told of a probe, everyone is told of a
+     * segment that was to be used */
+    const int stream = probing ? pmix_globals.debug_output : 0;
+    const int level = probing ? 2 : 0;
     /* What will hold the read-only descriptor once the segment is
      * sealed, made first so that nothing has changed if it cannot be */
     pmix_fd_holder_t *reader = PMIX_NEW(pmix_fd_holder_t);
@@ -545,17 +600,15 @@ pmix_shmem_segment_seal(
     void *addr = mmap(shmem->hdr_address, shmem->size, PROT_READ,
                       MAP_SHARED | MAP_FIXED, shmem->fd, 0);
     if (MAP_FAILED == addr || addr != shmem->hdr_address) {
-        pmix_output_verbose(2, pmix_globals.debug_output,
+        pmix_output_verbose(level, stream,
                             "shmem: cannot remap %s read-only: %s",
                             shmem->backing_path, strerror(errno));
         PMIX_RELEASE(reader);
         return PMIX_ERROR;
     }
-    /* Then the seals: no write, no writable mapping, no resize, and no
-     * taking any of that back - for anyone, this process included */
-    if (0 != fcntl(shmem->wfd, F_ADD_SEALS,
-                   F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)) {
-        pmix_output_verbose(2, pmix_globals.debug_output,
+    /* Then the seals */
+    if (0 != add_seals(shmem->wfd)) {
+        pmix_output_verbose(level, stream,
                             "shmem: cannot seal %s: %s",
                             shmem->backing_path, strerror(errno));
         PMIX_RELEASE(reader);
@@ -582,6 +635,13 @@ pmix_shmem_segment_seal(
 }
 
 pmix_status_t
+pmix_shmem_segment_seal(
+    pmix_shmem_t *shmem
+) {
+    return segment_seal(shmem, false);
+}
+
+pmix_status_t
 pmix_shmem_probe(void)
 {
     pmix_shmem_t *shmem = PMIX_NEW(pmix_shmem_t);
@@ -595,7 +655,7 @@ pmix_shmem_probe(void)
         rc = pmix_shmem_segment_attach(shmem, 0, 0, 0);
     }
     if (PMIX_SUCCESS == rc) {
-        rc = pmix_shmem_segment_seal(shmem);
+        rc = segment_seal(shmem, true);
     }
     PMIX_RELEASE(shmem);
     return rc;
