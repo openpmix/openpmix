@@ -677,6 +677,14 @@ The replace happens only once the new `pmix_pset_t` is fully built, so a
 redefinition that runs out of memory leaves the existing set standing
 rather than destroying it.
 
+**A set loses its members as their namespaces go.** `release_nspace()` calls
+`pmix_server_pset_purge()`, which takes the procs of that namespace out of
+every set and drops a set with none left, so a host need not delete the sets
+of a job that has ended. It works on members, not on whole sets: one can hold
+procs of several jobs, and the others are still in it, whether or not their
+namespaces are registered here. No `PMIX_PROCESS_SET_DELETE` event is raised
+- nobody deleted the set.
+
 **The notification these two raise is a courtesy, and failing to raise
 it does not fail the call.** `psetdef` says so at the refused-notify arm
 and acts on it at its two allocation arms; `psetdel` reported

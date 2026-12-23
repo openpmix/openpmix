@@ -57,6 +57,11 @@ announced as gone but is still being reported by
 recorded, the notification is still issued and the call completes
 successfully.
 
+A host need not delete a set whose members have all ended:
+:ref:`PMIx_server_deregister_nspace(3) <man3-PMIx_server_deregister_nspace>`
+removes the processes of the namespace from every set, and drops a set that
+has no members left.
+
 ``PMIx_server_delete_process_set`` is a blocking call. Internally it
 thread-shifts the request onto the PMIx progress thread, removes the
 recorded set, emits the local notification, and returns once that
@@ -88,6 +93,13 @@ NOTES
 This API is restricted to the server role and must be called only after a
 successful :ref:`PMIx_server_init(3) <man3-PMIx_server_init>`.
 
+A process can ask the host to delete a process set through
+:ref:`PMIx_Job_control(3) <man3-PMIx_Job_control>`, with the
+``PMIX_JOB_CTRL_DELETE_PSET`` attribute. The host decides whether to grant
+the request, and calls this function on every server involved when it does.
+The library reports success for a name it does not know, so a host that
+wants to report an unknown name must check for that before it calls.
+
 The host environment is responsible for ensuring consistent knowledge of
 process set membership across all involved PMIx servers. The PMIx library
 only removes the definition on the local server; it does not propagate the
@@ -100,5 +112,6 @@ deletion to peer servers.
 .. seealso::
    :ref:`PMIx_server_init(3) <man3-PMIx_server_init>`,
    :ref:`PMIx_server_define_process_set(3) <man3-PMIx_server_define_process_set>`,
+   :ref:`PMIx_Job_control(3) <man3-PMIx_Job_control>`,
    :ref:`PMIx_Query_info(3) <man3-PMIx_Query_info>`,
    :ref:`pmix_status_t(5) <man5-pmix_status_t>`

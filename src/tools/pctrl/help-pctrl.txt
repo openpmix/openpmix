@@ -65,6 +65,7 @@ PMIx Job control tool
    --checkpoint <arg0>               Checkpoint the specified processes and assign the given ID to it
    --pset <arg0>                     Define a new pset (with the given name) whose membership is
                                      comprised of the specified processes
+   --delete-pset <arg0>              Delete the pset with the given name. No targets are needed
    --targets <arg0>                  Comma-delimited list of target processes for the requested
                                      job-control operation
 
@@ -190,6 +191,10 @@ checkpoint.
 [pset]
 Define a new pset (with the given name) whose membership is comprised of the
 specified processes.
+#
+[delete-pset]
+Delete the pset with the given name. The processes in it are not affected, and
+the name can then be used for another pset. The "targets" option is not needed.
 #
 [targets]
 Comma-delimited list of target processes for the requested job-control

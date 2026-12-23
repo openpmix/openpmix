@@ -214,6 +214,7 @@ typedef struct {
 #define PMIX_CLI_TARGETS                "targets"                   // required
 #define PMIX_CLI_TERMINATE              "terminate"                 // none
 #define PMIX_CLI_PSET_NAME              "pset"                      // required
+#define PMIX_CLI_DELETE_PSET            "delete-pset"               // required
 #define PMIX_CLI_FWD_ENVAR              "x"                         // required
 #define PMIX_CLI_SET_ENVAR              "set-env"                   // required
 #define PMIX_CLI_PREPEND_ENVAR          "prepend-env"               // requires TWO

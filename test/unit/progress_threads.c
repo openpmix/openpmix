@@ -475,6 +475,68 @@ static void test_pset_params(void)
            (nsets - 1) == pmix_list_get_size(&pmix_server_globals.psets));
 }
 
+/* how many members the recorded set has, -1 if there is none of the name, and
+ * -2 if one of them is of the given namespace */
+static int pset_members(const char *name, const char *gone)
+{
+    pmix_pset_t *ps;
+    size_t n;
+
+    PMIX_LIST_FOREACH (ps, &pmix_server_globals.psets, pmix_pset_t) {
+        if (0 != strcmp(name, ps->name)) {
+            continue;
+        }
+        for (n = 0; NULL != gone && n < ps->nmembers; n++) {
+            if (0 == strcmp(gone, ps->members[n].nspace)) {
+                return -2;
+            }
+        }
+        return (int) ps->nmembers;
+    }
+    return -1;
+}
+
+/* A namespace that is deregistered takes its procs out of the sets with it,
+ * and a set goes with its last member. The library need never have been told
+ * of the namespaces: a set may name procs of jobs with none here. */
+static void test_pset_dereg(void)
+{
+    pmix_proc_t members[4];
+    pmix_nspace_t ns;
+    pmix_status_t rc;
+
+    PMIX_LOAD_PROCID(&members[0], "pset.ut.one", 0);
+    PMIX_LOAD_PROCID(&members[1], "pset.ut.two", 0);
+    PMIX_LOAD_PROCID(&members[2], "pset.ut.one", PMIX_RANK_WILDCARD);
+    PMIX_LOAD_PROCID(&members[3], "pset.ut.two", 1);
+    rc = PMIx_server_define_process_set(members, 4, "ut-both");
+    if (PMIX_SUCCESS == rc) {
+        rc = PMIx_server_define_process_set(members, 1, "ut-one");
+    }
+    if (PMIX_SUCCESS == rc) {
+        rc = PMIx_server_define_process_set(&members[1], 1, "ut-two");
+    }
+    report("pset:sets over two jobs are defined",
+           PMIX_SUCCESS == rc && 4 == pset_members("ut-both", NULL));
+
+    /* one whose name only begins the same is another namespace */
+    PMIX_LOAD_NSPACE(ns, "pset.ut");
+    PMIx_server_deregister_nspace(ns, NULL, NULL);
+    report("pset:another namespace's end changes none of them",
+           4 == pset_members("ut-both", NULL) && 1 == pset_members("ut-one", NULL) &&
+           1 == pset_members("ut-two", NULL));
+
+    PMIx_server_deregister_nspace(members[0].nspace, NULL, NULL);
+    report("pset:a job that ends leaves the set the other's members",
+           2 == pset_members("ut-both", "pset.ut.one"));
+    report("pset:...and a set of its own is gone", -1 == pset_members("ut-one", NULL));
+    report("pset:...but not one of the other's", 1 == pset_members("ut-two", NULL));
+
+    PMIx_server_deregister_nspace(members[1].nspace, NULL, NULL);
+    report("pset:a set goes with the last job in it",
+           -1 == pset_members("ut-both", NULL) && -1 == pset_members("ut-two", NULL));
+}
+
 /* ------------------------------------------------------------------
  * The process-set entry points must screen the SERVER library's flag
  *
@@ -627,6 +689,7 @@ int main(int argc, char **argv)
     test_cpu_list_validation();
     test_blocking_call_from_progress_thread();
     test_pset_params();
+    test_pset_dereg();
     /* must come last - it stops the shared progress thread */
     test_void_deregisters_report_a_dropped_request();
 

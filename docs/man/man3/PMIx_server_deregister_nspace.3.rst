@@ -61,6 +61,11 @@ intended to support persistent PMIx servers by giving the host resource manager
 an opportunity to tell the PMIx server library to release all memory associated
 with a completed job.
 
+The namespace's processes are also removed from the process sets recorded by
+the local server, and a set with no members left is dropped. No
+``PMIX_PROCESS_SET_DELETE`` event is generated for it. Members from other
+namespaces remain in the set.
+
 Connections of the namespace's processes that are still open are closed. A
 collective in progress that names a process of the namespace, and has not
 received that process's contribution, records it as departed and completes on

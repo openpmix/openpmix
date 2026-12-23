@@ -72,6 +72,7 @@ my %bin = (
     pattrs    => "$tdir/pattrs/pattrs",
     pquery    => "$tdir/pquery/pquery",
     palloc    => "$tdir/palloc/palloc",
+    pctrl     => "$tdir/pctrl/pctrl",
 );
 foreach my $name (sort keys %bin) {
     unless (-x $bin{$name}) {
@@ -133,11 +134,21 @@ $fails += run("pattrs --tool-fns", [$bin{pattrs}, "--tool-fns"],
         $fails += run("pquery --pid file: out of range",
                       [$bin{pquery}, "--pid", "file:$pidfile", "pmix.qry.ns"],
                       undef, qr/unable to read the necessary info/);
+        # deleting a pset names it and so needs no targets: this gets past
+        # that check, as far as the pid file
+        $fails += run("pctrl --delete-pset needs no targets",
+                      [$bin{pctrl}, "--delete-pset", "ocean", "--pid", "file:$pidfile"],
+                      undef, qr/unable to read the necessary info/);
         unlink($pidfile);
     } else {
         print "SKIP [pquery --pid file:]: cannot create $pidfile\n";
     }
 }
+
+# every other pctrl operation acts on the processes it is given
+$fails += run("pctrl --pset without targets",
+              [$bin{pctrl}, "--pset", "ocean"],
+              1, qr/--targets option is required/);
 
 # palloc checks its options before it connects to anything. There is no
 # --uid option, and --gid must name a group, by number or by name.
