@@ -275,7 +275,8 @@ static bool is_stamped_key(const char *key)
 {
     return (PMIx_Check_key(key, PMIX_USERID) || PMIx_Check_key(key, PMIX_GRPID) ||
             PMIx_Check_key(key, PMIX_REQUESTOR_PID) ||
-            PMIx_Check_key(key, PMIX_REQUESTED_GRPID));
+            PMIx_Check_key(key, PMIX_REQUESTED_GRPID) ||
+            PMIx_Check_key(key, PMIX_IDENTITY_FROM_KERNEL));
 }
 
 bool pmix_server_is_identity_key(const char *key)

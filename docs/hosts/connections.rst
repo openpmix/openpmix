@@ -265,20 +265,26 @@ The host receives:
   for the connection, which it has checked against the registration;
 * ``PMIX_CRED_TYPE`` - the name of the security component that
   established them;
+* ``PMIX_IDENTITY_FROM_KERNEL`` - true if the kernel reported that uid
+  and gid, for a connection on the local socket; false for a client of
+  an earlier release, which connects over TCP. A host that will act on
+  nothing less than the kernel's word can refuse on it;
 * ``PMIX_PROC_PID`` - the client's process ID on the node. On the
   local socket it is the pid the kernel reports for the connection, in
   the host's own process-ID namespace; where the kernel reports none,
   the host is given none. Over TCP - a client of an earlier release -
   it is the pid of the process the server found holding the connection
-  as it connected, also in the host's namespace;
+  as it connected, also in the host's namespace. The same pid is given
+  as ``PMIX_REQUESTOR_PID``, as on every up-call made for a requester;
 * ``PMIX_REALUID`` and ``PMIX_REALGID``, if the client's library sent
   them.
 
 **A tool** arrives at
 :ref:`tool_connected2 <man5-pmix_server_module_t-tool_connected2>`. The host receives everything
 the tool sent, with these replaced by values PMIx established:
-``PMIX_USERID`` and ``PMIX_GRPID``, ``PMIX_CRED_TYPE``, and
-``PMIX_VERSION_INFO``; and ``PMIX_PROC_PID``, as for a client |mdash|
+``PMIX_USERID`` and ``PMIX_GRPID``, ``PMIX_CRED_TYPE``,
+``PMIX_IDENTITY_FROM_KERNEL``, and ``PMIX_VERSION_INFO``; and
+``PMIX_PROC_PID`` and ``PMIX_REQUESTOR_PID``, as for a client |mdash|
 never the pid the tool sent; a tool of an earlier release whose process
 the server may not look for (see "Clients and Tools of Earlier
 Releases" in :doc:`/how-things-work/authentication/native`) is given

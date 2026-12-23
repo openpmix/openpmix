@@ -82,6 +82,7 @@ static pmix_status_t mylog(const pmix_proc_t *source, const pmix_info_t data[], 
      * whose behalf (see pmix_server_iof_deliver_local) - as a shallow copy */
     pmix_info_t pass[2];
     size_t npass = 0;
+    bool have_target = false, have_requestor = false;
     /* completion is tracked in the caller's array - the framework and
      * the other modules read those marks, so they are shared mutable
      * state by design (see the plog AGENTS.md) */
@@ -109,8 +110,12 @@ static pmix_status_t mylog(const pmix_proc_t *source, const pmix_info_t data[], 
                 flags.timestamp = PMIX_INFO_TRUE(&directives[n]);
             } else if (0 == strncmp(directives[n].key, PMIX_LOG_XML_OUTPUT, PMIX_MAX_KEYLEN)) {
                 flags.xml = PMIX_INFO_TRUE(&directives[n]);
-            } else if (2 > npass && (PMIX_CHECK_KEY(&directives[n], PMIX_LOG_TARGET) ||
-                                     PMIX_CHECK_KEY(&directives[n], PMIX_REQUESTOR))) {
+            } else if (!have_target && PMIX_CHECK_KEY(&directives[n], PMIX_LOG_TARGET)) {
+                /* the first of each */
+                have_target = true;
+                memcpy(&pass[npass++], &directives[n], sizeof(pmix_info_t));
+            } else if (!have_requestor && PMIX_CHECK_KEY(&directives[n], PMIX_REQUESTOR)) {
+                have_requestor = true;
                 memcpy(&pass[npass++], &directives[n], sizeof(pmix_info_t));
             }
         }

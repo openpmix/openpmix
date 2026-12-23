@@ -158,6 +158,7 @@ pmix_status_t pmix_server_log(pmix_peer_t *peer, pmix_buffer_t *buf,
     pmix_proc_t proc;
     time_t timestamp;
     size_t n, m;
+    bool have_requestor = false;
 
     pmix_output_verbose(2, pmix_plog_base_framework.framework_output,
                         "pmix:server recvd log from client");
@@ -229,8 +230,9 @@ pmix_status_t pmix_server_log(pmix_peer_t *peer, pmix_buffer_t *buf,
     }
     /* always add the source to the directives so we
      * can tell downstream if this gets "upcalled" to
-     * our host for relay */
-    cd->ndirs = (size_t) cnt + 1;
+     * our host for relay - and leave room for the requester,
+     * which is added if we log the message ourselves */
+    cd->ndirs = (size_t) cnt + 2;
     /* if a timestamp was sent, then we add it to the directives */
     if (0 < timestamp) {
         cd->ndirs++;
@@ -253,11 +255,18 @@ pmix_status_t pmix_server_log(pmix_peer_t *peer, pmix_buffer_t *buf,
         }
     }
     /* the source and timestamp are ours to give: drop any the requester
-     * included, and close up the array behind them */
+     * included, and close up the array behind them. So is the process the
+     * message is logged for, unless the request comes from a peer that
+     * may relay others' - then the first proc it names is kept */
     m = 0;
     for (n = 0; n < (size_t) cnt; n++) {
-        if (PMIX_CHECK_KEY(&cd->directives[n], PMIX_LOG_SOURCE) ||
-            PMIX_CHECK_KEY(&cd->directives[n], PMIX_LOG_TIMESTAMP)) {
+        if (PMIX_CHECK_KEY(&cd->directives[n], PMIX_REQUESTOR) && !have_requestor &&
+            pmix_server_peer_may_relay(peer) && PMIX_PROC == cd->directives[n].value.type &&
+            NULL != cd->directives[n].value.data.proc) {
+            have_requestor = true;
+        } else if (PMIX_CHECK_KEY(&cd->directives[n], PMIX_LOG_SOURCE) ||
+                   PMIX_CHECK_KEY(&cd->directives[n], PMIX_LOG_TIMESTAMP) ||
+                   PMIX_CHECK_KEY(&cd->directives[n], PMIX_REQUESTOR)) {
             PMIX_INFO_DESTRUCT(&cd->directives[n]);
             continue;
         }
@@ -323,9 +332,14 @@ pmix_status_t pmix_server_log(pmix_peer_t *peer, pmix_buffer_t *buf,
         return PMIX_SUCCESS;
     }
 
-    /* pass it down */
+    /* pass it down, saying whose it is: the host is told that by the
+     * up-call, and a logging component by this */
     pmix_output_verbose(2, pmix_plog_base_framework.framework_output,
                         "pmix:server processing locally");
+    if (!have_requestor) {
+        PMIX_INFO_LOAD(&cd->directives[cd->ndirs], PMIX_REQUESTOR, &proc, PMIX_PROC);
+        ++cd->ndirs;
+    }
     rc = pmix_plog.log(&proc, cd->info, cd->ninfo, cd->directives, cd->ndirs);
     if (PMIX_SUCCESS == rc) {
         // mark that it was done atomically

@@ -286,16 +286,20 @@ static pmix_proc_t tool_answer;
 /* what the host was last given */
 static char host_credtype[64];
 static pid_t host_pid = 0;
+static pid_t host_reqpid = 0;
+/* PMIX_IDENTITY_FROM_KERNEL: 1 for true, 0 for false, -1 when not given */
+static int host_kernel_id = -1;
 static uint32_t host_uid = (uint32_t) -1;
 static uint32_t host_gid = (uint32_t) -1;
 static int host_timeout = -1;
 /* how many copies of each key the host was last given */
-#define NCOUNTED  8
+#define NCOUNTED  10
 #define NSPACE_AT 4
 static int host_nkeys[NCOUNTED];
 static const char *const counted_keys[NCOUNTED] = {
     PMIX_USERID, PMIX_GRPID,        PMIX_PROC_PID, PMIX_CRED_TYPE,
-    PMIX_NSPACE, PMIX_VERSION_INFO, PMIX_RANK,     PMIX_TIMEOUT};
+    PMIX_NSPACE, PMIX_VERSION_INFO, PMIX_RANK,     PMIX_TIMEOUT,
+    PMIX_REQUESTOR_PID, PMIX_IDENTITY_FROM_KERNEL};
 /* the real uid and gid the host was last given, and whether every copy had
  * the type its key has */
 static uint32_t host_realuid = (uint32_t) -1;
@@ -360,6 +364,11 @@ static void record_info(pmix_info_t info[], size_t ninfo)
             snprintf(host_credtype, sizeof(host_credtype), "%s", info[n].value.data.string);
         } else if (PMIx_Check_key(info[n].key, PMIX_PROC_PID)) {
             host_pid = info[n].value.data.pid;
+        } else if (PMIx_Check_key(info[n].key, PMIX_REQUESTOR_PID)) {
+            host_reqpid = info[n].value.data.pid;
+        } else if (PMIx_Check_key(info[n].key, PMIX_IDENTITY_FROM_KERNEL)) {
+            host_kernel_id = (PMIX_BOOL != info[n].value.type) ? -1
+                                                               : (info[n].value.data.flag ? 1 : 0);
         } else if (PMIx_Check_key(info[n].key, PMIX_USERID)) {
             host_uid = info[n].value.data.uint32;
         } else if (PMIx_Check_key(info[n].key, PMIX_GRPID)) {
@@ -694,7 +703,7 @@ static bool build_blob_token(pmix_byte_object_t *out, const char *token)
 /* A tool's info naming, twice each, the identity the server sets itself -
  * with values that are not the tool's. The first pid is not a pid at all,
  * and the two that are differ */
-#define NDUPS 17
+#define NDUPS 21
 static bool build_blob_dups(pmix_byte_object_t *out)
 {
     pmix_bfrops_module_t *mod;
@@ -714,7 +723,7 @@ static bool build_blob_dups(pmix_byte_object_t *out)
     PMIX_CONSTRUCT(&buf, pmix_buffer_t);
     buf.type = PMIX_BFROP_BUFFER_NON_DESC;
     PMIX_INFO_LOAD(&info[0], PMIX_PROC_PID, "not a pid", PMIX_STRING);
-    for (k = 1; k < NDUPS; k += 8) {
+    for (k = 1; k < NDUPS; k += 10) {
         pid = (1 == k) ? AC_PID : AC_PID + 1;
         PMIX_INFO_LOAD(&info[k], PMIX_USERID, &zero, PMIX_UINT32);
         PMIX_INFO_LOAD(&info[k + 1], PMIX_GRPID, &other, PMIX_UINT32);
@@ -724,6 +733,8 @@ static bool build_blob_dups(pmix_byte_object_t *out)
         PMIX_INFO_LOAD(&info[k + 5], PMIX_VERSION_INFO, "1.0.0", PMIX_STRING);
         PMIX_INFO_LOAD(&info[k + 6], PMIX_RANK, &rank, PMIX_PROC_RANK);
         PMIX_INFO_LOAD(&info[k + 7], PMIX_TIMEOUT, &tmo, PMIX_INT);
+        PMIX_INFO_LOAD(&info[k + 8], PMIX_REQUESTOR_PID, &pid, PMIX_PID);
+        PMIX_INFO_LOAD(&info[k + 9], PMIX_IDENTITY_FROM_KERNEL, NULL, PMIX_BOOL);
     }
     rc = mod->pack(&buf, &n, 1, PMIX_SIZE);
     if (PMIX_SUCCESS == rc) {
@@ -1695,9 +1706,10 @@ static int case_local_identity(bool tool)
     }
     usleep(200000);
     if ((uint32_t) getuid() != host_uid || (uint32_t) getgid() != host_gid ||
-        getpid() != host_pid) {
-        fprintf(stdout, "    the host was given uid %u gid %u pid %d\n", host_uid, host_gid,
-                (int) host_pid);
+        getpid() != host_pid || getpid() != host_reqpid || 1 != host_kernel_id) {
+        fprintf(stdout,
+                "    the host was given uid %u gid %u pid %d requester pid %d from kernel %d\n",
+                host_uid, host_gid, (int) host_pid, (int) host_reqpid, host_kernel_id);
         return CHILD_FAIL;
     }
     return CHILD_PASS;
@@ -4145,7 +4157,7 @@ static int run_legacy_refused_tool(void)
 
 /* A tool that names, in its own info, the identity the server sets - the
  * uid, gid, pid, credential type, namespace, version, rank and timeout,
- * twice each - has the host given the server's alone, once each. The pid
+ * and whether the kernel gave its uid and gid, twice each - has the host given the server's alone, once each. The pid
  * is the one the kernel names - here, this process, found holding the
  * connection - and never one the tool sent */
 static int case_tool_dup_keys(void)
@@ -4180,10 +4192,13 @@ static int case_tool_dup_keys(void)
     }
     if ((uint32_t) getuid() != host_uid || (uint32_t) getgid() != host_gid ||
         getpid() != host_pid || 0 != strcmp(host_credtype, "native") ||
-        0 != strcmp(host_nspace, AC_TOOLNS) || 4242 == host_timeout) {
+        0 != strcmp(host_nspace, AC_TOOLNS) || 4242 == host_timeout ||
+        getpid() != host_reqpid || 0 != host_kernel_id) {
         fprintf(stdout,
-                "    the host was given uid %u gid %u pid %ld cred %s nspace %s timeout %d\n",
-                host_uid, host_gid, (long) host_pid, host_credtype, host_nspace, host_timeout);
+                "    the host was given uid %u gid %u pid %ld cred %s nspace %s timeout %d "
+                "requester pid %ld from kernel %d\n",
+                host_uid, host_gid, (long) host_pid, host_credtype, host_nspace, host_timeout,
+                (long) host_reqpid, host_kernel_id);
         return CHILD_FAIL;
     }
     return CHILD_PASS;
@@ -4566,8 +4581,14 @@ static int case_host_info(bool tool)
     /* over TCP the pid is the one the kernel finds holding the connection
      * - this process, which sent the connect-ack - not the one the
      * client's library sent */
-    if (!tool && getpid() != host_pid) {
-        fprintf(stdout, "    the host was given pid %d\n", (int) host_pid);
+    if (!tool && (getpid() != host_pid || getpid() != host_reqpid)) {
+        fprintf(stdout, "    the host was given pid %d requester pid %d\n", (int) host_pid,
+                (int) host_reqpid);
+        return CHILD_FAIL;
+    }
+    /* and the host is told the connection is not a local socket's */
+    if (0 != host_kernel_id) {
+        fprintf(stdout, "    the host was told from kernel %d\n", host_kernel_id);
         return CHILD_FAIL;
     }
     return CHILD_PASS;
