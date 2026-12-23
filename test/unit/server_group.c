@@ -105,6 +105,13 @@
  *                               the block, so it does not stand in for a
  *                               member yet to call
  *
+ *   a member's job that has
+ *      ended                 -> goes to the host, whether the job ended
+ *                               before the call or while the block waited;
+ *                               a call one of its procs had made does not
+ *                               stand in for a live member's; the name
+ *                               used again is waited for as any other
+ *
  * Every case asserts that grp_collectives is empty afterwards, because a
  * block left parked there with participants on it hangs those clients for
  * the life of the server.
@@ -1013,6 +1020,12 @@ static bool nothing_parked(void)
     return (0 == pmix_list_get_size(&pmix_server_globals.grp_collectives));
 }
 
+static size_t parked(void)
+{
+    progress_barrier();
+    return pmix_list_get_size(&pmix_server_globals.grp_collectives);
+}
+
 /* --- a member that is lost and comes back ---------------------------
  *
  * A member of a job registered with three local clients, on that job's own
@@ -1271,6 +1284,174 @@ static void test_returning_member(void)
     }
 }
 
+/* --- a job that has ended --------------------------------------------
+ *
+ * A construct naming a job the host has deregistered. The job has no
+ * process here and will have none, so the call goes to the host, which can
+ * answer it. One naming a job the server has not been told of yet waits
+ * for it to be registered, as the cases above check. */
+#define GRPEND_NSPACE "grpend.ns"
+#define GRPEND_OVER   "grpend.over"
+#define GRPEND_WAIT   "grpend.wait"
+#define GRPEND_CALLED "grpend.called"
+#define GRPEND_LATE   "grpend.late"
+#define GRPEND_LATE2  "grpend.late2"
+/* PMIX_SERVER_MAX_ENDED in pmix_server_registration.c */
+#define GRPEND_MAX    256
+
+static void end_job(const char *ns)
+{
+    pmix_nspace_t nspace;
+
+    PMIX_LOAD_NSPACE(nspace, ns);
+    PMIx_server_deregister_nspace(nspace, NULL, NULL);
+}
+
+static void test_ended_job(void)
+{
+    pmix_peer_t *r0, *r1, *c0;
+    pmix_proc_t mbrs[3];
+    pmix_status_t rc;
+    pmix_rank_t r;
+    size_t baseline;
+    char ns[64];
+    int n;
+
+    if (PMIX_SUCCESS != register_nspace_n(GRPEND_NSPACE, 2) ||
+        PMIX_SUCCESS != register_nspace(GRPEND_OVER) ||
+        PMIX_SUCCESS != register_nspace_n(GRPEND_CALLED, 1)) {
+        report("ended job: the jobs register", 0);
+        return;
+    }
+    for (r = 0; r < 2; r++) {
+        PMIX_LOAD_PROCID(&mbrs[0], GRPEND_NSPACE, r);
+        rc = PMIx_server_register_client(&mbrs[0], geteuid(), getegid(), NULL, NULL, NULL);
+        if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
+            report("ended job: the clients register", 0);
+            return;
+        }
+    }
+    PMIX_LOAD_PROCID(&mbrs[0], GRPEND_CALLED, 0);
+    rc = PMIx_server_register_client(&mbrs[0], geteuid(), getegid(), NULL, NULL, NULL);
+    if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
+        report("ended job: the third client registers", 0);
+        return;
+    }
+    r0 = member_of(GRPEND_NSPACE, 0, NULL, false);
+    r1 = member_of(GRPEND_NSPACE, 1, NULL, false);
+    c0 = member_of(GRPEND_CALLED, 0, NULL, false);
+    if (NULL == r0 || NULL == r1 || NULL == c0) {
+        report("ended job: the members connect", 0);
+        return;
+    }
+    baseline = parked();
+
+    /* over before the call */
+    end_job(GRPEND_OVER);
+    PMIX_LOAD_PROCID(&mbrs[0], GRPEND_NSPACE, 0);
+    PMIX_LOAD_PROCID(&mbrs[1], GRPEND_OVER, PMIX_RANK_WILDCARD);
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpend.g-over", mbrs, 2, r0);
+    report("ended job: a call naming it goes to the host", PMIX_SUCCESS == rc && group_fired);
+    report("ended job: ...with the membership it was given", group_fired && 2 == group_nprocs);
+    report("ended job: ...and nothing is parked", baseline == parked());
+
+    /* the live members are still waited for */
+    PMIX_LOAD_PROCID(&mbrs[0], GRPEND_NSPACE, PMIX_RANK_WILDCARD);
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpend.g-live", mbrs, 2, r0);
+    report("ended job: the live members are waited for", PMIX_SUCCESS == rc && !group_fired);
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpend.g-live", mbrs, 2, r1);
+    report("ended job: ...and complete the block", PMIX_SUCCESS == rc && group_fired);
+    report("ended job: ...leaving nothing parked", baseline == parked());
+
+    /* over while the block waits to be told of it */
+    PMIX_LOAD_PROCID(&mbrs[0], GRPEND_NSPACE, 0);
+    PMIX_LOAD_PROCID(&mbrs[1], GRPEND_WAIT, PMIX_RANK_WILDCARD);
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpend.g-wait", mbrs, 2, r0);
+    report("ended job: a call naming a job not heard of waits",
+           PMIX_SUCCESS == rc && !group_fired);
+    end_job(GRPEND_WAIT);
+    progress_barrier();
+    report("ended job: ...and goes to the host when that job ends", group_fired);
+    report("ended job: ...leaving nothing parked", baseline == parked());
+
+    /* One of its procs has called, and it ends before the block is
+     * counted. That call stays on the block, so it is counted: left out,
+     * it would stand in for rank 1's */
+    PMIX_LOAD_PROCID(&mbrs[0], GRPEND_NSPACE, PMIX_RANK_WILDCARD);
+    PMIX_LOAD_PROCID(&mbrs[1], GRPEND_CALLED, PMIX_RANK_WILDCARD);
+    PMIX_LOAD_PROCID(&mbrs[2], GRPEND_LATE, PMIX_RANK_WILDCARD);
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpend.g-called", mbrs, 3, r0);
+    report("ended job: a live member's call parks", PMIX_SUCCESS == rc && !group_fired);
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpend.g-called", mbrs, 3, c0);
+    report("ended job: its own proc's call parks", PMIX_SUCCESS == rc && !group_fired);
+    end_job(GRPEND_CALLED);
+    progress_barrier();
+    report("ended job: its end does not settle a block waiting for another job", !group_fired);
+    rc = register_nspace(GRPEND_LATE);
+    progress_barrier();
+    report("ended job: its proc's call does not stand in for a live member's",
+           PMIX_SUCCESS == rc && !group_fired);
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpend.g-called", mbrs, 3, r1);
+    report("ended job: ...whose call completes the block", PMIX_SUCCESS == rc && group_fired);
+    report("ended job: ...leaving nothing parked", baseline == parked());
+
+    /* a new job under the name of one that ended, in a group with another
+     * that ended: its member is a live one, and is counted as that only.
+     * A job not heard of keeps the block from being counted until the
+     * member's call is on it */
+    PMIX_LOAD_PROCID(&mbrs[0], GRPEND_CALLED, 0);
+    rc = register_nspace_n(GRPEND_CALLED, 1);
+    if (PMIX_SUCCESS == rc) {
+        rc = PMIx_server_register_client(&mbrs[0], geteuid(), getegid(), NULL, NULL, NULL);
+    }
+    c0 = member_of(GRPEND_CALLED, 0, NULL, false);
+    if ((PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) || NULL == c0) {
+        report("ended job: a new job takes the name", 0);
+        return;
+    }
+    PMIX_LOAD_PROCID(&mbrs[1], GRPEND_OVER, PMIX_RANK_WILDCARD);
+    PMIX_LOAD_PROCID(&mbrs[2], GRPEND_LATE2, PMIX_RANK_WILDCARD);
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpend.g-reused", mbrs, 3, c0);
+    report("ended job: a member of a new job of that name parks", PMIX_SUCCESS == rc && !group_fired);
+    rc = register_nspace(GRPEND_LATE2);
+    progress_barrier();
+    report("ended job: ...and is counted once when the block is", PMIX_SUCCESS == rc && group_fired);
+    report("ended job: ...leaving nothing parked", baseline == parked());
+
+    /* the name used again: a client of the new job is registered before
+     * the job is, so the job is known but not yet counted */
+    PMIX_LOAD_PROCID(&mbrs[1], GRPEND_OVER, 0);
+    rc = PMIx_server_register_client(&mbrs[1], geteuid(), getegid(), NULL, NULL, NULL);
+    PMIX_LOAD_PROCID(&mbrs[0], GRPEND_NSPACE, 0);
+    PMIX_LOAD_PROCID(&mbrs[1], GRPEND_OVER, PMIX_RANK_WILDCARD);
+    if (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) {
+        rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpend.g-again", mbrs, 2, r0);
+    }
+    report("ended job: a new job of that name is waited for", PMIX_SUCCESS == rc && !group_fired);
+    rc = register_nspace_n(GRPEND_OVER, 1);
+    progress_barrier();
+    report("ended job: ...and so is its member", PMIX_SUCCESS == rc && !group_fired);
+    end_job(GRPEND_OVER);
+    progress_barrier();
+    report("ended job: ...until it ends too", group_fired);
+    report("ended job: ...leaving nothing parked", baseline == parked());
+
+    /* only so many are remembered, the oldest forgotten first. A call
+     * naming a forgotten one waits, as for any job not heard of */
+    for (n = 0; n < GRPEND_MAX; n++) {
+        snprintf(ns, sizeof(ns), "grpend.n%d", n);
+        end_job(ns);
+    }
+    PMIX_LOAD_PROCID(&mbrs[1], "grpend.n0", PMIX_RANK_WILDCARD);
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpend.g-kept", mbrs, 2, r0);
+    report("ended job: the oldest one kept is remembered", PMIX_SUCCESS == rc && group_fired);
+    PMIX_LOAD_PROCID(&mbrs[1], GRPEND_OVER, PMIX_RANK_WILDCARD);
+    rc = drive_op(PMIX_GROUP_CONSTRUCT, "grpend.g-dropped", mbrs, 2, r0);
+    report("ended job: one before it is not", PMIX_SUCCESS == rc && !group_fired);
+    end_job(GRPEND_OVER);
+    report("ended job: nothing is parked at the end", baseline == parked());
+}
+
 /* --- calls nobody is left to answer ---------------------------------
  *
  * A construct over a job's three ranks waits for all three. Its block is
@@ -1279,12 +1460,6 @@ static void test_returning_member(void)
 #define GRPGONE_NSPACE "grpgone.ns"
 /* PMIX_SERVER_MAX_GROUP_CALLS in pmix_server_group.c */
 #define GRPGONE_MAX    1024
-
-static size_t parked(void)
-{
-    progress_barrier();
-    return pmix_list_get_size(&pmix_server_globals.grp_collectives);
-}
 
 static void test_callers_gone(void)
 {
@@ -2377,6 +2552,7 @@ int main(int argc, char **argv)
     nheld = 0;
 
     test_returning_member();
+    test_ended_job();
     test_callers_gone();
     test_dropped_room();
 

@@ -268,6 +268,8 @@ static void check_definition_complete(grp_block_t *blk)
     size_t i, n;
     uint32_t nlocal = 0;
     grp_trk_t *trk;
+    pmix_list_t gone;
+    bool ended = false;
 
     if (blk->def_complete) {
         return;
@@ -306,6 +308,13 @@ static void check_definition_complete(grp_block_t *blk)
             }
         }
         if (NULL == nptr) {
+            if (pmix_server_nspace_has_ended(trk->pcs[i].nspace)) {
+                /* it was here, and is over: it has no local procs, and
+                 * will not be registered. What becomes of a group that
+                 * names it is for the host to say */
+                ended = true;
+                continue;
+            }
             /* we don't know about this nspace - we need to
              * wait until it has been registered */
             return;
@@ -359,6 +368,30 @@ static void check_definition_complete(grp_block_t *blk)
                 ++nlocal;
             }
         }
+    }
+
+    /* Nor does the count include a process of a job that has ended. One
+     * that called before its job did is on mbrs all the same, and is
+     * counted in for the same reason - once, however often it called */
+    if (ended) {
+        PMIX_CONSTRUCT(&gone, pmix_list_t);
+        PMIX_LIST_FOREACH (trk, &blk->mbrs, grp_trk_t) {
+            PMIX_LIST_FOREACH (scd, &trk->local_cbs, pmix_server_caddy_t) {
+                if (NULL == scd->peer || NULL == scd->peer->info ||
+                    NULL == scd->peer->info->pname.nspace ||
+                    !pmix_server_nspace_has_ended(scd->peer->info->pname.nspace)) {
+                    continue;
+                }
+                if (!pmix_server_proclist_add(&gone, scd->peer->info->pname.nspace,
+                                              scd->peer->info->pname.rank)) {
+                    /* a short count would complete the block early */
+                    PMIX_LIST_DESTRUCT(&gone);
+                    return;
+                }
+            }
+        }
+        nlocal += (uint32_t) pmix_list_get_size(&gone);
+        PMIX_LIST_DESTRUCT(&gone);
     }
 
     // if we get here, then we have completed definition of the block
@@ -3622,8 +3655,9 @@ static void account_departed(grp_block_t *blk, const pmix_proc_t *proc)
     }
 }
 
-/* Re-examine every in-flight group block now that a namespace registration
- * has changed what this server knows about its participants.
+/* Re-examine every in-flight group block now that a namespace registration,
+ * or a namespace's end, has changed what this server knows about its
+ * participants.
  *
  * check_definition_complete() gives up as soon as it meets a participant
  * namespace this server has not been told about, and until this existed the
@@ -3637,8 +3671,9 @@ static void account_departed(grp_block_t *blk, const pmix_proc_t *proc)
  *
  * This is the group family's counterpart to the collective-tracker walk
  * that _register_nspace and _register_client already do for the fence
- * family, and it is called from the same two places. Iterate SAFE: a block
- * that completes here is answered and freed before we return to it. */
+ * family, and it is called from the same two places - and when a job ends,
+ * which settles what a block was waiting to be told of it. Iterate SAFE: a
+ * block that completes here is answered and freed before we return to it. */
 void pmix_server_grp_check_pending(void)
 {
     grp_block_t *blk, *bnext;

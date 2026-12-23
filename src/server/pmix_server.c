@@ -387,6 +387,7 @@ pmix_status_t pmix_server_initialize(void)
     PMIX_CONSTRUCT(&pmix_server_globals.iof_residuals, pmix_list_t);
     PMIX_CONSTRUCT(&pmix_server_globals.psets, pmix_list_t);
     PMIX_CONSTRUCT(&pmix_server_globals.grp_collectives, pmix_list_t);
+    PMIX_CONSTRUCT(&pmix_server_globals.ended_nspaces, pmix_list_t);
 
     pmix_output_verbose(2, pmix_server_globals.base_output, "pmix:server init called");
 
@@ -668,6 +669,7 @@ static void server_teardown(void)
     PMIX_LIST_DESTRUCT(&pmix_server_globals.iof_residuals);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.psets);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.grp_collectives);
+    PMIX_LIST_DESTRUCT(&pmix_server_globals.ended_nspaces);
     /* the group invitation list is private to pmix_server_group.c */
     pmix_server_grp_finalize();
 

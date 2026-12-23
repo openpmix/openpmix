@@ -2100,6 +2100,47 @@ static pmix_status_t release_nspace(pmix_proc_t *proc)
     return rc;
 }
 
+/* How many ended namespaces to remember. A persistent server runs jobs
+ * without end, so the oldest is forgotten for each one past this. A group
+ * call naming a forgotten one waits, as for a job not registered yet */
+#define PMIX_SERVER_MAX_ENDED 256
+
+bool pmix_server_nspace_has_ended(const char *nspace)
+{
+    pmix_namespace_t *ns;
+
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (0 == strcmp(ns->nspace, nspace)) {
+            return false;
+        }
+    }
+    return pmix_server_proclist_has(&pmix_server_globals.ended_nspaces, nspace,
+                                    PMIX_RANK_WILDCARD);
+}
+
+/* A namespace has ended, and release_nspace() has let go of it. Not called
+ * when the host takes a name back from a self-started tool: that name is
+ * about to be registered. */
+static void nspace_ended(const char *nspace)
+{
+    pmix_list_t *ended = &pmix_server_globals.ended_nspaces;
+    pmix_list_item_t *oldest;
+
+    /* one that ended before under this name is now the newest */
+    pmix_server_proclist_remove(ended, nspace, PMIX_RANK_WILDCARD);
+    while (PMIX_SERVER_MAX_ENDED <= pmix_list_get_size(ended)) {
+        oldest = pmix_list_remove_first(ended);
+        if (NULL == oldest) {
+            break;
+        }
+        PMIX_RELEASE(oldest);
+    }
+    if (pmix_server_proclist_add(ended, nspace, PMIX_RANK_WILDCARD)) {
+        /* a group block may have been waiting to be told of it */
+        pmix_server_grp_check_pending();
+    }
+}
+
 static void _deregister_nspace(int sd, short args, void *cbdata)
 {
     pmix_setup_caddy_t *cd = (pmix_setup_caddy_t *) cbdata;
@@ -2114,6 +2155,7 @@ static void _deregister_nspace(int sd, short args, void *cbdata)
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
     rc = release_nspace(&cd->proc);
+    nspace_ended(cd->proc.nspace);
 
     /* release the caller, if there is one waiting - a request that had to
      * be completed asynchronously because it came from the progress
@@ -2183,6 +2225,7 @@ void pmix_server_tool_departed(pmix_peer_t *peer)
             if (ns == nptr) {
                 PMIX_LOAD_PROCID(&proc, nptr->nspace, PMIX_RANK_WILDCARD);
                 (void) release_nspace(&proc);
+                nspace_ended(proc.nspace);
                 break;
             }
         }
