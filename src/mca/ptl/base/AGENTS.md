@@ -581,7 +581,12 @@ process*):
    (`pnd->uid`/`pnd->gid`, from `answer_offer`) with the rank's, and
    refuses a mismatch with `PMIX_ERR_INVALID_CRED` before any module
    runs; `ptl_accept.c`'s munge case covers it, as root with a live
-   `munged`. Validation is a single synchronous call, and the next step
+   `munged`. `validate` refuses a tool the foreign-user rule
+   (`tool_user_ok`) turns away with `PMIX_ERR_NOT_SUPPORTED` before the
+   module runs, by the uid the kernel gives - `pnd->uid` on the local
+   socket, `tcp_owner` over TCP - so neither its credential nor its groups
+   are looked at (`case_foreign_no_lookup`, `case_foreign_cred_unread`);
+   `tool_settled` asks again of the identity settled on. Validation is a single synchronous call, and the next step
    is `client_settled` / `tool_settled`.
 4. **Check, then ask the host.** Everything that can refuse runs before
    the up-call: registration, modules, wire format, foreign tools,
@@ -616,6 +621,11 @@ process*):
    a tool whose process is not found (the `legacy_identity()`
    no-permission case) is given to the host with no pid. `pmix_server_add_requester_id` is not used on
    this path. `test/unit/ptl_exec.c` covers it with a real tool.
+
+   **A value of the wrong type is ignored.** `read_client_info` takes
+   `PMIX_PROC_PID`, `PMIX_REALUID` and `PMIX_REALGID` only as a
+   `PMIX_PID` and `PMIX_UINT32`s, and `read_tool_info` passes on a real
+   uid or gid only as a `PMIX_UINT32` (`case_real_ids`).
 
    **Tools of one name go to the host one at a time.** `tool_settled`
    checks only the credential and the foreign-user rule (a tool of a uid

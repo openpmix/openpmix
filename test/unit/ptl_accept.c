@@ -142,7 +142,11 @@
  * Without PMIX_SERVER_ALLOW_FOREIGN_TOOLS a tool of another uid than the
  * server's is refused before the host is asked - but a tool of root's,
  * or of the uid the host named to PMIx_server_init as PMIX_USERID, is put
- * to the host.
+ * to the host. The refused tool's groups are not looked up, nor its credential
+ * read.
+ *
+ * A real uid or gid sent with a value of another type is not given to the
+ * host.
  *
  * The host is asked to answer within ptl_base_handshake_wait_time
  * (PMIX_TIMEOUT), and the server waits a little longer. A client or tool
@@ -292,6 +296,12 @@ static int host_nkeys[NCOUNTED];
 static const char *const counted_keys[NCOUNTED] = {
     PMIX_USERID, PMIX_GRPID,        PMIX_PROC_PID, PMIX_CRED_TYPE,
     PMIX_NSPACE, PMIX_VERSION_INFO, PMIX_RANK,     PMIX_TIMEOUT};
+/* the real uid and gid the host was last given, and whether every copy had
+ * the type its key has */
+static uint32_t host_realuid = (uint32_t) -1;
+static uint32_t host_realgid = (uint32_t) -1;
+static int host_nreal = 0;
+static bool host_real_typed = true;
 /* whether the host was given a connection token */
 static bool host_token = false;
 static char host_nspace[PMIX_MAX_NSLEN + 1];
@@ -310,7 +320,22 @@ static void record_info(pmix_info_t info[], size_t ninfo)
     host_rank = PMIX_RANK_UNDEF;
     host_nlauncher = 0;
     host_nscheduler = 0;
+    host_realuid = (uint32_t) -1;
+    host_realgid = (uint32_t) -1;
+    host_nreal = 0;
+    host_real_typed = true;
     for (n = 0; n < ninfo; n++) {
+        if (PMIx_Check_key(info[n].key, PMIX_REALUID) ||
+            PMIx_Check_key(info[n].key, PMIX_REALGID)) {
+            ++host_nreal;
+            if (PMIX_UINT32 != info[n].value.type) {
+                host_real_typed = false;
+            } else if (PMIx_Check_key(info[n].key, PMIX_REALUID)) {
+                host_realuid = info[n].value.data.uint32;
+            } else {
+                host_realgid = info[n].value.data.uint32;
+            }
+        }
         if (PMIx_Check_key(info[n].key, PMIX_RANK) && PMIX_PROC_RANK == info[n].value.type) {
             host_rank = info[n].value.data.rank;
         } else if (PMIx_Check_key(info[n].key, PMIX_LAUNCHER) &&
@@ -706,6 +731,64 @@ static bool build_blob_dups(pmix_byte_object_t *out)
     }
     for (k = 0; k < NDUPS; k++) {
         PMIX_INFO_DESTRUCT(&info[k]);
+    }
+    if (PMIX_SUCCESS != rc) {
+        PMIX_DESTRUCT(&buf);
+        return false;
+    }
+    out->size = buf.bytes_used;
+    out->bytes = (char *) malloc(out->size);
+    memcpy(out->bytes, buf.base_ptr, out->size);
+    PMIX_DESTRUCT(&buf);
+    return true;
+}
+
+/* An info blob whose pid, real uid and real gid are strings - and, with
+ * `good`, followed by a copy of each of the right type: AC_PID, 4242 and
+ * 4343 */
+#define AC_REALUID 4242
+#define AC_REALGID 4343
+static bool build_blob_types(pmix_byte_object_t *out, bool good)
+{
+    pmix_bfrops_module_t *mod;
+    pmix_buffer_t buf;
+    pmix_info_t info[7];
+    uint32_t ruid = AC_REALUID, rgid = AC_REALGID;
+    pid_t pid = AC_PID;
+    size_t n = 0, k;
+    pmix_status_t rc;
+
+    mod = pmix_bfrops_base_assign_module(eff_bfrops());
+    if (NULL == mod) {
+        return false;
+    }
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    buf.type = PMIX_BFROP_BUFFER_NON_DESC;
+    PMIX_INFO_LOAD(&info[n], PMIX_PROC_PID, "not a pid", PMIX_STRING);
+    ++n;
+    PMIX_INFO_LOAD(&info[n], PMIX_REALUID, "not a uid", PMIX_STRING);
+    ++n;
+    PMIX_INFO_LOAD(&info[n], PMIX_REALGID, "not a gid", PMIX_STRING);
+    ++n;
+    if (good) {
+        PMIX_INFO_LOAD(&info[n], PMIX_PROC_PID, &pid, PMIX_PID);
+        ++n;
+        PMIX_INFO_LOAD(&info[n], PMIX_REALUID, &ruid, PMIX_UINT32);
+        ++n;
+        PMIX_INFO_LOAD(&info[n], PMIX_REALGID, &rgid, PMIX_UINT32);
+        ++n;
+    }
+    if (NULL != ac_token) {
+        PMIX_INFO_LOAD(&info[n], PMIX_PTL_TOKEN_KEY, ac_token, PMIX_STRING);
+        ++n;
+    }
+    k = n;
+    rc = mod->pack(&buf, &n, 1, PMIX_SIZE);
+    if (PMIX_SUCCESS == rc) {
+        rc = mod->pack(&buf, info, (int32_t) k, PMIX_INFO);
+    }
+    for (n = 0; n < k; n++) {
+        PMIX_INFO_DESTRUCT(&info[n]);
     }
     if (PMIX_SUCCESS != rc) {
         PMIX_DESTRUCT(&buf);
@@ -4486,6 +4569,71 @@ static int case_host_info(bool tool)
     return CHILD_PASS;
 }
 
+/* A real uid or gid whose value is not of its key's type is ignored: the
+ * host is given neither - and, where one of the right type follows, is
+ * given that one */
+static int case_real_ids(bool tool, bool good)
+{
+    pmix_byte_object_t blob;
+    char *msg;
+    size_t sz;
+    int sd = -1;
+    uint32_t index;
+    pmix_status_t reply;
+
+    if (PMIX_SUCCESS != start_server(&mymodule, !tool, getuid()) ||
+        !build_blob_types(&blob, good)) {
+        return CHILD_SETUP;
+    }
+    msg = tool ? build_ack(PMIX_TOOL_GIVEN_ID, AC_TOOLNS, 0, "native", &blob, false, &sz)
+               : build_ack(PMIX_SIMPLE_CLIENT, AC_NSPACE, 0, "native", &blob, false, &sz);
+    reply = send_ack(msg, sz, &sd);
+    free(msg);
+    free(blob.bytes);
+    if (PMIX_SUCCESS == reply && tool) {
+        reply = tool_replies(sd);
+    }
+    if (PMIX_SUCCESS != reply) {
+        fprintf(stdout, "    the %s was refused: %s\n", tool ? "tool" : "client",
+                PMIx_Error_string(reply));
+        return CHILD_FAIL;
+    }
+    if (!tool && !read_u32(sd, &index)) {
+        return CHILD_FAIL;
+    }
+    usleep(200000);
+    if (1 != nclient_connected + ntool_connected) {
+        return CHILD_FAIL;
+    }
+    if (!host_real_typed || (good ? 2 : 0) != host_nreal ||
+        (good && (AC_REALUID != host_realuid || AC_REALGID != host_realgid))) {
+        fprintf(stdout, "    the host was given %d real ids, uid %u gid %u%s\n", host_nreal,
+                host_realuid, host_realgid, host_real_typed ? "" : ", not all numbers");
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+
+static int run_real_ids_client(void)
+{
+    return case_real_ids(false, false);
+}
+
+static int run_real_ids_client_good(void)
+{
+    return case_real_ids(false, true);
+}
+
+static int run_real_ids_tool(void)
+{
+    return case_real_ids(true, false);
+}
+
+static int run_real_ids_tool_good(void)
+{
+    return case_real_ids(true, true);
+}
+
 static void noop_cb(pmix_status_t status, void *cbdata)
 {
     PMIX_HIDE_UNUSED_PARAMS(status, cbdata);
@@ -5901,6 +6049,49 @@ static int case_tool_host_user(void)
     return CHILD_PASS;
 }
 
+#if PMIX_ENABLE_LEGACY_CLIENTS
+static uid_t looked_up = (uid_t) -1;
+
+static int note_user_pwuid(uid_t uid, struct passwd *pwd, char *buf, size_t len,
+                           struct passwd **result)
+{
+    looked_up = uid;
+    return any_user_pwuid(uid, pwd, buf, len, result);
+}
+
+/* Over TCP a tool of a user whose tools are not taken is refused without
+ * its groups being asked of the group database; one of a user whose tools
+ * are taken has them asked */
+static int case_foreign_no_lookup(void)
+{
+    uid_t other = geteuid() + 101;
+    int sd;
+
+    pmix_psec_base_gid_ops.pwuid = note_user_pwuid;
+    allow_foreign = false;
+    if (PMIX_SUCCESS != start_server(&mymodule, false, getuid())) {
+        return CHILD_SETUP;
+    }
+    if (!tool_of(other, 0, PMIX_ERR_NOT_SUPPORTED, &sd) || 0 != ntool_connected) {
+        fprintf(stdout, "    a tool of uid %lu was not refused\n", (unsigned long) other);
+        return CHILD_FAIL;
+    }
+    if ((uid_t) -1 != looked_up) {
+        fprintf(stdout, "    the groups of uid %lu were looked up for a tool that is refused\n",
+                (unsigned long) looked_up);
+        return CHILD_FAIL;
+    }
+    pmix_ptl_base.allow_foreign_tools = true;
+    host_mode = HOST_DEFERS_TOOLS;
+    if (!tool_of(other, 1, PMIX_SUCCESS, &sd) || other != looked_up) {
+        fprintf(stdout, "    the groups of uid %lu were not looked up for a tool that is "
+                        "taken\n", (unsigned long) other);
+        return CHILD_FAIL;
+    }
+    return CHILD_PASS;
+}
+#endif
+
 /* The uid the host named to PMIx_server_init as PMIX_USERID is held to the
  * waiting-tool cap alone, as root and the server's own uid are: at a cap
  * of eight, three of its tools wait where a uid's share is two, while a
@@ -6170,6 +6361,40 @@ static bool silent_of(uid_t uid, bool payload, int *sd)
     }
     usleep(50000);
     return true;
+}
+
+/* On the local socket a tool of a user whose tools are not taken is refused
+ * before its credential is read: one with a credential native cannot read is refused for its user,
+ * where a tool of the server's own user is refused for the credential */
+static int case_foreign_cred_unread(void)
+{
+    uid_t users[2] = {geteuid(), geteuid() + 101};
+    pmix_status_t want[2] = {PMIX_ERR_INVALID_CRED, PMIX_ERR_NOT_SUPPORTED}, reply;
+    char *msg;
+    size_t sz;
+    int sd = -1, n;
+
+    ack_local = true;
+    allow_foreign = false;
+    if (PMIX_SUCCESS != start_server(&mymodule, false, getuid())) {
+        return CHILD_SETUP;
+    }
+    uid_transport = *pmix_ptl_base.local_listener.transport;
+    uid_transport.peer_identity = test_identity;
+    pmix_ptl_base.local_listener.transport = &uid_transport;
+    ack_badcred = true;
+    for (n = 0; n < 2; n++) {
+        local_uid = users[n];
+        msg = build_ack(PMIX_TOOL_GIVEN_ID, AC_TOOLNS, 0, "native", NULL, false, &sz);
+        reply = send_ack(msg, sz, &sd);
+        free(msg);
+        close(sd);
+        if (want[n] != reply || 0 != ntool_connected) {
+            return expect_status((0 == n) ? "a tool of our own user" : "a tool of another user",
+                                 reply, want[n]);
+        }
+    }
+    return CHILD_PASS;
 }
 
 /* Room for a new connection, at ptl_base_max_pending_connections, is made
@@ -7421,6 +7646,16 @@ int main(int argc, char **argv)
              "claim ignored",
              run_host_info_client);
     run_case("a tool is given to the host with its credential type", run_host_info_tool);
+    run_case("a client's real uid and gid that are not numbers are not given to the host",
+             run_real_ids_client);
+    run_case("a client's real uid and gid are given to the host, past copies that are not "
+             "numbers",
+             run_real_ids_client_good);
+    run_case("a tool's real uid and gid that are not numbers are not given to the host",
+             run_real_ids_tool);
+    run_case("a tool's real uid and gid are given to the host, past copies that are not "
+             "numbers",
+             run_real_ids_tool_good);
     run_case("a server without tool support refuses a tool before the host is asked",
              case_no_tool_support);
     run_case("a scheduler whose host passes no PMIX_SERVER_TOOL_SUPPORT takes tools",
@@ -7666,6 +7901,11 @@ int main(int argc, char **argv)
     run_case("a tool of the uid the host named as PMIX_USERID, or of root's, is put to the "
              "host without PMIX_SERVER_ALLOW_FOREIGN_TOOLS; one of another uid is refused",
              case_tool_host_user);
+#if PMIX_ENABLE_LEGACY_CLIENTS
+    run_case("a tool refused for its uid over TCP has no group looked up", case_foreign_no_lookup);
+#endif
+    run_case("a tool refused for its uid on the local socket has its credential unread",
+             case_foreign_cred_unread);
     run_case("the uid the host named as PMIX_USERID is held to the waiting-tool cap alone, "
              "as root and the server's own uid are",
              case_tool_host_user_share);
