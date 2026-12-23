@@ -46,6 +46,9 @@
  *     naming the deferring server's pid reaches that one
  *   - a session-level server asked to connect to a scheduler, where there
  *     is none, does not take its own session file for the server to find
+ *   - the file of a system server that is gone, ahead of that of one that
+ *     is running: a tool and a singleton reach the running one, and connect
+ *     to no server they would not take to find out
  *   - a scheduler and a system controller write their role's file and the
  *     tool files too, and a tool finds either by its pid; a system
  *     controller that is also the system server writes both system files
@@ -59,6 +62,7 @@
 #include "include/pmix_server.h"
 #include "include/pmix_tool.h"
 #include "src/include/pmix_globals.h"
+#include "src/mca/ptl/base/base.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -67,8 +71,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -1075,6 +1081,201 @@ static void test_singleton_system(void)
     stop_server(spid, ready, go);
 }
 
+/* a copy of the system server's file `from`, at `to`, naming the local
+ * socket `sock` and, unless NULL, the wire formats `formats` alone. No
+ * lock can be asked about it */
+static bool copy_with_socket(const char *from, const char *to, const char *sock,
+                             const char *formats)
+{
+    char line[2048], *p;
+    FILE *in, *out;
+    bool named = false;
+
+    in = fopen(from, "r");
+    out = fopen(to, "w");
+    while (NULL != in && NULL != out && NULL != fgets(line, sizeof(line), in)) {
+        if (0 == strncmp(line, PMIX_PTL_LOCK_TAG, strlen(PMIX_PTL_LOCK_TAG))) {
+            /* a lock this process knows no way to ask about */
+            fprintf(out, "%sunknown\n", PMIX_PTL_LOCK_TAG);
+        } else if (NULL != formats &&
+                   0 == strncmp(line, PMIX_PTL_BFROPS_TAG, strlen(PMIX_PTL_BFROPS_TAG))) {
+            continue;
+        } else if (NULL != (p = strstr(line, "usock://"))) {
+            *p = '\0';
+            fprintf(out, "%susock://%s\n", line, sock);
+            named = true;
+        } else {
+            fputs(line, out);
+        }
+    }
+    if (NULL != in) {
+        fclose(in);
+    }
+    if (NULL != out) {
+        if (NULL != formats) {
+            fprintf(out, "%s%s\n", PMIX_PTL_BFROPS_TAG, formats);
+        }
+        fclose(out);
+        chmod(to, 0644);
+    }
+    return named;
+}
+
+/* a socket bound at `path` - listening, or not */
+static int bind_socket(const char *path, bool listening)
+{
+    struct sockaddr_un sa;
+    int sd;
+
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    if (sizeof(sa.sun_path) <= strlen(path)) {
+        return -1;
+    }
+    memcpy(sa.sun_path, path, strlen(path) + 1);
+    sd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (0 > sd || 0 != bind(sd, (struct sockaddr *) &sa, sizeof(sa)) ||
+        (listening && 0 != listen(sd, 5)) || 0 != fcntl(sd, F_SETFL, O_NONBLOCK)) {
+        if (0 <= sd) {
+            close(sd);
+        }
+        return -1;
+    }
+    return sd;
+}
+
+/* how many connections were made to a listening socket */
+static int connections_made(int sd)
+{
+    int n = 0, fd;
+
+    while (0 <= (fd = accept(sd, NULL, NULL))) {
+        close(fd);
+        ++n;
+    }
+    return n;
+}
+
+/* whether a tool, and a singleton, each looking for the system server
+ * reach one */
+static void system_reached(const char *top, const char *name, bool want_tool,
+                           bool want_singleton)
+{
+    char errfile[800], what[300];
+    pmix_status_t rc;
+    bool said;
+
+    rc = tool_to_system(top);
+    snprintf(what, sizeof(what), "%s: a tool %s", name,
+             want_tool ? "reaches the one running" : "reaches none");
+    report(what, want_tool == (PMIX_SUCCESS == rc), PMIx_Error_string(rc));
+    snprintf(errfile, sizeof(errfile), "%s/singleton.err", top);
+    rc = singleton_to_system(top, errfile, &said);
+    snprintf(what, sizeof(what), "%s: a singleton %s", name,
+             want_singleton ? "reaches the one running" : "reaches none");
+    report(what, want_singleton == said, PMIx_Error_string(rc));
+}
+
+/* The system tmpdir holds the file of a server that is gone, and a later
+ * directory - our own pmix-user one - that of one that is running: the
+ * running one is reached. A server is connected to, to learn whether it is
+ * there, only where its file is one we would take it from */
+static void test_stale_system(void)
+{
+    char top[700], sess[700], sdir[800], path[1024], stale[1700], lock[1800], sock[1100];
+    char *slash;
+    pid_t spid;
+    int ready, go, sd, n;
+    FILE *fp;
+
+    scratch(top, sizeof(top), "sys12");
+    scratch(sess, sizeof(sess), "sess12");
+    snprintf(sdir, sizeof(sdir), "%s/pmix-user.%lu", top, (unsigned long) geteuid());
+    if (0 != mkdir(sdir, 0700)) {
+        report("stale system file: fixture", 0, strerror(errno));
+        return;
+    }
+    spid = start_server(sdir, true, sess, true, &ready, &go);
+    if (0 > spid || !server_up(ready)) {
+        report("stale system file: the server starts", 0, "init failed");
+        return;
+    }
+    if (!find_file(sdir, "pmix.sys.", "", path, sizeof(path)) ||
+        NULL == (slash = strrchr(path, '/'))) {
+        report("stale system file: fixture", 0, "no system file");
+        stop_server(spid, ready, go);
+        return;
+    }
+    snprintf(stale, sizeof(stale), "%s%s", top, slash);
+    snprintf(sock, sizeof(sock), "%s/gone.sock", top);
+
+    /* nothing at its socket's path */
+    if (!copy_with_socket(path, stale, sock, NULL)) {
+        report("stale system file: fixture", 0, "no local socket named");
+        stop_server(spid, ready, go);
+        return;
+    }
+    system_reached(top, "a system file whose socket is gone, ahead of another", true, true);
+
+    /* a socket left there, that nothing listens on */
+    sd = bind_socket(sock, false);
+    system_reached(top, "...whose socket nothing listens on", 0 <= sd, 0 <= sd);
+    if (0 <= sd) {
+        close(sd);
+    }
+    unlink(sock);
+
+    /* one whose lock says it is gone, whatever answers at its socket */
+    sd = bind_socket(sock, true);
+    snprintf(lock, sizeof(lock), "%s/.%s%s", top, slash + 1, PMIX_PTL_LOCK_SUFFIX);
+    fp = fopen(stale, "a");
+    if (0 > sd || NULL == fp) {
+        report("stale system file: fixture", 0, strerror(errno));
+    } else {
+        fclose(fp);
+        unlink(stale);
+        if (copy_owned(path, stale, geteuid()) &&
+            0 <= (n = open(lock, O_WRONLY | O_CREAT | O_EXCL, 0600))) {
+            close(n);
+            system_reached(top, "...whose lock nothing holds", true, true);
+        } else {
+            report("stale system file: fixture", 0, strerror(errno));
+        }
+        unlink(lock);
+    }
+
+    /* one with no wire format of ours is not connected to to find out */
+    if (0 <= sd && copy_with_socket(path, stale, sock, "v99")) {
+        (void) connections_made(sd);
+        report("a system server with no wire format of ours, ahead of another: a tool reaches "
+               "the other",
+               PMIX_SUCCESS == tool_to_system(top), "init failed");
+        n = connections_made(sd);
+        report("...having made no connection to it", 0 == n, "it was connected to");
+    }
+    /* nor is one of a user we do not take */
+    if (0 != geteuid()) {
+        fprintf(stdout, "  SKIP: a system server of another user is not connected to - not "
+                        "running as root\n");
+    } else if (0 <= sd && copy_with_socket(path, stale, sock, NULL) &&
+               0 == chown(stale, 4242, (gid_t) -1)) {
+        system_reached(top, "a system file of a user we do not take, ahead of another", true,
+                       true);
+        n = connections_made(sd);
+        report("...having made no connection to its server", 0 == n, "it was connected to");
+        unlink(stale);
+    }
+
+    /* and one alone is connected to once, not to find out first */
+    stop_server(spid, ready, go);
+    if (0 <= sd) {
+        close(sd);
+    }
+    unlink(sock);
+    system_reached(top, "with no system server running", false, false);
+    unlink(stale);
+}
+
 static void test_system_files(void)
 {
     char sys[700], sess[700], path[1024], dir[800];
@@ -1426,6 +1627,7 @@ int main(void)
     test_legacy_names();
     test_claims();
     test_singleton_system();
+    test_stale_system();
     test_foreign();
 
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", base);

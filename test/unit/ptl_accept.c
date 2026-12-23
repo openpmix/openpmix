@@ -4028,7 +4028,7 @@ static int case_token_tool(int how)
     pmix_status_t reply;
     uint32_t index;
     pid_t cpid = 0;
-    int sd = -1, sd2 = -1, rc;
+    int sd = -1, sd2 = -1, rc, n;
 
     ack_local = true;
     if (PMIX_SUCCESS != start_server(&mymodule, true, getuid())) {
@@ -4072,6 +4072,10 @@ static int case_token_tool(int how)
     rc = expect_status("a client in another process after the tool", reply, PMIX_SUCCESS);
     if (CHILD_PASS != rc) {
         return rc;
+    }
+    /* the server answers the client, and then binds the token */
+    for (n = 0; n < 500 && 0 == pmix_ptl_base_token_pid(AC_NSPACE, 0); n++) {
+        usleep(10000);
     }
     if (0 >= cpid || cpid != pmix_ptl_base_token_pid(AC_NSPACE, 0)) {
         fprintf(stdout, "    the token is bound to pid %ld, not the client's %ld\n",

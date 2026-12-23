@@ -152,7 +152,7 @@ pmix_status_t pmix_ptl_base_client_connect_to_peer(struct pmix_peer_t *pr,
     char *evar = NULL, *suri = NULL, *urispec = NULL, *localuri = NULL;
     char *nspace = NULL;
     pmix_rank_t rank = PMIX_RANK_WILDCARD;
-    char *rendfile = NULL, **dirs = NULL;
+    char *rendfile = NULL;
     pmix_status_t rc;
     pmix_peer_t *peer = (pmix_peer_t *) pr;
     size_t m, n;
@@ -323,39 +323,20 @@ pmix_status_t pmix_ptl_base_client_connect_to_peer(struct pmix_peer_t *pr,
             pmix_client_globals.myserver->nptr->compat.bfrops = pmix_bfrops_base_assign_module(NULL);
             /* the system server's file, in the directories a system
              * server writes it in - and, only with legacy servers on, at the
-             * system tmpdir, where one of an earlier release does */
-            dirs = pmix_ptl_base_rndz_dirs(true);
-            if (pmix_ptl_base_legacy_walk() && !pmix_ptl_base.system_tmpdir_given) {
-                PMIx_Argv_append_unique_nosize(&dirs, pmix_ptl_base.system_tmpdir);
-            }
-            rc = PMIX_ERR_NOT_FOUND;
-            for (m = 0; NULL != dirs && NULL != dirs[m] && PMIX_SUCCESS != rc; m++) {
-                if (0 > pmix_asprintf(&rendfile, "%s/pmix.sys.%s", dirs[m],
-                                      pmix_globals.hostname)) {
-                    PMIx_Argv_free(dirs);
-                    rc = PMIX_ERR_NOMEM;
-                    goto error;
-                }
-                pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                                    "ptl:client looking for system server at %s", rendfile);
-                rc = pmix_ptl_base_parse_rndz_file(rendfile, true, &connections);
-                if (PMIX_SUCCESS == rc && 0 < pmix_list_get_size(&connections) &&
-                    !pmix_ptl_base_system_owner_ok(
-                        (pmix_connection_t *) pmix_list_get_first(&connections))) {
-                    /* not a system server we take - nor its owner's to
-                     * name: look in the next directory */
-                    pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                                        "ptl:client: %s is not root's, our user's, or a "
-                                        "listed user's", rendfile);
-                    PMIX_LIST_DESTRUCT(&connections);
-                    PMIX_CONSTRUCT(&connections, pmix_list_t);
-                    rc = PMIX_ERR_NOT_FOUND;
-                }
-                free(rendfile);
+             * system tmpdir, where one of an earlier release does. The first
+             * whose server is running is taken */
+            if (0 > pmix_asprintf(&rendfile, "pmix.sys.%s", pmix_globals.hostname)) {
                 rendfile = NULL;
+                rc = PMIX_ERR_NOMEM;
+                goto error;
             }
-            PMIx_Argv_free(dirs);
-            if (PMIX_SUCCESS == rc && 0 < pmix_list_get_size(&connections)) {
+            rc = pmix_ptl_base_find_system(rendfile, &connections);
+            free(rendfile);
+            rendfile = NULL;
+            if (PMIX_SUCCESS != rc) {
+                goto error;
+            }
+            if (0 < pmix_list_get_size(&connections)) {
                 cn = (pmix_connection_t *) pmix_list_get_first(&connections);
                 /* its server must be the file's owner */
                 pmix_ptl_base.rndz_owner_given = true;

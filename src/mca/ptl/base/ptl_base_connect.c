@@ -617,7 +617,7 @@ static void take_address(pmix_connection_t *cn, char **suri)
 
 static pmix_status_t tryfile(pmix_peer_t *peer, char **nspace,
                              pmix_rank_t *rank, char **suri,
-                             bool optional, bool rndz, char *filename)
+                             bool optional, char *filename)
 {
     pmix_list_t connections;
     pmix_status_t rc;
@@ -625,14 +625,9 @@ static pmix_status_t tryfile(pmix_peer_t *peer, char **nspace,
 
     free(pmix_ptl_base.source_file);
     pmix_ptl_base.source_file = strdup(filename);
-    /* try to read the file - one of the fixed rendezvous names is used
-     * only if it is a regular file */
+    /* try to read the file */
     PMIX_CONSTRUCT(&connections, pmix_list_t);
-    if (rndz) {
-        rc = pmix_ptl_base_parse_rndz_file(filename, optional, &connections);
-    } else {
-        rc = pmix_ptl_base_parse_uri_file(filename, optional, &connections);
-    }
+    rc = pmix_ptl_base_parse_uri_file(filename, optional, &connections);
     if (PMIX_SUCCESS == rc) {
         rc = check_connections(&connections);
         if (PMIX_SUCCESS != rc) {
@@ -640,21 +635,6 @@ static pmix_status_t tryfile(pmix_peer_t *peer, char **nspace,
             return rc;
         }
         cn = (pmix_connection_t *) pmix_list_get_first(&connections);
-        /* A system role's file - at a fixed name - is believed only of a
-         * server run by root, our own user, or a user
-         * ptl_base_server_access names; and its server must be its owner */
-        if (rndz) {
-            if (!pmix_ptl_base_system_owner_ok(cn)) {
-                pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                                    "ptl:tool: %s is owned by uid %lu, whose system server "
-                                    "this process does not take", filename,
-                                    (unsigned long) cn->owner);
-                PMIX_LIST_DESTRUCT(&connections);
-                return PMIX_ERR_NOT_FOUND;
-            }
-            pmix_ptl_base.rndz_owner_given = true;
-            pmix_ptl_base.rndz_owner = cn->owner;
-        }
         peer->protocol = PMIX_PROTOCOL_V2;
         PMIX_SET_PEER_VERSION(peer, cn->version, 2, 0);
         pmix_ptl_base.server_release_vouched = cn->vouched;
@@ -824,41 +804,151 @@ static pmix_status_t trysessions(pmix_peer_t *peer, char **nspace, pmix_rank_t *
     return PMIX_ERR_NOT_FOUND;
 }
 
-/* A system role's file, `name`: in the system directories a server may
- * write it in (pmix_ptl_base_rndz_dirs) and, only with legacy servers on,
- * at the system tmpdir, where a server of an earlier release writes it.
- * The first that connects wins. One that is not optional, and found
- * nowhere, is reported */
-static pmix_status_t trysystem(pmix_peer_t *peer, char **nspace, pmix_rank_t *rank, char **suri,
-                               const char *name, bool optional)
+/* Whether nothing accepts connections at the address we would connect to
+ * the server `cn` names at, where that is a local socket. Only a refusal to
+ * connect says so: a socket we may not reach, or one whose server has a
+ * full backlog, may well have a server. Nothing is sent. A server this
+ * process has no wire format or security mechanism in common with is not
+ * connected to */
+static bool nobody_listening(const pmix_connection_t *cn)
 {
+    /* as take_address has it */
+    const char *uri = (NULL != cn->local_uri) ? cn->local_uri : cn->uri;
+    struct sockaddr_storage addr;
+    pmix_ptl_module_t *transport = NULL;
+    size_t len;
+    bool none;
+    int sd;
+
+    if ((NULL != cn->bfrops && NULL == pmix_bfrops_base_assign_module(cn->bfrops)) ||
+        (NULL != cn->psec && NULL == pmix_psec_base_assign_module(cn->psec)) ||
+        PMIX_SUCCESS != pmix_ptl_base_uri_to_addr(uri, &addr, &len, &transport) ||
+        !transport->local) {
+        return false;
+    }
+    sd = socket(addr.ss_family, SOCK_STREAM, 0);
+    if (0 > sd) {
+        return false;
+    }
+    /* a connect to a local socket is answered at once, or - not blocking -
+     * is not waited for */
+    (void) pmix_fd_set_cloexec(sd);
+    if (PMIX_SUCCESS != pmix_ptl_base_set_nonblocking(sd)) {
+        close(sd);
+        return false;
+    }
+    none = 0 != connect(sd, (struct sockaddr *) &addr, (socklen_t) len) &&
+           (ECONNREFUSED == errno || ENOENT == errno);
+    close(sd);
+    return none;
+}
+
+void pmix_ptl_base_running_first(pmix_list_t *connections)
+{
+    pmix_connection_t *cn;
+
+    if (2 > pmix_list_get_size(connections)) {
+        return;
+    }
+    PMIX_LIST_FOREACH (cn, connections, pmix_connection_t) {
+        if (!cn->gone && !nobody_listening(cn)) {
+            pmix_list_remove_item(connections, &cn->super);
+            pmix_list_prepend(connections, &cn->super);
+            return;
+        }
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "ptl:base: the server that wrote %s is gone - looking for one that "
+                            "is running", (NULL == cn->file) ? "a file" : cn->file);
+    }
+}
+
+pmix_status_t pmix_ptl_base_find_system(const char *name, pmix_list_t *connections)
+{
+    pmix_list_t found;
+    pmix_connection_t *cn;
     char **dirs, *path;
-    pmix_status_t rc = PMIX_ERR_UNREACH;
+    pmix_status_t rc = PMIX_SUCCESS;
     size_t n;
 
     dirs = pmix_ptl_base_rndz_dirs(true);
     if (pmix_ptl_base_legacy_walk() && !pmix_ptl_base.system_tmpdir_given) {
         PMIx_Argv_append_unique_nosize(&dirs, pmix_ptl_base.system_tmpdir);
     }
+    PMIX_CONSTRUCT(&found, pmix_list_t);
     for (n = 0; NULL != dirs && NULL != dirs[n]; n++) {
         if (0 > pmix_asprintf(&path, "%s/%s", dirs[n], name)) {
             rc = PMIX_ERR_NOMEM;
             break;
         }
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
-                            "ptl:tool:tool looking for %s", path);
-        rc = tryfile(peer, nspace, rank, suri, true, true, path);
+                            "ptl:base: looking for a system server at %s", path);
+        rc = pmix_ptl_base_parse_rndz_file(path, true, &found);
         free(path);
-        if (PMIX_SUCCESS == rc || PMIX_ERR_NOMEM == rc) {
+        if (PMIX_ERR_NOMEM == rc) {
             break;
         }
+        rc = PMIX_SUCCESS;
+        while (NULL != (cn = (pmix_connection_t *) pmix_list_remove_first(&found))) {
+            /* A file at a fixed name is believed only of a server run by
+             * root, our own user, or a user ptl_base_server_access names */
+            if (!pmix_ptl_base_system_owner_ok(cn)) {
+                pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                                    "ptl:base: %s is owned by uid %lu, whose system server "
+                                    "this process does not take",
+                                    (NULL == cn->file) ? name : cn->file,
+                                    (unsigned long) cn->owner);
+                PMIX_RELEASE(cn);
+                continue;
+            }
+            pmix_list_append(connections, &cn->super);
+        }
     }
-    if (PMIX_SUCCESS != rc && PMIX_ERR_NOMEM != rc && !optional) {
+    PMIX_LIST_DESTRUCT(&found);
+    PMIx_Argv_free(dirs);
+    if (PMIX_SUCCESS == rc) {
+        pmix_ptl_base_running_first(connections);
+    }
+    return rc;
+}
+
+/* A system role's file, `name`: in the system directories a server may
+ * write it in (pmix_ptl_base_rndz_dirs) and, only with legacy servers on,
+ * at the system tmpdir, where a server of an earlier release writes it.
+ * The first whose server is running is taken - or the next, where we have
+ * no wire format or security mechanism in common with it. One that is not
+ * optional, and found nowhere, is reported */
+static pmix_status_t trysystem(pmix_peer_t *peer, char **nspace, pmix_rank_t *rank, char **suri,
+                               const char *name, bool optional)
+{
+    pmix_list_t connections;
+    pmix_connection_t *cn;
+    pmix_status_t rc;
+
+    PMIX_CONSTRUCT(&connections, pmix_list_t);
+    rc = pmix_ptl_base_find_system(name, &connections);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_LIST_DESTRUCT(&connections);
+        return rc;
+    }
+    rc = PMIX_ERR_UNREACH;
+    while (0 < pmix_list_get_size(&connections)) {
+        cn = (pmix_connection_t *) pmix_list_get_first(&connections);
+        free(pmix_ptl_base.source_file);
+        pmix_ptl_base.source_file = (NULL == cn->file) ? NULL : strdup(cn->file);
+        rc = take_connection(peer, &connections, nspace, rank, suri);
+        if (PMIX_SUCCESS == rc) {
+            break;
+        }
+        pmix_list_remove_item(&connections, &cn->super);
+        PMIX_RELEASE(cn);
+        pmix_ptl_base_running_first(&connections);
+    }
+    PMIX_LIST_DESTRUCT(&connections);
+    if (PMIX_SUCCESS != rc && !optional) {
         pmix_show_help("help-ptl-base.txt", "file-not-found", true, name,
                        "could not be found in any directory a server writes it in");
         rc = PMIX_ERR_UNREACH;
     }
-    PMIx_Argv_free(dirs);
     return rc;
 }
 
@@ -1422,7 +1512,7 @@ static pmix_status_t do_connect(struct pmix_peer_t *pr,
         if (0 == strncmp(pmix_ptl_base.uri, "file:", 5)) {
             pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                                 "ptl:tool:tool getting connection info from %s", pmix_ptl_base.uri);
-            rc = tryfile(peer, &nspace, &rank, &suri, optional, false, &pmix_ptl_base.uri[5]);
+            rc = tryfile(peer, &nspace, &rank, &suri, optional, &pmix_ptl_base.uri[5]);
             if (PMIX_SUCCESS != rc) {
                 goto cleanup;
             }
@@ -1457,7 +1547,7 @@ static pmix_status_t do_connect(struct pmix_peer_t *pr,
 
     /* if they gave us a rendezvous file, use it */
     if (NULL != rendfile) {
-        rc = tryfile(peer, &nspace, &rank, &suri, optional, false, rendfile);
+        rc = tryfile(peer, &nspace, &rank, &suri, optional, rendfile);
         if (PMIX_SUCCESS != rc) {
             /* they gave us a specific rendfile and we couldn't read it,
              * so we have no URI to connect to - whether or not the
