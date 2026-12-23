@@ -35,6 +35,7 @@
 #include "src/include/pmix_globals.h"
 #include "src/hwloc/pmix_hwloc.h"
 #include "src/mca/bfrops/base/base.h"
+#include "src/mca/bfrops/base/bfrop_base_tma.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1223,6 +1224,182 @@ static void test_array_comparison(void)
 
 /* ------------------------------------------------------------------ */
 
+/* An allocator over the heap that refuses its Nth request, and counts what
+ * is outstanding */
+static int fa_refuse = -1;
+static int fa_requests = 0;
+static int fa_live = 0;
+
+static bool fa_refused(void)
+{
+    return fa_requests++ == fa_refuse;
+}
+
+static void *fa_calloc(pmix_tma_t *tma, size_t n, size_t size)
+{
+    PMIX_HIDE_UNUSED_PARAMS(tma);
+    if (fa_refused()) {
+        return NULL;
+    }
+    ++fa_live;
+    return calloc(n, size);
+}
+
+static void *fa_malloc(pmix_tma_t *tma, size_t size)
+{
+    return fa_calloc(tma, 1, size);
+}
+
+static void *fa_realloc(pmix_tma_t *tma, void *ptr, size_t size)
+{
+    PMIX_HIDE_UNUSED_PARAMS(tma);
+    if (fa_refused()) {
+        return NULL;
+    }
+    if (NULL == ptr) {
+        ++fa_live;
+    }
+    return realloc(ptr, size);
+}
+
+static char *fa_strdup(pmix_tma_t *tma, const char *s)
+{
+    PMIX_HIDE_UNUSED_PARAMS(tma);
+    if (fa_refused()) {
+        return NULL;
+    }
+    ++fa_live;
+    return strdup(s);
+}
+
+static void fa_free(pmix_tma_t *tma, void *ptr)
+{
+    PMIX_HIDE_UNUSED_PARAMS(tma);
+    if (NULL != ptr) {
+        --fa_live;
+        free(ptr);
+    }
+}
+
+static pmix_tma_t fa_tma = {
+    .tma_malloc = fa_malloc,
+    .tma_calloc = fa_calloc,
+    .tma_realloc = fa_realloc,
+    .tma_strdup = fa_strdup,
+    .tma_free = fa_free,
+    .data_context = NULL,
+    .data_ptr = NULL
+};
+
+/* Copy an array of elements that hold lists of strings, refusing each
+ * request of the copy in turn. A copy that is short a list has to say so,
+ * and give back what it had taken; the one that is refused nothing has to
+ * hold them all. */
+static void test_string_lists_report_a_failed_copy(void)
+{
+    static char *strs[] = {"one", "two", "three", NULL};
+    static char *none[] = {NULL};
+    static const pmix_data_type_t types[] = {PMIX_APP, PMIX_QUERY, PMIX_REGATTR};
+    pmix_data_array_t src, *dst;
+    pmix_regattr_t ra[2], *rcopy;
+    pmix_app_t apps[2];
+    pmix_query_t qs[2];
+    char **list = NULL, **empty = NULL;
+    pmix_status_t rc;
+    size_t t;
+    int n;
+    bool ok;
+
+    memset(apps, 0, sizeof(apps));
+    memset(qs, 0, sizeof(qs));
+    memset(ra, 0, sizeof(ra));
+    apps[0].argv = strs;
+    apps[0].env = none;
+    apps[1].argv = strs;
+    apps[1].env = strs;
+    qs[0].keys = strs;
+    qs[1].keys = strs;
+    ra[0].description = strs;
+    ra[1].description = strs;
+
+    for (t = 0; t < sizeof(types) / sizeof(types[0]); t++) {
+        src.type = types[t];
+        src.size = 2;
+        src.array = (PMIX_APP == types[t]) ? (void *) apps
+                    : (PMIX_QUERY == types[t]) ? (void *) qs : (void *) ra;
+        ok = true;
+        for (n = 0; n < 200; n++) {
+            fa_refuse = n;
+            fa_requests = 0;
+            fa_live = 0;
+            dst = NULL;
+            rc = pmix_bfrops_base_tma_copy_darray(&dst, &src, PMIX_DATA_ARRAY, &fa_tma);
+            if (fa_requests <= n) {
+                /* nothing was refused */
+                break;
+            }
+            if (PMIX_SUCCESS == rc || 0 != fa_live) {
+                fprintf(stdout, "    %s, request %d refused: %s, %d outstanding\n",
+                        PMIx_Data_type_string(types[t]), n, PMIx_Error_string(rc), fa_live);
+                ok = false;
+            }
+        }
+        list = NULL;
+        empty = none;
+        if (PMIX_SUCCESS == rc && NULL != dst && 2 == dst->size) {
+            if (PMIX_APP == types[t]) {
+                list = ((pmix_app_t *) dst->array)[1].env;
+                empty = ((pmix_app_t *) dst->array)[0].env;
+            } else if (PMIX_QUERY == types[t]) {
+                list = ((pmix_query_t *) dst->array)[1].keys;
+            } else {
+                list = ((pmix_regattr_t *) dst->array)[1].description;
+            }
+        }
+        if (3 != PMIx_Argv_count(list) || 0 != strcmp(list[2], "three") || NULL == empty ||
+            NULL != empty[0]) {
+            fprintf(stdout, "    %s, nothing refused: %s\n", PMIx_Data_type_string(types[t]),
+                    PMIx_Error_string(rc));
+            ok = false;
+        }
+        fa_refuse = -1;
+        if (NULL != dst) {
+            pmix_bfrops_base_tma_data_array_free(dst, &fa_tma);
+        }
+        if (0 != fa_live) {
+            fprintf(stdout, "    %s: %d outstanding once freed\n",
+                    PMIx_Data_type_string(types[t]), fa_live);
+            ok = false;
+        }
+        fprintf(stdout, "    %s: %d requests\n", PMIx_Data_type_string(types[t]), n);
+        report(PMIX_APP == types[t] ? "an array of apps reports a list it could not copy"
+               : PMIX_QUERY == types[t] ? "an array of queries reports a list it could not copy"
+                                        : "an array of regattrs reports a list it could not copy",
+               ok);
+    }
+
+    ok = true;
+    for (n = 0; n < 200; n++) {
+        fa_refuse = n;
+        fa_requests = 0;
+        fa_live = 0;
+        rcopy = NULL;
+        rc = pmix_bfrops_base_tma_copy_regattr(&rcopy, &ra[0], PMIX_REGATTR, &fa_tma);
+        if (fa_requests <= n) {
+            break;
+        }
+        if (PMIX_SUCCESS == rc || NULL != rcopy || 0 != fa_live) {
+            fprintf(stdout, "    request %d refused: %s, %d outstanding\n", n,
+                    PMIx_Error_string(rc), fa_live);
+            ok = false;
+        }
+    }
+    fa_refuse = -1;
+    ok = ok && PMIX_SUCCESS == rc && NULL != rcopy && 3 == PMIx_Argv_count(rcopy->description);
+    pmix_bfrops_base_tma_regattr_free(rcopy, 1, &fa_tma);
+    report("a lone regattr reports a list it could not copy", ok && 0 == fa_live);
+}
+
 int main(int argc, char **argv)
 {
     pmix_status_t rc;
@@ -1254,6 +1431,7 @@ int main(int argc, char **argv)
     test_node_pid_value_xfer();
     test_regattr_type_survives_pack();
     test_array_comparison();
+    test_string_lists_report_a_failed_copy();
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
 
