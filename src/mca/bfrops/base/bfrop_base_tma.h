@@ -2173,20 +2173,35 @@ char** pmix_bfrops_base_tma_argv_copy(char **argv,
     if (NULL == argv) {
         return NULL;
     }
-    /* create an "empty" list, so that we return something valid if we
-     were passed a valid list with no contained elements */
-    char **dupv = (char **)pmix_tma_calloc(tma, 1, sizeof(char *));
-    dupv[0] = NULL;
+    /* one block for the whole list, its terminator included - so a valid
+     * list with no elements gives a valid list with no elements */
+    const int argc = pmix_bfrops_base_tma_argv_count(argv, tma);
+    char **dupv = (char **)pmix_tma_calloc(tma, (size_t) argc + 1, sizeof(char *));
+    if (PMIX_UNLIKELY(NULL == dupv)) {
+        return NULL;
+    }
 
-    while (NULL != *argv) {
-        if (PMIX_SUCCESS != pmix_bfrops_base_tma_argv_append_nosize(&dupv, *argv, tma)) {
+    for (int n = 0; n < argc; n++) {
+        dupv[n] = pmix_tma_strdup(tma, argv[n]);
+        if (PMIX_UNLIKELY(NULL == dupv[n])) {
             pmix_bfrops_base_tma_argv_free(dupv, tma);
             return NULL;
         }
-        ++argv;
     }
     /* All done */
     return dupv;
+}
+
+/* The same, for a caller with a status to return: a NULL list copies as
+ * NULL, and a list that could not be copied is an error rather than
+ * another NULL. */
+static inline
+pmix_status_t pmix_bfrops_base_tma_argv_xfer(char ***dest,
+                                             char **src,
+                                             pmix_tma_t *tma)
+{
+    *dest = pmix_bfrops_base_tma_argv_copy(src, tma);
+    return (NULL != src && NULL == *dest) ? PMIX_ERR_NOMEM : PMIX_SUCCESS;
 }
 
 static inline
@@ -2741,7 +2756,12 @@ pmix_status_t pmix_bfrops_base_tma_copy_regattr(pmix_regattr_t **dest,
     }
     pmix_bfrops_base_tma_load_key((*dest)->string, src->string, tma);
     (*dest)->type = src->type;
-    (*dest)->description = pmix_bfrops_base_tma_argv_copy(src->description, tma);
+    if (PMIX_SUCCESS !=
+        pmix_bfrops_base_tma_argv_xfer(&(*dest)->description, src->description, tma)) {
+        pmix_bfrops_base_tma_regattr_free(*dest, 1, tma);
+        *dest = NULL;
+        return PMIX_ERR_NOMEM;
+    }
     return PMIX_SUCCESS;
 }
 
@@ -3070,11 +3090,12 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
             if (NULL != sa[n].cmd) {
                 pa[n].cmd = pmix_tma_strdup(tma, sa[n].cmd);
             }
-            if (NULL != sa[n].argv) {
-                pa[n].argv = pmix_bfrops_base_tma_argv_copy(sa[n].argv, tma);
+            rc = pmix_bfrops_base_tma_argv_xfer(&pa[n].argv, sa[n].argv, tma);
+            if (PMIX_SUCCESS == rc) {
+                rc = pmix_bfrops_base_tma_argv_xfer(&pa[n].env, sa[n].env, tma);
             }
-            if (NULL != sa[n].env) {
-                pa[n].env = pmix_bfrops_base_tma_argv_copy(sa[n].env, tma);
+            if (PMIX_SUCCESS != rc) {
+                break;
             }
             if (NULL != sa[n].cwd) {
                 pa[n].cwd = pmix_tma_strdup(tma, sa[n].cwd);
@@ -3358,8 +3379,9 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
         pmix_query_t *const pq = (pmix_query_t *)p->array;
         pmix_query_t *const sq = (pmix_query_t *)src->array;
         for (size_t n = 0; n < src->size; n++) {
-            if (NULL != sq[n].keys) {
-                pq[n].keys = pmix_bfrops_base_tma_argv_copy(sq[n].keys, tma);
+            rc = pmix_bfrops_base_tma_argv_xfer(&pq[n].keys, sq[n].keys, tma);
+            if (PMIX_SUCCESS != rc) {
+                break;
             }
             if (NULL != sq[n].qualifiers && 0 < sq[n].nqual) {
                 pq[n].qualifiers = pmix_bfrops_base_tma_info_create(sq[n].nqual, tma);
@@ -3444,7 +3466,14 @@ pmix_status_t pmix_bfrops_base_tma_copy_darray(pmix_data_array_t **dest,
             }
             pmix_bfrops_base_tma_load_key(pr[n].string, sr[n].string, tma);
             pr[n].type = sr[n].type;
-            pr[n].description = pmix_bfrops_base_tma_argv_copy(sr[n].description, tma);
+            rc = pmix_bfrops_base_tma_argv_xfer(&pr[n].description, sr[n].description, tma);
+            if (PMIX_SUCCESS != rc) {
+                break;
+            }
+        }
+        if (PMIX_SUCCESS != rc) {
+            pmix_bfrops_base_tma_regattr_free(pr, src->size, tma);
+            p->array = NULL;
         }
         break;
     }

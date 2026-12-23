@@ -304,7 +304,19 @@ PMIX_EXPORT extern pmix_bfrops_globals_t pmix_bfrops_globals;
 #define PMIX_BFROP_UNPACK_SIZE_MISMATCH_FOUND(reg_types, unpack_type, tmptype, tmpbfroptype) \
     do {                                                                                     \
         int32_t i;                                                                           \
-        tmptype *tmpbuf = (tmptype *) pmix_calloc(*num_vals, sizeof(tmptype));                    \
+        tmptype *tmpbuf = NULL;                                                              \
+        /* the values are held twice while they are converted */                             \
+        if (0 > *num_vals ||                                                                 \
+            !pmix_bfrop_bytes_fit(buffer, (size_t) *num_vals, sizeof(tmptype),               \
+                                  tmpbfroptype)) {                                           \
+            ret = PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER;                                   \
+            break;                                                                           \
+        }                                                                                    \
+        tmpbuf = (tmptype *) pmix_calloc((size_t) *num_vals + 1, sizeof(tmptype));           \
+        if (NULL == tmpbuf) {                                                                \
+            ret = PMIX_ERR_NOMEM;                                                            \
+            break;                                                                           \
+        }                                                                                    \
         PMIX_BFROPS_UNPACK_TYPE(ret, buffer, tmpbuf, num_vals, tmpbfroptype, reg_types);     \
         if (PMIX_ERR_UNKNOWN_DATA_TYPE != ret) {                                             \
             for (i = 0; i < *num_vals; ++i) {                                                \
