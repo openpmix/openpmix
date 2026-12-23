@@ -2030,6 +2030,9 @@ static pmix_status_t release_nspace(pmix_proc_t *proc)
     pmix_namespace_t *tmp, *nptr;
     pmix_status_t rc;
 
+    /* its procs are in no process set any more */
+    pmix_server_pset_purge(proc->nspace);
+
     /* flush anything that is still trying to be written out */
     pmix_iof_static_dump_output(&pmix_client_globals.iof_stdout);
     pmix_iof_static_dump_output(&pmix_client_globals.iof_stderr);

@@ -735,3 +735,4 @@ pmix.srvr.rndz.defer   706   PMIX_SERVER_RNDZ_DEFER
 pmix.srvr.uid          707   PMIX_SERVER_UID
 pmix.spwn.rlimits      708   PMIX_SPAWN_RLIMITS
 pmix.id.kernel         709   PMIX_IDENTITY_FROM_KERNEL
+pmix.jctrl.delpset     710   PMIX_JOB_CTRL_DELETE_PSET

@@ -30,6 +30,11 @@ their names, and other information about them. In other words, the *process set*
 a label by which an application can derive information about a process and its application - it does
 *not*, however, confer any operational function.
 
+Processes can also ask for a process set to be defined or deleted during
+execution, by calling ``PMIx_Job_control`` with the ``PMIX_JOB_CTRL_DEFINE_PSET``
+or ``PMIX_JOB_CTRL_DELETE_PSET`` attribute. The host environment decides whether
+to grant the request - see :doc:`psets`.
+
 Host environments can create or delete process sets at any time through the
 ``PMIx_server_define_process_set`` and
 ``PMIx_server_delete_process_set`` APIs. PMIx servers shall
@@ -41,11 +46,12 @@ Process *sets* differ from process *groups* in several key ways:
 
 * Process *sets* have no implied relationship between their members - i.e., a process in a process set has no concept of a ``pset rank`` as it would in a process *group*.
 
-    * Process *set* identifiers are set by the host environment or by the user at time of application submission for execution -
-      there are no PMIx client APIs provided by which an application can define a process set or change a process set membership.
-      In contrast, PMIx process *groups* can only be defined dynamically by the application.
+    * Process *sets* are defined by the host environment - of its own accord, as the user directed at time of application
+      submission, or because a process asked it to. The members take no part in the operation. In contrast, PMIx process *groups*
+      can only be defined dynamically by the application, and the members take part in constructing them.
 
-    * Process *sets* are immutable - members cannot be added or removed once the set has been defined. In contrast, PMIx process *groups* can dynamically
+    * Process *sets* are immutable - members cannot be added or removed once the set has been defined. A set can only be deleted
+      and then defined again with different members. In contrast, PMIx process *groups* can dynamically
       change their membership using the appropriate APIs.
 
     * Process *groups* can be used in calls to PMIx operations. Members of process *groups* that are involved in an operation are translated by their

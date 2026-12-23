@@ -380,8 +380,8 @@ typedef uint32_t pmix_rank_t;
                                                                     //        and not checked by the library: the host decides
                                                                     //        whether the requester may use the group
 #define PMIX_PSET_NAME                      "pmix.pset.nm"          // (char*) The name of the newly defined process set.
-#define PMIX_PSET_NAMES                     "pmix.pset.nms"         // (pmix_data_array_t*) Returns an array of string names of the
-                                                                    //          process sets in which the given process is a member.
+#define PMIX_PSET_NAMES                     "pmix.pset.nms"         // (char*) Returns a comma-delimited list of the names of the
+                                                                    //         process sets in which the given process is a member.
 #define PMIX_PSET_MEMBERS                   "pmix.pset.mems"        // (pmix_data_array_t*) An array of pmix_proc_t containing
                                                                     //          the members of the newly defined process set.
 #define PMIX_REINCARNATION                  "pmix.reinc"            // (uint32_t) number of times this process has been instantiated - i.e.,
@@ -1291,6 +1291,8 @@ typedef uint32_t pmix_rank_t;
 #define PMIX_JOB_CTRL_PREEMPTIBLE           "pmix.jctrl.preempt"    // (bool) job can be pre-empted
 #define PMIX_JOB_CTRL_TERMINATE             "pmix.jctrl.term"       // (bool) politely terminate the specified procs
 #define PMIX_JOB_CTRL_DEFINE_PSET           "pmix.jctrl.defpset"    // (char*) Pset name to be assigned to the targets
+#define PMIX_JOB_CTRL_DELETE_PSET           "pmix.jctrl.delpset"    // (char*) Name of the pset to be deleted. The members are not
+                                                                    //         affected, and any targets are ignored.
 #define PMIX_REGISTER_CLEANUP               "pmix.reg.cleanup"      // (char*) comma-delimited list of files to
                                                                     //         be removed upon process termination
 #define PMIX_REGISTER_CLEANUP_DIR           "pmix.reg.cleanupdir"   // (char*) comma-delimited list of directories to

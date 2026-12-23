@@ -180,6 +180,10 @@ typedef struct {
 } pmix_pset_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_pset_t);
 
+/* A namespace has ended: take its procs out of the process sets we hold, and
+ * drop a set that has no members left. Progress thread only. */
+void pmix_server_pset_purge(const char *nspace);
+
 typedef struct {
     bool module_set;    // pmix_host_server has been set
     pmix_list_t nspaces;          // list of pmix_nspace_t for the nspaces we know about

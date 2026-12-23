@@ -55,6 +55,7 @@
 #include "src/include/pmix_globals.h"
 #include "src/mca/gds/base/base.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -81,7 +82,68 @@ extern char **environ;
 static int npass = 0;
 static int nfail = 0;
 
-static pmix_server_module_t mymodule = {0};
+/* ------------------------------------------------------------------ */
+/* the host's half of defining and deleting a process set              */
+/* ------------------------------------------------------------------ */
+
+/* one request from the client, handed to a thread of the host's own: the
+ * calls that serve it block, and the up-call arrives on a thread that may
+ * not */
+typedef struct {
+    const pmix_proc_t *targets;
+    size_t ntargets;
+    const pmix_info_t *directive;
+    pmix_info_cbfunc_t cbfunc;
+    void *cbdata;
+} pset_req_t;
+
+static void *serve_pset(void *arg)
+{
+    pset_req_t *req = (pset_req_t *) arg;
+    pmix_status_t rc = PMIX_ERR_NOT_SUPPORTED;
+
+    if (PMIX_CHECK_KEY(req->directive, PMIX_JOB_CTRL_DEFINE_PSET)) {
+        rc = PMIx_server_define_process_set(req->targets, req->ntargets,
+                                            req->directive->value.data.string);
+    } else if (PMIX_CHECK_KEY(req->directive, PMIX_JOB_CTRL_DELETE_PSET)) {
+        rc = PMIx_server_delete_process_set(req->directive->value.data.string);
+    }
+    req->cbfunc(rc, NULL, 0, req->cbdata, NULL, NULL);
+    free(req);
+    return NULL;
+}
+
+static pmix_status_t job_control(const pmix_proc_t *requestor, const pmix_proc_t targets[],
+                                 size_t ntargets, const pmix_info_t directives[], size_t ndirs,
+                                 pmix_info_cbfunc_t cbfunc, void *cbdata)
+{
+    pset_req_t *req;
+    pthread_t thread;
+
+    (void) requestor;
+    if (0 == ndirs || PMIX_STRING != directives[0].value.type) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    req = (pset_req_t *) malloc(sizeof(pset_req_t));
+    if (NULL == req) {
+        return PMIX_ERR_NOMEM;
+    }
+    req->targets = targets;
+    req->ntargets = ntargets;
+    req->directive = &directives[0];
+    req->cbfunc = cbfunc;
+    req->cbdata = cbdata;
+    if (0 != pthread_create(&thread, NULL, serve_pset, req)) {
+        free(req);
+        return PMIX_ERR_NOMEM;
+    }
+    pthread_detach(thread);
+    return PMIX_SUCCESS;
+}
+
+static pmix_server_module_t mymodule = {
+    .job_control = job_control
+};
 
 static void report(const char *name, int passed)
 {
@@ -384,6 +446,63 @@ static int check_null_key_peer(void)
     return bad;
 }
 
+/* ask the host to define a process set of these members, or to delete it */
+static pmix_status_t change_pset(const char *key, const char *name, pmix_proc_t *members,
+                                 size_t nmembers)
+{
+    pmix_info_t dir;
+    pmix_status_t rc;
+
+    PMIX_INFO_LOAD(&dir, key, name, PMIX_STRING);
+    rc = PMIx_Job_control(members, nmembers, &dir, 1, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&dir);
+    return rc;
+}
+
+/* The process sets this process is in, which change while it runs. Each get
+ * must give them as they are now, not as an earlier one found them */
+static int check_pset_names(pmix_proc_t *me)
+{
+    static const struct {
+        const char *what;
+        const char *key;        /* the change to make first */
+        const char *name;
+        const char *expect;     /* NULL: we are in none */
+    } steps[] = {
+        {"defined", PMIX_JOB_CTRL_DEFINE_PSET, "ocean", "ocean"},
+        {"another defined", PMIX_JOB_CTRL_DEFINE_PSET, "ice", "ocean,ice"},
+        {"the first deleted", PMIX_JOB_CTRL_DELETE_PSET, "ocean", "ice"},
+        {"both deleted", PMIX_JOB_CTRL_DELETE_PSET, "ice", NULL},
+        {"defined again", PMIX_JOB_CTRL_DEFINE_PSET, "ocean", "ocean"},
+        {"deleted again", PMIX_JOB_CTRL_DELETE_PSET, "ocean", NULL}
+    };
+    pmix_value_t *val;
+    pmix_status_t rc, crc;
+    int bad = 0, ok;
+    size_t n;
+
+    for (n = 0; n < sizeof(steps) / sizeof(steps[0]); n++) {
+        crc = change_pset(steps[n].key, steps[n].name, me, 1);
+        val = NULL;
+        rc = PMIx_Get(me, PMIX_PSET_NAMES, NULL, 0, &val);
+        if (NULL == steps[n].expect) {
+            ok = (PMIX_ERR_NOT_FOUND == rc);
+        } else {
+            ok = (PMIX_SUCCESS == rc && NULL != val && PMIX_STRING == val->type &&
+                  0 == strcmp(steps[n].expect, val->data.string));
+        }
+        ok = ok && PMIX_SUCCESS == crc;
+        fprintf(stdout, "  %s: client: process sets with %s (change=%s get=%s)\n",
+                ok ? "PASS" : "FAIL", steps[n].what, PMIx_Error_string(crc),
+                PMIx_Error_string(rc));
+        if (NULL != val) {
+            PMIX_VALUE_RELEASE(val);
+        }
+        bad += !ok;
+    }
+    return bad;
+}
+
 /* The server could not provide our job data and said so with a status. That
  * is a failed PMIx_Init, with the server's reason */
 static int run_refused_client(void)
@@ -421,6 +540,7 @@ static int run_client(void)
     bad += check_client_session();
     bad += check_coalescing();
     bad += check_null_key_peer();
+    bad += check_pset_names(&me);
     rc = PMIx_Finalize(NULL, 0);
     if (PMIX_SUCCESS != rc) {
         fprintf(stderr, "client PMIx_Finalize failed: %s\n", PMIx_Error_string(rc));

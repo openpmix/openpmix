@@ -1766,10 +1766,17 @@ static void get_data(int sd, short args, void *cbdata)
      * what the proc posted, so finding something here does not say that
      * we found it all: only the server can. We do hold all that we posted
      * ourselves, and PMIX_OPTIONAL asks for no more than we hold */
-    askserver = (NULL == cb->key && !lg->optional &&
-                 PMIX_RANK_IS_VALID(lg->p.rank) &&
-                 PMIX_REALM_JOB == lg->realm &&
-                 !pmix_gds_base_is_me(&lg->p) &&
+    if (NULL == cb->key) {
+        askserver = (PMIX_RANK_IS_VALID(lg->p.rank) &&
+                     PMIX_REALM_JOB == lg->realm &&
+                     !pmix_gds_base_is_me(&lg->p));
+    } else {
+        /* The sets a proc is in can change while it runs, as sets are defined
+         * and deleted, and the server keeps the list. What we hold is what it
+         * said the last time we asked */
+        askserver = PMIx_Check_key(cb->key, PMIX_PSET_NAMES);
+    }
+    askserver = (askserver && !lg->optional &&
                  (!PMIX_PEER_IS_SERVER(pmix_globals.mypeer) ||
                   PMIX_PEER_IS_TOOL(pmix_globals.mypeer)) &&
                  pmix_atomic_check_bool(&pmix_globals.connected));
