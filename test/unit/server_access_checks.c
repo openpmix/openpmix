@@ -50,6 +50,10 @@
  *                                 naming no user refused
  *   cleanup directives         -> on another user's job refused, on a
  *                                 listed one accepted
+ *   GET naming a session       -> read only by the session's owner, a user
+ *                                 or group its access list names, or a
+ *                                 user who may access a job in it; the
+ *                                 job the GET targets does not matter
  */
 
 #include "src/include/pmix_config.h"
@@ -62,6 +66,7 @@
 #include "src/mca/ptl/base/base.h"
 #include "src/server/pmix_server_ops.h"
 
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -125,11 +130,12 @@ static pmix_namespace_t *find_ns(const char *name)
 
 /* Register a job of ACC_NPROCS ranks, all on this node - the node map is
  * what gives resolve_peers something to find - owned by uid/gid and,
- * when key is given, naming the one id in that access list */
-static pmix_status_t reg(const char *name, uint32_t uid, uint32_t gid, const char *key,
-                         uint32_t id)
+ * when key is given, naming the one id in that access list - in session
+ * sid, unless that is UINT32_MAX */
+static pmix_status_t reg_in(const char *name, uint32_t uid, uint32_t gid, const char *key,
+                            uint32_t id, uint32_t sid)
 {
-    pmix_info_t info[7], entry;
+    pmix_info_t info[8], entry;
     pmix_data_array_t *ids, perms;
     pmix_nspace_t ns;
     pmix_status_t rc;
@@ -159,6 +165,10 @@ static pmix_status_t reg(const char *name, uint32_t uid, uint32_t gid, const cha
         PMIX_INFO_DESTRUCT(&entry);
         ninfo = 7;
     }
+    if (UINT32_MAX != sid) {
+        PMIX_INFO_LOAD(&info[ninfo], PMIX_SESSION_ID, &sid, PMIX_UINT32);
+        ++ninfo;
+    }
 
     PMIX_LOAD_NSPACE(ns, name);
     rc = PMIx_server_register_nspace(ns, ACC_NPROCS, info, ninfo, NULL, NULL);
@@ -170,6 +180,12 @@ static pmix_status_t reg(const char *name, uint32_t uid, uint32_t gid, const cha
         PMIX_INFO_DESTRUCT(&info[n]);
     }
     return rc;
+}
+
+static pmix_status_t reg(const char *name, uint32_t uid, uint32_t gid, const char *key,
+                         uint32_t id)
+{
+    return reg_in(name, uid, gid, key, id, UINT32_MAX);
 }
 
 /* A namespace the host never registered: what a GET or dmodex for a
@@ -294,6 +310,7 @@ static void test_rule(void)
 
 static bool get_fired;
 static pmix_status_t get_status;
+static size_t get_size;
 
 static void get_cbfunc(pmix_status_t status, const char *data, size_t ndata, void *cbdata,
                        pmix_release_cbfunc_t relfn, void *relcbd)
@@ -301,29 +318,28 @@ static void get_cbfunc(pmix_status_t status, const char *data, size_t ndata, voi
     pmix_server_caddy_t *cd = (pmix_server_caddy_t *) cbdata;
 
     (void) data;
-    (void) ndata;
     get_fired = true;
     get_status = status;
+    get_size = ndata;
     if (NULL != relfn) {
         relfn(relcbd);
     }
     PMIX_RELEASE(cd);
 }
 
-/* A GET for the job size of nsname that must not wait: the answer, or
- * that there is none, comes back at once */
-static pmix_status_t do_get(const char *nsname)
+/* A GET for a job-level key of nsname, with the given qualifiers */
+static pmix_status_t do_get_quals(const char *nsname, const char *key, pmix_info_t *quals,
+                                  size_t ninfo)
 {
     pmix_buffer_t *buf;
     pmix_server_caddy_t *cd;
-    pmix_info_t info;
     pmix_rank_t rank = PMIX_RANK_WILDCARD;
     pmix_status_t rc;
-    size_t ninfo = 1;
     char *cptr;
 
     get_fired = false;
     get_status = PMIX_SUCCESS;
+    get_size = 0;
     buf = PMIX_NEW(pmix_buffer_t);
     cptr = (char *) nsname;
     PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &cptr, 1, PMIX_STRING);
@@ -334,12 +350,10 @@ static pmix_status_t do_get(const char *nsname)
         PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &ninfo, 1, PMIX_SIZE);
     }
     if (PMIX_SUCCESS == rc) {
-        PMIX_INFO_LOAD(&info, PMIX_IMMEDIATE, NULL, PMIX_BOOL);
-        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &info, 1, PMIX_INFO);
-        PMIX_INFO_DESTRUCT(&info);
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, quals, ninfo, PMIX_INFO);
     }
     if (PMIX_SUCCESS == rc) {
-        cptr = (char *) PMIX_JOB_SIZE;
+        cptr = (char *) key;
         PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &cptr, 1, PMIX_STRING);
     }
     if (PMIX_SUCCESS != rc) {
@@ -356,6 +370,19 @@ static pmix_status_t do_get(const char *nsname)
     }
     progress_barrier();
     return get_fired ? get_status : PMIX_SUCCESS;
+}
+
+/* A GET for the job size of nsname that must not wait: the answer, or
+ * that there is none, comes back at once */
+static pmix_status_t do_get(const char *nsname)
+{
+    pmix_info_t info;
+    pmix_status_t rc;
+
+    PMIX_INFO_LOAD(&info, PMIX_IMMEDIATE, NULL, PMIX_BOOL);
+    rc = do_get_quals(nsname, PMIX_JOB_SIZE, &info, 1);
+    PMIX_INFO_DESTRUCT(&info);
+    return rc;
 }
 
 static pmix_status_t do_refresh(const char *nsname)
@@ -703,6 +730,155 @@ static void test_cleanup(void)
     rmdir(dir);
 }
 
+/* ------------------------------------------------------------------ */
+/* sessions                                                            */
+/* ------------------------------------------------------------------ */
+
+#define SES_OTHER    10 /* registered, another user's */
+#define SES_MINE     20 /* registered, the requester's */
+#define SES_LISTED   30 /* registered, another user's, naming the requester's uid */
+#define SES_GROUP    40 /* registered, another user's, naming the requester's group */
+#define SES_NOOWNER  50 /* registered, naming no one */
+#define SES_JOB      60 /* known only from another user's job in it */
+#define SES_MYJOB    70 /* registered, another user's, with a job the requester may access */
+#define SES_UNKNOWN  99
+
+/* Register a session with a value of its own and, unless uid is
+ * UINT32_MAX, an owner - and, when key is given, the one id in that
+ * access list */
+static pmix_status_t reg_session(uint32_t sid, uint32_t uid, const char *key, uint32_t id)
+{
+    pmix_info_t info[3], entry;
+    pmix_data_array_t *ids, perms;
+    uint32_t size = 1000 + sid;
+    pmix_status_t rc;
+    size_t ninfo = 1, n;
+
+    PMIX_INFO_LOAD(&info[0], PMIX_UNIV_SIZE, &size, PMIX_UINT32);
+    if (UINT32_MAX != uid) {
+        PMIX_INFO_LOAD(&info[ninfo], PMIX_USERID, &uid, PMIX_UINT32);
+        ++ninfo;
+    }
+    if (NULL != key) {
+        PMIX_DATA_ARRAY_CREATE(ids, 1, PMIX_UINT32);
+        ((uint32_t *) ids->array)[0] = id;
+        PMIX_INFO_LOAD(&entry, key, ids, PMIX_DATA_ARRAY);
+        PMIX_DATA_ARRAY_FREE(ids);
+        perms.type = PMIX_INFO;
+        perms.size = 1;
+        perms.array = &entry;
+        PMIX_INFO_LOAD(&info[ninfo], PMIX_ACCESS_PERMISSIONS, &perms, PMIX_DATA_ARRAY);
+        PMIX_INFO_DESTRUCT(&entry);
+        ++ninfo;
+    }
+    rc = PMIx_server_register_session(sid, info, ninfo, NULL, NULL);
+    for (n = 0; n < ninfo; n++) {
+        PMIX_INFO_DESTRUCT(&info[n]);
+    }
+    return (PMIX_OPERATION_SUCCEEDED == rc) ? PMIX_SUCCESS : rc;
+}
+
+/* A GET by the requester, of its own job, for the universe size of the
+ * session it names. *answered says data came back */
+static pmix_status_t get_session(uint32_t sid, bool *answered)
+{
+    pmix_info_t quals[3];
+    pmix_status_t rc;
+
+    PMIX_INFO_LOAD(&quals[0], PMIX_IMMEDIATE, NULL, PMIX_BOOL);
+    PMIX_INFO_LOAD(&quals[1], PMIX_SESSION_INFO, NULL, PMIX_BOOL);
+    PMIX_INFO_LOAD(&quals[2], PMIX_SESSION_ID, &sid, PMIX_UINT32);
+    rc = do_get_quals(NS_REQ, PMIX_UNIV_SIZE, quals, 3);
+    *answered = (get_fired && PMIX_SUCCESS == get_status && 0 < get_size);
+    return rc;
+}
+
+static bool session_read(uint32_t sid)
+{
+    bool answered;
+
+    return PMIX_SUCCESS == get_session(sid, &answered) && answered;
+}
+
+static bool session_refused(uint32_t sid)
+{
+    bool answered;
+
+    return PMIX_ERR_NO_PERMISSIONS == get_session(sid, &answered) && !answered;
+}
+
+static void test_session(void)
+{
+    pmix_info_t bad;
+    pmix_status_t rc;
+    uint32_t u32 = 1;
+
+    if (PMIX_SUCCESS != reg_session(SES_OTHER, ACC_OTHER_UID, NULL, 0) ||
+        PMIX_SUCCESS != reg_session(SES_MINE, ACC_REQ_UID, NULL, 0) ||
+        PMIX_SUCCESS != reg_session(SES_LISTED, ACC_OTHER_UID, PMIX_ACCESS_USERIDS,
+                                    ACC_REQ_UID) ||
+        PMIX_SUCCESS != reg_session(SES_GROUP, ACC_OTHER_UID, PMIX_ACCESS_GRPIDS,
+                                    ACC_REQ_GID) ||
+        PMIX_SUCCESS != reg_session(SES_NOOWNER, UINT32_MAX, NULL, 0) ||
+        PMIX_SUCCESS != reg_session(SES_MYJOB, ACC_OTHER_UID, NULL, 0) ||
+        PMIX_SUCCESS != reg_in("acc2-sjob", ACC_OTHER_UID, ACC_OTHER_GID, NULL, 0, SES_JOB) ||
+        PMIX_SUCCESS != reg_in("acc2-smyjob", ACC_OTHER_UID, ACC_OTHER_GID,
+                               PMIX_ACCESS_USERIDS, ACC_REQ_UID, SES_MYJOB)) {
+        report("could not register the sessions", 0);
+        return;
+    }
+
+    report("another user's session is refused", session_refused(SES_OTHER));
+    report("the requester's own session is read", session_read(SES_MINE));
+    report("a session naming the requester's uid is read", session_read(SES_LISTED));
+    report("a session naming the requester's group is read", session_read(SES_GROUP));
+    report("a session registered with no owner is refused", session_refused(SES_NOOWNER));
+    report("a session known only from another user's job is refused", session_refused(SES_JOB));
+    report("a session holding a job the requester may access is read",
+           session_read(SES_MYJOB));
+    report("a session this server does not know is refused", session_refused(SES_UNKNOWN));
+    report("a get that names no session is not refused",
+           PMIX_ERR_NO_PERMISSIONS != do_get(NS_REQ));
+
+    /* a later registration that says nothing of access leaves it alone */
+    rc = reg_session(SES_MINE, UINT32_MAX, NULL, 0);
+    report("an update that names no owner keeps the one there was",
+           PMIX_SUCCESS == rc && session_read(SES_MINE));
+    rc = reg_session(SES_MINE, ACC_OTHER_UID, NULL, 0);
+    report("an update that names an owner replaces it",
+           PMIX_SUCCESS == rc && session_refused(SES_MINE));
+
+    /* an access list that is not a list */
+    PMIX_INFO_LOAD(&bad, PMIX_ACCESS_PERMISSIONS, &u32, PMIX_UINT32);
+    rc = PMIx_server_register_session(SES_LISTED, &bad, 1, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&bad);
+    report("a malformed access list is refused, and changes nothing",
+           PMIX_ERR_BAD_PARAM == rc && session_read(SES_LISTED));
+
+    /* an owner given by name is kept as its number */
+    {
+        struct passwd *pw = getpwuid(0);
+
+        if (NULL != pw) {
+            pmix_server_session_t *ses, *found = NULL;
+
+            PMIX_INFO_LOAD(&bad, PMIX_USERID, pw->pw_name, PMIX_STRING);
+            rc = PMIx_server_register_session(SES_OTHER, &bad, 1, NULL, NULL);
+            PMIX_INFO_DESTRUCT(&bad);
+            PMIX_LIST_FOREACH (ses, &pmix_server_globals.sessions, pmix_server_session_t) {
+                if (SES_OTHER == ses->sid) {
+                    found = ses;
+                }
+            }
+            report("an owner given by name is resolved",
+                   PMIX_SUCCESS == rc && NULL != found && 0 == found->access.uid);
+        }
+    }
+
+    PMIx_server_deregister_session(SES_LISTED, NULL, NULL);
+    report("a deregistered session's access list goes with it", session_refused(SES_LISTED));
+}
+
 int main(int argc, char **argv)
 {
     pmix_user_t *user;
@@ -758,6 +934,7 @@ int main(int argc, char **argv)
     test_query_resolve();
     test_monitor();
     test_cleanup();
+    test_session();
 
     pmix_pointer_array_set_item(&pmix_server_globals.clients, requester->index, NULL);
     PMIX_RELEASE(requester);

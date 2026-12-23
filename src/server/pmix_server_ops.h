@@ -201,6 +201,7 @@ typedef struct {
     pmix_list_t iof;    // IO to be forwarded to clients
     pmix_list_t iof_residuals;  // leftover bytes waiting for newline
     pmix_list_t psets;  // list of known psets and memberships
+    pmix_list_t sessions; // pmix_server_session_t: the sessions the host registered
     size_t max_iof_cache; // max number of IOF messages to cache
     size_t max_event_regs_per_peer; // event registration entries one peer may hold [0 = no limit]
     size_t max_iof_reqs_per_peer;   // IOF pull requests one peer may hold [0 = no limit]
@@ -730,6 +731,32 @@ PMIX_EXPORT pmix_status_t pmix_server_access_requester(const pmix_proc_t *reques
 /* May that requester act on this job? The host may act on any */
 PMIX_EXPORT bool pmix_server_access_requester_may(pmix_peer_t *peer, bool host, uid_t uid,
                                                   gid_t gid, pmix_namespace_t *nptr);
+
+/* A session the host registered (PMIx_server_register_session), and who
+ * may read it. It is kept here rather than in a datastore because more
+ * than one of those can hold the session's values. A session known only
+ * from the registration of a job in it has no entry */
+typedef struct {
+    pmix_list_item_t super;
+    uint32_t sid;
+    pmix_access_t access;
+} pmix_server_session_t;
+PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_server_session_t);
+
+/* Read and check the owner and access list a session registration gives,
+ * as pmix_server_access_prepare does a job's, changing nothing but chg */
+PMIX_EXPORT pmix_status_t pmix_server_session_prepare(uint32_t sid, const pmix_info_t *info,
+                                                      size_t ninfo, pmix_access_change_t *chg);
+/* Record the session with that change, creating its entry if it has none.
+ * Always takes chg */
+PMIX_EXPORT pmix_status_t pmix_server_session_apply(uint32_t sid, pmix_access_change_t *chg);
+PMIX_EXPORT void pmix_server_session_remove(uint32_t sid);
+
+/* May the peer read this session's values, having named it by its ID? Yes
+ * for root, our own user, the session's owner, a user or group on its
+ * access list, and a peer that may access a job registered here in that
+ * session */
+PMIX_EXPORT bool pmix_server_peer_may_read_session(const pmix_peer_t *peer, uint32_t sid);
 
 /* release the server's user records */
 PMIX_EXPORT void pmix_server_access_finalize(void);

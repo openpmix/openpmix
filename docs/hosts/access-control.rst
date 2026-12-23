@@ -209,6 +209,9 @@ What is covered
    * - Job-level data
      - ``PMIx_Get`` of another job's data (rank ``PMIX_RANK_WILDCARD``)
      - server library
+   * - Session-level data
+     - ``PMIx_Get`` naming a session (``PMIX_SESSION_ID``)
+     - server library
    * - Process data on this node
      - ``PMIx_Get`` of a process's committed (modex) data
      - server library
@@ -265,6 +268,12 @@ Where the checks are made:
    * - ``PMIx_Get``, and a refresh of the client's cached copy
      - The requester must be allowed the target job. A request waiting
        for a job to be registered is checked again once it is.
+   * - ``PMIx_Get`` naming a session (``PMIX_SESSION_ID``)
+     - The requester must be allowed the target job, and also the
+       session: as its owner, by its access list, or by being allowed a
+       job registered here in that session. A session registered with no
+       owner, or known only from its jobs, is read through its jobs
+       alone. One this server does not know is refused.
    * - ``PMIx_Query_info`` naming a namespace (``PMIX_NSPACE``)
      - The requester must be allowed that job.
    * - ``PMIx_Resolve_peers``, ``PMIx_Resolve_nodes``
@@ -468,8 +477,9 @@ Compatibility
   identity is the requester's, relayed unchanged through each server,
   and kept only from a peer of root or the server's own user),
   ``PMIX_CAP_DMODEX_REQUEST2``
-  (``PMIx_server_dmodex_request2``) and ``PMIX_CAP_ACCESS_CHECK``
-  (``pmix_server_access_check()``).
+  (``PMIx_server_dmodex_request2``), ``PMIX_CAP_ACCESS_CHECK``
+  (``pmix_server_access_check()``) and ``PMIX_CAP_SESSION_ACCESS`` (a
+  session's owner and access list).
 
 What a host needs to do
 -----------------------
@@ -477,6 +487,9 @@ What a host needs to do
 * Register each job's owner (``PMIX_USERID``, ``PMIX_GRPID``) and access
   list (``PMIX_ACCESS_PERMISSIONS``) with ``PMIx_server_register_nspace``
   on every node that hosts part of the job.
+* If users are to read a session apart from the jobs in it, register the
+  session's owner, and any access list, with
+  ``PMIx_server_register_session``, using the same attributes.
 * Accept ``PMIX_ACCESS_PERMISSIONS`` in spawn requests and carry it with
   the job.
 * Apply the rule to the operations it performs for clients and tools -

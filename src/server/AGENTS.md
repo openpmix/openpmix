@@ -4165,6 +4165,20 @@ misbehave by design).
   attribute is a directive, so the handler works from a shallow view of
   the array without it (`filtered`, freed and the host's array restored at
   `release:`), and it is never stored as job data.
+- **Who may read a session is kept here, not in a datastore.** Both
+  `gds/hash` and `gds/shmem3` can hold a session's values, so its owner
+  and access list are on a `pmix_server_session_t`
+  (`pmix_server_globals.sessions`, `pmix_server_access.c`), made by
+  `PMIx_server_register_session` and removed by the deregistration. A
+  session known only from a job's registration has no entry.
+  `pmix_server_get()` calls `pmix_server_peer_may_read_session()` for each
+  `PMIX_SESSION_ID` a get carries, before any datastore is asked: a
+  datastore answers from the session named, whatever session the target
+  job is in, so the check on the target job does not cover it. A job
+  registered here in the session (`nptr->sessionid`) that the requester
+  may access also allows it. The access change is prepared before the
+  values are stored and applied after, so a refused registration changes
+  neither. `test/unit/server_access_checks.c` covers all of this.
 - **An update's session values go to the job's session, through
   `PMIX_GDS_ADD_SESSION`.** `pmix_server_job_update_is_elsewhere()` keeps
   session-realm keys out of the job-level fan-out, because no datastore's
