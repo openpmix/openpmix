@@ -2085,6 +2085,23 @@ pmix_status_t pmix_ptl_base_check_server(pmix_peer_t *peer, bool given, uid_t ui
                       required, &claim, CHECK_WAIT);
 }
 
+/* Record who runs the server a peer object stands for, as the kernel gave
+ * it: (uid_t) -1 or (gid_t) -1 for one it did not name, and not the 0 a new
+ * entry has, which is a user. A launcher is a server too, and reads these
+ * for a request from its own server, as it does for any peer's */
+static pmix_status_t record_server_user(pmix_peer_t *peer, uid_t uid, gid_t gid)
+{
+    if (NULL == peer->info) {
+        peer->info = PMIX_NEW(pmix_rank_info_t);
+        if (NULL == peer->info) {
+            return PMIX_ERR_NOMEM;
+        }
+    }
+    peer->info->uid = uid;
+    peer->info->gid = gid;
+    return PMIX_SUCCESS;
+}
+
 static pmix_status_t check_peer(pmix_peer_t *peer, bool given, uid_t uid, gid_t gid,
                                 pmix_ptl_userns_t userns, bool vouched,
                                 const pmix_ptl_uid_list_t *ruids, const rndz_claim_t *claim,
@@ -2200,12 +2217,12 @@ static pmix_status_t check_peer(pmix_peer_t *peer, bool given, uid_t uid, gid_t 
                            (unsigned long) claim->pid);
             return PMIX_ERR_INVALID_CRED;
         }
-        return PMIX_SUCCESS;
+        return record_server_user(peer, kuid, tcp ? (gid_t) -1 : kgid);
     case PMIX_PTL_SERVER_OK_VOUCHED:
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                             "ptl:base: the kernel names no user for the server, whose "
                             "address came from a source that vouches for it - connecting");
-        return PMIX_SUCCESS;
+        return record_server_user(peer, (uid_t) -1, (gid_t) -1);
     case PMIX_PTL_SERVER_UNNAMED:
         if (required) {
             /* nothing the caller could name would make its uid known */
