@@ -144,7 +144,10 @@ what that process may see or do:
 * The requester's ``pmix_proc_t`` is passed as the up-call's process argument.
   ``iof_pull`` and ``register_events`` have no process argument, so for them
   the requester is named in the directives or info with ``PMIX_REQUESTOR``,
-  in place of any ``PMIX_REQUESTOR`` the requester supplied.
+  in place of any ``PMIX_REQUESTOR`` the requester supplied. ``log`` and
+  ``log2`` name it as the process argument, and carry a ``PMIX_REQUESTOR``
+  the requester supplied only if it runs as root or as the server's own
+  user, and so may relay another process's request.
 * The up-call's info or directives array carries exactly one ``PMIX_USERID``
   and one ``PMIX_GRPID``, and at most one ``PMIX_REQUESTOR_PID`` and one
   ``PMIX_REQUESTED_GRPID``. For ``query`` they are in the qualifiers of every
@@ -214,7 +217,10 @@ requester identity beyond its process argument.
 
 ``tool_connected`` and ``tool_connected2`` carry only the identity the tool's
 connection established: exactly one ``PMIX_USERID`` and one ``PMIX_GRPID``,
-and ``PMIX_REQUESTOR_PID`` where the kernel reports a pid. Any
+and ``PMIX_REQUESTOR_PID`` where the kernel reports a pid - as
+``client_connected2`` does for a client. Both kinds of up-call also carry
+``PMIX_IDENTITY_FROM_KERNEL``, which says whether the kernel reported that uid
+and gid. Any
 ``PMIX_REQUESTOR_PID``, ``PMIX_REQUESTED_GRPID`` or
 ``PMIX_REQUESTOR`` the tool put in its own info is removed before the
 up-call. There is no process argument: a tool that brought
@@ -870,6 +876,11 @@ The array carries:
   kernel and against the client's registration.
 * ``PMIX_CRED_TYPE`` - the name of the security component that established
   them (``native``, ``munge``).
+* ``PMIX_IDENTITY_FROM_KERNEL`` (bool) - ``true`` when the uid and gid are the
+  ones the kernel reported for the local socket the client connected on.
+  ``false`` for a client of a release before v7.0, which connects over TCP: they
+  are then what the security component found. Always given. Its absence means the
+  library is one that does not set it.
 * ``PMIX_PROC_PID`` - the client's pid, as the server's kernel gives it, and so
   one the host can use even where the client runs in a process-ID namespace of
   its own. On the local socket it is the pid the kernel reports for the
@@ -877,6 +888,8 @@ The array carries:
   of the process the server found holding the connection. It is absent where
   there is neither, as on a platform whose kernel reports none, and is never the
   pid the client's library sent.
+* ``PMIX_REQUESTOR_PID`` - the same pid, under the attribute that carries it on
+  every up-call made for a requester. Absent when ``PMIX_PROC_PID`` is.
 * ``PMIX_REALUID`` and ``PMIX_REALGID`` - the client's real (as opposed to
   effective) user and group IDs, as the client's PMIx library sent them.
 * ``PMIX_TIMEOUT`` - the seconds the host is asked to answer within: what the
@@ -925,7 +938,8 @@ no identity, and the tool is refused. The rules for answering are otherwise thos
 of ``client_connected2``.
 
 The info array is what the tool sent, with ``PMIX_USERID``, ``PMIX_GRPID``,
-``PMIX_CRED_TYPE`` and - where the kernel reports one - ``PMIX_PROC_PID``
+``PMIX_CRED_TYPE``, ``PMIX_IDENTITY_FROM_KERNEL`` and - where the kernel reports
+one - ``PMIX_PROC_PID``
 replaced by the values the server established for the connection, as for
 ``client_connected2``, and ``PMIX_TIMEOUT`` set as for ``client_connected2``.
 ``PMIX_REQUESTOR_PID`` is the same kernel pid, present only where the kernel

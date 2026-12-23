@@ -318,9 +318,14 @@ What the host is told
    * - ``PMIX_CRED_TYPE``
      - The component that settled them
      - The same
+   * - ``PMIX_IDENTITY_FROM_KERNEL``
+     - Whether the kernel reported them, for the local socket; false for
+       a process of a release before v7.0
+     - The same
    * - ``PMIX_PROC_PID``
-     - The kernel's pid for the process; absent if there is none
-     - The same, and again as ``PMIX_REQUESTOR_PID``
+     - The kernel's pid for the process, and again as
+       ``PMIX_REQUESTOR_PID``; absent if there is none
+     - The same
    * - Role
      - \-
      - ``PMIX_LAUNCHER`` or ``PMIX_SERVER_SCHEDULER``, from the kind of

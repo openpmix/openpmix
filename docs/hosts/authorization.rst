@@ -56,9 +56,10 @@ Each appears at most once. A few up-calls differ:
 * ``publish`` carries only ``PMIX_USERID`` and ``PMIX_GRPID``: its info array
   is the data being published, so nothing more is added that a host might
   store as a published key. Skip those when you store the data.
-* ``tool_connected2`` carries only what the tool's connection established:
-  ``PMIX_USERID``, ``PMIX_GRPID`` and, where there is one,
-  ``PMIX_REQUESTOR_PID``. Any requester pid, requested group or
+* ``client_connected2`` and ``tool_connected2`` carry only what the
+  connection established: ``PMIX_USERID``, ``PMIX_GRPID``,
+  ``PMIX_IDENTITY_FROM_KERNEL``, which says whether the kernel reported
+  those two, and, where there is one, ``PMIX_REQUESTOR_PID``. Any requester pid, requested group or
   ``PMIX_REQUESTOR`` the tool sent is removed. A tool
   that asked for an identity of its own is named by ``PMIX_NSPACE`` and
   ``PMIX_RANK``.
