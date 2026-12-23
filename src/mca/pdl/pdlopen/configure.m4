@@ -52,15 +52,16 @@ AC_DEFUN([MCA_pmix_pdl_pdlopen_CONFIG],[
                         [Disable the PMIx "dlopen" PDL component (and probably force the use of the "libltdl" PDL component).])
         ])
 
+    dnl dlopen is in libc on some systems, so only add -ldl if it is needed
     pmix_pdl_pdlopen_happy=no
     AS_IF([test "$enable_pmix_dlopen" != "no"],
-        [OAC_CHECK_PACKAGE([dlopen],
-                  [pmix_pdl_pdlopen],
-                  [dlfcn.h],
-                  [dl],
-                  [dlopen],
-                  [pmix_pdl_pdlopen_happy=yes],
-                  [pmix_pdl_pdlopen_happy=no])
+        [AC_CHECK_HEADER([dlfcn.h],
+            [pmix_pdl_pdlopen_save_LIBS=$LIBS
+             AC_SEARCH_LIBS([dlopen], [dl],
+                 [pmix_pdl_pdlopen_happy=yes
+                  AS_IF([test "$ac_cv_search_dlopen" != "none required"],
+                        [pmix_pdl_pdlopen_LIBS=$ac_cv_search_dlopen])])
+             LIBS=$pmix_pdl_pdlopen_save_LIBS])
         ])
 
     AS_IF([test "$pmix_pdl_pdlopen_happy" = "yes"],
