@@ -380,6 +380,13 @@
  * a group asked for is PMIX_REQUESTED_GRPID. */
 #define PMIX_CAP_RELAYED_ID      65
 
+/* PMIx_server_register_session takes PMIX_USERID, PMIX_GRPID and
+ * PMIX_ACCESS_PERMISSIONS - the session's owner, and who else may read it -
+ * and a PMIx_Get naming a session by PMIX_SESSION_ID is checked against
+ * them. Without it, those keys are stored with the session's values and
+ * nothing is checked */
+#define PMIX_CAP_SESSION_ACCESS  66
+
 /* Defined when PMIx was configured with --enable-legacy-clients (or
  * --enable-legacy-peers): a server can take clients and tools of
  * releases before v7.0, which it then does only when

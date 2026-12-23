@@ -95,6 +95,7 @@ pmix_server_globals_t pmix_server_globals = {
     .iof = PMIX_LIST_STATIC_INIT(pmix_server_globals.iof),
     .iof_residuals = PMIX_LIST_STATIC_INIT(pmix_server_globals.iof_residuals),
     .psets = PMIX_LIST_STATIC_INIT(pmix_server_globals.psets),
+    .sessions = PMIX_LIST_STATIC_INIT(pmix_server_globals.sessions),
     .max_iof_cache = 0,
     .max_event_regs_per_peer = 0,
     .max_iof_reqs_per_peer = 0,
@@ -386,6 +387,7 @@ pmix_status_t pmix_server_initialize(void)
     PMIX_CONSTRUCT(&pmix_server_globals.iof, pmix_list_t);
     PMIX_CONSTRUCT(&pmix_server_globals.iof_residuals, pmix_list_t);
     PMIX_CONSTRUCT(&pmix_server_globals.psets, pmix_list_t);
+    PMIX_CONSTRUCT(&pmix_server_globals.sessions, pmix_list_t);
     PMIX_CONSTRUCT(&pmix_server_globals.grp_collectives, pmix_list_t);
     PMIX_CONSTRUCT(&pmix_server_globals.ended_nspaces, pmix_list_t);
 
@@ -668,6 +670,7 @@ static void server_teardown(void)
     PMIX_LIST_DESTRUCT(&pmix_server_globals.iof);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.iof_residuals);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.psets);
+    PMIX_LIST_DESTRUCT(&pmix_server_globals.sessions);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.grp_collectives);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.ended_nspaces);
     /* the group invitation list is private to pmix_server_group.c */

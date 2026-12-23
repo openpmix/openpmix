@@ -2242,6 +2242,9 @@ void pmix_server_tool_departed(pmix_peer_t *peer)
 static void _register_session(int sd, short args, void *cbdata)
 {
     pmix_setup_caddy_t *cd = (pmix_setup_caddy_t *) cbdata;
+    pmix_access_change_t chg;
+    pmix_info_t *resolved = NULL, *info = cd->info;
+    size_t nresolved = 0, ninfo = cd->ninfo;
     pmix_status_t rc;
 
     PMIX_ACQUIRE_OBJECT(cd);
@@ -2251,12 +2254,39 @@ static void _register_session(int sd, short args, void *cbdata)
                         "pmix:server _register_session %u",
                         (unsigned) cd->sessionid);
 
+    /* a user or group may be given by name: only its number is kept. The
+     * array is the host's, so any change is made in a copy */
+    rc = pmix_server_normalize_ids(info, ninfo, &resolved, &nresolved);
+    if (PMIX_SUCCESS != rc) {
+        goto done;
+    }
+    if (NULL != resolved) {
+        info = resolved;
+        ninfo = nresolved;
+    }
+
+    /* who may read the session - checked before anything is stored, so a
+     * malformed access list leaves the session as it was */
+    rc = pmix_server_session_prepare(cd->sessionid, info, ninfo, &chg);
+    if (PMIX_SUCCESS != rc) {
+        goto done;
+    }
+
     /* Every active module is told, not the one some peer resolves to:
      * which module will serve the jobs in this session is not known
      * yet, and need not be the same for all of them. Same reasoning as
      * PMIX_GDS_ADD_NSPACE. */
-    PMIX_GDS_ADD_SESSION(rc, cd->sessionid, cd->info, cd->ninfo);
+    PMIX_GDS_ADD_SESSION(rc, cd->sessionid, info, ninfo);
+    if (PMIX_SUCCESS == rc) {
+        rc = pmix_server_session_apply(cd->sessionid, &chg);
+    } else {
+        pmix_server_access_change_free(&chg);
+    }
 
+done:
+    if (NULL != resolved) {
+        PMIx_Info_free(resolved, nresolved);
+    }
     if (NULL != cd->opcbfunc) {
         cd->opcbfunc(rc, cd->cbdata);
     }
@@ -2380,6 +2410,7 @@ static void _deregister_session(int sd, short args, void *cbdata)
      * their own nspaces - a module that dropped them here would tear
      * down namespaces the host still believes it has registered. */
     PMIX_GDS_DEL_SESSION(rc, cd->sessionid);
+    pmix_server_session_remove(cd->sessionid);
 
     if (NULL != cd->opcbfunc) {
         cd->opcbfunc(rc, cd->cbdata);

@@ -235,7 +235,7 @@ pmix_status_t pmix_server_get(pmix_buffer_t *buf, pmix_modex_cbfunc_t cbfunc, vo
     bool scope_given = false;
     bool found = false;
     bool jobhash_seen = false;
-    uint32_t tmo;
+    uint32_t tmo, sid;
     struct timeval tv = {0, 0};
     pmix_buffer_t pbkt;
     pmix_cb_t cb;
@@ -440,6 +440,19 @@ pmix_status_t pmix_server_get(pmix_buffer_t *buf, pmix_modex_cbfunc_t cbfunc, vo
             }
             scope = cd->info[n].value.data.scope;
             scope_given = true;
+        } else if (PMIX_CHECK_KEY(&cd->info[n], PMIX_SESSION_ID)) {
+            /* The datastore answers from the session named here, whatever
+             * session the target job is in, so being allowed the job is
+             * not enough. UINT32_MAX names none - the job's own session
+             * answers. One that is not a number the datastore refuses */
+            if (PMIX_SUCCESS == PMIx_Value_get_number(&cd->info[n].value, &sid, PMIX_UINT32) &&
+                UINT32_MAX != sid && !pmix_server_peer_may_read_session(cd->peer, sid)) {
+                pmix_output_verbose(2, pmix_server_globals.get_output,
+                                    "%s GET of session %u refused: requester %s may not read it",
+                                    PMIX_NAME_PRINT(&pmix_globals.myid), (unsigned) sid,
+                                    PMIX_PNAME_PRINT(&cd->peer->info->pname));
+                return PMIX_ERR_NO_PERMISSIONS;
+            }
         }
     }
 

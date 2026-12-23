@@ -132,7 +132,10 @@ Registering jobs and processes
 * **Sessions** can be registered and deregistered on their own
   (``PMIx_server_register_session``,
   ``PMIx_server_deregister_session``). Registering a known session
-  again updates it.
+  again updates it. A process that reads a session by its
+  ``PMIX_SESSION_ID`` must be allowed to: give the session's owner and
+  access list when you register it (``PMIX_CAP_SESSION_ACCESS``). See
+  :ref:`PMIx_server_register_session(3) <man3-PMIx_server_register_session>`.
 * **A rank the host deregisters leaves its job's collectives**, and is
   counted back in if the host restarts it under the same rank
   (``PMIX_CAP_DEREG_DEPARTS``).

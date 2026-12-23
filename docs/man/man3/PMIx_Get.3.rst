@@ -499,7 +499,7 @@ final status and value are delivered to ``cbfunc``.
   ``PMIX_LOCAL`` and ``PMIX_REMOTE`` scope, and its node is not known, so the
   library cannot tell which value the caller may see (see `DATA SCOPE`_).
 * ``PMIX_ERR_NO_PERMISSIONS`` |mdash| the caller's user may not access the job
-  the data belongs to. See :doc:`/hosts/access-control`.
+  the data belongs to, or the session named by ``PMIX_SESSION_ID``. See :doc:`/hosts/access-control`.
 * ``PMIX_ERR_BAD_PARAM`` |mdash| an invalid argument was supplied |mdash| for
   example, an over-length key, or the ``PMIX_GET_STATIC_VALUES`` directive with a
   ``NULL`` storage location.
