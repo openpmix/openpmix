@@ -15,6 +15,7 @@
 #include "src/include/pmix_config.h"
 
 #include <fcntl.h>
+#include <pwd.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -36,6 +37,7 @@
 #include "src/mca/base/pmix_mca_base_var.h"
 #include "src/mca/base/pmix_mca_base_vari.h"
 #include "src/mca/pinstalldirs/pinstalldirs.h"
+#include "src/server/pmix_server_ops.h"
 #include "src/util/pmix_argv.h"
 #include "src/util/pmix_basename.h"
 #include "src/util/pmix_error.h"
@@ -44,6 +46,7 @@
 #include "src/util/pmix_output.h"
 #include "src/util/pmix_environ.h"
 #include "src/util/pmix_printf.h"
+#include "src/util/pmix_runas.h"
 
 #include "pmdl_ompi.h"
 #include "src/mca/pmdl/base/base.h"
@@ -105,11 +108,13 @@ static PMIX_CLASS_INSTANCE(pmdl_nspace_t,
 typedef struct {
     pmix_list_item_t super;
     uint32_t uid;
+    bool complete; // false if the user's file could not be looked for
     pmix_list_t results;
 } pmdl_cache_t;
 static void ccon(pmdl_cache_t *p)
 {
     p->uid = UINT32_MAX;
+    p->complete = true;
     PMIX_CONSTRUCT(&p->results, pmix_list_t);
 }
 static void cdes(pmdl_cache_t *p)
@@ -251,7 +256,31 @@ static pmix_status_t add_prefixed_envar(pmix_list_t *ilist, const char *prefix,
  * is what must pass. A file that is absent or does not pass contributes
  * nothing, and neither does one larger than max_param_file_size - judged
  * on what is read, since the file can grow after the fstat. */
-static pmix_status_t process_param_file(char *file, uid_t owner, pmix_list_t *ilist)
+/* O_NONBLOCK so that a FIFO at the name cannot hold up the open,
+ * O_NOCTTY so that a terminal at the name does not become our
+ * controlling terminal, and O_CLOEXEC so that a child forked while
+ * it is open does not inherit it. A symlink is followed: param files
+ * are commonly linked into place. Where there is no such file, or it may
+ * not be read, the answer is the null device: we looked, and -1 is left to
+ * mean that we could not */
+static int open_param_file(void *arg)
+{
+    int fd;
+
+    fd = open((const char *) arg, O_RDONLY | O_NONBLOCK | O_NOCTTY | PMIX_PMDL_OMPI_O_CLOEXEC);
+    if (0 > fd) {
+        fd = open("/dev/null", O_RDONLY | PMIX_PMDL_OMPI_O_CLOEXEC);
+    }
+    return fd;
+}
+
+/* Read a param file and add what it sets to ilist. A user's own file -
+ * owner is not -1 - is opened as that user, with the given group, so the
+ * path to it is followed with that user's permissions, and it must belong
+ * to them. *looked says whether the open could be tried at all: becoming
+ * the user can fail, or take too long */
+static pmix_status_t process_param_file(char *file, uid_t owner, gid_t group,
+                                        pmix_list_t *ilist, bool *looked)
 {
     pmix_list_t params;
     pmix_mca_base_var_file_value_t *fv;
@@ -259,6 +288,8 @@ static pmix_status_t process_param_file(char *file, uid_t owner, pmix_list_t *il
     const char *prefix;
     struct stat buf;
     FILE *fp;
+    gid_t *gids = NULL;
+    size_t ngids = 0;
     int fd;
 
     if (NULL == file) {
@@ -269,12 +300,18 @@ static pmix_status_t process_param_file(char *file, uid_t owner, pmix_list_t *il
         return PMIX_ERR_OUT_OF_RESOURCE;
     }
 
-    /* O_NONBLOCK so that a FIFO at the name cannot hold up the open,
-     * O_NOCTTY so that a terminal at the name does not become our
-     * controlling terminal, and O_CLOEXEC so that a child forked while
-     * it is open does not inherit it. A symlink is followed: param files
-     * are commonly linked into place */
-    fd = open(file, O_RDONLY | O_NONBLOCK | O_NOCTTY | PMIX_PMDL_OMPI_O_CLOEXEC);
+    if ((uid_t) -1 == owner) {
+        fd = open_param_file(file);
+    } else {
+        /* the groups the host registered for the user, else the one */
+        rc = pmix_server_user_groups(owner, group, &gids, &ngids);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+        fd = pmix_util_run_as(owner, group, gids, ngids, true, open_param_file, file);
+        free(gids);
+    }
+    *looked = (0 <= fd);
     if (0 > fd) {
         return PMIX_SUCCESS;
     }
@@ -367,13 +404,14 @@ static pmix_status_t copy_cache(pmix_list_t *src, pmix_list_t *ilist)
  * into a cache entry that later requests reuse via copy_cache().  The
  * entry is only appended to mycache on full success, so a failure part
  * way through never leaves a poisoned (partial) cache behind. */
-static pmix_status_t build_cache(uint32_t uid, pmdl_cache_t **out)
+static pmix_status_t build_cache(uint32_t uid, gid_t gid, pmdl_cache_t **out)
 {
     pmdl_cache_t *cache;
     pmix_status_t rc;
     const char *home;
     pmix_kval_t *kptr;
     char *file, *evar, *tmp;
+    bool looked;
 
     cache = PMIX_NEW(pmdl_cache_t);
     if (NULL == cache) {
@@ -385,7 +423,7 @@ static pmix_status_t build_cache(uint32_t uid, pmdl_cache_t **out)
     if (NULL != (evar = getenv("OMPIHOME"))) {
         /* look for the default MCA param file */
         file = pmix_os_path(false, evar, "etc", "openmpi-mca-params.conf", NULL);
-        rc = process_param_file(file, (uid_t) -1, &cache->results);
+        rc = process_param_file(file, (uid_t) -1, (gid_t) -1, &cache->results, &looked);
         free(file);
         if (PMIX_SUCCESS != rc) {
             goto error;
@@ -403,16 +441,25 @@ static pmix_status_t build_cache(uint32_t uid, pmdl_cache_t **out)
     if (NULL != home) {
         /* the user's own file, so it must be theirs */
         file = pmix_os_path(false, home, ".openmpi", "mca-params.conf", NULL);
-        rc = process_param_file(file, (uid_t) uid, &cache->results);
+        rc = process_param_file(file, (uid_t) uid, gid, &cache->results, &looked);
         free(file);
         if (PMIX_SUCCESS != rc) {
             goto error;
         }
-        /* add an envar indicating that we did this so the OMPI
-         * processes won't duplicate it */
-        rc = add_envar(&cache->results, PMIX_SET_ENVAR, "OPAL_USER_PARAMS_GIVEN", "1", ':');
-        if (PMIX_SUCCESS != rc) {
-            goto error;
+        if (looked) {
+            /* add an envar indicating that we did this so the OMPI
+             * processes won't duplicate it */
+            rc = add_envar(&cache->results, PMIX_SET_ENVAR, "OPAL_USER_PARAMS_GIVEN", "1", ':');
+            if (PMIX_SUCCESS != rc) {
+                goto error;
+            }
+        } else {
+            /* the processes read it for themselves, and we try again for
+             * the user's next job */
+            pmix_output_verbose(2, pmix_pmdl_base_framework.framework_output,
+                                "pmdl:ompi: could not look for the param file of uid %lu",
+                                (unsigned long) uid);
+            cache->complete = false;
         }
     }
 
@@ -471,6 +518,28 @@ static pmix_status_t build_cache(uint32_t uid, pmdl_cache_t **out)
 error:
     PMIX_RELEASE(cache);
     return rc;
+}
+
+/* The group of the user we are servicing: our own where that is us, else
+ * the one we were given, else the user's in the password database. -1 if
+ * none of those says, and then nothing is opened as that user */
+static gid_t user_group(uint32_t uid, const pmix_info_t info[], size_t ninfo)
+{
+    struct passwd *pw;
+    uint32_t gid;
+    size_t n;
+
+    if (geteuid() == (uid_t) uid) {
+        return getegid();
+    }
+    for (n = 0; n < ninfo; n++) {
+        if (PMIX_CHECK_KEY(&info[n], PMIX_GRPID) &&
+            PMIX_SUCCESS == PMIx_Value_get_number(&info[n].value, &gid, PMIX_UINT32)) {
+            return (gid_t) gid;
+        }
+    }
+    pw = getpwuid((uid_t) uid);
+    return (NULL == pw) ? (gid_t) -1 : pw->pw_gid;
 }
 
 static pmix_status_t harvest_envars(pmix_namespace_t *nptr,
@@ -551,12 +620,16 @@ harvest:
      * result on subsequent requests */
     cache = find_cache(uid);
     if (NULL == cache) {
-        rc = build_cache(uid, &cache);
+        rc = build_cache(uid, user_group(uid, info, ninfo), &cache);
         if (PMIX_SUCCESS != rc) {
             return rc;
         }
     }
     rc = copy_cache(&cache->results, ilist);
+    if (!cache->complete) {
+        pmix_list_remove_item(&mycache, &cache->super);
+        PMIX_RELEASE(cache);
+    }
     if (PMIX_SUCCESS != rc) {
         return rc;
     }

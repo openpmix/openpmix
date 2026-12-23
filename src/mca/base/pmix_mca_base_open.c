@@ -38,10 +38,13 @@
 #include "src/mca/base/pmix_mca_base_component_repository.h"
 #include "src/mca/mca.h"
 #include "src/mca/pinstalldirs/pinstalldirs.h"
+#include "src/util/pmix_argv.h"
 #include "src/util/pmix_environ.h"
+#include "src/util/pmix_keyval_parse.h"
 #include "src/util/pmix_output.h"
 #include "src/util/pmix_os_dirpath.h"
 #include "src/util/pmix_printf.h"
+#include "src/util/pmix_show_help.h"
 
 /*
  * Public variables
@@ -67,6 +70,9 @@ static char *syslog_ident = NULL;
  */
 static void set_defaults(pmix_output_stream_t *lds);
 static void parse_verbose(char *e, pmix_output_stream_t *lds);
+#if PMIX_HAVE_PDL_SUPPORT
+static int check_named_dirs(const char *path);
+#endif
 
 /*
  * Main MCA initialization.
@@ -75,6 +81,9 @@ int pmix_mca_base_open(const char *add_path)
 {
 #if PMIX_WANT_HOME_CONFIG_FILES
     char *value;
+#    if PMIX_HAVE_PDL_SUPPORT
+    const char *why;
+#    endif
 #endif
     char **paths = NULL, *cptr;
     pmix_output_stream_t lds;
@@ -108,7 +117,18 @@ int pmix_mca_base_open(const char *add_path)
     if (NULL != value) {
         pmix_asprintf(&pmix_mca_base_user_default_path,
                       "%s" PMIX_PATH_SEP ".pmix" PMIX_PATH_SEP "components", value);
-        PMIx_Argv_append_nosize(&paths, pmix_mca_base_user_default_path);
+#    if PMIX_HAVE_PDL_SUPPORT
+        if (0 == geteuid() &&
+            NULL != (why = pmix_util_plugin_dir_unsound(pmix_mca_base_user_default_path))) {
+            pmix_output(0, "mca: base: not looking for components in %s: %s",
+                        pmix_mca_base_user_default_path, why);
+            free(pmix_mca_base_user_default_path);
+            pmix_mca_base_user_default_path = NULL;
+        }
+#    endif
+        if (NULL != pmix_mca_base_user_default_path) {
+            PMIx_Argv_append_nosize(&paths, pmix_mca_base_user_default_path);
+        }
     }
 #endif
 
@@ -119,6 +139,19 @@ int pmix_mca_base_open(const char *add_path)
     (void) pmix_mca_base_var_register_synonym(var_id, "pmix", "mca", NULL, "component_path",
                                               PMIX_MCA_BASE_VAR_SYN_FLAG_DEPRECATED);
     if (NULL != path_from_param) {
+#if PMIX_HAVE_PDL_SUPPORT
+        rc = check_named_dirs(path_from_param);
+        if (PMIX_SUCCESS != rc) {
+            /* nothing is open, so a later open starts over */
+            PMIx_Argv_free(paths);
+            free(pmix_mca_base_system_default_path);
+            pmix_mca_base_system_default_path = NULL;
+            free(pmix_mca_base_user_default_path);
+            pmix_mca_base_user_default_path = NULL;
+            pmix_mca_base_opened = 0;
+            return rc;
+        }
+#endif
         PMIx_Argv_append_nosize(&paths, path_from_param);
     }
     cptr = PMIx_Argv_join(paths, PMIX_ENV_SEP);
@@ -229,6 +262,44 @@ int pmix_mca_base_open(const char *add_path)
 
     return pmix_mca_base_component_repository_init();
 }
+
+#if PMIX_HAVE_PDL_SUPPORT
+/* When we run as root, every directory the component_path parameter names
+ * must pass the check its parameter files do. One that does not is
+ * reported, and is an error: the parameter asked for it */
+static int check_named_dirs(const char *path)
+{
+    char **entries, **dirs;
+    const char *why, *list;
+    int i, n, rc = PMIX_SUCCESS;
+
+    if (0 != geteuid()) {
+        return PMIX_SUCCESS;
+    }
+    /* divided as pmix_mca_base_component_repository_init() divides it: the
+     * value may go on, after a ';', to name directories for a project as
+     * "project@path". Only the first entry is without the '@' */
+    entries = PMIx_Argv_split(path, ';');
+    for (i = 0; NULL != entries && NULL != entries[i]; i++) {
+        list = entries[i];
+        if (NULL != strchr(list, '@') && (0 < i || ';' == path[0])) {
+            list = strchr(list, '@') + 1;
+        }
+        dirs = PMIx_Argv_split(list, PMIX_ENV_SEP);
+        for (n = 0; NULL != dirs && NULL != dirs[n]; n++) {
+            why = pmix_util_plugin_dir_unsound(dirs[n]);
+            if (NULL != why) {
+                pmix_show_help("help-pmix-mca-base.txt", "unsound component dir", true,
+                               dirs[n], why);
+                rc = PMIX_ERR_NO_PERMISSIONS;
+            }
+        }
+        PMIx_Argv_free(dirs);
+    }
+    PMIx_Argv_free(entries);
+    return rc;
+}
+#endif
 
 /*
  * Set sane default values for the lds

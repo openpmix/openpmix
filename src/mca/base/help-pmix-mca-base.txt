@@ -78,3 +78,15 @@ properly:
     %s
 
 Check to make sure that this directory exists, is readable, etc.
+#
+[unsound component dir]
+The mca_base_component_path MCA parameter names a directory that this
+process, which is running as root, will not load components from:
+
+    Directory:  %s
+    Reason:     %s
+
+A process running as root loads components only from a directory that
+nobody can write but root and the owner of the PMIx installation, and
+that is itself in such a directory. Correct the owner or mode, or remove
+the directory from the parameter.

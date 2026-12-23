@@ -179,6 +179,11 @@ By default, two files are searched (in order):
 #. ``$prefix/etc/pmix-mca-params.conf``: The system-supplied set
    of values has a lower precedence.
 
+If ``HOME`` is not set, or is empty, the home directory in the user's
+account entry is used. If there is none either, the files and directories
+under ``$HOME/.pmix`` are not used, and a ``~/`` at the start of a path in
+a parameter's value is left as it is.
+
 More specifically, the MCA parameter ``mca_param_files`` specifies a
 colon-delimited path of files to search for MCA parameters.  Files to
 the left have lower precedence; files to the right are higher
@@ -210,6 +215,16 @@ group root belongs to can be ordinary users.
 
 Any other file is passed over with a message naming it and the reason,
 as though it were not there.
+
+A process running as root holds the directories it loads components from
+to the same rule, except that the sticky bit does not excuse a directory
+others can write:
+
+* ``$HOME/.pmix/components`` is not searched if it does not meet the
+  rule, and a message says so;
+* a directory named by the ``mca_base_component_path`` parameter that
+  does not meet it is reported, and the process's PMIx initialization
+  fails.
 
 .. note:: Keep in mind that, just like components, these parameter
           files are *only* relevant where they are "visible". Typically,

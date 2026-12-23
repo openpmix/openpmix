@@ -13,7 +13,8 @@
  * The component search path and the parameter-file list each carry an
  * entry under the user's home directory. When there is none - $HOME unset
  * and no passwd entry for the effective uid - those entries are left out,
- * and the search path is not given a user default at all.
+ * and the search path is not given a user default at all. A ~/ in the
+ * value of a parameter then has nothing to stand for, and is left alone.
  *
  * Reaching that state needs a uid with no passwd entry, so this runs only
  * as root: a child drops to such a uid, unsets $HOME, brings the variable
@@ -87,6 +88,7 @@ static const char *string_var(const char *name)
 static int child(uid_t uid)
 {
     const char *value;
+    char *path = NULL;
 
     if (0 != setgroups(0, NULL) || 0 != setgid((gid_t) uid) || 0 != setuid(uid)) {
         fprintf(stdout, "  child could not drop to uid %lu\n", (unsigned long) uid);
@@ -96,10 +98,14 @@ static int child(uid_t uid)
     unsetenv("PMIX_PARAM_FILE_PASSED");
     unsetenv("PMIX_MCA_mca_base_param_files");
     unsetenv("PMIX_MCA_mca_base_component_path");
+    setenv("PMIX_MCA_mca_base_nohome_path", "~/a:~/b", 1);
     if (0 != chdir("/")) {
         return 2;
     }
 
+    setenv("HOME", "", 1);
+    report("an empty HOME is no home directory", NULL == pmix_home_directory(geteuid()));
+    unsetenv("HOME");
     report("the process has no home directory", NULL == pmix_home_directory(geteuid()));
 
     if (PMIX_SUCCESS != pmix_init_util(NULL, 0, NULL)) {
@@ -125,6 +131,11 @@ static int child(uid_t uid)
     }
 
     report("no user component directory is defined", NULL == pmix_mca_base_user_default_path);
+
+    (void) pmix_mca_base_var_register("pmix", "mca", "base", "nohome_path", "A path",
+                                      PMIX_MCA_BASE_VAR_TYPE_STRING, &path);
+    report("a ~/ in a value is left as it was given",
+           NULL != path && 0 == strcmp(path, "~/a:~/b"));
 
     return (0 == nfail) ? 0 : 1;
 }

@@ -687,7 +687,9 @@ rather than handing a `NULL` arg to `strcmp`.
   that needs it; it is now a real check returning `PMIX_ERR_BAD_PARAM`.
   `test_merge_inplace_refuses_environ` aborts the test binary if the
   check is removed, so the hazard is not theoretical.
-- **`pmix_home_directory()` consults `$HOME` only for the calling user.**
+- **`pmix_home_directory()` consults `$HOME` only for the calling user**,
+  and takes an empty one as unset. With no `$HOME` it uses the passwd
+  entry, and with neither it answers `NULL`, which a caller must handle.
   Any other uid goes straight to `getpwuid()`. Ask about yourself with
   `geteuid()`, `(uid_t)-1`, or `UINT_MAX` — all three are accepted, and
   the last is what the code historically tested, which coincides with

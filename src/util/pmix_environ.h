@@ -140,7 +140,9 @@ PMIX_EXPORT pmix_status_t pmix_unsetenv(const char *name, char ***env)
  * database - do not free it, and do not hold it across another call.
  *
  * pmix_home_directory() answers $HOME when asked about the calling user,
- * and otherwise consults the passwd database. "The calling user" may be
+ * and otherwise - or where $HOME is unset or empty - consults the passwd
+ * database. It answers NULL, never an empty string, when there is no home
+ * directory to be found. "The calling user" may be
  * written as geteuid(), as (uid_t)-1, or as UINT_MAX. Note that $HOME is
  * consulted ONLY for the calling user: any other uid goes straight to
  * getpwuid(), which returns NULL when the uid has no passwd entry (a

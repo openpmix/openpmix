@@ -115,6 +115,16 @@ some info key is `PMIX_SETUP_APP_ENVARS` — otherwise it returns
 
 ### `process_param_file` (helper)
 
+Opens the user's own file as that user, through `pmix_util_run_as()`: a
+root server follows the path in a child that has become the user, so it
+opens nothing the user could not. The gid is the job's `PMIX_GRPID`, else
+the one in the password database (`user_group()`), and the groups are the
+host's record. When the user is the one we run as - always so in a client
+calling `PMIx_Spawn` - it is opened in place, with no fork. If the child
+could not become the user, or did not answer in time, the file was never
+looked for: `OPAL_USER_PARAMS_GIVEN` is not set, so the job's processes read
+it themselves, and the result is not kept for the user's next job.
+
 Opens the file once (`O_NONBLOCK`, so a FIFO at the name cannot block the
 open; `O_NOCTTY`, so a terminal at the name does not become the server's
 controlling terminal; `O_CLOEXEC`), checks it with `fstat` — it must be a

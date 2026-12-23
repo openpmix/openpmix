@@ -371,6 +371,37 @@ static void test_harvest_existing_valueless_entry(void)
 
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* pmix_home_directory                                                 */
+/* ------------------------------------------------------------------ */
+
+static void test_home_empty(void)
+{
+    char *saved = getenv("HOME");
+    char *keep = (NULL == saved) ? NULL : strdup(saved);
+    const char *home;
+    char *unset;
+
+    unsetenv("HOME");
+    home = pmix_home_directory(geteuid());
+    unset = (NULL == home) ? NULL : strdup(home);
+    setenv("HOME", "", 1);
+    home = pmix_home_directory(geteuid());
+    report("home_directory: an empty HOME is as good as unset",
+           (NULL == unset) ? (NULL == home) : (NULL != home && 0 == strcmp(unset, home)));
+    setenv("HOME", "/some/where", 1);
+    home = pmix_home_directory(geteuid());
+    report("home_directory: HOME is used when it names one",
+           NULL != home && 0 == strcmp("/some/where", home));
+    if (NULL == keep) {
+        unsetenv("HOME");
+    } else {
+        setenv("HOME", keep, 1);
+        free(keep);
+    }
+    free(unset);
+}
+
 int main(int argc, char **argv)
 {
     pmix_proc_t myproc;
@@ -411,6 +442,7 @@ int main(int argc, char **argv)
     test_harvest_exclude();
     test_harvest_null_lists();
     test_harvest_existing_valueless_entry();
+    test_home_empty();
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
     PMIx_Finalize(NULL, 0);
