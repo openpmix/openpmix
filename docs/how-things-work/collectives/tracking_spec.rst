@@ -476,6 +476,18 @@ predicate, so that a late registration and a concurrent loss cannot
 combine to complete a collective early. An update that drops room lowers
 ``nlocal`` and re-tests completion through the same predicate.
 
+**A group waits for a job it has not been told of, but not for one that has
+ended.** A group block naming a namespace the server does not hold is not
+counted until that namespace is registered. The exception is a namespace
+that has ended here: it will not be registered, so it counts as having no
+local procs, and the block goes to the host once the other members have
+called. The host decides what becomes of an operation naming a job that is
+over. The server remembers the last 256 namespaces to end
+(``pmix_server_nspace_has_ended()``), and looks at the waiting blocks again
+when one does. A process of the ended job that had already called is counted
+in when the block is, because its contribution stands (Case A) and would
+otherwise fill the place of a member that has not called.
+
 **Interaction with the host handoff.** Once a tracker has been forwarded
 to the host (``host_called`` is set), local completion has already
 occurred and the local accounting is frozen: a subsequent loss must not

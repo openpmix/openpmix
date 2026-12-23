@@ -2585,6 +2585,31 @@ the same two places. The completion tail it shares with
 `account_departed` lives in `forward_to_host()`; **a third path that
 discovers a block is locally complete must call that, not copy it.**
 
+**A namespace that has ended is not one that is still to come.** Neither
+is on `pmix_globals.nspaces`, and `check_definition_complete` waited for
+both, so a group call naming a job that was already over waited for a
+registration that was not coming, and the host was never asked.
+`_deregister_nspace` and `pmix_server_tool_departed` now put the name on
+`pmix_server_globals.ended_nspaces` and call
+`pmix_server_grp_check_pending()`; `pmix_server_nspace_has_ended()` reads
+it. Three things to keep:
+
+- **The live list is asked first.** A name may be used again, and its old
+  entry stays on the list while the new job runs.
+- **A call from a process of the ended job is counted in.** The count of
+  local members comes from the live namespaces, so it leaves that process
+  out while its call is still on `mbrs`. This is the "lost before count"
+  rule again, for a whole job.
+- **A name taken back from a self-started tool has not ended.** The host is
+  registering it at that moment, which is why the name is recorded by the
+  two callers and not in `release_nspace()`.
+
+The list keeps the last `PMIX_SERVER_MAX_ENDED` (256) names. A call naming
+an older one waits, as one naming a job never registered does. The fence
+family does not use the list: it takes any namespace it does not know to
+have no local procs, and counts it later if one of its procs contributes.
+Covered by the "ended job" cases in `test/unit/server_group.c`.
+
 **The invitation engine's host callback has to thread-shift like every
 other one.** `invite_ctxid_cb` receives the host's answer to the
 `PMIX_GROUP_ASSIGN_CONTEXT_ID` request it made through
