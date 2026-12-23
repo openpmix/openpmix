@@ -271,7 +271,8 @@ typedef uint32_t pmix_rank_t;
                                                                     //        run as, as the kernel reports it for the connection - or, given
                                                                     //        as a string (char*), several: decimal uids separated by commas,
                                                                     //        any one of which the server may run as. Given to
-                                                                    //        PMIx_tool_init or PMIx_tool_attach_to_server (or with a connect
+                                                                    //        PMIx_tool_init, PMIx_tool_attach_to_server or
+                                                                    //        PMIx_tool_set_server (or with a connect
                                                                     //        directive to PMIx_server_init), a server of any other uid, or
                                                                     //        one whose uid the kernel cannot report, is refused, whatever its
                                                                     //        address came from. The uids given are the only ones taken: the

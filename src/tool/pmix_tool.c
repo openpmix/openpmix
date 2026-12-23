@@ -261,21 +261,8 @@ static void pmix_tool_notify_recv(struct pmix_peer_t *peer, pmix_ptl_hdr_t *hdr,
         goto error;
     }
 
-    if (PMIX_RANGE_LOCAL != range && pmix_atomic_check_bool(&pmix_globals.connected) &&
-        !(PMIX_CHECK_NSPACE(peer->nptr->nspace, pmix_client_globals.myserver->nptr->nspace) &&
-          peer->info->pname.rank == pmix_client_globals.myserver->info->pname.rank)) {
-        pmix_output_verbose(2, pmix_client_globals.event_output,
-                            "[%s:%d] pmix:tool_notify_recv - relaying to server",
-                            pmix_globals.myid.nspace, pmix_globals.myid.rank);
-        rc = pmix_notify_server_of_event(chain->status, &chain->source, range,
-                                         chain->info, chain->ninfo, NULL, NULL, false);
-        if (PMIX_SUCCESS != rc) {
-            PMIX_ERROR_LOG(rc);
-            PMIX_RELEASE(chain);
-            goto error;
-        }
-    }
-
+    /* the event goes to our own handlers and the tools attached to us, and
+     * to no other server: passing it on is the tool's to do */
     pmix_output_verbose(2, pmix_client_globals.event_output,
         "[%s:%d] pmix:tool_notify_recv - processing event %s from source %s:%d, calling errhandler",
         pmix_globals.myid.nspace, pmix_globals.myid.rank, PMIx_Error_string(chain->status),
@@ -417,6 +404,16 @@ static void job_data(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
     if (PMIX_SUCCESS != rc || NULL == nspace) {
         /* not job data: the server could not provide any, and said why */
         cb->status = pmix_client_job_data_refused(buf, start);
+        PMIX_ERROR_LOG(cb->status);
+        PMIX_POST_OBJECT(cb);
+        PMIX_WAKEUP_THREAD(&cb->lock);
+        return;
+    }
+
+    /* job data is taken for our own namespace alone, as a client does */
+    if (!PMIX_CHECK_NSPACE_STRICT(nspace, pmix_globals.myid.nspace)) {
+        free(nspace);
+        cb->status = PMIX_ERR_INVALID_VAL;
         PMIX_ERROR_LOG(cb->status);
         PMIX_POST_OBJECT(cb);
         PMIX_WAKEUP_THREAD(&cb->lock);
@@ -2593,6 +2590,7 @@ void pmix_tool_retry_set(int sd, short args, void *cbdata)
     pmix_cb_t *cb = (pmix_cb_t *) cbdata;
     int n;
     pmix_peer_t *peer = NULL, *pr;
+    const pmix_ptl_uid_list_t *required;
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
     PMIX_ACQUIRE_OBJECT(cb);
@@ -2661,6 +2659,19 @@ void pmix_tool_retry_set(int sd, short args, void *cbdata)
         return;
     }
 
+    /* One we connected to was judged when we did. One that connected to us
+     * was let in as a client or tool of ours, which is another question:
+     * it must run as a user whose server we would have connected to. Where
+     * the caller names the users, either must run as one of them */
+    required = (const pmix_ptl_uid_list_t *) cb->cbdata;
+    if ((!peer->upstream || (NULL != required && required->given)) &&
+        !pmix_ptl_base_may_serve(peer, required)) {
+        cb->status = PMIX_ERR_INVALID_CRED;
+        PMIX_POST_OBJECT(cb);
+        PMIX_WAKEUP_THREAD(&cb->lock);
+        return;
+    }
+
     /* The peer is our server now, whichever way the connection was made.
      * A launcher this tool started connects back to us as a client
      * (PMIX_LAUNCHER_RNDZ_URI), and the tool then makes it its server
@@ -2706,6 +2717,7 @@ pmix_status_t PMIx_tool_set_server(const pmix_proc_t *server,
     pmix_cb_t *cb;
     size_t n;
     int timeout = 0; // zero means "never time out" per the Standard
+    pmix_ptl_uid_list_t uids = PMIX_PTL_UID_LIST_STATIC_INIT;
 
     if (!pmix_atomic_check_bool(&pmix_globals.initialized)) {
         return PMIX_ERR_INIT;
@@ -2733,8 +2745,17 @@ pmix_status_t PMIx_tool_set_server(const pmix_proc_t *server,
             timeout = info[n].value.data.integer;
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_WAIT_FOR_CONNECTION)) {
             cb->checked = PMIX_INFO_TRUE(&info[n]);
+        } else if (PMIX_CHECK_KEY(&info[n], PMIX_SERVER_UID)) {
+            /* the users to take it from, as for a connect */
+            rc = pmix_ptl_base_uid_list_parse(&info[n].value, &uids);
+            if (PMIX_SUCCESS != rc) {
+                PMIX_ERROR_LOG(rc);
+                PMIX_RELEASE(cb);
+                return rc;
+            }
         }
     }
+    cb->cbdata = &uids;
     /* pmix_tool_retry_set counts this down once per 0.25sec retry. An
      * absent or zero PMIX_TIMEOUT means the operation is never to time
      * out - leaving the budget at zero would instead make the very first
@@ -2746,6 +2767,7 @@ pmix_status_t PMIx_tool_set_server(const pmix_proc_t *server,
     PMIX_WAIT_THREAD(&cb->lock);
     rc = cb->status;
     PMIX_RELEASE(cb);
+    pmix_ptl_base_uid_list_clear(&uids);
 
     return rc;
 }

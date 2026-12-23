@@ -70,6 +70,14 @@ on the directives supplied. When ``PMIX_WAIT_FOR_CONNECTION`` is given, the
 library will wait |mdash| up to any specified ``PMIX_TIMEOUT`` |mdash| for
 the connection to be established before designating it as primary.
 
+The server may be a process that connected to the tool, rather than one the
+tool connected to. It is then held to the rule for connecting to a server: it
+must run as a user ``PMIX_SERVER_UID`` names or, where that is not given, as the
+tool's own user or a user or group the ``ptl_base_server_access`` MCA parameter
+names. Otherwise the request is refused, and the primary server is unchanged. A
+server the tool connected to was checked at that time, and is checked again only
+if ``PMIX_SERVER_UID`` is given.
+
 
 DIRECTIVES
 ----------
@@ -81,6 +89,12 @@ The following attributes are required to be supported by all PMIx libraries.
 * ``PMIX_TIMEOUT`` (int) |mdash| time, in seconds, before the operation
   should time out and return an error. A value of zero indicates that the
   operation should never time out.
+* ``PMIX_SERVER_UID`` (uint32_t, or char\*) |mdash| the effective uid the server
+  must run as: one uid, or, as a string, several - decimal uids separated by
+  commas (``"0,1000,1234"``), any one of which it may run as. The uids given are
+  the only ones taken, as in :ref:`PMIx_tool_attach_to_server(3)
+  <man3-PMIx_tool_attach_to_server>`. A value that names no uid fails with
+  ``PMIX_ERR_BAD_PARAM``.
 
 
 RETURN VALUE
@@ -94,6 +108,8 @@ a PMIx error constant is returned, including:
 * ``PMIX_ERR_NOT_AVAILABLE`` |mdash| the operation cannot be serviced
   because the library's progress engine has been stopped.
 * ``PMIX_ERR_UNREACH`` |mdash| the specified server could not be reached.
+* ``PMIX_ERR_INVALID_CRED`` |mdash| the server runs as a user the tool does not
+  take a server from (see above).
 * ``PMIX_ERR_TIMEOUT`` |mdash| the operation did not complete within the
   time specified by ``PMIX_TIMEOUT``.
 
