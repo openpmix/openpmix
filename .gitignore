@@ -423,6 +423,7 @@ test/unit/tool_delete
 test/unit/delete_notice
 test/unit/tool_replies
 test/unit/tool_nspace
+test/unit/event_default
 test/unit/tool_events
 test/unit/nspace_membership
 test/unit/tool_rndz
