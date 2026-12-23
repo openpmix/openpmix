@@ -156,6 +156,54 @@ void pmix_ptl_base_complete_recvs(pmix_peer_t *peer)
     PMIX_DESTRUCT(&done);
 }
 
+/* a wait for a reply, and the timer that ends it */
+typedef struct {
+    pmix_event_t ev;
+    pmix_cb_t *cb;
+} reply_wait_t;
+
+/* The time for a reply has passed. The recv posted for it stays, to match
+ * the reply should it come, with no callback to give it to. When there is
+ * none the reply has been handled, and the lock woken: the recv was posted
+ * before this timer was armed */
+static void reply_expired(int sd, short args, void *cbdata)
+{
+    reply_wait_t *w = (reply_wait_t *) cbdata;
+    pmix_ptl_posted_recv_t *rcv;
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    PMIX_ACQUIRE_OBJECT(w);
+    PMIX_LIST_FOREACH (rcv, &pmix_ptl_base.posted_recvs, pmix_ptl_posted_recv_t) {
+        if (NULL != rcv->cbfunc && (void *) w->cb == rcv->cbdata) {
+            rcv->cbfunc = NULL;
+            rcv->cbdata = NULL;
+            w->cb->status = PMIX_ERR_TIMEOUT;
+            PMIX_POST_OBJECT(w->cb);
+            PMIX_WAKEUP_THREAD(&w->cb->lock);
+            return;
+        }
+    }
+}
+
+void pmix_ptl_base_wait_reply(pmix_cb_t *cb, const struct timeval *deadline)
+{
+    reply_wait_t w;
+    struct timeval left;
+
+    if (NULL == deadline) {
+        PMIX_WAIT_THREAD(&cb->lock);
+        return;
+    }
+    w.cb = cb;
+    pmix_event_assign(&w.ev, pmix_globals.evbase, -1, 0, reply_expired, &w);
+    pmix_ptl_base_time_left(deadline, &left);
+    PMIX_POST_OBJECT(&w);
+    pmix_event_add(&w.ev, &left);
+    PMIX_WAIT_THREAD(&cb->lock);
+    /* waits for the timer's callback, if that is running */
+    pmix_event_del(&w.ev);
+}
+
 /* The memory a queued send holds, charged against its peer's bound: the
  * buffer's allocation and the two objects that carry it. A short reply
  * holds several times its wire length, so counting wire bytes would let a

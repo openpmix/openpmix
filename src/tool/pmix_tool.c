@@ -545,6 +545,8 @@ PMIX_EXPORT int PMIx_tool_init(pmix_proc_t *proc, pmix_info_t info[], size_t nin
     bool outputio = true;
     pmix_kval_t *kptr;
     pmix_rshift_caddy_t *cd;
+    struct timeval deadline, left;
+    int wait = 0;
 
     // check if an init has been called
     if (pmix_atomic_test_and_set(&pmix_globals.init_called)) {
@@ -946,6 +948,12 @@ PMIX_EXPORT int PMIx_tool_init(pmix_proc_t *proc, pmix_info_t info[], size_t nin
         if (PMIX_SUCCESS != rc) {
             return rc;
         }
+        /* a PMIX_TIMEOUT bounds the connect and the job data together. The
+         * connect reads it too, for the part it has */
+        rc = pmix_ptl_base_read_timeout(info, ninfo, &wait, &deadline);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
         /* keep the name we were given, should the attempt fail */
         PMIX_LOAD_PROCID(&given, pmix_globals.myid.nspace, pmix_globals.myid.rank);
         /* connect to the server */
@@ -1141,8 +1149,8 @@ PMIX_EXPORT int PMIx_tool_init(pmix_proc_t *proc, pmix_info_t info[], size_t nin
             PMIX_DESTRUCT(&cb);
             return rc;
         }
-        /* wait for the data to return */
-        PMIX_WAIT_THREAD(&cb.lock);
+        /* wait for the data to return, for as long as we were given */
+        pmix_ptl_base_wait_reply(&cb, (0 < wait) ? &deadline : NULL);
         rc = cb.status;
         PMIX_DESTRUCT(&cb);
         if (PMIX_SUCCESS != rc) {
@@ -1256,6 +1264,13 @@ PMIX_EXPORT int PMIx_tool_init(pmix_proc_t *proc, pmix_info_t info[], size_t nin
         PMIX_INFO_CREATE(iptr, 3);
         PMIX_INFO_LOAD(&iptr[0], PMIX_SERVER_URI, evar, PMIX_STRING);
         rc = 2; // give us two seconds to connect
+        if (0 < wait) {
+            /* or less, where we have less */
+            pmix_ptl_base_time_left(&deadline, &left);
+            if (0 == left.tv_sec) {
+                rc = 1;
+            }
+        }
         PMIX_INFO_LOAD(&iptr[1], PMIX_TIMEOUT, &rc, PMIX_INT);
         PMIX_INFO_LOAD(&iptr[2], PMIX_PRIMARY_SERVER, NULL, PMIX_BOOL);
         cbptr = PMIX_NEW(pmix_cb_t);
@@ -1283,6 +1298,12 @@ PMIX_EXPORT int PMIx_tool_init(pmix_proc_t *proc, pmix_info_t info[], size_t nin
 
         if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
+            if (0 < wait) {
+                pmix_ptl_base_time_left(&deadline, &left);
+                if (0 == left.tv_sec && 0 == left.tv_usec) {
+                    return PMIX_ERR_TIMEOUT;
+                }
+            }
             return PMIX_ERR_UNREACH;
         }
 
@@ -1319,8 +1340,8 @@ PMIX_EXPORT int PMIx_tool_init(pmix_proc_t *proc, pmix_info_t info[], size_t nin
             PMIX_DESTRUCT(&cb);
             return rc;
         }
-        /* wait for the data to return */
-        PMIX_WAIT_THREAD(&cb.lock);
+        /* wait for the data to return, for as long as we were given */
+        pmix_ptl_base_wait_reply(&cb, (0 < wait) ? &deadline : NULL);
         rc = cb.status;
         PMIX_DESTRUCT(&cb);
         if (PMIX_SUCCESS != rc) {

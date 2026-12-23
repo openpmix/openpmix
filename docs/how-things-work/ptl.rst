@@ -645,8 +645,9 @@ server is busy), sends the connection request - on the local socket, the
 offer, the server's choice and the credential - runs the handshake, and —
 on success — ``pmix_ptl_base_complete_connection`` records the server, by
 the name it sent, and arms the steady-state send/receive events. The
-connect is bounded by its ``PMIX_TIMEOUT``, else by
-``ptl_base_handshake_wait_time``.
+connect as a whole is bounded by its ``PMIX_TIMEOUT``, where it has one;
+else ``ptl_base_handshake_wait_time`` bounds each step of a blocking
+connect, and the whole of an event-driven one.
 
 
 The Handshake
@@ -737,7 +738,8 @@ The regimes that coexist:
   caller's thread during ``PMIx_Init`` / ``PMIx_tool_init``, performs
   *blocking* socket I/O, and returns only when the handshake is complete.
   Each ``connect()`` attempt, each send and each reply is bounded by
-  ``ptl_base_handshake_wait_time``.
+  ``ptl_base_handshake_wait_time`` - or, given a ``PMIX_TIMEOUT``, by what
+  is left of that, which then also bounds the wait for the job data.
 * **Connecting from the progress thread is event-driven.**
   ``PMIx_tool_attach_to_server`` - and a tool or server attaching to
   another server at init - does its work in a thread-shift handler, on the

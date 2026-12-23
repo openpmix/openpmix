@@ -184,6 +184,14 @@ pmix_status_t pmix_ptl_base_client_connect_to_peer(struct pmix_peer_t *pr,
     *suriout = NULL;
     PMIX_CONSTRUCT(&connections, pmix_list_t);
 
+    /* how long we may take, if we were told */
+    rc = pmix_ptl_base_read_timeout(info, ninfo, &pmix_ptl_base.connect_wait,
+                                    &pmix_ptl_base.connect_deadline);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        goto error;
+    }
+
     /* see if we were given one */
     for (n = 0; n < ninfo; n++) {
         if (PMIX_CHECK_KEY(&info[n], PMIX_SERVER_URI)) {
@@ -383,6 +391,13 @@ pmix_status_t pmix_ptl_base_client_connect_to_peer(struct pmix_peer_t *pr,
                     cn->nspace = NULL;
                     goto complete;
                 }
+                if (pmix_ptl_base_connect_expired()) {
+                    /* there is a server, and it did not take us in the
+                     * time we were given: that does not make us a
+                     * singleton */
+                    rc = PMIX_ERR_TIMEOUT;
+                    goto error;
+                }
             }
             pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                                 "ptl:tcp:client is singleton");
@@ -467,7 +482,9 @@ error:
     if (given && PMIX_ERR_UNREACH == rc) {
         rc = PMIX_ERR_COMM_FAILURE;
     }
-    /* an identity we were told to expect was for this connect alone */
+    /* an identity we were told to expect was for this connect alone, as
+     * was its bound */
+    pmix_ptl_base.connect_wait = 0;
     pmix_ptl_base.server_expect_given = false;
     pmix_ptl_base_uid_list_clear(&pmix_ptl_base.server_uids);
     pmix_ptl_base.server_expect_userns = PMIX_PTL_USERNS_UNSTATED;

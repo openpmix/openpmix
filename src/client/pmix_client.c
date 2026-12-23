@@ -980,10 +980,12 @@ static void job_data(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
  * datastore. An older server that does not know the command refuses it
  * the same way.
  *
+ * `deadline`, if not NULL, is when to give up, with PMIX_ERR_TIMEOUT.
+ *
  * Returns PMIX_SUCCESS once the job data has been stored, or an error -
  * PMIX_ERR_TAKE_NEXT_OPTION when we were on hash already, or the error
  * the request produced. */
-static pmix_status_t fallback_to_hash(void)
+static pmix_status_t fallback_to_hash(const struct timeval *deadline)
 {
     pmix_peer_t *myserver = pmix_client_globals.myserver;
     pmix_gds_base_module_t *fb;
@@ -1034,10 +1036,11 @@ static pmix_status_t fallback_to_hash(void)
         PMIX_DESTRUCT(&cb);
         return rc;
     }
-    PMIX_WAIT_THREAD(&cb.lock);
+    pmix_ptl_base_wait_reply(&cb, deadline);
     rc = cb.status;
     PMIX_DESTRUCT(&cb);
-    if (PMIX_SUCCESS != rc && PMIX_ERR_LOST_CONNECTION != rc && PMIX_ERR_NOMEM != rc) {
+    if (PMIX_SUCCESS != rc && PMIX_ERR_LOST_CONNECTION != rc && PMIX_ERR_NOMEM != rc &&
+        PMIX_ERR_TIMEOUT != rc) {
         /* the reply to a refusal carries no job data, so it does not say
          * why - and the server's refusal is the one reason to expect */
         pmix_show_help("help-pmix-runtime.txt", "gds-fallback-refused", true,
@@ -1458,6 +1461,8 @@ pmix_status_t PMIx_Init(pmix_proc_t *proc,
     pmix_rshift_caddy_t *cd;
     pmix_shift_caddy_t *scd;
     bool unreach = false;
+    struct timeval deadline;
+    int wait;
 
     // check if an init has been called
     if (pmix_atomic_test_and_set(&pmix_globals.init_called)) {
@@ -1777,6 +1782,14 @@ pmix_status_t PMIx_Init(pmix_proc_t *proc,
     }
     PMIX_INFO_DESTRUCT(&ginfo);
 
+    /* a PMIX_TIMEOUT bounds the connect and the job data together. The
+     * connect reads it too, for the part it has */
+    rc = pmix_ptl_base_read_timeout(info, ninfo, &wait, &deadline);
+    if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+        PMIX_ERROR_LOG(rc);
+        goto errout;
+    }
+
     /* attempt to connect to a server */
     rc = pmix_ptl.connect_to_peer((struct pmix_peer_t *) pmix_client_globals.myserver,
                                    info, ninfo, &suri);
@@ -1838,14 +1851,14 @@ pmix_status_t PMIx_Init(pmix_proc_t *proc,
             free(suri);
             goto errout;
         }
-        /* wait for the data to return */
-        PMIX_WAIT_THREAD(&cb.lock);
+        /* wait for the data to return, for as long as we were given */
+        pmix_ptl_base_wait_reply(&cb, (0 < wait) ? &deadline : NULL);
         rc = cb.status;
         PMIX_DESTRUCT(&cb);
         if (PMIX_ERR_TAKE_NEXT_OPTION == rc) {
             /* this client could not use the datastore its job data came
              * in: switch to hash, if the server lets the namespace */
-            rc = fallback_to_hash();
+            rc = fallback_to_hash((0 < wait) ? &deadline : NULL);
         }
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
             /* the URI the connect handed us is ours until it is stored

@@ -320,6 +320,7 @@ struct pmix_ptl_base_t {
     int wait_to_connect;
     int handshake_wait_time;
     int connect_wait; // this connect's bound in seconds, from PMIX_TIMEOUT - 0 if none
+    struct timeval connect_deadline; // ...and when, by pmix_ptl_base_monotime, it ends
     int file_wait;    // a connection file not there yet: PMIX_PTL_FILE_WAIT_*
     bool server_named; // the server sent its name in this connect's handshake
     int handshake_max_retries;
@@ -985,6 +986,31 @@ PMIX_EXPORT void pmix_ptl_base_complete_recvs(pmix_peer_t *peer);
 /* The bound, in seconds, on the connect being made: the caller's
  * PMIX_TIMEOUT, else ptl_base_handshake_wait_time. 0 is no bound */
 PMIX_EXPORT int pmix_ptl_base_connect_wait(void);
+/* Read the PMIX_TIMEOUT of a connect, or of an init that makes one: its
+ * bound in `secs`, 0 with none, and when it ends in `deadline`.
+ * PMIX_ERR_BAD_PARAM for one that is not a count of seconds */
+PMIX_EXPORT pmix_status_t pmix_ptl_base_read_timeout(const pmix_info_t *info, size_t ninfo,
+                                                     int *secs, struct timeval *deadline);
+/* The time left until `deadline`, 0 once it has passed */
+PMIX_EXPORT void pmix_ptl_base_time_left(const struct timeval *deadline, struct timeval *left);
+/* How long the next step of the connect being made may take: what is left
+ * of the caller's PMIX_TIMEOUT, else ptl_base_handshake_wait_time. False
+ * where there is no bound */
+PMIX_EXPORT bool pmix_ptl_base_connect_left(struct timeval *left);
+/* Whether the connect being made has used up its caller's PMIX_TIMEOUT -
+ * never, where it has none */
+PMIX_EXPORT bool pmix_ptl_base_connect_expired(void);
+/* Read and send for the connect being made, blocking. With a PMIX_TIMEOUT,
+ * PMIX_ERR_TIMEOUT once that has passed, however the bytes came; without
+ * one, as pmix_ptl_base_recv_blocking and pmix_ptl_base_send_blocking */
+PMIX_EXPORT pmix_status_t pmix_ptl_base_connect_recv(int sd, char *data, size_t size);
+PMIX_EXPORT pmix_status_t pmix_ptl_base_connect_send(int sd, char *ptr, size_t size);
+/* Wait for the reply to the request just sent with PMIX_PTL_SEND_RECV,
+ * whose callback is given `cb` and wakes its lock - until `deadline`,
+ * where that is not NULL. Past it cb->status is PMIX_ERR_TIMEOUT, and a
+ * reply that comes later is dropped without its callback being called, so
+ * cb may then be destructed. Not from the progress thread */
+PMIX_EXPORT void pmix_ptl_base_wait_reply(pmix_cb_t *cb, const struct timeval *deadline);
 /* The time now, on a clock that only goes forward where there is one */
 PMIX_EXPORT void pmix_ptl_base_monotime(struct timeval *tv);
 /* Tell the host that `proc`, which it accepted, is not connected: the

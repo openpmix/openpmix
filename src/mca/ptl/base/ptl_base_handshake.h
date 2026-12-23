@@ -225,7 +225,7 @@ typedef uint8_t pmix_rnd_flag_t;
 #define PMIX_PTL_RECV_NSPACE(s, n)                                              \
     do {                                                                        \
         pmix_status_t r;                                                        \
-        r = pmix_ptl_base_recv_blocking((s), (char *) (n), PMIX_MAX_NSLEN + 1); \
+        r = pmix_ptl_base_connect_recv((s), (char *) (n), PMIX_MAX_NSLEN + 1);  \
         (n)[PMIX_MAX_NSLEN] = '\0'; /* ensure NULL termination */               \
         if (PMIX_SUCCESS != r) {                                                \
             return r;                                                           \
@@ -236,7 +236,7 @@ typedef uint8_t pmix_rnd_flag_t;
     do {                                                                      \
         pmix_status_t r;                                                      \
         uint32_t _u;                                                          \
-        r = pmix_ptl_base_recv_blocking((s), (char *) &_u, sizeof(uint32_t)); \
+        r = pmix_ptl_base_connect_recv((s), (char *) &_u, sizeof(uint32_t));  \
         if (PMIX_SUCCESS != r) {                                              \
             return r;                                                         \
         }                                                                     \
