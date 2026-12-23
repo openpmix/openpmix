@@ -3479,7 +3479,7 @@ Two suites cover the halves:
   `pmix_server_log` and `pmix_server_job_ctrl` from hand-packed wire
   buffers — the malformed-count screens, the appended `PMIX_LOG_SOURCE` /
   `PMIX_LOG_TIMESTAMP` directives (and the requester's own copies of
-  them dropped), a cleanup-only request answered here whatever the
+  them dropped), the `PMIX_REQUESTOR` a gateway hands `plog`, a cleanup-only request answered here whatever the
   requester's stamp holds, and the RFC precedence rule that a
   repeated cleanup directory upgrades the entry already on the epilog.
   The bad-directive-count case aborts rather than fails if the screen is
@@ -3715,7 +3715,10 @@ misbehave by design).
   `PMIX_LOG_TIMESTAMP` behind what it unpacks, and hands `(info, ninfo)`
   to `plog` even when the unpack was skipped; it drops any source or
   timestamp among the requester's directives and closes up the array
-  before appending its own; `pmix_server_register_events` walks its code array
+  before appending its own. A `PMIX_REQUESTOR` is dropped with them,
+  unless `pmix_server_peer_may_relay()` the peer, whose first is kept; a
+  gateway, which logs the message itself, adds the peer's own when there
+  is none (the host is told by the up-call's `proc`); `pmix_server_register_events` walks its code array
   `ncodes` times while only `cnt` entries were unpacked into it, and that
   array comes from a bare `malloc`, so the tail is uninitialized rather
   than constructed (an info array needs no such care precisely because

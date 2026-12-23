@@ -2602,6 +2602,7 @@ static void client_identified(pmix_pending_connection_t *pnd, void *none, pmix_s
     void *ilist;
     pmix_data_array_t darray;
     int tmo;
+    bool kernel_id;
     pmix_status_t rc;
     PMIX_HIDE_UNUSED_PARAMS(none);
 
@@ -2666,9 +2667,14 @@ static void client_identified(pmix_pending_connection_t *pnd, void *none, pmix_s
     }
     pnd->host_tmo = tmo;
 
+    kernel_id = local_peer(pnd);
     ilist = PMIx_Info_list_start();
     if (0 < pnd->pid) {
         PMIx_Info_list_add(ilist, PMIX_PROC_PID, &pnd->pid, PMIX_PID);
+        /* and as every up-call made for a requester carries it */
+        if (pnd->pid_from_kernel) {
+            PMIx_Info_list_add(ilist, PMIX_REQUESTOR_PID, &pnd->pid, PMIX_PID);
+        }
     }
 #if PMIX_ENABLE_LEGACY_CLIENTS
     /* a client of an earlier release is named as one, so the host can tell
@@ -2680,6 +2686,8 @@ static void client_identified(pmix_pending_connection_t *pnd, void *none, pmix_s
 #endif
     PMIx_Info_list_add(ilist, PMIX_USERID, &peer->info->uid, PMIX_UINT32);
     PMIx_Info_list_add(ilist, PMIX_GRPID, &peer->info->gid, PMIX_UINT32);
+    /* whether the kernel gave them, for a socket of this host's */
+    PMIx_Info_list_add(ilist, PMIX_IDENTITY_FROM_KERNEL, &kernel_id, PMIX_BOOL);
     /* the security module that settled them */
     PMIx_Info_list_add(ilist, PMIX_CRED_TYPE, ((pmix_psec_module_t *) pnd->psecmod)->name,
                        PMIX_STRING);
@@ -3088,6 +3096,7 @@ static pmix_status_t place_tool(pmix_pending_connection_t *pnd)
 static bool server_sets(const char *key)
 {
     return PMIx_Check_key(key, PMIX_USERID) || PMIx_Check_key(key, PMIX_GRPID) ||
+           PMIx_Check_key(key, PMIX_IDENTITY_FROM_KERNEL) ||
            PMIx_Check_key(key, PMIX_CRED_TYPE) || PMIx_Check_key(key, PMIX_VERSION_INFO) ||
            PMIx_Check_key(key, PMIX_NSPACE) || PMIx_Check_key(key, PMIX_RANK) ||
            PMIx_Check_key(key, PMIX_TIMEOUT) || PMIx_Check_key(key, PMIX_LAUNCHER) ||
@@ -3640,6 +3649,7 @@ static void tool_identified(pmix_pending_connection_t *pnd, void *ilist, pmix_st
     pid_t kpid, bpid;
     size_t n;
     int tmo;
+    bool kernel_id;
     pmix_status_t rc;
 
     if (PMIX_SUCCESS != status) {
@@ -3719,6 +3729,9 @@ static void tool_identified(pmix_pending_connection_t *pnd, void *ilist, pmix_st
         pnd->pid_from_kernel = true;
     }
     PMIx_Info_list_add_unique(ilist, PMIX_GRPID, &pnd->gid, PMIX_UINT32, true);
+    /* whether the kernel gave them, for a socket of this host's */
+    kernel_id = local_peer(pnd);
+    PMIx_Info_list_add_unique(ilist, PMIX_IDENTITY_FROM_KERNEL, &kernel_id, PMIX_BOOL, true);
     /* the security module that settled them */
     PMIx_Info_list_add_unique(ilist, PMIX_CRED_TYPE, ((pmix_psec_module_t *) pnd->psecmod)->name,
                               PMIX_STRING, true);

@@ -181,6 +181,7 @@
 #include "src/class/pmix_list.h"
 #include "src/include/pmix_globals.h"
 #include "src/mca/bfrops/bfrops.h"
+#include "src/mca/plog/plog.h"
 #include "src/mca/ptl/ptl.h"
 #include "src/mca/ptl/ptl_types.h"
 #include "src/runtime/pmix_rte.h"
@@ -304,8 +305,37 @@ static bool log_saw_source = false;
 static bool log_saw_timestamp = false;
 static size_t log_nsource = 0;
 static size_t log_ntimestamp = 0;
+static size_t log_nrequestor = 0;
 static pmix_proc_t log_source;
 static time_t log_timestamp = 0;
+
+/* what the logging components were handed, when the server logs a
+ * message itself: how many requesters, and the last */
+static bool plog_fired = false;
+static size_t plog_nrequestor = 0;
+static pmix_proc_t plog_requestor;
+
+static pmix_status_t stub_plog(const pmix_proc_t *source, const pmix_info_t data[], size_t ndata,
+                               const pmix_info_t directives[], size_t ndirs)
+{
+    size_t n;
+    (void) source;
+    (void) data;
+    (void) ndata;
+
+    plog_fired = true;
+    plog_nrequestor = 0;
+    memset(&plog_requestor, 0, sizeof(plog_requestor));
+    for (n = 0; n < ndirs; n++) {
+        if (PMIX_CHECK_KEY(&directives[n], PMIX_REQUESTOR)) {
+            ++plog_nrequestor;
+            if (PMIX_PROC == directives[n].value.type) {
+                memcpy(&plog_requestor, directives[n].value.data.proc, sizeof(pmix_proc_t));
+            }
+        }
+    }
+    return PMIX_SUCCESS;
+}
 
 static pmix_status_t stub_log2(const pmix_proc_t *client,
                                const pmix_info_t data[], size_t ndata,
@@ -323,7 +353,11 @@ static pmix_status_t stub_log2(const pmix_proc_t *client,
     log_saw_timestamp = false;
     log_nsource = 0;
     log_ntimestamp = 0;
+    log_nrequestor = 0;
     for (n = 0; n < ndirs; n++) {
+        if (PMIX_CHECK_KEY(&directives[n], PMIX_REQUESTOR)) {
+            ++log_nrequestor;
+        }
         if (PMIX_CHECK_KEY(&directives[n], PMIX_LOG_SOURCE)) {
             log_saw_source = true;
             ++log_nsource;
@@ -1436,6 +1470,57 @@ int main(int argc, char **argv)
         standin()->info->uid = saveduid;
         PMIX_INFO_DESTRUCT(&claimdirs[0]);
         PMIX_INFO_DESTRUCT(&claimdirs[1]);
+    }
+
+    /* --- a record naming the process it is for ------------------------- *
+     * the server says who that is, except for a peer that may relay
+     * another's request. A server that logs the message itself hands it to
+     * its logging components with that name; one that passes it to its
+     * host names the requester in the up-call */
+    {
+        pmix_info_t reqdirs[2];
+        pmix_proc_t other, third;
+        uid_t saveduid = standin()->info->uid;
+        uint32_t savedflags = pmix_globals.mypeer->proc_type.type;
+        pmix_plog_API_module_t savedplog = pmix_plog;
+
+        PMIX_LOAD_PROCID(&other, "ctlut-other-nspace", 3);
+        PMIX_LOAD_PROCID(&third, "ctlut-third-nspace", 5);
+        PMIX_INFO_LOAD(&reqdirs[0], PMIX_REQUESTOR, &other, PMIX_PROC);
+        PMIX_INFO_LOAD(&reqdirs[1], PMIX_REQUESTOR, &third, PMIX_PROC);
+
+        standin()->info->uid = (0 == geteuid() ? 4242 : geteuid() + 1);
+        rc = do_log(0, 1, &data, 1, 2, reqdirs, 2);
+        report("the host is not handed a requester the record names",
+               PMIX_SUCCESS == rc && log_fired && 0 == log_nrequestor);
+
+        pmix_log_host_only = false;
+        PMIX_SET_PROC_TYPE(&pmix_globals.mypeer->proc_type, PMIX_PROC_GATEWAY);
+        pmix_plog.log = stub_plog;
+        plog_fired = false;
+        (void) do_log(0, 1, &data, 1, 2, reqdirs, 2);
+        report("a gateway logs a message as its sender's",
+               plog_fired && !log_fired && 1 == plog_nrequestor &&
+               0 == strcmp(plog_requestor.nspace, standin()->info->pname.nspace) &&
+               plog_requestor.rank == standin()->info->pname.rank);
+        plog_fired = false;
+        (void) do_log(1234567, 1, &data, 1, 0, NULL, 0);
+        report("a gateway names the sender of a message that names none",
+               plog_fired && 1 == plog_nrequestor &&
+               0 == strcmp(plog_requestor.nspace, standin()->info->pname.nspace));
+
+        standin()->info->uid = geteuid();
+        plog_fired = false;
+        (void) do_log(0, 1, &data, 1, 2, reqdirs, 2);
+        report("a gateway keeps the one name a relaying peer gives",
+               plog_fired && 1 == plog_nrequestor && PMIx_Check_procid(&plog_requestor, &other));
+
+        pmix_plog = savedplog;
+        pmix_globals.mypeer->proc_type.type = savedflags;
+        pmix_log_host_only = true;
+        standin()->info->uid = saveduid;
+        PMIX_INFO_DESTRUCT(&reqdirs[0]);
+        PMIX_INFO_DESTRUCT(&reqdirs[1]);
     }
 
     /* --- a record carrying a timestamp gets that appended too --------- */

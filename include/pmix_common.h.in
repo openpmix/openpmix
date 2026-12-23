@@ -355,9 +355,23 @@ typedef uint32_t pmix_rank_t;
 #define PMIX_REQUESTOR_PID                  "pmix.req.pid"          // (pid_t) pid of the requesting process, as the kernel
                                                                     //        reported it for the requester's connection. Set by
                                                                     //        the server library on the requests it passes to its
-                                                                    //        host, and only when the kernel reported one - never
-                                                                    //        over TCP. Any value the requester supplied is dropped,
-                                                                    //        unless it relays the request - see PMIX_USERID
+                                                                    //        host, and on client_connected2 and tool_connected2,
+                                                                    //        and only when the kernel reported one: for a local
+                                                                    //        socket, the pid of the process that connected; over
+                                                                    //        TCP, where only a process of a release before v7.0
+                                                                    //        connects, that of the process the server found
+                                                                    //        holding the connection. Any value the requester
+                                                                    //        supplied is dropped, unless it relays the request -
+                                                                    //        see PMIX_USERID
+#define PMIX_IDENTITY_FROM_KERNEL           "pmix.id.kernel"        // (bool) how the PMIX_USERID and PMIX_GRPID passed with it to
+                                                                    //        client_connected2 or tool_connected2 were
+                                                                    //        established. True when the kernel reported them for
+                                                                    //        the local socket the process connected on. False for
+                                                                    //        a process of a release before v7.0, which connects
+                                                                    //        over TCP: the security component named in
+                                                                    //        PMIX_CRED_TYPE then found its user. Set by the
+                                                                    //        server library on every such call, and any value the
+                                                                    //        process supplied is dropped
 #define PMIX_REQUESTED_GRPID                "pmix.req.grp"          // (uint32_t) group the requester asks to have the
                                                                     //        operation charged to. May also be given as a group
                                                                     //        name (char*), which the server library resolves to

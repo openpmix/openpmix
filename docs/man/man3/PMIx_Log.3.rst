@@ -213,7 +213,9 @@ The ``directives`` array qualifies how the request is handled. Commonly used dir
   processes are served, a rank of ``PMIX_RANK_WILDCARD`` naming every process of that
   namespace. A ``PMIX_REQUESTOR`` directive in the same request goes to them with the output,
   so a tool relaying for another - a scheduler, say - knows on whose behalf it was sent; the
-  target list does not. The message is not cached for a later registration. When none of the
+  target list does not. A server that logs a client's or tool's message itself sets
+  ``PMIX_REQUESTOR`` to that process. It keeps one the request carried only from a peer running
+  as root or as the server's own user, which may relay another process's request. The message is not cached for a later registration. When none of the
   named processes is registered - a tool that has disconnected - or the value is not an array
   of procs, the message is written to the server's own stream and to no tool. A client or tool
   writes its own output to its own stream, and ignores the directive.

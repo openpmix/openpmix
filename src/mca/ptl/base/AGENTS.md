@@ -610,7 +610,11 @@ process*):
    (`PMIX_REQUESTOR_PID`, `PMIX_REQUESTED_GRPID`) and
    `PMIX_REQUESTOR` - and `ask_about_tool` adds `PMIX_USERID`,
    `PMIX_GRPID` and, where the kernel reports a pid, `PMIX_REQUESTOR_PID`
-   beside `PMIX_PROC_PID`. The role keys are `server_sets` keys too:
+   beside `PMIX_PROC_PID`. `client_identified` gives the same for a
+   client. Both add `PMIX_IDENTITY_FROM_KERNEL`, always: `local_peer(pnd)`,
+   so true on the local socket and false over TCP. It is a `server_sets`
+   key. `test/unit/ptl_accept.c` covers both kinds of peer on both
+   transports. The role keys are `server_sets` keys too:
    `tool_identified` adds `PMIX_LAUNCHER` / `PMIX_SERVER_SCHEDULER`
    (true, once) from `pnd->proc_type`, which the connect flag set, so the
    host is never told a role the server does not record - a plain tool's

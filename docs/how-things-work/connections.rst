@@ -1118,12 +1118,19 @@ receives:
    * - ``PMIX_CRED_TYPE``
      - the name of the security component that settled them
      - the server
+   * - ``PMIX_IDENTITY_FROM_KERNEL``
+     - true if the kernel reported that uid and gid for a local socket;
+       false over TCP, for a process of an earlier release
+     - the server, from the transport
    * - ``PMIX_PROC_PID``
      - the client's process ID, in the host's process-ID namespace
      - the kernel: on the local socket, the pid it reports for the
        connection; over TCP, for a client of an earlier release, the
        process the server found holding the connection (see
        :doc:`authentication/native`). Absent where the kernel names none
+   * - ``PMIX_REQUESTOR_PID``
+     - the same pid, as up-calls made for a requester carry it
+     - as for ``PMIX_PROC_PID``
    * - ``PMIX_VERSION_INFO``
      - the client's PMIx version
      - the client's PMIx library, in its connection request; given only
@@ -1154,6 +1161,10 @@ information field, with these set by the server:
    * - ``PMIX_CRED_TYPE``
      - the name of the security component that settled them
      - the server
+   * - ``PMIX_IDENTITY_FROM_KERNEL``
+     - true if the kernel reported that uid and gid for a local socket;
+       false over TCP, for a process of an earlier release
+     - the server, from the transport
    * - ``PMIX_NSPACE``, ``PMIX_RANK``
      - the identity the tool gave, if any - with the rank the server gave
        it in place of one that was not valid

@@ -165,8 +165,9 @@ Accepting connections
 
 * **What the host is told.** ``client_connected2`` and
   ``tool_connected2`` receive the verified user and group, the
-  authentication method, the kernel's pid for the process, and
-  ``PMIX_TIMEOUT``.
+  authentication method, whether the kernel reported that user and
+  group (``PMIX_IDENTITY_FROM_KERNEL``), the kernel's pid for the
+  process, and ``PMIX_TIMEOUT``.
 * **What the host checks.** What PMIx cannot: that the host started
   this client, with this pid; that this tool's user may do what it
   asks.

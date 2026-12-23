@@ -51,6 +51,7 @@
 #include "src/common/pmix_iof.h"
 #include "src/include/pmix_globals.h"
 #include "src/mca/bfrops/bfrops.h"
+#include "src/mca/plog/plog.h"
 #include "src/mca/ptl/base/base.h"
 #include "src/server/pmix_server_ops.h"
 #include "src/threads/pmix_threads.h"
@@ -432,6 +433,48 @@ static void test_targeted(watcher_t *a, watcher_t *b)
     PMIX_INFO_DESTRUCT(&info[1]);
 }
 
+static void do_log(void *arg)
+{
+    deliver_t *d = (deliver_t *) arg;
+    pmix_info_t data;
+
+    PMIX_INFO_LOAD(&data, PMIX_LOG_STDERR, d->msg, PMIX_STRING);
+    d->rc = pmix_plog.log(&pmix_globals.myid, &data, 1, d->info, d->ninfo);
+    PMIX_INFO_DESTRUCT(&data);
+}
+
+/* a log request that names its target twice: the component that writes to
+ * the standard streams uses the first, and still passes the requester on */
+static void test_two_targets(watcher_t *a, watcher_t *b)
+{
+    pmix_info_t info[3];
+    pmix_proc_t first, second, requestor;
+    deliver_t d;
+    fwd_msg_t m;
+    bool ok;
+
+    PMIX_LOAD_PROCID(&first, a->nspace, 0);
+    PMIX_LOAD_PROCID(&second, b->nspace, 0);
+    PMIX_LOAD_PROCID(&requestor, "some-tool", 3);
+    load_target(&info[0], &first, 1);
+    load_target(&info[1], &second, 1);
+    PMIX_INFO_LOAD(&info[2], PMIX_REQUESTOR, &requestor, PMIX_PROC);
+    d.msg = "for the first\n";
+    d.info = info;
+    d.ninfo = 3;
+    on_progress_thread(do_log, &d);
+    report("two targets: the message is logged", PMIX_SUCCESS == d.rc);
+    ok = got_one(a, &m);
+    report("two targets: the first gets it", ok);
+    report("two targets: PMIX_REQUESTOR goes with it", ok && has_key(&m, PMIX_REQUESTOR));
+    free_fwd(&m);
+    report("two targets: the second gets nothing", !readable(b->far, 1000));
+    PMIX_INFO_DESTRUCT(&info[0]);
+    PMIX_INFO_DESTRUCT(&info[1]);
+    PMIX_INFO_DESTRUCT(&info[2]);
+    drain_stderr();
+}
+
 static void test_wildcard_target(watcher_t *a, watcher_t *b)
 {
     pmix_info_t info;
@@ -536,6 +579,7 @@ int main(int argc, char **argv)
 
     test_untargeted(&a, &b);
     test_targeted(&a, &b);
+    test_two_targets(&a, &b);
     test_wildcard_target(&a, &b);
     test_gone(&a, &b);
     test_not_procs(&a, &b);
