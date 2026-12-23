@@ -305,10 +305,22 @@ follow the same shape, and understanding it once covers both:
    from the list and releases them (which deletes the armed timer via the
    tracker destructor).
 
-The tracker destructor is the single teardown point: it releases the
+The tracker destructor is the single teardown point: it gives back the
 retained `requestor`, frees `id`/`file`/`info`, and `pmix_event_del`s the
 timer if `event_active`. Releasing a tracker is therefore the clean way to
 cancel a monitor.
+
+**A component gives a peer back with `pmix_psensor_base_release_peer()`,
+never with `PMIX_RELEASE`.** Trackers, stop caddies and beats are mostly
+released on the monitor thread, and theirs can be the last reference: a
+process that leaves has its monitors stopped, and is then let go of by
+everything else. Destructing a peer walks and frees state that belongs to
+the library's progress thread, so the release is handed over to it. Once
+the progress thread has stopped, the release is made where it is.
+
+**Every process's monitors end when it leaves**, tools included:
+`lost_connection()` in `ptl_base_sendrecv.c` and the client deregistration
+in `pmix_server_registration.c` both call `stop` with a `NULL` id.
 
 All tracker-list access, timer fires, and (for heartbeat) beat counting
 happen **on `evbase`** — so the components touch shared state only on the

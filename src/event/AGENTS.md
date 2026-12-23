@@ -165,6 +165,12 @@ Invariants that keep this machine alive:
   `pmix_event_hdlr_unlink`, which marks them `removed` and retains their
   `successor`, so `cycle_events` (`resume_point`) can resume after a
   handler deregistered while the chain was in it.
+- **A registration waiting for an answer holds one too.** The handler goes
+  on its list before our server or host has accepted it, so it can be
+  given an event, and be deregistered, before the answer comes. The caddy
+  `_add_hdlr` makes keeps a reference until `release_request`, and
+  `registration_failed` takes back only what a deregistration has not
+  (`hdlr->removed`).
 - **Completion contract.** If `final_cbfunc` is set, it owns the chain
   (every setter passes the chain itself as `final_cbdata` and releases
   it there); if not, the chain is released when the walk ends. Set one

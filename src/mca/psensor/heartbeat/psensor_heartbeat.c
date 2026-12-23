@@ -81,7 +81,7 @@ static void ft_destructor(pmix_heartbeat_trkr_t *ft)
         if (ft->claimed) {
             pmix_psensor_base_unclaim(ft->requestor);
         }
-        PMIX_RELEASE(ft->requestor);
+        pmix_psensor_base_release_peer(ft->requestor);
     }
     if (NULL != ft->id) {
         free(ft->id);
@@ -107,7 +107,7 @@ static void cd_con(heartbeat_caddy_t *p)
 static void cd_des(heartbeat_caddy_t *p)
 {
     if (NULL != (p->requestor)) {
-        PMIX_RELEASE(p->requestor);
+        pmix_psensor_base_release_peer(p->requestor);
     }
     if (NULL != p->id) {
         free(p->id);
@@ -128,7 +128,7 @@ static void bcon(pmix_psensor_beat_t *p)
 static void bdes(pmix_psensor_beat_t *p)
 {
     if (NULL != p->peer) {
-        PMIX_RELEASE(p->peer);
+        pmix_psensor_base_release_peer(p->peer);
     }
 }
 PMIX_CLASS_INSTANCE(pmix_psensor_beat_t, pmix_object_t, bcon, bdes);

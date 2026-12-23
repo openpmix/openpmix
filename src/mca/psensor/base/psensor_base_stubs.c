@@ -155,6 +155,44 @@ void pmix_psensor_base_unclaim(pmix_peer_t *peer)
     pmix_mutex_unlock(&pmix_psensor_base.lock);
 }
 
+typedef struct {
+    pmix_object_t super;
+    pmix_event_t ev;
+    pmix_peer_t *peer;
+} psensor_peer_t;
+static PMIX_CLASS_INSTANCE(psensor_peer_t, pmix_object_t, NULL, NULL);
+
+static void release_peer(int sd, short args, void *cbdata)
+{
+    psensor_peer_t *p = (psensor_peer_t *) cbdata;
+
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+    PMIX_ACQUIRE_OBJECT(p);
+
+    PMIX_RELEASE(p->peer);
+    PMIX_RELEASE(p);
+}
+
+void pmix_psensor_base_release_peer(pmix_peer_t *peer)
+{
+    psensor_peer_t *p;
+
+    /* finalize stops the progress thread, and what is posted to it then
+     * never runs - but nothing else is using the peer by then either */
+    if (pmix_atomic_check_bool(&pmix_globals.progress_thread_stopped)) {
+        PMIX_RELEASE(peer);
+        return;
+    }
+    p = PMIX_NEW(psensor_peer_t);
+    if (NULL == p) {
+        /* keep the peer rather than destruct it on this thread */
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        return;
+    }
+    p->peer = peer;
+    PMIX_THREADSHIFT(p, release_peer);
+}
+
 /* An alert on its way from the monitor thread to the progress thread.
  * Everything it points at is the component's, held until cbfunc */
 typedef struct {

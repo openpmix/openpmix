@@ -27,6 +27,10 @@
  * it goes to the requester alone - not even to this server's own
  * handlers.
  *
+ * A process's monitors end when it leaves, whether it is a client or a
+ * tool. The last reference on it can be a monitor's, and it is destructed
+ * on the library's progress thread all the same.
+ *
  * This runs a real server with a stub host module and calls psensor on
  * the progress thread, where the server calls it. The alerts are raised
  * with PMIX_RANGE_LOCAL, so this process's own handlers see them; its
@@ -39,11 +43,14 @@
 #include "src/include/pmix_globals.h"
 #include "src/mca/psensor/base/base.h"
 #include "src/mca/psensor/psensor.h"
+#include "src/mca/ptl/base/base.h"
 #include "src/server/pmix_server_ops.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -756,6 +763,117 @@ static void test_requester(pmix_peer_t *me, pmix_peer_t *stranger)
     stop_all(me);
 }
 
+/* ------------------------------------------------------------------ */
+/* a process that leaves                                               */
+/* ------------------------------------------------------------------ */
+
+/* a peer that says which thread destructed it */
+typedef struct {
+    pmix_peer_t super;
+    volatile int *gone;
+    pthread_t *by;
+} watched_peer_t;
+
+static void watched_con(watched_peer_t *p)
+{
+    p->gone = NULL;
+    p->by = NULL;
+}
+static void watched_des(watched_peer_t *p)
+{
+    if (NULL != p->gone) {
+        *p->by = pthread_self();
+        *p->gone = 1;
+    }
+}
+static PMIX_CLASS_INSTANCE(watched_peer_t, pmix_peer_t, watched_con, watched_des);
+
+static void who_am_i(void *arg)
+{
+    *(pthread_t *) arg = pthread_self();
+}
+
+static void test_last_reference(const char *path)
+{
+    static volatile int gone = 0;
+    static pthread_t by;
+    pmix_event_t block;
+    pthread_t progress;
+    watched_peer_t *w;
+    pmix_peer_t *like;
+    bool ok;
+    int n;
+
+    on_progress(who_am_i, &progress);
+    like = make_peer(NS_MINE, 0, geteuid(), getegid());
+    w = PMIX_NEW(watched_peer_t);
+    PMIX_RETAIN(like->nptr);
+    w->super.nptr = like->nptr;
+    PMIX_RETAIN(like->info);
+    w->super.info = like->info;
+    w->super.sd = -1;
+    w->gone = &gone;
+    w->by = &by;
+    ok = (PMIX_SUCCESS == start_one(&w->super, path, CODE_OWNED, 60) &&
+          PMIX_SUCCESS == start_one(&w->super, NULL, CODE_OWNED, 60));
+    monitor_barrier();
+
+    /* hold the monitor thread, so that ours is not the last reference */
+    hold_monitor_thread = 1;
+    monitor_thread_held = 0;
+    pmix_event_assign(&block, pmix_psensor_base.evbase, -1, EV_WRITE, blocker, NULL);
+    pmix_event_active(&block, EV_WRITE, 1);
+    for (n = 0; n < 1000 && 0 == monitor_thread_held; n++) {
+        usleep(5000);
+    }
+    on_progress(do_stop, w);
+    PMIX_RELEASE(w);
+    ok = ok && 0 == gone;
+    hold_monitor_thread = 0;
+    for (n = 0; n < 1000 && 0 == gone; n++) {
+        usleep(5000);
+    }
+    report("a process whose monitors held it last is let go", ok && 1 == gone);
+    report("on the library's progress thread", 1 == gone && 0 != pthread_equal(progress, by));
+    drop_peer(like);
+}
+
+static void do_reap(void *arg)
+{
+    pmix_peer_t *p = (pmix_peer_t *) arg;
+
+    /* the peer is freed with its connection */
+    PMIX_RETAIN(p);
+    (void) pmix_ptl_base_reap_if_closed(p);
+}
+
+/* a tool whose connection closes with a monitor running */
+static void test_tool_leaves(void)
+{
+    pmix_peer_t *tool;
+    int sv[2];
+    bool ok;
+
+    tool = make_peer(NS_MINE, 0, geteuid(), getegid());
+    if (0 != socketpair(AF_UNIX, SOCK_STREAM, 0, sv)) {
+        report("a socket for the tool", 0);
+        return;
+    }
+    PMIX_SET_PEER_TYPE(tool, PMIX_PROC_TOOL);
+    tool->sd = sv[0];
+    ok = (PMIX_SUCCESS == start_one(tool, NULL, CODE_OWNED, 60));
+    monitor_barrier();
+    ok = ok && 1 == pmix_list_get_size(&pmix_psensor_base.claims);
+    close(sv[1]);
+    on_progress(do_reap, tool);
+    monitor_barrier();
+    on_progress(nothing, NULL);
+    report("a tool's monitors end when it leaves",
+           ok && 0 == pmix_list_get_size(&pmix_psensor_base.claims));
+    stop_all(tool);
+    PMIX_RELEASE(tool);
+}
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
@@ -808,6 +926,8 @@ int main(int argc, char **argv)
     test_cap(me, other, path);
     test_alert_info(me, path);
     test_requester(me, stranger);
+    test_last_reference(path);
+    test_tool_leaves();
 
     drop_peer(other);
     drop_peer(stranger);

@@ -1067,7 +1067,10 @@ a rank that had lost its connection and come back, so an ordinary second
 that had not called: a fence went up without it, and a connect naming
 another job went to the host before that job had called.
 `grp_member_joined` does the same for the group engine, whether or not
-the block's definition is complete yet. `test/unit/collective_repeat.c`
+the block's definition is complete yet. It also releases a call the rank
+made on a connection that has since closed - except the one that took the
+block to the host (`blk->host_trk`), whose participants the host was given
+and may read until it answers. `test/unit/collective_repeat.c`
 and the repeat cases in `test/unit/server_group.c` cover them.
 Participation is tracked **by identity**: a peer that
 already contributed (is on `local_cbs`) is never moved to `departed`, so

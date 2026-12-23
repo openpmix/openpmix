@@ -95,6 +95,8 @@ typedef struct {
                             //    through a connection it has since lost
     bool host_called;       // the block has been forwarded to the host - the
                             //    local phase is frozen
+    void *host_trk;         // the grp_trk_t on mbrs whose participants the host
+                            //    was given, which it may read until it answers
     bool awaiting_host;     // the host accepted this block and still owes it
                             //    exactly one completion, so the block must
                             //    outlive any sibling's completion
@@ -135,6 +137,7 @@ static void gbcon(grp_block_t *p)
     PMIX_CONSTRUCT(&p->excluded, pmix_list_t);
     p->nduplicate = 0;
     p->host_called = false;
+    p->host_trk = NULL;
     p->awaiting_host = false;
     p->answered = false;
     p->def_complete = false;
@@ -447,7 +450,9 @@ static void grp_member_joined(grp_block_t *blk, grp_trk_t *trk, pmix_peer_t *pee
     }
     /* This call takes the place of any it made on a connection that has
      * since closed: nobody is left to answer there. The block holds one
-     * such call for a rank, however many times it reconnects */
+     * such call for a rank, however many times it reconnects - and the one
+     * whose participants the host was given, which stay until the block
+     * goes */
     PMIX_LIST_FOREACH_SAFE (t, tnext, &blk->mbrs, grp_trk_t) {
         if (t == trk) {
             continue;
@@ -457,7 +462,7 @@ static void grp_member_joined(grp_block_t *blk, grp_trk_t *trk, pmix_peer_t *pee
         PMIX_LIST_FOREACH (scd, &t->local_cbs, pmix_server_caddy_t) {
             if (scd->peer->info == peer->info) {
                 same = true;
-                live = !scd->peer->closed;
+                live = !scd->peer->closed || t == blk->host_trk;
                 break;
             }
         }
@@ -3353,6 +3358,7 @@ pmix_status_t pmix_server_group(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
          * same block to the host a second time. account_departed was
          * shielded from that only by its separate nlocal test. */
         blk->host_called = true;
+        blk->host_trk = trk;
         grp_set_participants(blk, &trk->info, &trk->ninfo);
         rc = pmix_host_server.group(PMIX_GROUP_CONSTRUCT, blk->id, trk->pcs, trk->npcs,
                                     trk->info, trk->ninfo, grpcbfunc, blk);
@@ -3445,6 +3451,7 @@ pmix_status_t pmix_server_group(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
     }
     // the local phase is complete - freeze it and pass up to the host
     blk->host_called = true;
+    blk->host_trk = trk;
     grp_set_participants(blk, &blk->info, &blk->ninfo);
     rc = pmix_host_server.group(op, blk->id, trk->pcs, trk->npcs,
                                 blk->info, blk->ninfo, grpcbfunc, blk);
@@ -3560,6 +3567,7 @@ handup:
         blk->event_active = false;
     }
     blk->host_called = true;
+    blk->host_trk = trk;
     grp_set_participants(blk, &blk->info, &blk->ninfo);
     rc = pmix_host_server.group(blk->grpop, blk->id, trk->pcs, trk->npcs,
                                 blk->info, blk->ninfo, grpcbfunc, blk);
