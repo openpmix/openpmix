@@ -358,8 +358,13 @@ Deregistration (`pmix_deregister_event_hdlr`) mirrors this: find the
 handler by index in first/last/one-of-three-lists, decrement the
 `actives` refcounts, and pack into the caller-supplied buffer the codes
 whose last local registration just disappeared (the caller then sends
-that buffer as a `PMIX_DEREGEVENTS_CMD`). A default-handler
-deregistration packs the `PMIX_MAX_ERR_CONSTANT` wildcard instead.
+that buffer as a `PMIX_DEREGEVENTS_CMD`). `release_default()` does the
+same for a default handler, whose entry has the code
+`PMIX_MAX_ERR_CONSTANT`: when no default handler remains - in the list,
+or as the first or last overall - the entry goes and that wildcard is
+packed. The two must go together: an entry left behind says the server
+still has our registration, and the next default handler is then never
+sent to it. `test/unit/event_default.c` covers it.
 `pmix_deregister_event_hdlr_and_tell` is that caller for every removal
 on the progress thread - the public deregistration and a fired oneshot
 alike: it builds the buffer in a connected client or tool and sends it
