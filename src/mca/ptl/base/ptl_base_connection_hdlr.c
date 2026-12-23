@@ -3356,6 +3356,23 @@ static bool name_held(const char *nspace, pmix_rank_t rank)
     return false;
 }
 
+bool pmix_ptl_base_nspace_waiting(const char *nspace)
+{
+    pmix_list_t *lists[] = {&pmix_ptl_base.tool_queue, &pmix_ptl_base.tool_asking,
+                            &pmix_ptl_base.tool_late};
+    pmix_pending_connection_t *pnd;
+    size_t n;
+
+    for (n = 0; n < sizeof(lists) / sizeof(lists[0]); n++) {
+        PMIX_LIST_FOREACH (pnd, lists[n], pmix_pending_connection_t) {
+            if (0 == strncmp(tool_name(pnd)->nspace, nspace, PMIX_MAX_NSLEN)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static bool name_busy(pmix_pending_connection_t *pnd)
 {
     if (host_names_tool(pnd)) {
