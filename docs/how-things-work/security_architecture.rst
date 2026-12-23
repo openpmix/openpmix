@@ -584,7 +584,10 @@ What that changes in each layer
      - A table lookup gives the uid. The gid is a statement checked
        against other records
    * - Authentication, ``munge``
-     - The credential can be decoded only by the server's user
+     - The credential can be decoded only by the server's user - except
+       from a process in a user namespace that numbers that user
+       differently from the namespace outside it, where it is not
+       restricted
      - The credential is not restricted to one user
    * - Registration
      - The kernel's uid **and** gid are compared with the registration

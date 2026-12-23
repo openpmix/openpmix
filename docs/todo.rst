@@ -50,10 +50,11 @@ At a glance
 
 * :ref:`todo-fabric-async`
 
-**Deferred work — 2**
+**Deferred work — 3**
 
 * :ref:`todo-get-pointer-values`
 * :ref:`todo-fabric-inventory`
+* :ref:`todo-freebsd-reply-wait`
 
 **Coverage gaps — 22.**  No CI race detector; the switchyard's
 out-of-memory and finalize-race arms; a multi-namespace
@@ -159,6 +160,28 @@ unlike ``allocate`` and ``setup_fork``, it ``PMIX_ERROR_LOG``\ s any
 non-``PMIX_SUCCESS`` return and abandons the fan-out to every component
 behind it — so today "nothing here" and "collected everything" are the
 same answer.
+
+.. _todo-freebsd-reply-wait:
+
+A server's reply to a connecting process may wait, on FreeBSD
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Found in the connection review (2026-12-22), by reading.  **Not verified:
+nobody has run it on FreeBSD.**
+
+A server answers a process that is connecting with a few hundred bytes at
+most, sent by ``pmix_ptl_base_send_blocking()`` on its progress thread
+with no time limit.  That relies on so few bytes always fitting in the
+buffers of a new socket.  On Linux they do, as what a local socket takes
+is limited by the sender's own buffer.  On FreeBSD it is believed to be
+limited by the receiver's, whose size the server does not set; a reply
+that did not fit would hold the progress thread until the other end read
+it or closed.
+
+Closing it starts with a measurement: connect to a server on FreeBSD
+from a socket with a very small ``SO_RCVBUF`` that reads nothing.  If the
+reply waits, a reply that cannot be sent at once should end the
+connection instead.
 
 Coverage gaps
 -------------
