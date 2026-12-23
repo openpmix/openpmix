@@ -900,6 +900,7 @@ static void ncon(pmix_notify_caddy_t *p)
     p->cbdata = NULL;
     p->raiser_gids = NULL;
     p->raiser_ngids = 0;
+    p->from_tool = false;
 }
 static void ndes(pmix_notify_caddy_t *p)
 {

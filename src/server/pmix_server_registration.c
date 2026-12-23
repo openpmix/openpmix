@@ -2167,6 +2167,40 @@ static void _deregister_nspace(int sd, short args, void *cbdata)
     PMIX_RELEASE(cd);
 }
 
+bool pmix_server_tool_connected(const pmix_proc_t *proc)
+{
+    pmix_peer_t *pr;
+    int i;
+
+    for (i = 0; i < pmix_server_globals.clients.size; i++) {
+        pr = (pmix_peer_t *) pmix_pointer_array_get_item(&pmix_server_globals.clients, i);
+        if (NULL != pr && NULL != pr->info && proc->rank == pr->info->pname.rank &&
+            0 == strncmp(proc->nspace, pr->info->pname.nspace, PMIX_MAX_NSLEN)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Take the events a self-started tool generated out of the cache: a
+ * process that registers after the tool has gone is not given them. The
+ * events the host or this server raised about the tool are not its own,
+ * and stay */
+static void drop_tool_events(const pmix_proc_t *tool)
+{
+    pmix_notify_caddy_t *ncd;
+    int i;
+
+    for (i = 0; i < pmix_globals.max_events; i++) {
+        pmix_hotel_knock(&pmix_globals.notifications, i, (void **) &ncd);
+        if (NULL != ncd && ncd->from_tool && tool->rank == ncd->source.rank &&
+            0 == strncmp(tool->nspace, ncd->source.nspace, PMIX_MAX_NSLEN)) {
+            pmix_hotel_checkout(&pmix_globals.notifications, i);
+            PMIX_RELEASE(ncd);
+        }
+    }
+}
+
 void pmix_server_tool_departed(pmix_peer_t *peer)
 {
     pmix_namespace_t *nptr = peer->nptr, *ns;
@@ -2210,6 +2244,12 @@ void pmix_server_tool_departed(pmix_peer_t *peer)
             rank_live = true;
             break;
         }
+    }
+    if (!rank_live) {
+        /* the tool has gone, whether or not another is about to take its
+         * name */
+        PMIX_LOAD_PROCID(&proc, nptr->nspace, info->pname.rank);
+        drop_tool_events(&proc);
     }
     /* a connection still waiting on the host for the namespace keeps it,
      * and for the rank keeps the rank */

@@ -126,7 +126,9 @@ What the server does with a client's or tool's event, in order:
 An event the host or the server raises takes the same path from step 4
 on. It carries no stamp of its own, so the server adds ``PMIX_USERID``,
 and ``PMIX_GRPID`` if it names none, with its own user and group when
-it accepts the event. A server passes an event it raised itself up to
+it accepts the event. The exception is an event the server raises for a
+client or tool - a group invitation, its outcome, or a member's answer to
+one - which it stamps with that process's user and group. A server passes an event it raised itself up to
 the host unless the range is ``PMIX_RANGE_LOCAL`` or the event carries
 ``PMIX_EVENT_STAYS_LOCAL``. An event the host hands down is not passed
 back up.
@@ -177,7 +179,8 @@ other cross-job request - see :doc:`/hosts/access-control`.
   carries. That is the stamp the raiser's own server put on it; a host
   relaying an event passes it along unchanged.
 * **The host itself, or this server**: the server's own user, stamped
-  when the event is accepted. A host shares the server's process, so
+  when the event is accepted, except for a group event the server raises
+  for a client or tool, which has that process's user. A host shares the server's process, so
   this is the host's identity too.
 
 An event from the host whose ``PMIX_USERID`` or ``PMIX_GRPID`` is not a
@@ -278,6 +281,11 @@ raised before it registered for it:
 * **Targeted events.** An event aimed at named processes
   (``PMIX_RANGE_CUSTOM``) leaves the cache once every named process has
   been sent it - or refused it by the check above.
+* **A departed tool's events.** When a self-started tool leaves, the
+  events it generated are dropped from the cache of the server it was
+  connected to. The outcome of a group invitation it led
+  (``PMIX_GROUP_CONSTRUCT_COMPLETE`` or ``PMIX_GROUP_CONSTRUCT_ABORT``)
+  is kept: the members wait on it.
 * ``PMIX_EVENT_DO_NOT_CACHE`` keeps an event out of the cache.
 
 A client keeps a small cache of its own: an event its server forwarded

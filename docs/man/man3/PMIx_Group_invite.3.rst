@@ -103,7 +103,11 @@ process) and relies solely on the event notification subsystem for its underlyin
 execution.
 
 Each invited process is notified of the invitation via the ``PMIX_GROUP_INVITED``
-event. Invited processes **must** have registered for that event in order to be
+event. As for any event a user raises, the invitation reaches only the processes
+of jobs the inviting process's user may access (see
+:ref:`PMIx_Notify_event(3) <man3-PMIx_Notify_event>`). No answer comes for a
+process it does not reach, just as for one that has not registered for the event,
+so an invitation that may name one should be given a ``PMIX_TIMEOUT``. Invited processes **must** have registered for that event in order to be
 notified; the handler retrieves the ``PMIX_GROUP_ID`` from the event and, when
 ready to respond, replies using the non-blocking
 :ref:`PMIx_Group_join(3) <man3-PMIx_Group_join>` (the blocking form cannot be used

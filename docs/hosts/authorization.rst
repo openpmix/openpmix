@@ -82,7 +82,8 @@ Each appears at most once. A few up-calls differ:
   event only to the processes whose jobs that user may access (see
   :doc:`/how-things-work/event_notification`). An event the server raised
   itself reaches ``notify_event`` carrying the server's own user and
-  group.
+  group - or, for a group invitation, its outcome, or a member's answer
+  to one, those of the process it is raised for.
 * The deprecated ``abort`` has no info array; use ``abort2``, which
   carries the identity.
 

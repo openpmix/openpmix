@@ -1313,6 +1313,11 @@ typedef struct {
      * a peer that has gone */
     gid_t *raiser_gids;
     size_t raiser_ngids;
+    /* A self-started tool connected here generated the event, so it is
+     * cached only while that tool stays connected - see
+     * drop_tool_events() in
+     * src/server/pmix_server_registration.c */
+    bool from_tool;
 } pmix_notify_caddy_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_notify_caddy_t);
 
