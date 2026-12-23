@@ -28,6 +28,9 @@
  *                                         answered
  *   disconnect over A:*, A:0 twice     -> not handed to the host until
  *                                         A:1 calls
+ *   group over A:*, A:1 calling again  -> the participants the host was
+ *   from a new connection, once the       given are still there to read
+ *   host has the operation
  *
  * The fence is local to this node, so it completes here without the host
  * (pmix_server_fence_localonly_opt, the default); the connect and the
@@ -147,6 +150,29 @@ static pmix_status_t stub_disconnect(const pmix_proc_t procs[], size_t nprocs,
 }
 
 /* --- the jobs and their clients --- */
+/* the host may read the participants it was given until it answers */
+static int group_calls = 0;
+static const pmix_proc_t *group_procs = NULL;
+static size_t group_nprocs = 0;
+static pmix_info_cbfunc_t group_cbfunc = NULL;
+static void *group_cbdata = NULL;
+
+static pmix_status_t stub_group(pmix_group_operation_t op, char grp[], const pmix_proc_t procs[],
+                                size_t nprocs, const pmix_info_t directives[], size_t ndirs,
+                                pmix_info_cbfunc_t cbfunc, void *cbdata)
+{
+    (void) op;
+    (void) grp;
+    (void) directives;
+    (void) ndirs;
+    ++group_calls;
+    group_procs = procs;
+    group_nprocs = nprocs;
+    group_cbfunc = cbfunc;
+    group_cbdata = cbdata;
+    return PMIX_SUCCESS;
+}
+
 static pmix_namespace_t *find_ns(const char *ns)
 {
     pmix_namespace_t *nptr;
@@ -300,7 +326,7 @@ static size_t ncollectives(void)
 }
 
 /* --- driving a handler, as the switchyard does --- */
-typedef enum { OP_FENCE, OP_CONNECT, OP_DISCONNECT } op_t;
+typedef enum { OP_FENCE, OP_CONNECT, OP_DISCONNECT, OP_GROUP } op_t;
 
 typedef struct {
     op_t op;
@@ -319,10 +345,17 @@ static void do_drive(void *arg)
     pmix_status_t rc;
     size_t ninf = 1;
     bool flag = false;
+    char *grpid = "collrep.group";
 
     PMIX_CONSTRUCT(&buf, pmix_buffer_t);
     PMIX_BFROPS_ASSIGN_TYPE(pmix_globals.mypeer, &buf);
-    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, &d->nprocs, 1, PMIX_SIZE);
+    rc = PMIX_SUCCESS;
+    if (OP_GROUP == d->op) {
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, &grpid, 1, PMIX_STRING);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, &d->nprocs, 1, PMIX_SIZE);
+    }
     if (PMIX_SUCCESS == rc) {
         PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, d->procs, (int32_t) d->nprocs,
                          PMIX_PROC);
@@ -352,6 +385,8 @@ static void do_drive(void *arg)
         rc = pmix_server_fence(cd, &buf, pmix_server_modex_cbfunc);
     } else if (OP_CONNECT == d->op) {
         rc = pmix_server_connect(cd, &buf, pmix_server_cnct_cbfunc);
+    } else if (OP_GROUP == d->op) {
+        rc = pmix_server_group(cd, &buf, PMIX_GROUP_CONSTRUCT);
     } else {
         rc = pmix_server_disconnect(cd, &buf, pmix_server_discnct_cbfunc);
     }
@@ -376,6 +411,58 @@ static pmix_status_t drive(op_t op, pmix_peer_t *peer, const pmix_proc_t *procs,
     return d.status;
 }
 
+static void mark_closed(void *arg)
+{
+    ((pmix_peer_t *) arg)->closed = true;
+}
+
+/* A member whose connection closed calls again from another: its new call
+ * takes the place of the old one. Where the old one is the call that took
+ * the operation to the host, the host was given its copy of the
+ * participants. */
+#define NFILL 256
+static void test_group(pmix_peer_t *a0, pmix_peer_t *a1)
+{
+    pmix_proc_t proc, *fill[NFILL];
+    pmix_peer_t *again;
+    pmix_status_t rc;
+    size_t n;
+
+    PMIX_LOAD_PROCID(&proc, NS_A, PMIX_RANK_WILDCARD);
+    rc = drive(OP_GROUP, a0, &proc, 1);
+    report("group: A:0's call is accepted", PMIX_SUCCESS == rc && 0 == group_calls);
+    rc = drive(OP_GROUP, a1, &proc, 1);
+    report("group: A:1's call takes it to the host",
+           PMIX_SUCCESS == rc && 1 == group_calls && 1 == group_nprocs);
+
+    on_progress(mark_closed, a1);
+    again = client(NS_A, 1);
+    if (NULL == again || 1 != group_calls) {
+        report("group: A:1 connects again", 0);
+        return;
+    }
+    rc = drive(OP_GROUP, again, &proc, 1);
+    report("group: A:1's call from its new connection joins it",
+           PMIX_SUCCESS == rc && 1 == group_calls);
+    /* what was released is given out again */
+    for (n = 0; n < NFILL; n++) {
+        PMIX_PROC_CREATE(fill[n], 1);
+        memset(fill[n], 'x', sizeof(pmix_proc_t));
+    }
+    report("group: the participants the host was given are as they were",
+           0 == strncmp(group_procs[0].nspace, NS_A, PMIX_MAX_NSLEN) &&
+               PMIX_RANK_WILDCARD == group_procs[0].rank);
+    for (n = 0; n < NFILL; n++) {
+        PMIX_PROC_FREE(fill[n], 1);
+    }
+    (void) take_queued(a0);
+    (void) take_queued(again);
+    group_cbfunc(PMIX_SUCCESS, NULL, 0, group_cbdata, NULL, NULL);
+    progress_barrier();
+    report("group: both members are answered",
+           0 < take_queued(a0) && 0 < take_queued(again));
+}
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
@@ -391,6 +478,7 @@ int main(int argc, char **argv)
 
     mymodule.connect = stub_connect;
     mymodule.disconnect = stub_disconnect;
+    mymodule.group = stub_group;
     rc = PMIx_server_init(&mymodule, NULL, 0);
     if (PMIX_SUCCESS != rc) {
         fprintf(stderr, "PMIx_server_init failed: %s\n", PMIx_Error_string(rc));
@@ -472,6 +560,8 @@ int main(int argc, char **argv)
     n1 = take_queued(a1);
     report("disconnect: ...and every call is answered",
            2 == n0 && 1 == n1 && base == ncollectives());
+
+    test_group(a0, a1);
 
 done:
     PMIx_server_finalize();
