@@ -212,6 +212,9 @@ typedef struct {
     bool system_tmpdir_given; // the host named it, rather than it defaulting
     bool fence_localonly_opt; // local-only fence optimization
     pmix_list_t grp_collectives;  // group-op collectives
+    /* pmix_proclist_t: the last jobs to end here, oldest first - see
+     * pmix_server_nspace_has_ended() */
+    pmix_list_t ended_nspaces;
     /* bumped each time a namespace's count of local procs grows - see
      * pmix_server_rank_added(). Only ever compared for order, so it never
      * needs resetting */
@@ -1244,8 +1247,17 @@ PMIX_EXPORT void pmix_server_grp_member_left(const char *grpid, const pmix_proc_
 
 /* Re-drive any in-flight group block whose definition was waiting on a
  * namespace that has just been registered - the group-family counterpart
- * of pmix_pending_nspace_requests, called from the same two sites. */
+ * of pmix_pending_nspace_requests, called from the same two sites - or on
+ * one that has just ended. */
 PMIX_EXPORT void pmix_server_grp_check_pending(void);
+
+/* Whether a namespace this server does not hold is one that has ended here:
+ * the host deregistered it, or the last process of a self-started tool's
+ * left. It has no process on this node and is not about to, where one that
+ * was never registered may simply not have been yet. Only the most recent
+ * are remembered. False for a namespace the server holds, including a new
+ * one under the name of one that ended. */
+PMIX_EXPORT bool pmix_server_nspace_has_ended(const char *nspace);
 
 /* The leader of invitations has gone: its connection (peer), or the proc
  * the host deregistered (proc, whose rank may be PMIX_RANK_WILDCARD).
