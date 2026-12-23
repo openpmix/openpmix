@@ -564,18 +564,25 @@ static void test_reader_needs_a_descriptor(void)
 static void test_failed_attach_keeps_the_descriptor(void)
 {
     pmix_shmem_t *creator = PMIX_NEW(pmix_shmem_t), *reader;
+    size_t page = (size_t) sysconf(_SC_PAGESIZE);
     pmix_status_t rc;
+    void *taken;
 
-    if (NULL == creator ||
+    /* an address that cannot be honored: one with a mapping of ours at it.
+     * (A low one is refused only to a process without CAP_SYS_RAWIO) */
+    taken = mmap(NULL, page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (MAP_FAILED == taken || NULL == creator ||
         PMIX_SUCCESS != pmix_shmem_segment_create(creator, 4096, "pmix-test.retry", 1)) {
         report("retry: fixture", 0);
+        if (MAP_FAILED != taken) {
+            munmap(taken, page);
+        }
         if (NULL != creator) {
             PMIX_RELEASE(creator);
         }
         return;
     }
-    /* an address that cannot be honored */
-    rc = pmix_shmem_segment_attach(creator, (uintptr_t) 0x1000, PMIX_SHMEM_MUST_MAP_AT_RADDR, 1);
+    rc = pmix_shmem_segment_attach(creator, (uintptr_t) taken, PMIX_SHMEM_MUST_MAP_AT_RADDR, 1);
     report("retry: creator's attach at a taken address fails", PMIX_SUCCESS != rc);
     report("retry: creator keeps its writable descriptor", 0 <= creator->wfd);
     rc = pmix_shmem_segment_attach(creator, (uintptr_t) NULL, 0, 1);
@@ -583,7 +590,7 @@ static void test_failed_attach_keeps_the_descriptor(void)
     report("retry: and seals", PMIX_SUCCESS == pmix_shmem_segment_seal(creator));
 
     reader = reader_of(creator);
-    rc = pmix_shmem_segment_attach(reader, (uintptr_t) 0x1000, PMIX_SHMEM_MUST_MAP_AT_RADDR, 1);
+    rc = pmix_shmem_segment_attach(reader, (uintptr_t) taken, PMIX_SHMEM_MUST_MAP_AT_RADDR, 1);
     report("retry: reader's attach at a taken address fails", PMIX_SUCCESS != rc);
     report("retry: reader keeps its descriptor", 0 <= reader->fd);
     rc = pmix_shmem_segment_attach(reader, (uintptr_t) NULL, 0, 1);
@@ -591,6 +598,7 @@ static void test_failed_attach_keeps_the_descriptor(void)
 
     PMIX_RELEASE(reader);
     PMIX_RELEASE(creator);
+    munmap(taken, page);
 }
 
 /* A create that fails holds nothing afterwards. Provoke the failure with
