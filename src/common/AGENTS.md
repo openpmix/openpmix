@@ -777,6 +777,14 @@ add or edit an entry point:
 `pmix_pfexec.c` is different in kind from the other files — it forks and
 execs — and carries hazards the request files do not:
 
+- **A started job's namespace is this process's and a number, and must be
+  its alone.** `pmix_pfexec_base_spawn_proc()` passes over a number whose
+  name is in `pmix_globals.nspaces` or is that of a tool waiting on the
+  host (`pmix_ptl_base_nspace_waiting()`), and fails the spawn with
+  `PMIX_ERR_BAD_PARAM` where the name is longer than `PMIX_MAX_NSLEN`:
+  cut short, it could be another job's
+  ([`test/unit/pfexec_params.c`](../../test/unit/pfexec_params.c)).
+
 - **`pmix_pfexec_globals` is not `pmix_pfexec_base_open()`'s to clear.**
   The MCA parameters live in that struct, and they are registered from
   `pmix_register_params()` — i.e. inside `pmix_rte_init()`, long before

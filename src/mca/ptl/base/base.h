@@ -802,6 +802,9 @@ PMIX_EXPORT size_t pmix_ptl_base_waiting_tools(void);
 /* ... of them, those of this uid - kept only for uids other than the
  * server's and root's, so 0 for those */
 PMIX_EXPORT size_t pmix_ptl_base_waiting_tools_of(uid_t uid);
+/* Whether a connection waiting on the host, or not yet done with, is a
+ * tool of this namespace. Call it on the progress thread */
+PMIX_EXPORT bool pmix_ptl_base_nspace_waiting(const char *nspace);
 /* Whether uid is on the host's side: root, the server's own, or the
  * PMIX_USERID the host gave PMIx_server_init. Tools of other uids are
  * foreign */
