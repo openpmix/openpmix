@@ -1480,6 +1480,11 @@ static void _notify_client_event(int sd, short args, void *cbdata)
             }
         }
     }
+    /* the tool that generated it may have gone since: its events left the
+     * cache with it, so this one is not put there */
+    if (cd->from_tool && !pmix_server_tool_connected(&cd->source)) {
+        holdcd = false;
+    }
     /* remember the caching decision: "holdcd" is reused further down to
      * track whether the caddy is being held for an async upstream
      * callback, so we cannot rely on it to tell us later whether this
@@ -1887,6 +1892,12 @@ static pmix_status_t notify_event(pmix_status_t status, const pmix_proc_t *sourc
             PMIX_ERROR_LOG(rc);
             return rc;
         }
+        /* The outcome of an invitation is not its leader's event: the
+         * members wait on it, and it is how they learn that the leader
+         * has gone */
+        cd->from_tool = (NULL != raiser->nptr && raiser->nptr->self_started &&
+                         PMIX_GROUP_CONSTRUCT_COMPLETE != status &&
+                         PMIX_GROUP_CONSTRUCT_ABORT != status);
     }
     cd->status = status;
     if (NULL == source) {

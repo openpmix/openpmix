@@ -2320,7 +2320,12 @@ matched exactly. It keeps an acceptance's `PMIX_PROC_INFO_ARRAY`
 contribution only if the contribution names the accepting member - every
 member stores it under the name it carries. A `PMIX_PROC_TERMINATED`
 counts only if its source is the lost process (as a host raises it) or
-this server. Without the group check, the event cache replayed one
+this server. The events are raised as the process they are raised for:
+`invite_raise()` stamps the leader's identity and
+`pmix_server_group_join()` the answering client's, so whom each may reach
+is decided by that user, here and at every server the host relays it to.
+The observer counts an answer whoever raised it: it is this server's own
+handler, and that check applies only to peers. Without the group check, the event cache replayed one
 invitation's answers into the next one registered. Covered by
 `test/unit/server_invite.c`.
 

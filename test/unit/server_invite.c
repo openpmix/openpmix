@@ -62,6 +62,12 @@
  *      used to stay until every member answered, which with no timeout
  *      was never, and to keep the ID for the life of the server.
  *
+ *   an event raised for a process carries that process's identity
+ *      The invitation and its outcome name the leader's user, group and
+ *      pid, and an answer those of the process that answered. They used
+ *      to carry the server's own user, which decides whom an event may
+ *      reach.
+ *
  *   a connection leads only so many invitations at once
  *      pmix_server_max_invites_per_peer: past it, an invitation is
  *      refused with PMIX_ERR_OUT_OF_RESOURCE. The limit is per
@@ -115,6 +121,70 @@ static char resolved_grp[PMIX_MAX_KEYLEN + 1];
 static bool resolved = false;
 static pmix_proc_t contributors[8];
 static size_t ncontributors = 0;
+/* whose event the host was last handed, by code */
+typedef struct {
+    pmix_status_t code;
+    int nuid;
+    int ngid;
+    uint32_t uid;
+    uint32_t gid;
+} whose_t;
+static whose_t whose[] = {
+    {.code = PMIX_GROUP_INVITED},
+    {.code = PMIX_GROUP_CONSTRUCT_COMPLETE},
+    {.code = PMIX_GROUP_CONSTRUCT_ABORT},
+    {.code = PMIX_GROUP_INVITE_FAILED},
+    {.code = PMIX_GROUP_INVITE_DECLINED}
+};
+#define NWHOSE (sizeof(whose) / sizeof(whose[0]))
+
+static void note_whose(pmix_status_t code, const pmix_info_t *info, size_t ninfo)
+{
+    size_t n, k;
+
+    for (k = 0; k < NWHOSE; k++) {
+        if (code != whose[k].code) {
+            continue;
+        }
+        pthread_mutex_lock(&hostlock);
+        whose[k].nuid = 0;
+        whose[k].ngid = 0;
+        for (n = 0; n < ninfo; n++) {
+            if (PMIX_CHECK_KEY(&info[n], PMIX_USERID)) {
+                ++whose[k].nuid;
+                whose[k].uid = info[n].value.data.uint32;
+            } else if (PMIX_CHECK_KEY(&info[n], PMIX_GRPID)) {
+                ++whose[k].ngid;
+                whose[k].gid = info[n].value.data.uint32;
+            }
+        }
+        pthread_mutex_unlock(&hostlock);
+    }
+}
+
+/* was the event of this code raised as that user and group, waiting up to
+ * about two seconds for it? */
+static bool raised_as(pmix_status_t code, uint32_t uid, uint32_t gid)
+{
+    size_t k;
+    int i;
+    bool ok = false;
+
+    for (i = 0; i < 40 && !ok; i++) {
+        pthread_mutex_lock(&hostlock);
+        for (k = 0; k < NWHOSE; k++) {
+            if (code == whose[k].code) {
+                ok = (1 == whose[k].nuid && 1 == whose[k].ngid && uid == whose[k].uid &&
+                      gid == whose[k].gid);
+            }
+        }
+        pthread_mutex_unlock(&hostlock);
+        if (!ok) {
+            usleep(50000);
+        }
+    }
+    return ok;
+}
 
 static pmix_status_t notify_event_fn(pmix_status_t code, const pmix_proc_t *source,
                                      pmix_data_range_t range, pmix_info_t info[],
@@ -124,6 +194,7 @@ static pmix_status_t notify_event_fn(pmix_status_t code, const pmix_proc_t *sour
     pmix_info_t *iptr;
     PMIX_HIDE_UNUSED_PARAMS(source, range, cbfunc, cbdata);
 
+    note_whose(code, info, ninfo);
     if (PMIX_GROUP_CONSTRUCT_ABORT == code || PMIX_GROUP_INVITE_FAILED == code) {
         pthread_mutex_lock(&hostlock);
         resolved = true;
@@ -174,6 +245,10 @@ static void reset_host(void)
     resolved = false;
     resolved_grp[0] = '\0';
     ncontributors = 0;
+    for (size_t k = 0; k < NWHOSE; k++) {
+        whose[k].nuid = 0;
+        whose[k].ngid = 0;
+    }
     pthread_mutex_unlock(&hostlock);
 }
 
@@ -319,6 +394,63 @@ static pmix_status_t invite_as(pmix_peer_t *peer, const char *grp, pmix_proc_t *
 static pmix_status_t invite(const char *grp, pmix_proc_t *procs, size_t nprocs)
 {
     return invite_as(NULL, grp, procs, nprocs);
+}
+
+/* ---- answering one, on the progress thread ---- */
+
+static void do_decline(int sd, short args, void *cbdata)
+{
+    invreq_t *r = (invreq_t *) cbdata;
+    pmix_server_caddy_t *cd;
+    pmix_buffer_t buf;
+    pmix_status_t rc, code = PMIX_GROUP_INVITE_DECLINED;
+    bool yes = true;
+    char *grp = (char *) r->grp;
+
+    (void) sd;
+    (void) args;
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    PMIX_BFROPS_ASSIGN_TYPE(pmix_globals.mypeer, &buf);
+    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, &grp, 1, PMIX_STRING);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, &code, 1, PMIX_STATUS);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, &yes, 1, PMIX_BOOL);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, r->procs, 1, PMIX_PROC);
+    }
+    if (PMIX_SUCCESS == rc) {
+        cd = PMIX_NEW(pmix_server_caddy_t);
+        cd->peer = r->peer;
+        PMIX_RETAIN(cd->peer);
+        invite_status = PMIX_ERROR;
+        rc = pmix_server_group_join(cd, &buf, invite_done_cb);
+        if (PMIX_SUCCESS == rc) {
+            rc = invite_status;
+        }
+    }
+    r->status = rc;
+    PMIX_DESTRUCT(&buf);
+    PMIX_WAKEUP_THREAD(&r->lock);
+}
+
+static pmix_status_t decline_as(pmix_peer_t *peer, const char *grp, pmix_proc_t *leader)
+{
+    invreq_t r;
+
+    memset(&r, 0, sizeof(r));
+    PMIX_CONSTRUCT_LOCK(&r.lock);
+    r.grp = grp;
+    r.procs = leader;
+    r.nprocs = 1;
+    r.peer = peer;
+    r.status = PMIX_ERROR;
+    PMIX_THREADSHIFT(&r, do_decline);
+    PMIX_WAIT_THREAD(&r.lock);
+    PMIX_DESTRUCT_LOCK(&r.lock);
+    return r.status;
 }
 
 /* ---- a leader other than the server's own peer ---- */
@@ -607,7 +739,47 @@ int main(int argc, char **argv)
     rc = invite_as(standin(), "srvinv-l1", procs, 2);
     report("...and its ID is free again", PMIX_SUCCESS == rc);
 
+    departed(standin());
+
+    /* --- an event raised for a process carries that process's identity --- */
+    {
+        pmix_peer_t *lead = PMIX_NEW(pmix_peer_t);
+        uint32_t uid = (uint32_t) geteuid() + 1, gid = (uint32_t) getegid() + 1;
+
+        PMIX_RETAIN(pmix_globals.mypeer->nptr);
+        lead->nptr = pmix_globals.mypeer->nptr;
+        lead->info = PMIX_NEW(pmix_rank_info_t);
+        lead->info->pname.nspace = strdup(pmix_globals.myid.nspace);
+        lead->info->pname.rank = pmix_globals.myid.rank;
+        lead->info->uid = uid;
+        lead->info->gid = gid;
+        memcpy(&lead->proc_type, &pmix_globals.mypeer->proc_type, sizeof(pmix_proc_type_t));
+
+        reset_host();
+        rc = invite_as(lead, "srvinv-i1", procs, 2);
+        report("an invitation is raised as its leader's user and group",
+               PMIX_SUCCESS == rc && raised_as(PMIX_GROUP_INVITED, uid, gid));
+        answer(PMIX_GROUP_INVITE_ACCEPTED, &p1, "srvinv-i1", NULL);
+        report("...and so is its completion",
+               raised_as(PMIX_GROUP_CONSTRUCT_COMPLETE, uid, gid));
+
+        reset_host();
+        rc = invite_as(lead, "srvinv-i2", procs, 2);
+        answer(PMIX_GROUP_INVITE_DECLINED, &p1, "srvinv-i2", NULL);
+        report("...or its abort",
+               PMIX_SUCCESS == rc && raised_as(PMIX_GROUP_CONSTRUCT_ABORT, uid, gid));
+
+        reset_host();
+        rc = decline_as(lead, "srvinv-i3", &p1);
+        report("an answer is raised as the user and group of who answered",
+               PMIX_SUCCESS == rc && raised_as(PMIX_GROUP_INVITE_DECLINED, uid, gid));
+        PMIX_RELEASE(lead);
+    }
+
     /* --- a connection leads only so many invitations at once --- */
+    reset_host();
+    rc = invite_as(standin(), "srvinv-l1", procs, 2);
+    report("an invitation under the freed ID starts", PMIX_SUCCESS == rc);
     {
         size_t keep = pmix_server_globals.max_invites_per_peer;
 

@@ -652,7 +652,9 @@ user may access, or that are in the source's job. An event that arrives
 without ``PMIX_USERID`` is stamped with the receiving server's own user
 and group, as an event the host raised itself, and reaches every process
 its range names. An event a server raises itself reaches ``notify_event``
-already stamped with that server's user and group.
+already stamped: with the user and group of the client or tool it is raised
+for |mdash| a group invitation, its outcome, and a member's answer to one
+|mdash| and otherwise with that server's own.
 
 .. _man5-pmix_server_module_t-query:
 
