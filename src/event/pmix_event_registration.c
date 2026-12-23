@@ -109,10 +109,6 @@ static bool registration_failed(pmix_rshift_caddy_t *rb)
     pmix_event_hdlr_t *hdlr = rb->hdlr;
 
     if (hdlr->removed) {
-        if (NULL != cd && NULL == cd->codes) {
-            /* deregistering a default handler leaves its count */
-            _remove_hdlr_actives(cd);
-        }
         return false;
     }
     pmix_event_hdlr_unlink(rb->list, hdlr);
@@ -1280,14 +1276,44 @@ static pmix_status_t release_active_codes(pmix_event_hdlr_t *ev, pmix_buffer_t *
     return ret;
 }
 
-/* If no default handler remains, pack the default-handler wildcard into
- * msg so the server drops our default registration */
-static pmix_status_t release_default(pmix_buffer_t *msg)
+/* Is any default handler left other than ev, which is going? One is in
+ * the list, or was registered to run first or last of all */
+static bool default_remains(const pmix_event_hdlr_t *ev)
+{
+    const pmix_event_hdlr_t *first = pmix_globals.events.first;
+    const pmix_event_hdlr_t *last = pmix_globals.events.last;
+
+    return (0 < pmix_list_get_size(&pmix_globals.events.default_events) ||
+            (NULL != first && ev != first && NULL == first->codes) ||
+            (NULL != last && ev != last && NULL == last->codes));
+}
+
+/* Give back a default handler's share of the default entry in the actives
+ * list. While another default handler remains, so does the entry. With
+ * the last one the entry goes - so that the next default handler is
+ * registered with the server - and, if msg is given, the default-handler
+ * wildcard is packed into it so the server drops our registration. The
+ * list no longer holds ev; it may still be the first or last overall */
+static pmix_status_t release_default(const pmix_event_hdlr_t *ev, pmix_buffer_t *msg)
 {
     pmix_status_t rc = PMIX_SUCCESS;
     pmix_status_t wildcard = PMIX_MAX_ERR_CONSTANT;
+    pmix_active_code_t *active, *next;
+    bool remains = default_remains(ev);
 
-    if (NULL != msg && 0 == pmix_list_get_size(&pmix_globals.events.default_events)) {
+    PMIX_LIST_FOREACH_SAFE (active, next, &pmix_globals.events.actives, pmix_active_code_t) {
+        if (PMIX_MAX_ERR_CONSTANT != active->code) {
+            continue;
+        }
+        if (!remains) {
+            pmix_list_remove_item(&pmix_globals.events.actives, &active->super);
+            PMIX_RELEASE(active);
+        } else if (1 < active->nregs) {
+            --active->nregs;
+            break;
+        }
+    }
+    if (NULL != msg && !remains) {
         PMIX_BFROPS_PACK(rc, pmix_client_globals.myserver, msg, &wildcard, 1, PMIX_STATUS);
     }
     return rc;
@@ -1316,7 +1342,7 @@ pmix_status_t pmix_deregister_event_hdlr(size_t event_hdlr_ref,
         }
         if (NULL == ev->codes) {
             /* a default handler - see if any other default handlers remain */
-            rc = release_default(msg);
+            rc = release_default(ev, msg);
         } else {
             rc = release_active_codes(ev, msg);
         }
@@ -1336,7 +1362,7 @@ pmix_status_t pmix_deregister_event_hdlr(size_t event_hdlr_ref,
         if (evhdlr->index == event_hdlr_ref) {
             /* found it */
             pmix_event_hdlr_unlink(&pmix_globals.events.default_events, evhdlr);
-            rc = release_default(msg);
+            rc = release_default(evhdlr, msg);
             PMIX_RELEASE(evhdlr);
             return rc;
         }
