@@ -118,7 +118,8 @@ for example).
 (:ref:`PMIx_Finalize(3) <man3-PMIx_Finalize>`). As an exception, the blocking form
 may be called **before** initialization when used exclusively with the
 ``PMIX_QUERY_STABLE_ABI_VERSION`` and/or ``PMIX_QUERY_PROVISIONAL_ABI_VERSION``
-keys, which are computed entirely within the local library.
+keys, which are computed entirely within the local library. The results are laid
+out as after initialization: a ``PMIX_QUERY_RESULTS`` for each query.
 
 As with all non-blocking PMIx APIs, callers of ``PMIx_Query_info_nb`` **must** keep
 the ``queries`` array valid until ``cbfunc`` is invoked.
@@ -159,9 +160,10 @@ Commonly used **keys**:
   :ref:`PMIx_Get(3) <man3-PMIx_Get>` to retrieve the same information for a single
   process.
 * ``PMIX_QUERY_AVAIL_SERVERS`` |mdash| scan the local node for PMIx servers the
-  caller could connect to. The result is an array of ``pmix_info_t``, each a
-  ``PMIX_SERVER_INFO_ARRAY`` (pmix_data_array_t*) holding the available data for
-  one connectable server (beginning with its namespace). That per-server data
+  caller could connect to. The results of the query hold one
+  ``PMIX_SERVER_INFO_ARRAY`` (pmix_data_array_t*) for each connectable server,
+  holding the available data for that server (beginning with its namespace).
+  Other keys and queries of the same call are answered as well. That per-server data
   includes the server's ``PMIX_SERVER_START_TIME`` (char*), the ctime-format time
   at which it created its rendezvous file.
 * ``PMIX_QUERY_STABLE_ABI_VERSION`` / ``PMIX_QUERY_PROVISIONAL_ABI_VERSION``

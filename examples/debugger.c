@@ -196,7 +196,8 @@ int main(int argc, char **argv)
     char appspace[PMIX_MAX_NSLEN + 1];
     int i;
     pmix_query_t *query;
-    size_t nq, n;
+    size_t nq;
+    pmix_info_t *spawn, *debug;
     myquery_data_t myquery_data;
     bool cospawn = false, stop_on_exec = false;
     char cwd[1024];
@@ -292,14 +293,17 @@ int main(int argc, char **argv)
         DEBUG_WAIT_THREAD(&myquery_data.lock);
         DEBUG_DESTRUCT_LOCK(&myquery_data.lock);
 
-        /* we should have received back two info structs, one containing
+        /* the results of our one query hold two answers, one containing
          * a comma-delimited list of PMIx spawn attributes the RM supports,
          * and the other containing a comma-delimited list of PMIx debugger
-         * attributes it supports */
-        if (2 != myquery_data.ninfo) {
+         * attributes it supports. The results of each query come in a
+         * PMIX_QUERY_RESULTS array of their own; we look the keys up in it */
+        spawn = examples_query_find(myquery_data.info, myquery_data.ninfo, PMIX_QUERY_SPAWN_SUPPORT);
+        debug = examples_query_find(myquery_data.info, myquery_data.ninfo, PMIX_QUERY_DEBUG_SUPPORT);
+        if (NULL == spawn || NULL == debug || PMIX_STRING != spawn->value.type ||
+            PMIX_STRING != debug->value.type) {
             /* this is an error */
-            fprintf(stderr, "PMIx Query returned an incorrect number of results: %lu\n",
-                    myquery_data.ninfo);
+            fprintf(stderr, "PMIx Query did not return both answers\n");
             PMIX_INFO_FREE(myquery_data.info, myquery_data.ninfo);
             goto done;
         }
@@ -310,29 +314,9 @@ int main(int argc, char **argv)
          *
          * We will also check to see if "stop_on_exec" is supported. Few RMs
          * do so, which is why we have to check. The reference server sadly is
-         * not one of them, so we shouldn't find it here
-         *
-         * Note that the PMIx reference server always returns the query results
-         * in the same order as the query keys. However, this is not guaranteed,
-         * so we should search the returned info structures to find the desired key
-         */
-        for (n = 0; n < myquery_data.ninfo; n++) {
-            if (0 == strcmp(myquery_data.info[n].key, PMIX_QUERY_SPAWN_SUPPORT)) {
-                /* see if the cospawn attribute is included */
-                if (NULL != strstr(myquery_data.info[n].value.data.string, PMIX_COSPAWN_APP)) {
-                    cospawn = true;
-                } else {
-                    cospawn = false;
-                }
-            } else if (0 == strcmp(myquery_data.info[n].key, PMIX_QUERY_DEBUG_SUPPORT)) {
-                if (NULL
-                    != strstr(myquery_data.info[n].value.data.string, PMIX_DEBUG_STOP_ON_EXEC)) {
-                    stop_on_exec = true;
-                } else {
-                    stop_on_exec = false;
-                }
-            }
-        }
+         * not one of them, so we shouldn't find it here */
+        cospawn = (NULL != strstr(spawn->value.data.string, PMIX_COSPAWN_APP));
+        stop_on_exec = (NULL != strstr(debug->value.data.string, PMIX_DEBUG_STOP_ON_EXEC));
 
         /* if cospawn is true, then we can launch both the app and the debugger
          * daemons at the same time */

@@ -1129,8 +1129,8 @@ static void test_compat(void)
 static void test_query_servers(void)
 {
     pmix_query_t query;
-    pmix_info_t *results = NULL, *sdata;
-    size_t nresults = 0, n, m, nservers = 0, ndata;
+    pmix_info_t *results = NULL, *sdata, *answer = NULL;
+    size_t nresults = 0, n, m, nservers = 0, ndata, nanswer = 0;
     pmix_status_t rc;
     bool found = false, made = true;
     char name[64], path[PMIX_PATH_MAX + 128];
@@ -1157,14 +1157,26 @@ static void test_query_servers(void)
     report("query avail servers: returns success past a FIFO, link loops and a server that is "
            "gone",
            PMIX_SUCCESS == rc, PMIx_Error_string(rc));
-    for (n = 0; n < nresults; n++) {
-        if (!PMIX_CHECK_KEY(&results[n], PMIX_SERVER_INFO_ARRAY) ||
-            PMIX_DATA_ARRAY != results[n].value.type) {
+    /* the servers are the results of the one query */
+    report("query avail servers: the results of the one query are returned",
+           1 == nresults && PMIX_CHECK_KEY(&results[0], PMIX_QUERY_RESULTS) &&
+           PMIX_DATA_ARRAY == results[0].value.type && NULL != results[0].value.data.darray &&
+           PMIX_INFO == results[0].value.data.darray->type,
+           "not one PMIX_QUERY_RESULTS");
+    if (1 == nresults && PMIX_CHECK_KEY(&results[0], PMIX_QUERY_RESULTS) &&
+        PMIX_DATA_ARRAY == results[0].value.type && NULL != results[0].value.data.darray &&
+        PMIX_INFO == results[0].value.data.darray->type) {
+        answer = (pmix_info_t *) results[0].value.data.darray->array;
+        nanswer = results[0].value.data.darray->size;
+    }
+    for (n = 0; n < nanswer; n++) {
+        if (!PMIX_CHECK_KEY(&answer[n], PMIX_SERVER_INFO_ARRAY) ||
+            PMIX_DATA_ARRAY != answer[n].value.type) {
             continue;
         }
         ++nservers;
-        sdata = (pmix_info_t *) results[n].value.data.darray->array;
-        ndata = results[n].value.data.darray->size;
+        sdata = (pmix_info_t *) answer[n].value.data.darray->array;
+        ndata = answer[n].value.data.darray->size;
         for (m = 0; m < ndata; m++) {
             if (PMIX_CHECK_KEY(&sdata[m], PMIX_SERVER_NSPACE) &&
                 0 == strcmp(sdata[m].value.data.string, "goodns")) {
@@ -1181,6 +1193,20 @@ static void test_query_servers(void)
     PMIX_QUERY_DESTRUCT(&query);
 }
 
+/* the answers of the one query a call asked: the contents of its
+ * PMIX_QUERY_RESULTS, or none */
+static pmix_info_t *query_answers(pmix_info_t *results, size_t nresults, size_t *nanswers)
+{
+    *nanswers = 0;
+    if (1 != nresults || NULL == results || !PMIX_CHECK_KEY(&results[0], PMIX_QUERY_RESULTS) ||
+        PMIX_DATA_ARRAY != results[0].value.type || NULL == results[0].value.data.darray ||
+        PMIX_INFO != results[0].value.data.darray->type) {
+        return NULL;
+    }
+    *nanswers = results[0].value.data.darray->size;
+    return (pmix_info_t *) results[0].value.data.darray->array;
+}
+
 /* The query lists a server only from a file owned by a user whose server
  * this process takes. A valid file naming a running server (its pid is this
  * process's parent, and it claims no lock) is written beside the good one
@@ -1189,8 +1215,8 @@ static void test_query_servers(void)
 static void test_query_foreign_owner(void)
 {
     pmix_query_t query;
-    pmix_info_t *results = NULL, *sdata;
-    size_t nresults = 0, n, m, ndata;
+    pmix_info_t *results = NULL, *sdata, *answer;
+    size_t nresults = 0, n, m, ndata, nanswer;
     pmix_status_t rc;
     bool foreign_seen = false, good_seen = false;
     char path[PMIX_PATH_MAX + 128], buf[256];
@@ -1217,13 +1243,14 @@ static void test_query_foreign_owner(void)
     PMIX_QUERY_CONSTRUCT(&query);
     PMIx_Argv_append_nosize(&query.keys, PMIX_QUERY_AVAIL_SERVERS);
     rc = PMIx_Query_info(&query, 1, &results, &nresults);
-    for (n = 0; n < nresults; n++) {
-        if (!PMIX_CHECK_KEY(&results[n], PMIX_SERVER_INFO_ARRAY) ||
-            PMIX_DATA_ARRAY != results[n].value.type) {
+    answer = query_answers(results, nresults, &nanswer);
+    for (n = 0; n < nanswer; n++) {
+        if (!PMIX_CHECK_KEY(&answer[n], PMIX_SERVER_INFO_ARRAY) ||
+            PMIX_DATA_ARRAY != answer[n].value.type) {
             continue;
         }
-        sdata = (pmix_info_t *) results[n].value.data.darray->array;
-        ndata = results[n].value.data.darray->size;
+        sdata = (pmix_info_t *) answer[n].value.data.darray->array;
+        ndata = answer[n].value.data.darray->size;
         for (m = 0; m < ndata; m++) {
             if (!PMIX_CHECK_KEY(&sdata[m], PMIX_SERVER_NSPACE)) {
                 continue;
@@ -1252,21 +1279,22 @@ static void test_query_foreign_owner(void)
 static size_t count_queried(const char *prefix)
 {
     pmix_query_t query;
-    pmix_info_t *results = NULL, *sdata;
-    size_t nresults = 0, n, m, ndata, count = 0;
+    pmix_info_t *results = NULL, *sdata, *answer;
+    size_t nresults = 0, n, m, ndata, count = 0, nanswer;
 
     PMIX_QUERY_CONSTRUCT(&query);
     PMIx_Argv_append_nosize(&query.keys, PMIX_QUERY_AVAIL_SERVERS);
     if (PMIX_SUCCESS != PMIx_Query_info(&query, 1, &results, &nresults)) {
         nresults = 0;
     }
-    for (n = 0; n < nresults; n++) {
-        if (!PMIX_CHECK_KEY(&results[n], PMIX_SERVER_INFO_ARRAY) ||
-            PMIX_DATA_ARRAY != results[n].value.type) {
+    answer = query_answers(results, nresults, &nanswer);
+    for (n = 0; n < nanswer; n++) {
+        if (!PMIX_CHECK_KEY(&answer[n], PMIX_SERVER_INFO_ARRAY) ||
+            PMIX_DATA_ARRAY != answer[n].value.type) {
             continue;
         }
-        sdata = (pmix_info_t *) results[n].value.data.darray->array;
-        ndata = results[n].value.data.darray->size;
+        sdata = (pmix_info_t *) answer[n].value.data.darray->array;
+        ndata = answer[n].value.data.darray->size;
         for (m = 0; m < ndata; m++) {
             if (PMIX_CHECK_KEY(&sdata[m], PMIX_SERVER_NSPACE) &&
                 0 == strncmp(sdata[m].value.data.string, prefix, strlen(prefix))) {
@@ -1591,6 +1619,48 @@ static void test_walk_skips_fifo(void)
     (void) unlink(path);
 }
 
+/* the servers asked for beside another query: each query is answered */
+static void test_query_servers_with_another(void)
+{
+    pmix_query_t *queries;
+    pmix_info_t *results = NULL, *answer;
+    size_t nresults = 0, n, nservers = 0, nabi = 0;
+    pmix_status_t rc;
+
+    PMIX_QUERY_CREATE(queries, 2);
+    PMIx_Argv_append_nosize(&queries[0].keys, PMIX_QUERY_AVAIL_SERVERS);
+    PMIx_Argv_append_nosize(&queries[1].keys, PMIX_QUERY_STABLE_ABI_VERSION);
+    rc = PMIx_Query_info(queries, 2, &results, &nresults);
+    if (PMIX_SUCCESS == rc && 2 == nresults && NULL != results) {
+        if (PMIX_CHECK_KEY(&results[0], PMIX_QUERY_RESULTS) &&
+            PMIX_DATA_ARRAY == results[0].value.type && NULL != results[0].value.data.darray &&
+            PMIX_INFO == results[0].value.data.darray->type) {
+            answer = (pmix_info_t *) results[0].value.data.darray->array;
+            for (n = 0; n < results[0].value.data.darray->size; n++) {
+                if (PMIX_CHECK_KEY(&answer[n], PMIX_SERVER_INFO_ARRAY)) {
+                    ++nservers;
+                }
+            }
+        }
+        if (PMIX_CHECK_KEY(&results[1], PMIX_QUERY_RESULTS) &&
+            PMIX_DATA_ARRAY == results[1].value.type && NULL != results[1].value.data.darray &&
+            PMIX_INFO == results[1].value.data.darray->type) {
+            answer = (pmix_info_t *) results[1].value.data.darray->array;
+            for (n = 0; n < results[1].value.data.darray->size; n++) {
+                if (PMIX_CHECK_KEY(&answer[n], PMIX_QUERY_STABLE_ABI_VERSION)) {
+                    ++nabi;
+                }
+            }
+        }
+    }
+    report("query avail servers with another query: both are answered, each in its results",
+           1 == nservers && 1 == nabi, PMIx_Error_string(rc));
+    if (NULL != results) {
+        PMIX_INFO_FREE(results, nresults);
+    }
+    PMIX_QUERY_FREE(queries, 2);
+}
+
 static void cleanup(void)
 {
     char cmd[3 * PMIX_PATH_MAX];
@@ -1673,6 +1743,7 @@ int main(int argc, char **argv)
     test_dir_owner();
     test_walk_components();
     test_walk_skips_fifo();
+    test_query_servers_with_another();
     test_rndz_file();
     test_named_file();
     test_cloexec(argv[0]);

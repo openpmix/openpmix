@@ -553,9 +553,10 @@ void pmix_parse_localquery(int sd, short args, void *cbdata)
     pmix_status_t rc = PMIX_SUCCESS;
     pmix_cb_t cb;
     size_t n, p, m;
-    pmix_list_t unresolved;
+    pmix_list_t unresolved, servers;
     size_t *origin = NULL, norigin = 0, nfound;
     pmix_kval_t *kv, *kvnxt;
+    pmix_infolist_t *iptr;
     pmix_proc_t proc;
     bool rank_given, nocopy;
     pmix_querylist_t *qry;
@@ -682,15 +683,15 @@ void pmix_parse_localquery(int sd, short args, void *cbdata)
             /* check for request to scan the local node for available
              * servers the caller could connect to */
             } else if (0 == strcmp(queries[n].keys[p], PMIX_QUERY_AVAIL_SERVERS)) {
-                /* that handler takes the caddy from here - discard the
-                 * scratch state we built before handing it off, or the
-                 * fetched values and unresolved queries are leaked */
-                cb.key = NULL;
-                PMIX_DESTRUCT(&cb);
-                PMIX_LIST_DESTRUCT(&unresolved);
-                free(origin);
-                PMIX_THREADSHIFT(cd, pmix_ptl_base_query_servers);
-                return;
+                /* one PMIX_SERVER_INFO_ARRAY per server found */
+                PMIX_CONSTRUCT(&servers, pmix_list_t);
+                pmix_ptl_base_query_servers(&servers);
+                PMIX_LIST_FOREACH (iptr, &servers, pmix_infolist_t) {
+                    PMIX_KVAL_NEW(kv, PMIX_SERVER_INFO_ARRAY);
+                    PMIx_Value_xfer(kv->value, &iptr->info.value);
+                    pmix_list_append(&cd->results, &kv->super);
+                }
+                PMIX_LIST_DESTRUCT(&servers);
 
             } else {
                 rc = PMIX_ERR_NOT_FOUND;
@@ -844,9 +845,10 @@ badparam:
 static pmix_status_t query_abi_pre_init(pmix_query_t queries[], size_t nqueries,
                                         pmix_info_t **results, size_t *nresults)
 {
-    pmix_info_t *info;
+    pmix_query_caddy_t *cd;
+    pmix_kval_t *kv;
     const char *val;
-    size_t n, p, nkeys = 0, k = 0;
+    size_t n, p, nfound;
     pmix_status_t rc;
 
     if (NULL == queries || 0 == nqueries) {
@@ -861,32 +863,51 @@ static pmix_status_t query_abi_pre_init(pmix_query_t queries[], size_t nqueries,
                 0 != strcmp(queries[n].keys[p], PMIX_QUERY_PROVISIONAL_ABI_VERSION)) {
                 return PMIX_ERR_INIT;
             }
-            ++nkeys;
         }
     }
 
-    PMIX_INFO_CREATE(info, nkeys);
-    if (NULL == info) {
+    /* answered in the same layout as after init: a PMIX_QUERY_RESULTS
+     * for each query */
+    cd = PMIX_NEW(pmix_query_caddy_t);
+    if (NULL == cd) {
         return PMIX_ERR_NOMEM;
     }
-    for (n = 0; n < nqueries; n++) {
+    cd->queries = queries;
+    cd->nqueries = nqueries;
+    rc = setup_answers(cd);
+    for (n = 0; PMIX_SUCCESS == rc && n < nqueries; n++) {
         for (p = 0; NULL != queries[n].keys[p]; p++) {
             if (0 == strcmp(queries[n].keys[p], PMIX_QUERY_STABLE_ABI_VERSION)) {
                 val = PMIX_STD_ABI_STABLE_VERSION;
             } else {
                 val = PMIX_STD_ABI_PROVISIONAL_VERSION;
             }
-            rc = PMIx_Info_load(&info[k], queries[n].keys[p], val, PMIX_STRING);
-            if (PMIX_SUCCESS != rc) {
-                PMIX_INFO_FREE(info, nkeys);
-                return rc;
+            PMIX_KVAL_NEW(kv, queries[n].keys[p]);
+            if (NULL == kv) {
+                rc = PMIX_ERR_NOMEM;
+                break;
             }
-            ++k;
+            rc = PMIx_Value_load(kv->value, val, PMIX_STRING);
+            pmix_list_append(&cd->answers[n].results, &kv->super);
+            if (PMIX_SUCCESS != rc) {
+                break;
+            }
         }
     }
-    *results = info;
-    *nresults = nkeys;
-    return PMIX_SUCCESS;
+    if (PMIX_SUCCESS == rc) {
+        rc = build_results(cd, &nfound);
+    }
+    if (PMIX_SUCCESS == rc) {
+        *results = cd->info;
+        *nresults = cd->ninfo;
+        cd->info = NULL;
+        cd->ninfo = 0;
+    }
+    /* the queries are the caller's */
+    cd->queries = NULL;
+    cd->nqueries = 0;
+    PMIX_RELEASE(cd);
+    return rc;
 }
 
 PMIX_EXPORT pmix_status_t PMIx_Query_info(pmix_query_t queries[], size_t nqueries,

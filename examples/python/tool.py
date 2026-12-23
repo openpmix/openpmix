@@ -113,15 +113,13 @@ def main():
         mydata.wait()
         # find the response
         if PMIX_SUCCESS == mydata.status:
-            # should be in the first key
-            if mydata.info and PMIX_SERVER_URI == mydata.info[0]['key']:
+            # the answer is in the results of our one query
+            uri = find_query_answer(mydata.info, PMIX_SERVER_URI)
+            if uri is not None:
                 eprint("PMIx server URI for node %s: %s"
-                       % (hostname if nodename is None else nodename,
-                          mydata.info[0]['value']))
+                       % (hostname if nodename is None else nodename, uri))
             else:
-                eprint("Query returned wrong info key at first posn: %s"
-                       % (mydata.info[0]['key']
-                          if mydata.info else None))
+                eprint("Query did not return %s" % PMIX_SERVER_URI)
         else:
             eprint("Query returned error:",
                    tool.error_string(mydata.status))
@@ -161,10 +159,9 @@ def main():
         mydata.wait()
         # find the response
         if PMIX_SUCCESS == mydata.status:
-            # should be in the first key
-            if (mydata.info
-                    and PMIX_QUERY_NAMESPACE_INFO == mydata.info[0]['key']):
-                darray = mydata.info[0]['value']
+            # the answer is in the results of our one query
+            darray = find_query_answer(mydata.info, PMIX_QUERY_NAMESPACE_INFO)
+            if darray is not None:
                 eprint("ACTIVE NSPACES:")
                 if darray is None or 0 == len(darray.get('array', [])):
                     eprint("\tNone")
@@ -182,9 +179,7 @@ def main():
                             eprint("\t%s" % txt, end='')
                         eprint("\n")
             else:
-                eprint("Query returned wrong info key at first posn: %s"
-                       % (mydata.info[0]['key']
-                          if mydata.info else None))
+                eprint("Query did not return %s" % PMIX_QUERY_NAMESPACE_INFO)
         else:
             eprint("Query returned error:",
                    tool.error_string(mydata.status))
@@ -202,14 +197,12 @@ def main():
         mydata.wait()
         # find the response
         if PMIX_SUCCESS == mydata.status:
-            # should be in the first key
-            if mydata.info and PMIX_JOB_SIZE == mydata.info[0]['key']:
-                eprint("JOB SIZE FOR NSPACE %s: %lu"
-                       % (nspace, mydata.info[0]['value']))
+            # the answer is in the results of our one query
+            size = find_query_answer(mydata.info, PMIX_JOB_SIZE)
+            if size is not None:
+                eprint("JOB SIZE FOR NSPACE %s: %lu" % (nspace, size))
             else:
-                eprint("Query returned wrong info key at first posn: %s"
-                       % (mydata.info[0]['key']
-                          if mydata.info else None))
+                eprint("Query did not return %s" % PMIX_JOB_SIZE)
         else:
             eprint("Query returned error:",
                    tool.error_string(mydata.status))
