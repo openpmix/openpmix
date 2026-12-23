@@ -117,6 +117,9 @@ static void release_standin(void)
  * no node list */
 #define RESUT_NSPACE_BARE  "resolve-ut-bare"
 
+/* registered with a peer list of the host's own */
+#define RESUT_NSPACE_COLON "resolve-ut-colon"
+
 #define RESUT_NPROCS 2
 
 static int npass = 0;
@@ -380,6 +383,35 @@ static pmix_status_t register_bare(const char *nsname)
     return rc;
 }
 
+/* Register a namespace whose host gives this node's peer list itself, in a
+ * PMIX_NODE_INFO_ARRAY. */
+static pmix_status_t register_peers(const char *nsname, const char *peers)
+{
+    pmix_info_t info[2];
+    pmix_data_array_t *da;
+    pmix_info_t *ip;
+    pmix_nspace_t ns;
+    pmix_status_t rc;
+    uint32_t nprocs = 1;
+
+    PMIX_DATA_ARRAY_CREATE(da, 2, PMIX_INFO);
+    ip = (pmix_info_t *) da->array;
+    PMIX_INFO_LOAD(&ip[0], PMIX_HOSTNAME, pmix_globals.hostname, PMIX_STRING);
+    PMIX_INFO_LOAD(&ip[1], PMIX_LOCAL_PEERS, peers, PMIX_STRING);
+    PMIX_INFO_LOAD(&info[0], PMIX_NODE_INFO_ARRAY, da, PMIX_DATA_ARRAY);
+    PMIX_DATA_ARRAY_FREE(da);
+    PMIX_INFO_LOAD(&info[1], PMIX_JOB_SIZE, &nprocs, PMIX_UINT32);
+
+    PMIX_LOAD_NSPACE(ns, nsname);
+    rc = PMIx_server_register_nspace(ns, 1, info, 2, NULL, NULL);
+    if (PMIX_OPERATION_SUCCEEDED == rc) {
+        rc = PMIX_SUCCESS;
+    }
+    PMIX_INFO_DESTRUCT(&info[0]);
+    PMIX_INFO_DESTRUCT(&info[1]);
+    return rc;
+}
+
 /* how many of the returned procs name this nspace, and are their ranks the
  * ones that were registered for it? */
 static size_t count_ranks(pmix_proc_t *procs, size_t nprocs, const char *nsname,
@@ -533,6 +565,20 @@ int main(int argc, char **argv)
     if (NULL != nodelist) {
         free(nodelist);
         nodelist = NULL;
+    }
+
+    /* --- the aggregate walk over a peer list that ends in a colon --------
+     * the last colon then has nothing after it, and there is nothing to
+     * split into ranks */
+    rc = register_peers(RESUT_NSPACE_COLON, "0:");
+    report("a namespace whose peer list ends in a colon registers", PMIX_SUCCESS == rc);
+    rc = do_resolve_peers(NULL, NULL, &procs, &nprocs);
+    report("aggregate resolve_peers over it succeeds", PMIX_SUCCESS == rc);
+    report("aggregate resolve_peers over it returns the other namespaces' peers",
+           (2 * RESUT_NPROCS) == nprocs);
+    if (NULL != procs) {
+        PMIX_PROC_FREE(procs, nprocs);
+        procs = NULL;
     }
 
     release_standin();

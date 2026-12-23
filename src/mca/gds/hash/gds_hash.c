@@ -1512,6 +1512,14 @@ static pmix_status_t hash_store_job_info(const char *nspace, pmix_buffer_t *buf)
                             "[%s:%u] pmix:gds:hash store job info working key %s",
                             pmix_globals.myid.nspace, pmix_globals.myid.rank,
                             PMIx_Get_attribute_name(kptr.key));
+        if ((PMIX_CHECK_KEY(&kptr, PMIX_PROC_BLOB) || PMIX_CHECK_KEY(&kptr, PMIX_MAP_BLOB)) &&
+            (NULL == kptr.value || PMIX_BYTE_OBJECT != kptr.value->type)) {
+            /* the key says a blob, the value has to be one */
+            rc = PMIX_ERR_TYPE_MISMATCH;
+            PMIX_ERROR_LOG(rc);
+            PMIX_DESTRUCT(&kptr);
+            return rc;
+        }
         if (PMIX_CHECK_KEY(&kptr, PMIX_PROC_BLOB)) {
             bo = &(kptr.value->data.bo);
             PMIX_CONSTRUCT(&buf2, pmix_buffer_t);
@@ -1602,6 +1610,16 @@ static pmix_status_t hash_store_job_info(const char *nspace, pmix_buffer_t *buf)
                     PMIX_DESTRUCT(&kv);
                     return rc;
                 }
+                /* a node's name, and the list of its peers */
+                if (NULL == kv.key || NULL == kv.value || PMIX_STRING != kv.value->type) {
+                    rc = PMIX_ERR_TYPE_MISMATCH;
+                    PMIX_ERROR_LOG(rc);
+                    PMIX_DESTRUCT(&kptr);
+                    PMIX_DESTRUCT(&kv);
+                    PMIX_DESTRUCT(&buf2);
+                    PMIx_Argv_free(nodelist);
+                    return rc;
+                }
                 /* track the nodes in this nspace */
                 PMIx_Argv_append_nosize(&nodelist, kv.key);
                 /* check and see if we already have this node */
@@ -1631,7 +1649,8 @@ static pmix_status_t hash_store_job_info(const char *nspace, pmix_buffer_t *buf)
                     return PMIX_ERR_NOMEM;
                 }
                 kp3->value->type = PMIX_STRING;
-                kp3->value->data.string = strdup(kv.value->data.string);
+                kp3->value->data.string = strdup(NULL == kv.value->data.string
+                                                     ? "" : kv.value->data.string);
                 /* ensure this item only appears once on the list */
                 PMIX_LIST_FOREACH (kp4, &nd->info, pmix_kval_t) {
                     if (PMIX_CHECK_KEY(kp4, kp3->key)) {
@@ -1643,10 +1662,12 @@ static pmix_status_t hash_store_job_info(const char *nspace, pmix_buffer_t *buf)
                 pmix_list_append(&nd->info, &kp3->super);
                 /* split the list of procs so we can store their
                  * individual location data */
-                procs = PMIx_Argv_split(kv.value->data.string, ',');
+                procs = PMIx_Argv_split(kp3->value->data.string, ',');
                 kv2.value = &val;
                 val.type = PMIX_STRING;
-                for (j = 0; NULL != procs[j]; j++) {
+                /* a node in the map may hold none of the job's procs, and
+                 * the split of an empty list is NULL */
+                for (j = 0; NULL != procs && NULL != procs[j]; j++) {
                     /* store the hostname for each proc - again, this is
                      * data obtained via a job-level exchange, so store it
                      * in the job-level data hash_table */
