@@ -226,6 +226,10 @@ pmix_shmem_segment_trim(
  *
  * Only the creator, attached, can seal; anything else is refused with
  * PMIX_ERR_BAD_PARAM. On failure the segment must not be handed out.
+ *
+ * The kernel refuses the seal while anyone holds a writable mapping, as
+ * a child forked while the segment was being mapped does until it execs.
+ * This waits for that to end, for up to a second, so it can block.
  */
 PMIX_EXPORT pmix_status_t
 pmix_shmem_segment_seal(
