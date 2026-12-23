@@ -494,7 +494,13 @@ most specific to least:
   and the ``pmix-user`` directories of the listed users - root's places
   (``/run/pmix``, ``/var/run/pmix`` and root's ``pmix-user`` directory)
   only by a tool running as root, or one whose ``PMIX_SERVER_UID`` is 0,
-  for any lookup. Only with legacy servers on (``ptl_base_legacy_servers``, in a
+  for any lookup. Where more than one of these holds a file the tool
+  would take, the first whose server is running is used: a server is gone
+  when nothing holds the lock its file names, or when nothing accepts a
+  connection at its local socket. The tool learns the latter by
+  connecting there and closing the connection, having sent nothing, and
+  does so only for a server it would otherwise use. Where all of them are
+  gone the first is tried. Only with legacy servers on (``ptl_base_legacy_servers``, in a
   PMIx configured ``--enable-legacy-servers``) does a
   tool also walk the whole system tmpdir, ``ptl_base_search_depth``
   levels deep, and look at the system tmpdir itself for a system role -

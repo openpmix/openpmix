@@ -1372,8 +1372,19 @@ Things to keep straight:
   singleton's lookup in `ptl_base_client.c`) tries the system tmpdir the
   host named, else `/run/pmix` and `/var/run/pmix`, then root's and our
   own `pmix-user` directory, our `$XDG_RUNTIME_DIR/pmix` and the listed
-  users', first success wins - root's three only for root, or where
-  `pmix_ptl_base_root_requested()`.
+  users', the first whose server is running wins - root's three only for
+  root, or where `pmix_ptl_base_root_requested()`. Both use
+  `pmix_ptl_base_find_system()`, which collects the sound files of owners
+  this process takes and, where there are several, has
+  `pmix_ptl_base_running_first()` move the first not found to be gone to
+  the front: gone by its lock (`pmix_connection_t.gone`, noted rather than
+  acted on for a file at a fixed name), or - another user cannot open the
+  lock file, which is 0600 - because the local socket it would be
+  connected to at answers `ECONNREFUSED` or `ENOENT`. That connection
+  sends nothing, and is made only to a server that passed every other
+  test: one it would not take is never connected to. One file alone, or
+  all of them stale, is tried as it stands (`rndz_dirs.c`,
+  `test_stale_system`).
   The old places - the whole system tmpdir walked `search_depth` deep,
   and the system tmpdir itself for a system role - are looked in only
   when `pmix_ptl_base_legacy_walk()`: legacy servers on. A
@@ -1383,18 +1394,18 @@ Things to keep straight:
 - **A file found is believed only of its writer.** `parse_conn_file`
   passes over a file found by a search or at a fixed name that is not
   `pmix_ptl_base_rndz_file_sound()`, and records its owner in the
-  `pmix_connection_t` (`owner_known`/`owner`). `trysearch` and `tryfile`
-  (fixed names - the system roles) set `pmix_ptl_base.rndz_owner_given`
+  `pmix_connection_t` (`owner_known`/`owner`). `take_connection`
+  (a search, or a fixed name - the system roles) and the singleton's
+  lookup set `pmix_ptl_base.rndz_owner_given`
   and `rndz_owner` from it, and the lookup by pid `rndz_pid`; all three
   are reset by every connect, and the event-driven connect copies them
   into the op (`claim`). `check_peer` then refuses a server the kernel
   names as another user (`server-not-file-owner`) or, on the local
   socket, another process (`server-not-file-pid`). A system role's file
   must also be `pmix_ptl_base_system_owner_ok()`: our own user's, a
-  listed user's, or root's where `pmix_ptl_base_root_requested()` - in
-  `tryfile` and the singleton's lookup. The
-  singleton's lookup checks it for each directory's file and goes on to
-  the next directory when it fails, as `trysystem` does: a file at the
+  listed user's, or root's where `pmix_ptl_base_root_requested()`.
+  `pmix_ptl_base_find_system` checks it for each directory's file and goes
+  on to the next directory when it fails: a file at the
   system tmpdir owned by some other user would otherwise hide a system
   server's file in a later directory (`rndz_dirs.c`, as root).
 - **The server's side is `write_tool_files`/`write_system_files` in the
