@@ -101,7 +101,11 @@ of this release use that socket, so it has its own exchange:
    its buffer type. `ptl_accept.c`'s `case_offer_other_rank` compares a
    rank of another uid with an unregistered rank and namespace. gds is
    the namespace's when it has one - refused if the peer did not offer
-   it - else the peer's first that the server has (see "One datastore per
+   it - else the peer's first that the server has. A tool offers `hash`
+   alone; one naming a namespace on another datastore is given `hash`
+   here, and refused the name with `PMIX_ERR_EXISTS` after its rank has
+   been checked (`datastore_fits`), so that one started from a job script
+   falls back to an identity from the host (see "One datastore per
    namespace" in [`../../gds/AGENTS.md`](../../gds/AGENTS.md)). A
    `local_only` datastore (`shmem3`) is chosen only for a peer on the local
    socket (`on_local_socket`); a namespace already on one refuses a peer

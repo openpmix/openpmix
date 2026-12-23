@@ -1784,6 +1784,37 @@ pmix_ptl_judgement_t pmix_ptl_base_judge_server(const char *uidmap, const char *
     return ok ? PMIX_PTL_SERVER_OK : PMIX_PTL_SERVER_WRONG_USER;
 }
 
+bool pmix_ptl_base_may_serve(const pmix_peer_t *peer, const pmix_ptl_uid_list_t *required)
+{
+    uid_t uid;
+    gid_t gid;
+    bool havegid, named = (NULL != required && required->given);
+    char *list;
+
+    if (NULL == peer || NULL == peer->info) {
+        return false;
+    }
+    uid = peer->info->uid;
+    gid = peer->info->gid;
+    havegid = ((gid_t) -1 != gid);
+    if (PMIX_PTL_SERVER_OK == pmix_ptl_base_judge_server("/proc/self/uid_map",
+                                                         "/proc/self/gid_map",
+                                                         (uid_t) -1 != uid, uid, havegid, gid,
+                                                         false, 0, 0, PMIX_PTL_USERNS_UNSTATED,
+                                                         false, required)) {
+        return true;
+    }
+    list = named ? pmix_ptl_base_uid_list_string(required) : NULL;
+    pmix_show_help("help-ptl-base.txt", "server-switch-identity", true, pmix_globals.hostname,
+                   peer->info->pname.nspace, (unsigned long) peer->info->pname.rank,
+                   (unsigned long) uid, (unsigned long) gid,
+                   named ? "uid(s) PMIX_SERVER_UID names: "
+                         : "this process's own user, or one pmix_ptl_base_server_access allows",
+                   (NULL == list) ? "" : list);
+    free(list);
+    return false;
+}
+
 bool pmix_ptl_base_root_requested(void)
 {
     return pmix_ptl_base_uid_list_has(&pmix_ptl_base.server_uids, 0);
@@ -3897,6 +3928,15 @@ static size_t list_size(char **list)
         }                                                   \
     } while (0)
 
+/* Whether this connection may use any datastore we have. Only a client may:
+ * a tool, launcher or scheduler uses the one it set for its server when it
+ * initialized - "hash" - however it was started */
+static bool any_datastore(const pmix_peer_t *peer)
+{
+    return (PMIX_SIMPLE_CLIENT == peer->proc_type.flag ||
+            PMIX_SINGLETON_CLIENT == peer->proc_type.flag);
+}
+
 /* The local socket's offer: our version, type and identifier, and the
  * security, wire-format and datastore components we have, with the wire
  * format and datastore chosen for this server first */
@@ -3924,7 +3964,7 @@ static pmix_status_t build_offer(pmix_peer_t *peer, char **msgout, size_t *sz)
     }
     if (PMIX_SUCCESS == rc) {
         rc = offer_names(&gdss, peer->nptr->compat.gds->name,
-                         pmix_gds_base_get_available_modules());
+                         any_datastore(peer) ? pmix_gds_base_get_available_modules() : NULL);
     }
     if (PMIX_SUCCESS != rc) {
         goto done;
@@ -4015,6 +4055,7 @@ static pmix_status_t apply_choice(pmix_peer_t *peer, char *msg, size_t len)
     PMIX_INFO_DESTRUCT(&ginfo);
     if (NULL == psec || 0 != strcmp(psec->name, sec) || NULL == bfmod ||
         0 != strcmp(bfmod->version, bfrops) || NULL == gmod || 0 != strcmp(gmod->name, gds) ||
+        (!any_datastore(peer) && gmod != peer->nptr->compat.gds) ||
         (PMIX_BFROP_BUFFER_NON_DESC != bt && PMIX_BFROP_BUFFER_FULLY_DESC != bt)) {
         pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
                             "pmix: the server chose %s/%s/%u/%s, which is not what we offered",

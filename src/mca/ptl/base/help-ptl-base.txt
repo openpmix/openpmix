@@ -131,6 +131,19 @@ talk to: the kernel reports it runs as
 
 and it should be %s.
 #
+[server-switch-identity]
+This process on %s was asked to make a process it is connected with
+
+  %s:%lu, uid %lu, gid %lu
+
+its server (PMIx_tool_set_server), but does not take a server that runs
+as that user. It should be run by
+
+  %s%s
+
+Name the users to accept with PMIX_SERVER_UID in the call, or allow the
+user with pmix_ptl_base_server_access.
+#
 [server-identity-tcp]
 The PMIx server this process connected to over TCP on host %s is not
 one it may talk to: the kernel reports that its end of the connection

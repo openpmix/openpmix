@@ -211,7 +211,13 @@ can be connected to **several** servers at once and switch which one is
   an **already-known** server, optionally polling
   (`PMIX_WAIT_FOR_CONNECTION`, driven by re-arming
   `PMIX_THREADSHIFT_DELAY` and counting down a `PMIX_TIMEOUT`-derived
-  budget stored in `cb->status`).
+  budget stored in `cb->status`). A process that connected to us, rather
+  than one we connected to (`peer->upstream`), must run as a user whose
+  server we would have connected to (`pmix_ptl_base_may_serve()`): one
+  the call's `PMIX_SERVER_UID` names, else our own or one
+  `ptl_base_server_access` allows. Otherwise the switch fails with
+  `PMIX_ERR_INVALID_CRED`. A server we connected to is checked only
+  against a `PMIX_SERVER_UID` given.
 - `PMIx_tool_disconnect` → `disc`: removes a server from the clients
   array; if it was the primary, repoints `myserver` at `mypeer` and marks
   us disconnected.
@@ -291,10 +297,16 @@ Covered by [`test/unit/tool_relay`](../../test/unit/tool_relay.c).
 These are posted during init and fire on the progress thread:
 
 - **`pmix_tool_notify_recv`** (the `rte_init` notification handler):
-  unpacks an event, starts a local event chain, and — if the range isn't
-  local and the event didn't originate from our own server — relays it
-  onward via `pmix_notify_server_of_event`, then hands it to
-  `pmix_server_notify_client_of_event`. A zero-byte buffer means the
+  unpacks an event, starts a local event chain, and hands it to
+  `pmix_server_notify_client_of_event`, which runs the tool's own handlers
+  and sends the event to the tools attached to it. **It passes the event to
+  no other server**, whichever server sent it. A tool that wants one passed
+  on does so in its own code: its event handler hands the event to a thread
+  of its own, which makes the other server its primary with
+  `PMIx_tool_set_server` and calls `PMIx_Notify_event`. The handler cannot
+  do that itself: it runs on the progress thread, where
+  `PMIx_tool_set_server` returns `PMIX_ERR_WOULD_BLOCK`.
+  A zero-byte buffer means the
   connection dropped; return immediately. It unpacks with the `peer` the
   message came from: each server the tool is attached to has its own
   wire format (bfrops module and buffer type), which need not be the
@@ -304,7 +316,9 @@ These are posted during init and fire on the progress thread:
   by refid in `pmix_globals.iof_requests`) or writes it to the local
   channel. The default request is installed at index 0 in init.
 - **`job_data`**: the blocking `PMIX_REQ_CMD` reply handler; stores job
-  info via `PMIX_GDS_STORE_JOB_INFO` and wakes the init waiter.
+  info via `PMIX_GDS_STORE_JOB_INFO` and wakes the init waiter. It takes
+  job data for the tool's own namespace alone (`PMIX_ERR_INVALID_VAL`
+  otherwise), as the client's does.
 - **`notification_fn`** + **`evhandler_reg_callbk`**: the one-shot
   debugger-release handler used by the launcher rendezvous path.
 
@@ -361,7 +375,8 @@ progress thread has stopped.
 - **`pmix_server_globals` is live even in a plain tool.** Do not assume
   server structures are absent just because no server module was set.
 - **Tools are pinned to the `hash` gds** for server interaction; do not
-  "generalize" that selection.
+  "generalize" that selection. The connection's offer names it alone
+  (`any_datastore()` in `src/mca/ptl/base/ptl_base_fns.c`).
 - **The two role booleans that gate server-only work** are
   `PMIX_PEER_IS_LAUNCHER(mypeer)` and `PMIX_PEER_IS_SCHEDULER(mypeer)`
   (listener, pfexec, pnet, hwloc). Keep the same guard on both the

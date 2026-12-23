@@ -494,6 +494,15 @@ PMIX_EXPORT pmix_ptl_judgement_t pmix_ptl_base_judge_server(const char *uidmap,
                                                             bool vouched,
                                                             const pmix_ptl_uid_list_t *required);
 
+/* Whether a process connected with us may be made our server
+ * (PMIx_tool_set_server), by the rule for connecting to one: it must run as
+ * one of the users `required` names (PMIX_SERVER_UID), where given, else as
+ * our own or one ptl_base_server_access allows. Shows why not. A server we
+ * connected to ourselves was judged then, and is judged here only when the
+ * caller names users: that connect may have named others */
+PMIX_EXPORT bool pmix_ptl_base_may_serve(const pmix_peer_t *peer,
+                                         const pmix_ptl_uid_list_t *required);
+
 /* Whether the connect under way was told to take a server running as
  * root: uid 0 is among its PMIX_SERVER_UID. Asking for a system server is
  * not enough. A uid 0 ptl_base_server_access names is taken apart from

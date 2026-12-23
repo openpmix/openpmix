@@ -633,6 +633,9 @@ int main(int argc, char **argv)
         lpeer->info = PMIX_NEW(pmix_rank_info_t);
         lpeer->info->pname.nspace = strdup("tool-api-launcher");
         lpeer->info->pname.rank = 0;
+        /* of our own user, as the kernel reported when it connected */
+        lpeer->info->uid = geteuid();
+        lpeer->info->gid = getegid();
         lpeer->upstream = false;
         lidx = pmix_pointer_array_add(&pmix_server_globals.clients, lpeer);
         PMIX_LOAD_PROCID(&lproc, "tool-api-launcher", 0);

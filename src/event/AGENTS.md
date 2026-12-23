@@ -384,7 +384,8 @@ invokes `cbfunc.opcbfn` and then releases the caddy itself.
 splits by role:
 
 **Server role** → `pmix_server_notify_client_of_event` (also the entry
-point the host RM calls, and re-entered by tools relaying downward).
+point the host RM calls, and re-entered by a tool for an event a server
+sent it, which goes to its own handlers and the tools attached to it).
 This *copies* the info array into a `pmix_notify_caddy_t` (an explicit,
 justified exception to the no-copy caddy rule: the event outlives the
 call because it may be cached) and thread-shifts to
@@ -419,9 +420,9 @@ status/range/info as a `PMIX_NOTIFY_CMD` to the server (the server
 does *not* echo it back; note the source is deliberately **not**
 packed — the server identifies the sender from the connection, one of
 the wire-format details you must not "fix"), cache it locally if
-`PMIX_RANGE_PROC_LOCAL`, and run the local chain (`dolocal=true`; tools
-relaying a received event pass `dolocal=false` to avoid double
-processing). Lost-connection events and self-served peers
+`PMIX_RANGE_PROC_LOCAL`, and run the local chain (`dolocal=true`). A
+tool does not pass an event it received to any other server; one that
+wants it passed on raises it itself. Lost-connection events and self-served peers
 (`mypeer == myserver`) skip the send.
 
 The wire format of both message families (`PMIX_REGEVENTS_CMD`,
