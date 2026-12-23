@@ -2002,11 +2002,16 @@ static bool peer_closed(int sd)
     return (0 == n || (0 > n && EAGAIN != errno && EWOULDBLOCK != errno && EINTR != errno));
 }
 
-/* The time now plus `secs` - a connect's deadline */
-static void deadline_in(int secs, struct timeval *when)
+/* The time now plus `left` - a connect's deadline */
+static void deadline_in(const struct timeval *left, struct timeval *when)
 {
     gettimeofday(when, NULL);
-    when->tv_sec += secs;
+    when->tv_sec += left->tv_sec;
+    when->tv_usec += left->tv_usec;
+    if (1000000 <= when->tv_usec) {
+        when->tv_usec -= 1000000;
+        ++when->tv_sec;
+    }
 }
 
 /* Wait, blocking, while the kernel's table does not list the TCP
@@ -2138,16 +2143,19 @@ static pmix_status_t check_peer(pmix_peer_t *peer, bool given, uid_t uid, gid_t 
                 return PMIX_ERR_NOT_FOUND;
             }
             if (PMIX_ERR_NOT_FOUND == rc && CHECK_WAIT == wait) {
-                struct timeval deadline;
+                struct timeval deadline, left;
+                bool bounded;
 
-                /* the connect's PMIX_TIMEOUT, else the handshake wait -
-                 * whichever pmix_ptl_base_connect_wait() names - and with
-                 * neither, no deadline */
-                if (0 < pmix_ptl_base_connect_wait()) {
-                    deadline_in(pmix_ptl_base_connect_wait(), &deadline);
+                /* what is left of the connect's PMIX_TIMEOUT, else the
+                 * handshake wait - and with neither, no deadline */
+                bounded = pmix_ptl_base_connect_left(&left);
+                if (bounded) {
+                    deadline_in(&left, &deadline);
                 }
-                rc = wait_listed(peer->sd, &kuid,
-                                 (0 < pmix_ptl_base_connect_wait()) ? &deadline : NULL);
+                rc = wait_listed(peer->sd, &kuid, bounded ? &deadline : NULL);
+                if (PMIX_ERR_NOT_FOUND == rc && pmix_ptl_base_connect_expired()) {
+                    return PMIX_ERR_TIMEOUT;
+                }
             }
             if (PMIX_ERR_NOMEM == rc || PMIX_ERR_UNREACH == rc) {
                 return rc;
@@ -2428,7 +2436,7 @@ static pmix_status_t send_connect_ack(pmix_peer_t *peer, pmix_info_t iptr[], siz
 
     /* send the entire message across */
     /* the message carries our token, if we have one: it goes no further */
-    rc = pmix_ptl_base_send_blocking(peer->sd, msg, sdsize);
+    rc = pmix_ptl_base_connect_send(peer->sd, msg, sdsize);
     if (PMIX_SUCCESS != rc) {
         pmix_ptl_base_wipe_released(msg, sdsize);
         free(msg);
@@ -2502,7 +2510,7 @@ static pmix_status_t recv_connect_ack(pmix_peer_t *peer)
     }
 
     /* receive the status reply */
-    rc = pmix_ptl_base_recv_blocking(peer->sd, (char *) &u32, sizeof(uint32_t));
+    rc = pmix_ptl_base_connect_recv(peer->sd, (char *) &u32, sizeof(uint32_t));
     if (PMIX_SUCCESS != rc) {
         if (PMIX_ERR_UNREACH == rc) {
             hint_closed_no_reply(peer, pmix_ptl_base.uri);
@@ -2566,7 +2574,7 @@ static pmix_status_t local_handshake(pmix_peer_t *peer, pmix_info_t iptr[], size
     if (PMIX_SUCCESS != rc) {
         return rc;
     }
-    rc = pmix_ptl_base_send_blocking(peer->sd, msg, sz);
+    rc = pmix_ptl_base_connect_send(peer->sd, msg, sz);
     free(msg);
     msg = NULL;
     if (PMIX_SUCCESS != rc) {
@@ -2577,12 +2585,12 @@ static pmix_status_t local_handshake(pmix_peer_t *peer, pmix_info_t iptr[], size
     if (PMIX_SUCCESS != rc) {
         return rc;
     }
-    rc = pmix_ptl_base_recv_blocking(peer->sd, (char *) &u32, sizeof(uint32_t));
+    rc = pmix_ptl_base_connect_recv(peer->sd, (char *) &u32, sizeof(uint32_t));
     if (PMIX_SUCCESS == rc) {
         rc = server_status(ntohl(u32));
     }
     if (PMIX_SUCCESS == rc) {
-        rc = pmix_ptl_base_recv_blocking(peer->sd, (char *) &u32, sizeof(uint32_t));
+        rc = pmix_ptl_base_connect_recv(peer->sd, (char *) &u32, sizeof(uint32_t));
     }
     if (PMIX_SUCCESS == rc) {
         u32 = ntohl(u32);
@@ -2592,7 +2600,7 @@ static pmix_status_t local_handshake(pmix_peer_t *peer, pmix_info_t iptr[], size
     }
     if (PMIX_SUCCESS == rc) {
         memset(choice, 0, sizeof(choice));
-        rc = pmix_ptl_base_recv_blocking(peer->sd, choice, u32);
+        rc = pmix_ptl_base_connect_recv(peer->sd, choice, u32);
     }
     if (sockopt) {
         if (0 != setsockopt(peer->sd, SOL_SOCKET, SO_RCVTIMEO, &save, tsz)) {
@@ -2615,7 +2623,7 @@ static pmix_status_t local_handshake(pmix_peer_t *peer, pmix_info_t iptr[], size
         return rc;
     }
     /* the message carries our token, if we have one: it goes no further */
-    rc = pmix_ptl_base_send_blocking(peer->sd, msg, sz);
+    rc = pmix_ptl_base_connect_send(peer->sd, msg, sz);
     pmix_ptl_base_wipe_released(msg, sz);
     free(msg);
     if (PMIX_SUCCESS != rc) {
@@ -2794,6 +2802,17 @@ static bool take_new_identity(void)
     return true;
 }
 
+/* What a connect that failed with rc returns. A tool that could not come up
+ * under a namespace of its own is told why it needed one: the identity it
+ * was started with is taken - unless its time simply ran out */
+static pmix_status_t connect_failed(pmix_status_t rc, bool renamed)
+{
+    if (!renamed || (PMIX_ERR_TIMEOUT == rc && pmix_ptl_base_connect_expired())) {
+        return rc;
+    }
+    return PMIX_ERR_EXISTS;
+}
+
 pmix_status_t pmix_ptl_base_make_connection(pmix_peer_t *peer, char *suri,
                                             pmix_info_t *iptr, size_t niptr)
 {
@@ -2829,7 +2848,7 @@ retry:
     /* the server asked us to try the handshake again - at the address that
      * answered */
     if (PMIX_SUCCESS != (rc = pmix_ptl_base_connect(&myconnection, len, &peer->sd))) {
-        return renamed ? PMIX_ERR_EXISTS : rc;
+        return connect_failed(rc, renamed);
     }
 
 connected:
@@ -2857,7 +2876,7 @@ connected:
     }
     if (PMIX_SUCCESS != rc) {
         CLOSE_THE_SOCKET(peer->sd);
-        return renamed ? PMIX_ERR_EXISTS : rc;
+        return connect_failed(rc, renamed);
     }
 
     /* do whatever handshake is required */
@@ -2867,10 +2886,7 @@ connected:
             renamed = true;
             goto retry;
         }
-        /* a tool that could not come up under a namespace of its own is
-         * told why it needed one: the identity it was started with is
-         * taken */
-        return renamed ? PMIX_ERR_EXISTS : rc;
+        return connect_failed(rc, renamed);
     }
     bound_sends(peer->sd, false);
     /* Assign the lower half of the tag space for sendrecvs */

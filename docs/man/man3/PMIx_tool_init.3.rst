@@ -256,10 +256,15 @@ during initialization.
   attempt connecting to the server.
 * ``PMIX_CONNECT_RETRY_DELAY`` (uint32_t) |mdash| time, in seconds, between
   connection attempts.
-* ``PMIX_TIMEOUT`` (int) |mdash| time, in seconds, to wait for the connection to
-  be established. 0, or no ``PMIX_TIMEOUT``, waits as long as the
-  ``ptl_base_handshake_wait_time`` parameter says (60 seconds by default, and no
-  bound if it is 0).
+* ``PMIX_TIMEOUT`` (int) |mdash| time, in seconds, for the tool to connect to
+  its server and receive its job data. Past it the call fails with
+  ``PMIX_ERR_TIMEOUT``; a tool given ``PMIX_TOOL_CONNECT_OPTIONAL`` that had
+  not yet connected goes on without a server instead. The wait for a
+  debugger to release the tool is not part of it. With 0, or no
+  ``PMIX_TIMEOUT``, each step of the connection is bounded by the
+  ``ptl_base_handshake_wait_time`` parameter (60 seconds by default, and no
+  bound if it is 0), and the job data is waited for as long as the
+  connection lasts.
 * ``PMIX_PRIMARY_SERVER`` (bool) |mdash| designate the server being connected to as
   the tool's primary server once the connection is established.
 
@@ -328,6 +333,10 @@ a PMIx error constant is returned, including:
   was ``NULL`` on the initial call.
 * ``PMIX_ERR_UNREACH`` |mdash| the requested PMIx server could not be reached and
   the connection was not optional.
+* ``PMIX_ERR_TIMEOUT`` |mdash| the ``PMIX_TIMEOUT`` given passed before the
+  tool had connected and received its job data; or, without one, the server
+  did not answer a step of the connection within
+  ``ptl_base_handshake_wait_time``.
 * ``PMIX_ERR_INVALID_CRED`` |mdash| the server reached is not one the tool may
   talk to: it runs as a user other than the one expected
   (``PMIX_SERVER_UID``, for one), or the kernel cannot say who runs it.

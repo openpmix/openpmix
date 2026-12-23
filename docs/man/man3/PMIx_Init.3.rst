@@ -204,6 +204,17 @@ place of the environment, in either of two forms:
 speaks; or ``<namespace>.<rank>;<uri>``, as ``PMIX_SERVER_URI`` is stored and
 retrieved, which is taken only for the server's local socket (``usock://``)
 and is otherwise refused with ``PMIX_ERR_NOT_SUPPORTED``.
+
+``PMIX_TIMEOUT`` (int) is the time, in seconds, for the client to connect to
+its server and receive its job data. Past it the call fails with
+``PMIX_ERR_TIMEOUT`` |mdash| as it does for a client that was named no server
+and found one that does not answer: such a client does not become a
+singleton. The wait for a debugger to release the client is not part of it.
+With 0, or no ``PMIX_TIMEOUT``, each step of the connection is bounded by the
+``ptl_base_handshake_wait_time`` parameter (60 seconds by default, and no
+bound if it is 0), and the job data is waited for as long as the connection
+lasts.
+
 ``PMIX_SOCKET_MODE`` sets the mode of a server's local socket and has no
 effect here (see :ref:`PMIx_server_init(3) <man3-PMIx_server_init>`); the
 deprecated ``PMIX_USOCK_DISABLE`` and ``PMIX_SINGLE_LISTENER`` have no effect.
@@ -316,6 +327,10 @@ a PMIx error constant is returned, including:
   later call as well, when the connection an earlier call made has since been
   lost (see `Reference counting`_); the library stays as the earlier call left
   it.
+* ``PMIX_ERR_TIMEOUT`` |mdash| the ``PMIX_TIMEOUT`` given passed before the
+  client had connected and received its job data; or, without one, the server
+  did not answer a step of the connection within
+  ``ptl_base_handshake_wait_time``. The library is **not** initialized.
 * ``PMIX_ERR_EXISTS`` |mdash| the server already has a connection for this
   process's namespace and rank, from another process. A server accepts one
   connection per rank, and the first process to connect holds it: a process
@@ -328,6 +343,7 @@ a PMIx error constant is returned, including:
 * ``PMIX_ERR_BAD_PARAM`` |mdash| the environment describing this process is
   malformed. In particular, ``PMIX_NAMESPACE`` was present but the accompanying
   ``PMIX_RANK`` was empty, negative, non-numeric, or not a valid rank value.
+  Also returned for a ``PMIX_TIMEOUT`` that is not a count of seconds.
 * ``PMIX_ERR_WOULD_BLOCK`` |mdash| returned to a *subsequent* ``PMIx_Init`` made
   from within a PMIx event handler or callback. Such a call may have to wait on
   the PMIx progress thread, which is the thread it would be running on.
