@@ -1230,12 +1230,6 @@ static pmix_status_t server_init(pmix_server_module_t *module, size_t modsize,
         PMIX_RETAIN(pmix_globals.mypeer->info);
         rinfo = pmix_globals.mypeer->info;
     }
-    if (NULL == pmix_globals.mypeer->nptr) {
-        pmix_globals.mypeer->nptr = PMIX_NEW(pmix_namespace_t);
-        /* ensure our own nspace is first on the list */
-        PMIX_RETAIN(pmix_globals.mypeer->nptr);
-        pmix_list_prepend(&pmix_globals.nspaces, &pmix_globals.mypeer->nptr->super);
-    }
     pmix_globals.mypeer->nptr->nspace = strdup(pmix_globals.myid.nspace);
     rinfo->pname.nspace = strdup(pmix_globals.myid.nspace);
     if (NULL == pmix_globals.mypeer->nptr->nspace || NULL == rinfo->pname.nspace) {

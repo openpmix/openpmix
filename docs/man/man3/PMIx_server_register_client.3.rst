@@ -172,7 +172,12 @@ supported: a job's data is shared among its processes, and the library
 keeps one owner for each job. This holds for a rank registered again as
 well.
 
-There is no requirement that the namespace be registered before its clients.
+There is no requirement that the namespace be registered before its clients,
+with one exception: while a self-started tool |mdash| one the host did not
+start |mdash| holds the job's name, registering a client in it fails with
+``PMIX_ERR_NOT_SUPPORTED``. Registering the namespace in full takes the name
+back, so a host that registers each namespace before its clients never meets
+this.
 If the namespace named in ``proc`` has not yet been registered, the library
 creates a placeholder namespace and appends this client to it, in anticipation
 of an eventual
