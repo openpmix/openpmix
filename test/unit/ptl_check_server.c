@@ -304,7 +304,8 @@ static double now(void);
  * closes meanwhile is refused at once with PMIX_ERR_UNREACH. With no wait
  * set (0, no deadline) it asks a fixed number of times and is refused,
  * soon - unless the connect has a PMIX_TIMEOUT of its own
- * (pmix_ptl_base.connect_wait), which is then the deadline */
+ * (pmix_ptl_base.connect_wait and connect_deadline), which is then the
+ * deadline, and its passing PMIX_ERR_TIMEOUT */
 static pmix_status_t check_unlisted(const struct sockaddr_in *addr, int ls, int wait,
                                     int timeout, int looks, bool close_it, double *took)
 {
@@ -335,6 +336,8 @@ static pmix_status_t check_unlisted(const struct sockaddr_in *addr, int ls, int 
     }
     pmix_ptl_base.handshake_wait_time = wait;
     pmix_ptl_base.connect_wait = timeout;
+    pmix_ptl_base_monotime(&pmix_ptl_base.connect_deadline);
+    pmix_ptl_base.connect_deadline.tv_sec += timeout;
     pmix_util_getid_test_unlisted = looks;
     start = now();
     rc = check_sd(sd);
@@ -373,12 +376,12 @@ static void test_unlisted(const struct sockaddr_in *addr, int ls)
     report("unlisted: with no handshake wait, a server never listed is refused, soon",
            PMIX_ERR_INVALID_CRED == rc && 3.0 > took, detail);
     /* the connect's own PMIX_TIMEOUT is its deadline, whatever the
-     * handshake wait */
+     * handshake wait - and it is that which ran out */
     rc = check_unlisted(addr, ls, 0, 2, INT_MAX, false, &took);
     snprintf(detail, sizeof(detail), "%s after %.2fs", PMIx_Error_string(rc), took);
     report("unlisted: with no handshake wait but a connect timeout, a server never listed is "
            "asked about until the timeout",
-           PMIX_ERR_INVALID_CRED == rc && 1.9 < took && 6.0 > took, detail);
+           PMIX_ERR_TIMEOUT == rc && 1.9 < took && 6.0 > took, detail);
 }
 
 /* Accept as a server does, from its own thread, while the main thread

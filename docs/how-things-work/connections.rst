@@ -525,6 +525,11 @@ server's version. From there the two do the same:
    ``ptl_base_handshake_wait_time``.
 #. **Arm the connection** for normal traffic.
 
+A process whose ``PMIx_Init`` or ``PMIx_tool_init`` is given a
+``PMIX_TIMEOUT`` has that long, in all, for these steps and for the job
+data it then asks for. Past it the init fails with ``PMIX_ERR_TIMEOUT``.
+Without one, the job data is waited for as long as the connection lasts.
+
 Checking the server
 ^^^^^^^^^^^^^^^^^^^
 
