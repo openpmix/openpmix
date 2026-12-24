@@ -183,10 +183,15 @@ jobs:
         make -j
 
         # confirm the components really were left out: a build that
-        # kept them would pass the suite below without testing any of it
-        ! grep -q "pmix_mca_ptl_tcp_component" src/mca/ptl/base/static-components.h
+        # kept them would pass the suite below without testing any of it.
+        # (The shell does not stop at a "! grep" that finds something.)
+        if grep "pmix_mca_ptl_tcp_component" src/mca/ptl/base/static-components.h; then
+            exit 1
+        fi
         for c in v21 v3 v4 v41 v51 v61; do
-            ! grep -q "pmix_mca_bfrops_${c}_component" src/mca/bfrops/base/static-components.h
+            if grep "pmix_mca_bfrops_${c}_component" src/mca/bfrops/base/static-components.h; then
+                exit 1
+            fi
         done
         grep -q "pmix_mca_bfrops_v70_component" src/mca/bfrops/base/static-components.h
 
