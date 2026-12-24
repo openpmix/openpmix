@@ -31,6 +31,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cost.h"
+
 static int npass = 0;
 static int nfail = 0;
 
@@ -51,6 +53,114 @@ static void release_tracker(pmix_server_trkr_t *trk)
      * releasing so we do not leave a dangling entry */
     pmix_list_remove_item(&pmix_server_globals.collectives, &trk->super);
     PMIX_RELEASE(trk);
+}
+
+/* a list of "n" procs, in reverse if asked */
+static pmix_proc_t *make_procs(size_t n, bool reverse)
+{
+    pmix_proc_t *procs;
+    size_t i;
+
+    PMIX_PROC_CREATE(procs, n);
+    for (i = 0; i < n; i++) {
+        PMIX_LOAD_PROCID(&procs[i], "trk.ns.many", reverse ? n - 1 - i : i);
+    }
+    return procs;
+}
+
+/* join a collective, naming its procs in another order */
+static void match_many(size_t n, void *arg)
+{
+    pmix_proc_t *procs = make_procs(n, false), *other = make_procs(n, true);
+    pmix_server_trkr_t *trk;
+
+    PMIX_HIDE_UNUSED_PARAMS(arg);
+    trk = pmix_server_new_tracker(NULL, procs, n, PMIX_FENCENB_CMD);
+    if (trk != pmix_server_get_tracker(NULL, other, n, PMIX_FENCENB_CMD)) {
+        ++nfail;
+    }
+    release_tracker(trk);
+    PMIX_PROC_FREE(procs, n);
+    PMIX_PROC_FREE(other, n);
+}
+
+/* join one by its ID, adding as many procs again */
+static void add_many(size_t n, void *arg)
+{
+    pmix_proc_t *procs = make_procs(2 * n, false);
+    pmix_server_trkr_t *trk;
+
+    PMIX_HIDE_UNUSED_PARAMS(arg);
+    trk = pmix_server_new_tracker("trk-many", procs, n, PMIX_FENCENB_CMD);
+    if (trk != pmix_server_get_tracker("trk-many", procs, 2 * n, PMIX_FENCENB_CMD) ||
+        2 * n != trk->npcs) {
+        ++nfail;
+    }
+    release_tracker(trk);
+    PMIX_PROC_FREE(procs, 2 * n);
+}
+
+/* a job with as many ranks here as a collective names, and the same with
+ * some of its ranks not registered yet, which are counted again for each
+ * call that comes in */
+static void count_many(size_t n, void *arg)
+{
+    pmix_proc_t *procs = make_procs(n, true);
+    pmix_namespace_t *ns = PMIX_NEW(pmix_namespace_t);
+    pmix_rank_info_t *info;
+    pmix_server_trkr_t *trk;
+    size_t i;
+
+    PMIX_HIDE_UNUSED_PARAMS(arg);
+    ns->nspace = strdup("trk.ns.many");
+    ns->nprocs = n;
+    ns->nlocalprocs = n;
+    for (i = 0; i < n; i++) {
+        info = PMIX_NEW(pmix_rank_info_t);
+        info->pname.nspace = strdup(ns->nspace);
+        info->pname.rank = i;
+        pmix_list_append(&ns->ranks, &info->super);
+    }
+    pmix_list_append(&pmix_globals.nspaces, &ns->super);
+    trk = pmix_server_new_tracker(NULL, procs, n, PMIX_FENCENB_CMD);
+    if (trk->def_complete) {
+        ++nfail;
+    }
+    release_tracker(trk);
+    ns->all_registered = true;
+    trk = pmix_server_new_tracker(NULL, procs, n, PMIX_FENCENB_CMD);
+    if (!trk->def_complete || n != trk->nlocal || !trk->local) {
+        ++nfail;
+    }
+    release_tracker(trk);
+    pmix_list_remove_item(&pmix_globals.nspaces, &ns->super);
+    PMIX_RELEASE(ns);
+    PMIX_PROC_FREE(procs, n);
+}
+
+/* a list may name a proc more than once, in any order */
+static void test_repeats(void)
+{
+    pmix_proc_t a[3], b[3];
+    pmix_server_trkr_t *trk;
+
+    PMIX_LOAD_PROCID(&a[0], "trk.ns.r", 0);
+    PMIX_LOAD_PROCID(&a[1], "trk.ns.r", 1);
+    PMIX_LOAD_PROCID(&a[2], "trk.ns.r", 0);
+    trk = pmix_server_new_tracker(NULL, a, 3, PMIX_CONNECTNB_CMD);
+
+    PMIX_LOAD_PROCID(&b[0], "trk.ns.r", 1);
+    PMIX_LOAD_PROCID(&b[1], "trk.ns.r", 1);
+    PMIX_LOAD_PROCID(&b[2], "trk.ns.r", 0);
+    report("get_tracker finds the same procs repeated otherwise",
+           trk == pmix_server_get_tracker(NULL, b, 3, PMIX_CONNECTNB_CMD));
+    b[2].rank = 1;
+    report("get_tracker rejects a list that names only some of them",
+           NULL == pmix_server_get_tracker(NULL, b, 3, PMIX_CONNECTNB_CMD));
+    b[2].rank = 2;
+    report("get_tracker rejects a list that names another",
+           NULL == pmix_server_get_tracker(NULL, b, 3, PMIX_CONNECTNB_CMD));
+    release_tracker(trk);
 }
 
 int main(int argc, char **argv)
@@ -130,6 +240,14 @@ int main(int argc, char **argv)
 
     release_tracker(t1);
     release_tracker(t2);
+
+    test_repeats();
+    report("the cost of finding a tracker follows the number of procs",
+           cost_follows_input("matching procs", match_many, 512, NULL));
+    report("the cost of adding procs to a tracker follows their number",
+           cost_follows_input("adding procs", add_many, 512, NULL));
+    report("the cost of counting local participants follows their number",
+           cost_follows_input("counting procs", count_many, 512, NULL));
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
 

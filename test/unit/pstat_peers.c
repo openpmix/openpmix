@@ -51,6 +51,8 @@
 #define NS_MINE  "pstp-mine"  // owned by us
 #define NS_OTHER "pstp-other" // owned by another uid
 
+#include "cost.h"
+
 static int npass = 0;
 static int nfail = 0;
 
@@ -460,6 +462,52 @@ static void test_jobs(pmix_peer_t *stranger)
 
 /* Bare pids. These are the requester's by ownership, which the kernel
  * reports - so the requester runs as our own user */
+/* one process of a job named over and over, the last the search comes to */
+static void name_again(void *arg)
+{
+    size_t n = *(size_t *) arg, k;
+    pmix_namespace_t *ns = PMIX_NEW(pmix_namespace_t);
+    pmix_rank_info_t *info;
+    pmix_info_t dir;
+    pmix_data_array_t da;
+    pmix_proc_t *procs;
+    call_t c;
+
+    ns->nspace = strdup("pstat.ut.many");
+    for (k = 0; k < n; k++) {
+        info = PMIX_NEW(pmix_rank_info_t);
+        info->pname.nspace = strdup(ns->nspace);
+        info->pname.rank = k;
+        pmix_list_append(&ns->ranks, &info->super);
+    }
+    pmix_list_append(&pmix_globals.nspaces, &ns->super);
+    PMIX_PROC_CREATE(procs, n);
+    for (k = 0; k < n; k++) {
+        PMIX_LOAD_PROCID(&procs[k], ns->nspace, n - 1);
+    }
+    da.type = PMIX_PROC;
+    da.size = n;
+    da.array = procs;
+    PMIX_INFO_CONSTRUCT(&dir);
+    PMIX_LOAD_KEY(dir.key, PMIX_MONITOR_TARGET_PROCS);
+    dir.value.type = PMIX_DATA_ARRAY;
+    dir.value.data.darray = &da;
+    as_host(&c);
+    if (PMIX_SUCCESS != pmix_pstat_base_targets(&c.requestor, &dir, 1, &c.targets)) {
+        ++nfail;
+    }
+    call_done(&c);
+    PMIX_PROC_FREE(procs, n);
+    pmix_list_remove_item(&pmix_globals.nspaces, &ns->super);
+    PMIX_RELEASE(ns);
+}
+
+static void again_many(size_t n, void *arg)
+{
+    (void) arg;
+    on_progress(name_again, &n);
+}
+
 static void test_pids(pmix_peer_t *me)
 {
     call_t c;
@@ -1074,6 +1122,8 @@ int main(int argc, char **argv)
     test_named();
     test_jobs(stranger);
     test_pids(me);
+    report("the cost of naming a process again does not depend on its job",
+           cost_follows_input("targets named again", again_many, 512, NULL));
 #if defined(__linux__)
     test_paren_command(me);
 #endif

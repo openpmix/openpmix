@@ -54,6 +54,7 @@
 #endif
 #include <event.h>
 
+#include "src/class/pmix_hash_table.h"
 #include "src/class/pmix_hotel.h"
 #include "src/class/pmix_list.h"
 #include "src/common/pmix_attributes.h"
@@ -561,16 +562,36 @@ static bool is_named_id_list(const pmix_info_t *info)
             PMIX_STRING == info->value.data.darray->type);
 }
 
-static pmix_status_t resolve_one(const pmix_info_t *info, const char *name, uint32_t *id)
+/* The names resolved so far in one request. Asking the system for one can
+ * mean asking a server elsewhere, so each is asked for once however often
+ * the request gives it. */
+typedef struct {
+    pmix_hash_table_t users;
+    pmix_hash_table_t groups;
+} id_names_t;
+
+static pmix_status_t resolve_name(id_names_t *known, bool user, const char *name, uint32_t *id)
 {
-    if (is_user_key(info)) {
-        return pmix_util_uid_from_string(name, id);
+    pmix_hash_table_t *ht = user ? &known->users : &known->groups;
+    pmix_status_t rc;
+    void *val;
+
+    if (NULL != name &&
+        PMIX_SUCCESS == pmix_hash_table_get_value_ptr(ht, name, strlen(name) + 1, &val)) {
+        *id = (uint32_t) (uintptr_t) val;
+        return PMIX_SUCCESS;
     }
-    return pmix_util_gid_from_string(name, id);
+    rc = user ? pmix_util_uid_from_string(name, id) : pmix_util_gid_from_string(name, id);
+    if (PMIX_SUCCESS == rc && NULL != name) {
+        /* if it cannot be kept it is asked for again */
+        (void) pmix_hash_table_set_value_ptr(ht, name, strlen(name) + 1,
+                                             (void *) (uintptr_t) *id);
+    }
+    return rc;
 }
 
 /* replace an id list given by name with the same list as numbers */
-static pmix_status_t resolve_id_list(pmix_info_t *info)
+static pmix_status_t resolve_id_list(id_names_t *known, pmix_info_t *info)
 {
     pmix_data_array_t *da, *nda;
     char **names;
@@ -579,7 +600,7 @@ static pmix_status_t resolve_id_list(pmix_info_t *info)
     size_t n;
 
     if (PMIX_STRING == info->value.type) {
-        rc = resolve_one(info, info->value.data.string, &id);
+        rc = resolve_name(known, is_user_key(info), info->value.data.string, &id);
         if (PMIX_SUCCESS != rc) {
             return rc;
         }
@@ -594,7 +615,7 @@ static pmix_status_t resolve_id_list(pmix_info_t *info)
     names = (char **) da->array;
     ids = (uint32_t *) nda->array;
     for (n = 0; n < da->size; n++) {
-        rc = resolve_one(info, (NULL == names) ? NULL : names[n], &ids[n]);
+        rc = resolve_name(known, is_user_key(info), (NULL == names) ? NULL : names[n], &ids[n]);
         if (PMIX_SUCCESS != rc) {
             PMIx_Data_array_free(nda);
             return rc;
@@ -634,7 +655,8 @@ static bool has_id_name(const pmix_info_t *info, size_t ninfo, int depth)
 }
 
 /* resolve every user and group given by name, in an array we own */
-static pmix_status_t resolve_id_names(pmix_info_t *info, size_t ninfo, int depth)
+static pmix_status_t resolve_id_names(id_names_t *known, pmix_info_t *info, size_t ninfo,
+                                      int depth)
 {
     pmix_status_t rc;
     uint32_t id;
@@ -642,23 +664,20 @@ static pmix_status_t resolve_id_names(pmix_info_t *info, size_t ninfo, int depth
 
     for (n = 0; n < ninfo; n++) {
         if (is_id_key(&info[n]) && PMIX_STRING == info[n].value.type) {
-            if (PMIx_Check_key(info[n].key, PMIX_USERID)) {
-                rc = pmix_util_uid_from_string(info[n].value.data.string, &id);
-            } else {
-                rc = pmix_util_gid_from_string(info[n].value.data.string, &id);
-            }
+            rc = resolve_name(known, PMIx_Check_key(info[n].key, PMIX_USERID),
+                              info[n].value.data.string, &id);
             if (PMIX_SUCCESS != rc) {
                 return rc;
             }
             PMIx_Value_destruct(&info[n].value);
             PMIx_Value_load(&info[n].value, &id, PMIX_UINT32);
         } else if (is_named_id_list(&info[n])) {
-            rc = resolve_id_list(&info[n]);
+            rc = resolve_id_list(known, &info[n]);
             if (PMIX_SUCCESS != rc) {
                 return rc;
             }
         } else if (depth < PMIX_SERVER_IDS_MAXDEPTH && is_info_array(&info[n])) {
-            rc = resolve_id_names((pmix_info_t *) info[n].value.data.darray->array,
+            rc = resolve_id_names(known, (pmix_info_t *) info[n].value.data.darray->array,
                                   info[n].value.data.darray->size, depth + 1);
             if (PMIX_SUCCESS != rc) {
                 return rc;
@@ -671,6 +690,7 @@ static pmix_status_t resolve_id_names(pmix_info_t *info, size_t ninfo, int depth
 pmix_status_t pmix_server_normalize_ids(const pmix_info_t *info, size_t ninfo,
                                         pmix_info_t **out, size_t *nout)
 {
+    id_names_t known;
     pmix_info_t *copy;
     pmix_status_t rc;
     size_t n;
@@ -691,7 +711,13 @@ pmix_status_t pmix_server_normalize_ids(const pmix_info_t *info, size_t ninfo,
             return rc;
         }
     }
-    rc = resolve_id_names(copy, ninfo, 0);
+    PMIX_CONSTRUCT(&known.users, pmix_hash_table_t);
+    pmix_hash_table_init(&known.users, 16);
+    PMIX_CONSTRUCT(&known.groups, pmix_hash_table_t);
+    pmix_hash_table_init(&known.groups, 16);
+    rc = resolve_id_names(&known, copy, ninfo, 0);
+    PMIX_DESTRUCT(&known.users);
+    PMIX_DESTRUCT(&known.groups);
     if (PMIX_SUCCESS != rc) {
         PMIx_Info_free(copy, ninfo);
         return rc;
@@ -884,6 +910,49 @@ static void lkcbfunc(pmix_status_t status, pmix_pdata_t data[],
     PMIX_RELEASE(cd);
 }
 
+/* The keys of a lookup or unpublish, as a NULL-terminated array - NULL if
+ * there are none */
+static pmix_status_t unpack_keys(pmix_peer_t *peer, pmix_buffer_t *buf, char ***out)
+{
+    char **keys;
+    size_t nkeys, n;
+    pmix_status_t rc;
+    int32_t cnt = 1;
+
+    *out = NULL;
+    PMIX_BFROPS_UNPACK(rc, peer, buf, &nkeys, &cnt, PMIX_SIZE);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        return rc;
+    }
+    if (0 == nkeys) {
+        return PMIX_SUCCESS;
+    }
+    /* the buffer must hold that many before the count sizes the array */
+    if (!pmix_bfrop_count_fits(buf, nkeys, PMIX_STRING)) {
+        PMIX_ERROR_LOG(PMIX_ERR_BAD_PARAM);
+        return PMIX_ERR_BAD_PARAM;
+    }
+    keys = (char **) calloc(nkeys + 1, sizeof(char *));
+    if (NULL == keys) {
+        return PMIX_ERR_NOMEM;
+    }
+    for (n = 0; n < nkeys; n++) {
+        cnt = 1;
+        PMIX_BFROPS_UNPACK(rc, peer, buf, &keys[n], &cnt, PMIX_STRING);
+        if (PMIX_SUCCESS == rc && NULL == keys[n]) {
+            rc = PMIX_ERR_BAD_PARAM;
+        }
+        if (PMIX_SUCCESS != rc) {
+            PMIX_ERROR_LOG(rc);
+            PMIx_Argv_free(keys);
+            return rc;
+        }
+    }
+    *out = keys;
+    return PMIX_SUCCESS;
+}
+
 pmix_status_t pmix_server_lookup(pmix_peer_t *peer, pmix_buffer_t *buf,
                                  pmix_lookup_cbfunc_t cbfunc,
                                  void *cbdata)
@@ -891,8 +960,6 @@ pmix_status_t pmix_server_lookup(pmix_peer_t *peer, pmix_buffer_t *buf,
     pmix_setup_caddy_t *cd;
     int32_t cnt;
     pmix_status_t rc;
-    size_t nkeys, i;
-    char *sptr;
     size_t ninfo;
     pmix_proc_t proc;
     uint32_t uid;
@@ -919,13 +986,6 @@ pmix_status_t pmix_server_lookup(pmix_peer_t *peer, pmix_buffer_t *buf,
         PMIX_ERROR_LOG(rc);
         return rc;
     }
-    /* unpack the number of keys */
-    cnt = 1;
-    PMIX_BFROPS_UNPACK(rc, peer, buf, &nkeys, &cnt, PMIX_SIZE);
-    if (PMIX_SUCCESS != rc) {
-        PMIX_ERROR_LOG(rc);
-        return rc;
-    }
     /* setup the caddy */
     cd = PMIX_NEW(pmix_setup_caddy_t);
     if (NULL == cd) {
@@ -933,25 +993,9 @@ pmix_status_t pmix_server_lookup(pmix_peer_t *peer, pmix_buffer_t *buf,
     }
     cd->lkcbfunc = cbfunc;
     cd->cbdata = cbdata;
-    /* unpack the array of keys */
-    for (i = 0; i < nkeys; i++) {
-        sptr = NULL;
-        cnt = 1;
-        PMIX_BFROPS_UNPACK(rc, peer, buf, &sptr, &cnt, PMIX_STRING);
-        if (PMIX_SUCCESS != rc) {
-            PMIX_ERROR_LOG(rc);
-            goto cleanup;
-        }
-        if (NULL == sptr) {
-            rc = PMIX_ERR_BAD_PARAM;
-            goto cleanup;
-        }
-        rc = PMIx_Argv_append_nosize(&cd->keys, sptr);
-        free(sptr);
-        if (PMIX_SUCCESS != rc) {
-            PMIX_ERROR_LOG(rc);
-            goto cleanup;
-        }
+    rc = unpack_keys(peer, buf, &cd->keys);
+    if (PMIX_SUCCESS != rc) {
+        goto cleanup;
     }
     /* unpack the number of info objects */
     cnt = 1;
@@ -1031,8 +1075,7 @@ pmix_status_t pmix_server_unpublish(pmix_peer_t *peer, pmix_buffer_t *buf,
     pmix_setup_caddy_t *cd;
     int32_t cnt;
     pmix_status_t rc;
-    size_t i, nkeys, ninfo;
-    char *sptr;
+    size_t ninfo;
     pmix_proc_t proc;
     uint32_t uid;
 
@@ -1058,13 +1101,6 @@ pmix_status_t pmix_server_unpublish(pmix_peer_t *peer, pmix_buffer_t *buf,
         PMIX_ERROR_LOG(rc);
         return rc;
     }
-    /* unpack the number of keys */
-    cnt = 1;
-    PMIX_BFROPS_UNPACK(rc, peer, buf, &nkeys, &cnt, PMIX_SIZE);
-    if (PMIX_SUCCESS != rc) {
-        PMIX_ERROR_LOG(rc);
-        return rc;
-    }
     /* setup the caddy */
     cd = PMIX_NEW(pmix_setup_caddy_t);
     if (NULL == cd) {
@@ -1072,25 +1108,9 @@ pmix_status_t pmix_server_unpublish(pmix_peer_t *peer, pmix_buffer_t *buf,
     }
     cd->opcbfunc = cbfunc;
     cd->cbdata = cbdata;
-    /* unpack the array of keys */
-    for (i = 0; i < nkeys; i++) {
-        sptr = NULL;
-        cnt = 1;
-        PMIX_BFROPS_UNPACK(rc, peer, buf, &sptr, &cnt, PMIX_STRING);
-        if (PMIX_SUCCESS != rc) {
-            PMIX_ERROR_LOG(rc);
-            goto cleanup;
-        }
-        if (NULL == sptr) {
-            rc = PMIX_ERR_BAD_PARAM;
-            goto cleanup;
-        }
-        rc = PMIx_Argv_append_nosize(&cd->keys, sptr);
-        free(sptr);
-        if (PMIX_SUCCESS != rc) {
-            PMIX_ERROR_LOG(rc);
-            goto cleanup;
-        }
+    rc = unpack_keys(peer, buf, &cd->keys);
+    if (PMIX_SUCCESS != rc) {
+        goto cleanup;
     }
     /* unpack the number of info objects */
     cnt = 1;

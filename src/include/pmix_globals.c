@@ -1201,31 +1201,43 @@ static void epilog_run_as(pmix_epilog_t *epi, uid_t uid, gid_t gid, pmix_user_ga
     }
 }
 
-/* Has an entry ahead of `stop` on the epilog's lists - files first, then
- * directories - already named this identity? Its walk covered them all */
-static bool epilog_identity_seen(pmix_epilog_t *epi, pmix_list_item_t *stop, uid_t uid,
-                                 gid_t gid)
-{
-    pmix_cleanup_file_t *cf;
-    pmix_cleanup_dir_t *cd;
+/* The identities an epilog has given walks to. There are few: every one is
+ * a user the job's owner lets act on it, or one of that user's groups */
+typedef struct {
+    uid_t uid;
+    gid_t gid;
+} epilog_id_t;
 
-    PMIX_LIST_FOREACH (cf, &epi->cleanup_files, pmix_cleanup_file_t) {
-        if (&cf->super == stop) {
+typedef struct {
+    epilog_id_t *ids;
+    size_t n, size;
+} epilog_ids_t;
+
+/* Is this identity new? It is not after this. One that cannot be noted is
+ * passed over: its walk could not be built either */
+static bool epilog_new_identity(epilog_ids_t *seen, uid_t uid, gid_t gid)
+{
+    epilog_id_t *tmp;
+    size_t n;
+
+    for (n = 0; n < seen->n; n++) {
+        if (uid == seen->ids[n].uid && gid == seen->ids[n].gid) {
             return false;
         }
-        if (uid == cf->uid && gid == cf->gid) {
-            return true;
-        }
     }
-    PMIX_LIST_FOREACH (cd, &epi->cleanup_dirs, pmix_cleanup_dir_t) {
-        if (&cd->super == stop) {
+    if (seen->n == seen->size) {
+        tmp = (epilog_id_t *) realloc(seen->ids, 2 * (seen->size + 1) * sizeof(epilog_id_t));
+        if (NULL == tmp) {
+            PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
             return false;
         }
-        if (uid == cd->uid && gid == cd->gid) {
-            return true;
-        }
+        seen->ids = tmp;
+        seen->size = 2 * (seen->size + 1);
     }
-    return false;
+    seen->ids[seen->n].uid = uid;
+    seen->ids[seen->n].gid = gid;
+    ++seen->n;
+    return true;
 }
 
 /* Remove what each peer asked us to remove, as that peer.
@@ -1274,6 +1286,7 @@ static bool epilog_identity_seen(pmix_epilog_t *epi, pmix_list_item_t *stop, uid
  */
 void pmix_execute_epilog(pmix_epilog_t *epi, struct pmix_user_gate_t *gate)
 {
+    epilog_ids_t seen = {NULL, 0, 0};
     pmix_cleanup_file_t *cf;
     pmix_cleanup_dir_t *cd;
 
@@ -1286,15 +1299,16 @@ void pmix_execute_epilog(pmix_epilog_t *epi, struct pmix_user_gate_t *gate)
     /* one walk per identity that registered anything, in the order the
      * identities first appear */
     PMIX_LIST_FOREACH (cf, &epi->cleanup_files, pmix_cleanup_file_t) {
-        if (!epilog_identity_seen(epi, &cf->super, cf->uid, cf->gid)) {
+        if (epilog_new_identity(&seen, cf->uid, cf->gid)) {
             epilog_run_as(epi, cf->uid, cf->gid, gate);
         }
     }
     PMIX_LIST_FOREACH (cd, &epi->cleanup_dirs, pmix_cleanup_dir_t) {
-        if (!epilog_identity_seen(epi, &cd->super, cd->uid, cd->gid)) {
+        if (epilog_new_identity(&seen, cd->uid, cd->gid)) {
             epilog_run_as(epi, cd->uid, cd->gid, gate);
         }
     }
+    free(seen.ids);
 
     epilog_drain(epi);
 }

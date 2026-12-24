@@ -196,6 +196,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "cost.h"
+
 /* A stand-in for a connected client that has no socket. The server's
  * handlers are driven with it as the requesting peer, so a reply queued to
  * it comes to rest on its send_msg, where the cases read it back. It
@@ -1056,6 +1058,186 @@ static void drain_epilog_dirs(void)
     while (NULL != (item = pmix_list_remove_first(&epi->cleanup_dirs))) {
         PMIX_RELEASE(item);
     }
+}
+
+/* A cleanup request naming "nprocs" targets */
+static pmix_status_t do_job_ctrl_list(pmix_proc_t *procs, size_t nprocs, pmix_info_t *info,
+                                      size_t ninfo)
+{
+    pmix_buffer_t *buf = PMIX_NEW(pmix_buffer_t);
+    pmix_status_t rc;
+
+    PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &nprocs, 1, PMIX_SIZE);
+    if (PMIX_SUCCESS == rc && 0 < nprocs) {
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, procs, nprocs, PMIX_PROC);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, &ninfo, 1, PMIX_SIZE);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, buf, info, ninfo, PMIX_INFO);
+    }
+    if (PMIX_SUCCESS == rc) {
+        rc = pmix_server_job_ctrl(standin(), buf, NULL, NULL);
+    }
+    PMIX_RELEASE(buf);
+    return rc;
+}
+
+/* "n" paths, comma-delimited */
+static char *many_paths(size_t n, const char *kind)
+{
+    const size_t len = strlen(CTLUT_DIR) + 32;
+    char *str = (char *) malloc(n * len + 1), *p = str;
+    size_t i;
+
+    for (i = 0; i < n; i++) {
+        p += snprintf(p, len, "%s%s/%s-%zu", (0 == i) ? "" : ",", CTLUT_DIR, kind, i);
+    }
+    return str;
+}
+
+/* files, directories and paths to leave alone, all in one request, and
+ * then again, when every one is there already */
+static void cleanup_many(size_t n, void *arg)
+{
+    char *files = many_paths(n, "f"), *dirs = many_paths(n, "d"), *leave = many_paths(n, "i");
+    pmix_info_t at[3];
+    size_t ndirs;
+    int k;
+
+    PMIX_HIDE_UNUSED_PARAMS(arg);
+    PMIX_INFO_LOAD(&at[0], PMIX_REGISTER_CLEANUP, files, PMIX_STRING);
+    PMIX_INFO_LOAD(&at[1], PMIX_REGISTER_CLEANUP_DIR, dirs, PMIX_STRING);
+    PMIX_INFO_LOAD(&at[2], PMIX_CLEANUP_IGNORE, leave, PMIX_STRING);
+    for (k = 0; k < 2; k++) {
+        (void) do_job_ctrl(at, 3);
+        (void) only_epilog_dir(&ndirs);
+        if (n != count_epilog_files() || n != ndirs || n != count_epilog_ignores()) {
+            ++nfail;
+        }
+    }
+    for (k = 0; k < 3; k++) {
+        PMIX_INFO_DESTRUCT(&at[k]);
+    }
+    drain_epilog_files();
+    drain_epilog_dirs();
+    drain_epilog_ignores();
+    free(files);
+    free(dirs);
+    free(leave);
+}
+
+/* one target named "n" times */
+static void target_many(size_t n, void *arg)
+{
+    pmix_namespace_t *ns, *nptr = NULL;
+    pmix_list_item_t *item;
+    pmix_proc_t *procs;
+    pmix_info_t at;
+    size_t i;
+
+    PMIX_HIDE_UNUSED_PARAMS(arg);
+    PMIX_PROC_CREATE(procs, n);
+    for (i = 0; i < n; i++) {
+        PMIX_LOAD_PROCID(&procs[i], pmix_globals.myid.nspace, PMIX_RANK_WILDCARD);
+    }
+    PMIX_INFO_LOAD(&at, PMIX_REGISTER_CLEANUP, CTLUT_DIR "/t0," CTLUT_DIR "/t1," CTLUT_DIR "/t2",
+                   PMIX_STRING);
+    /* the job as the server lists it, which is where a target is looked up */
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (0 == strcmp(ns->nspace, pmix_globals.myid.nspace)) {
+            nptr = ns;
+            break;
+        }
+    }
+    if (PMIX_OPERATION_SUCCEEDED != do_job_ctrl_list(procs, n, &at, 1) || NULL == nptr ||
+        3 != pmix_list_get_size(&nptr->epilog.cleanup_files)) {
+        ++nfail;
+    }
+    PMIX_INFO_DESTRUCT(&at);
+    while (NULL != nptr &&
+           NULL != (item = pmix_list_remove_first(&nptr->epilog.cleanup_files))) {
+        PMIX_RELEASE(item);
+    }
+    PMIX_PROC_FREE(procs, n);
+}
+
+/* Different paths that every plain multiplicative hash gives one number:
+ * "Aa" and "BB" are the same to it. "n" is a power of two */
+static void alike_many(size_t n, void *arg)
+{
+    char *paths = (char *) malloc(n * (sizeof(CTLUT_DIR) + 34) + 1), *at = paths;
+    pmix_info_t info;
+    size_t k, bit;
+
+    PMIX_HIDE_UNUSED_PARAMS(arg);
+    for (k = 0; k < n; k++) {
+        at += sprintf(at, "%s%s/", (0 == k) ? "" : ",", CTLUT_DIR);
+        for (bit = 0; bit < 14; bit++) {
+            at += sprintf(at, "%s", (k >> bit & 1) ? "Aa" : "BB");
+        }
+    }
+    PMIX_INFO_LOAD(&info, PMIX_REGISTER_CLEANUP, paths, PMIX_STRING);
+    (void) do_job_ctrl(&info, 1);
+    if (n != count_epilog_files()) {
+        ++nfail;
+    }
+    PMIX_INFO_DESTRUCT(&info);
+    drain_epilog_files();
+    free(paths);
+}
+
+/* half of the paths are one identity's, and the rest another's */
+static void identities_many(size_t n, void *arg)
+{
+    pmix_epilog_t epi;
+    pmix_cleanup_file_t *cf;
+    size_t k;
+
+    PMIX_HIDE_UNUSED_PARAMS(arg);
+    PMIX_CONSTRUCT(&epi.cleanup_files, pmix_list_t);
+    PMIX_CONSTRUCT(&epi.cleanup_dirs, pmix_list_t);
+    PMIX_CONSTRUCT(&epi.ignores, pmix_list_t);
+    for (k = 0; k < n; k++) {
+        cf = PMIX_NEW(pmix_cleanup_file_t);
+        cf->path = strdup(CTLUT_DIR "/absent");
+        /* no user has these: nothing is done for them */
+        cf->uid = (uid_t) -1;
+        cf->gid = (2 * k < n) ? 1 : 2;
+        pmix_list_append(&epi.cleanup_files, &cf->super);
+    }
+    pmix_execute_epilog(&epi, NULL);
+    PMIX_LIST_DESTRUCT(&epi.cleanup_files);
+    PMIX_LIST_DESTRUCT(&epi.cleanup_dirs);
+    PMIX_LIST_DESTRUCT(&epi.ignores);
+}
+
+static void test_many_cleanups(void)
+{
+    pmix_info_t at[2];
+    pmix_status_t rc;
+
+    drain_epilog_files();
+    drain_epilog_dirs();
+    drain_epilog_ignores();
+
+    PMIX_INFO_LOAD(&at[0], PMIX_REGISTER_CLEANUP,
+                   CTLUT_DIR "/r0," CTLUT_DIR "/r1," CTLUT_DIR "/r0", PMIX_STRING);
+    rc = do_job_ctrl(at, 1);
+    report("a path given twice in one request is registered once",
+           PMIX_OPERATION_SUCCEEDED == rc && 2 == count_epilog_files());
+    PMIX_INFO_DESTRUCT(&at[0]);
+    drain_epilog_files();
+
+    report("the cost of cleanup paths follows how many are given",
+           cost_follows_input("cleanup paths", cleanup_many, 512, NULL));
+    report("the cost of cleanup targets follows how many are given",
+           cost_follows_input("cleanup targets", target_many, 512, NULL));
+    report("the cost of cleanup paths does not depend on which they are",
+           cost_follows_input("paths alike", alike_many, 256, NULL));
+    report("the cost of a cleanup for two identities follows its paths",
+           cost_follows_input("identities", identities_many, 1024, NULL));
 }
 
 /* PMIx_Abort's server-role branch, which hands the request to the host
@@ -2023,6 +2205,9 @@ int main(int argc, char **argv)
         drain_epilog_ignores();
         drain_epilog_files();
     }
+
+    /* --- many paths, and many targets --------------------------------- */
+    test_many_cleanups();
 
     /* --- PMIX_CLEANUP_EMPTY, and its exclusion with RECURSIVE --------- */
     {

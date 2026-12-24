@@ -66,6 +66,9 @@ PMIX_EXPORT void pmix_attributes_print_attrs(char ***ans, char *function, pmix_r
                                              size_t nattrs);
 PMIX_EXPORT void pmix_attributes_print_headers(char ***ans, char *level);
 
+/* call the first for each request, then the second for each query of it
+ * that asks for attribute support */
+PMIX_EXPORT void pmix_attrs_query_start(void);
 PMIX_EXPORT void pmix_attrs_query_support(pmix_query_caddy_t *cd,
                                           pmix_query_t *qry,
                                           pmix_list_t *unresolved);

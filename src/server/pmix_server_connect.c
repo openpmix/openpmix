@@ -561,19 +561,14 @@ static pmix_status_t build_job_info(pmix_peer_t *peer, pmix_info_t *xfer, bool *
 /* Append one info to a tracker's array. The array is rebuilt rather than
  * grown in place because it is handed to the host as a unit.
  *
- * Every transfer is checked, and the tracker's existing array is not let
- * go until they have all succeeded. PMIX_INFO_XFER casts its status away,
- * so a value that would not copy - an allocation failure, or a type the
- * copier does not handle even though the unpacker did - left that element
- * empty, freed the originals anyway, and handed the host an array quietly
- * missing an entry. PMIX_LOCAL_COLLECTIVE_STATUS is in that array: losing
- * it makes pmix_server_set_collective_status a no-op and
- * pmix_server_get_collective_status answer PMIX_SUCCESS for a collective
- * that has been degraded. */
+ * The new one is copied first and its status checked, so a value that will
+ * not copy leaves the tracker as it was. Those already there are moved, not
+ * copied: each contributor adds one, and copying them all each time costs
+ * the square of the number of contributors. */
 static pmix_status_t add_trk_info(pmix_server_trkr_t *trk, pmix_info_t *src)
 {
     pmix_info_t *iptr;
-    size_t n, ninf;
+    size_t ninf;
     pmix_status_t rc;
 
     ninf = trk->ninfo + 1;
@@ -581,24 +576,62 @@ static pmix_status_t add_trk_info(pmix_server_trkr_t *trk, pmix_info_t *src)
     if (NULL == iptr) {
         return PMIX_ERR_NOMEM;
     }
-    for (n = 0; n < trk->ninfo; n++) {
-        rc = PMIx_Info_xfer(&iptr[n], &trk->info[n]);
-        if (PMIX_SUCCESS != rc) {
-            PMIX_ERROR_LOG(rc);
-            PMIX_INFO_FREE(iptr, ninf);
-            return rc;
-        }
-    }
     rc = PMIx_Info_xfer(&iptr[trk->ninfo], src);
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
         PMIX_INFO_FREE(iptr, ninf);
         return rc;
     }
-    PMIX_INFO_FREE(trk->info, trk->ninfo);
+    /* the ones it has move over as they are */
+    if (NULL != trk->info) {
+        memcpy(iptr, trk->info, trk->ninfo * sizeof(pmix_info_t));
+        free(trk->info);
+    }
     trk->info = iptr;
     trk->ninfo = ninf;
     return PMIX_SUCCESS;
+}
+
+/* Whether a call of this rank is on the tracker already, on this
+ * connection or an earlier one */
+static bool has_contributed(pmix_server_trkr_t *trk, pmix_peer_t *peer)
+{
+    pmix_server_caddy_t *cd;
+
+    PMIX_LIST_FOREACH (cd, &trk->local_cbs, pmix_server_caddy_t) {
+        if (NULL != cd->peer && cd->peer->info == peer->info) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A rank's entry on the tracker, as pmix_server_build_proc_info() makes
+ * them: the process, then its data */
+static pmix_info_t *find_proc_info(pmix_server_trkr_t *trk, const pmix_name_t *name)
+{
+    const pmix_data_array_t *array;
+    const pmix_info_t *first;
+    size_t n;
+
+    for (n = 0; n < trk->ninfo; n++) {
+        if (!PMIx_Check_key(trk->info[n].key, PMIX_PROC_INFO_ARRAY) ||
+            PMIX_DATA_ARRAY != trk->info[n].value.type) {
+            continue;
+        }
+        array = trk->info[n].value.data.darray;
+        if (NULL == array || PMIX_INFO != array->type || 0 == array->size ||
+            NULL == array->array) {
+            continue;
+        }
+        first = (const pmix_info_t *) array->array;
+        if (PMIx_Check_key(first->key, PMIX_PROCID) && PMIX_PROC == first->value.type &&
+            NULL != first->value.data.proc && first->value.data.proc->rank == name->rank &&
+            PMIx_Check_nspace_strict(first->value.data.proc->nspace, name->nspace)) {
+            return &trk->info[n];
+        }
+    }
+    return NULL;
 }
 
 pmix_status_t pmix_server_connect(pmix_server_caddy_t *cd,
@@ -608,7 +641,7 @@ pmix_status_t pmix_server_connect(pmix_server_caddy_t *cd,
     int32_t cnt;
     pmix_status_t rc;
     pmix_proc_t *procs = NULL;
-    pmix_info_t *info = NULL, endpt;
+    pmix_info_t *info = NULL, endpt, *earlier;
     size_t nprocs, ninfo, ninf, nstrip;
     bool haveendpt, wantjob = false;
     pmix_server_trkr_t *trk;
@@ -846,15 +879,28 @@ pmix_status_t pmix_server_connect(pmix_server_caddy_t *cd,
             }
         }
 
-        /* this process's own contribution, built from what it has committed */
+        /* This process's own contribution, built from what it has
+         * committed. There is one for the rank, however many calls it
+         * makes, and it is the newest: it may have committed more since,
+         * or been lost and started again */
         rc = pmix_server_build_proc_info(cd->peer->info, false, &endpt, &haveendpt);
         if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
             goto trkerr;
         }
         if (haveendpt) {
-            rc = add_trk_info(trk, &endpt);
-            PMIX_INFO_DESTRUCT(&endpt);
+            earlier = has_contributed(trk, cd->peer)
+                          ? find_proc_info(trk, &cd->peer->info->pname) : NULL;
+            if (NULL != earlier && !trk->host_called) {
+                PMIX_INFO_DESTRUCT(earlier);
+                memcpy(earlier, &endpt, sizeof(pmix_info_t));
+                rc = PMIX_SUCCESS;
+            } else if (NULL == earlier) {
+                rc = add_trk_info(trk, &endpt);
+                PMIX_INFO_DESTRUCT(&endpt);
+            } else {
+                PMIX_INFO_DESTRUCT(&endpt);
+            }
             if (PMIX_SUCCESS != rc) {
                 goto trkerr;
             }

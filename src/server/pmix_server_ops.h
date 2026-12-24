@@ -141,8 +141,6 @@ typedef struct {
     pmix_list_item_t super;
     pmix_peer_t *peer;
     bool enviro_events;
-    pmix_proc_t *affected;
-    size_t naffected;
     /* identifies the registration message that added this entry - a
      * peer may hold several entries for one code, and a registration
      * the host refuses removes only its own */

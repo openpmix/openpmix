@@ -71,6 +71,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "cost.h"
+
 #define NS_A   "grpmbr-a"
 #define NS_B   "grpmbr-b"
 /* a job whose ranks are 0, 2 and 3 - as one that has shrunk from four,
@@ -304,6 +306,72 @@ static void test_expand(void)
     rc = pmix_server_grp_expand(in, 1, &out, &nout);
     report("a member job of unknown size cannot be counted", PMIX_ERR_NOT_FOUND == rc);
     pmix_server_grp_drop("exp2");
+}
+
+/* the same group named many times, and each of its members by rank */
+static void expand_many(size_t n, void *arg)
+{
+    pmix_proc_t *mbrs, *in, *out = NULL;
+    size_t i, nout = 0;
+
+    PMIX_HIDE_UNUSED_PARAMS(arg);
+    PMIX_PROC_CREATE(mbrs, n);
+    PMIX_PROC_CREATE(in, 2 * n);
+    for (i = 0; i < n; i++) {
+        PMIX_LOAD_PROCID(&mbrs[i], "grpmbr-elsewhere", i);
+        PMIX_LOAD_PROCID(&in[i], "many", (0 == i % 2) ? PMIX_RANK_WILDCARD : i);
+        PMIX_LOAD_PROCID(&in[n + i], "many", n - 1 - i);
+    }
+    pmix_server_grp_record("many", mbrs, n, SIZE_MAX, false, false);
+    if (PMIX_SUCCESS != pmix_server_grp_expand(in, 2 * n, &out, &nout) || n != nout) {
+        ++nfail;
+    }
+    PMIX_PROC_FREE(out, nout);
+    pmix_server_grp_drop("many");
+    PMIX_PROC_FREE(mbrs, n);
+    PMIX_PROC_FREE(in, 2 * n);
+}
+
+/* many groups held, each looked for, and swept as their one member here
+ * leaves them */
+static void hold_many(size_t n, void *arg)
+{
+    pmix_proc_t mbrs[2];
+    char id[32];
+    size_t i;
+
+    PMIX_HIDE_UNUSED_PARAMS(arg);
+    PMIX_LOAD_PROCID(&mbrs[0], NS_A, 0);
+    PMIX_LOAD_PROCID(&mbrs[1], "grpmbr-elsewhere", 0);
+    for (i = 0; i < n; i++) {
+        snprintf(id, sizeof(id), "held-%zu", i);
+        pmix_server_grp_record(id, mbrs, 2, i, false, false);
+    }
+    for (i = 0; i < n; i++) {
+        snprintf(id, sizeof(id), "held-%zu", i);
+        if (NULL == pmix_server_grp_find(id) || i != pmix_server_grp_find(id)->ctxid) {
+            ++nfail;
+        }
+    }
+    for (i = 0; i < n; i++) {
+        snprintf(id, sizeof(id), "held-%zu", i);
+        if (0 == i % 2) {
+            pmix_server_grp_remove_member(id, &mbrs[0]);
+        } else {
+            pmix_server_grp_drop(id);
+        }
+        if (NULL != pmix_server_grp_find(id)) {
+            ++nfail;
+        }
+    }
+}
+
+static void test_many(void)
+{
+    report("the cost of expanding a list follows what it names",
+           cost_follows_input("expanding groups", expand_many, 256, NULL));
+    report("the cost of finding groups follows how many are looked for",
+           cost_follows_input("finding groups", hold_many, 512, NULL));
 }
 
 static void test_leave_sweep(pmix_peer_t *a0, pmix_peer_t *a1)
@@ -820,6 +888,7 @@ int main(int argc, char **argv)
 
     test_record();
     test_expand();
+    test_many();
     test_leave_sweep(a0, a1);
     test_host_events();
     test_participants(a1);

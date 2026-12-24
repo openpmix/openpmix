@@ -83,6 +83,16 @@ PMIX_EXPORT void pmix_pstat_base_peer_lost(struct pmix_peer_t *peer);
  * progress thread, which is where ops are added and removed. */
 PMIX_EXPORT pmix_status_t pmix_pstat_base_may_add(const pmix_proc_t *requestor);
 
+/* The devices a request names, each once. "names" is NULL if it names none,
+ * and otherwise can be searched with PMIx_Argv_idx() */
+typedef struct {
+    char **names;
+    size_t n;
+    size_t size;              /* of "names" */
+    uint64_t seed;
+    pmix_hash_table_t *seen;  /* those in "names" */
+} pmix_pstat_names_t;
+
 typedef struct {
     bool cmdline;
     bool pctcpu;
@@ -200,8 +210,8 @@ struct pmix_pstat_op_t {
     uint32_t rate;
     pmix_status_t eventcode;
     pmix_list_t targets;  // pmix_pstat_target_t: the processes to sample
-    char **disks;
-    char **nets;
+    pmix_pstat_names_t disks;
+    pmix_pstat_names_t nets;
     pmix_procstats_t pstats;
     pmix_dkstats_t dkstats;
     pmix_netstats_t netstats;
@@ -317,10 +327,12 @@ PMIX_EXPORT pmix_status_t pmix_pstat_base_pids_of(uid_t uid, pid_t **pids, size_
 PMIX_EXPORT void pmix_pstat_parse_procstats(pmix_procstats_t *pst,
                                             pmix_info_t *info, size_t sz);
 
-PMIX_EXPORT void pmix_pstat_parse_dkstats(char ***disks, pmix_dkstats_t *dkst,
+PMIX_EXPORT void pmix_pstat_free_names(pmix_pstat_names_t *names);
+
+PMIX_EXPORT void pmix_pstat_parse_dkstats(pmix_pstat_names_t *disks, pmix_dkstats_t *dkst,
                                           pmix_info_t *info, size_t sz);
 
-PMIX_EXPORT void pmix_pstat_parse_netstats(char ***nets, pmix_netstats_t *netst,
+PMIX_EXPORT void pmix_pstat_parse_netstats(pmix_pstat_names_t *nets, pmix_netstats_t *netst,
                                            pmix_info_t *info, size_t sz);
 
 PMIX_EXPORT void pmix_pstat_parse_ndstats(pmix_ndstats_t *ndst,

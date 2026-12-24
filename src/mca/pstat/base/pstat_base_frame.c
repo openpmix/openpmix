@@ -190,12 +190,22 @@ static void opcon(pmix_pstat_op_t *p)
     p->active = false;
     p->rate = 0;
     PMIX_CONSTRUCT(&p->targets, pmix_list_t);
-    p->disks = NULL;
-    p->nets = NULL;
+    memset(&p->disks, 0, sizeof(p->disks));
+    memset(&p->nets, 0, sizeof(p->nets));
     PMIX_PROCSTATS_INIT(&p->pstats);
     PMIX_NDSTATS_INIT(&p->ndstats);
     PMIX_NETSTATS_INIT(&p->netstats);
     PMIX_DKSTATS_INIT(&p->dkstats);
+}
+void pmix_pstat_free_names(pmix_pstat_names_t *p)
+{
+    if (NULL != p->names) {
+        PMIx_Argv_free(p->names);
+    }
+    if (NULL != p->seen) {
+        PMIX_RELEASE(p->seen);
+    }
+    memset(p, 0, sizeof(*p));
 }
 static void opdes(pmix_pstat_op_t *p)
 {
@@ -207,12 +217,8 @@ static void opdes(pmix_pstat_op_t *p)
     }
     free(p->hostname);
     PMIX_LIST_DESTRUCT(&p->targets);
-    if (NULL != p->disks) {
-        PMIx_Argv_free(p->disks);
-    }
-    if (NULL != p->nets) {
-        PMIx_Argv_free(p->nets);
-    }
+    pmix_pstat_free_names(&p->disks);
+    pmix_pstat_free_names(&p->nets);
 }
 PMIX_CLASS_INSTANCE(pmix_pstat_op_t,
                     pmix_list_item_t,

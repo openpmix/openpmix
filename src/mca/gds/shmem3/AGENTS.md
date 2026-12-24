@@ -1192,7 +1192,10 @@ retired (see the `is_tsafe` section) rather than released.
   qualifiers (`pmix_gds_shmem3_store_qualified()`). The contribution is
   then stored on top. `get_modex_sizing_data()` adds what the chain
   holds (`measure_chain()`) to the contribution's estimate, so the
-  replay is in the segment's size. Leaving tombstoned keys out is
+  replay is in the segment's size. Both loops run between
+  `pmix_hash_fill_begin()` and `pmix_hash_fill_end()`, which give the
+  storing of each rank's values an index on this server's heap; nothing
+  of it is in the segment. Leaving tombstoned keys out is
   load-bearing: a tombstone shadows generations up to the one it was
   made at, and the whole generation's number is newer than that.
 - **Local.** The server's own `hash` store holds the current value of

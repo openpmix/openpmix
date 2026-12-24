@@ -400,6 +400,50 @@ static pmix_status_t commit(pmix_peer_t *peer, pmix_buffer_t *buf)
     return rc;
 }
 
+/* Whether two lists of "n" name the same procs. A caller may give the list
+ * in an order of its own, and may name a proc more than once. */
+static bool same_participants(const pmix_proc_t *a, const pmix_proc_t *b, size_t n)
+{
+    pmix_proc_set_t in_a, in_b;
+    bool same = false;
+    size_t i;
+
+    for (i = 0; i < n; i++) {
+        if (a[i].rank != b[i].rank || 0 != strncmp(a[i].nspace, b[i].nspace, PMIX_MAX_NSLEN)) {
+            break;
+        }
+    }
+    if (i == n) {
+        return true;
+    }
+    if (1 == n) {
+        return false;
+    }
+    if (PMIX_SUCCESS != pmix_proc_set_init(&in_a, n, false)) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        return false;
+    }
+    if (PMIX_SUCCESS != pmix_proc_set_init(&in_b, n, false)) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        pmix_proc_set_fini(&in_a);
+        return false;
+    }
+    for (i = 0; i < n; i++) {
+        /* neither set grows past the size it was made for */
+        (void) pmix_proc_set_add(&in_a, a[i].nspace, a[i].rank, i);
+    }
+    for (i = 0; i < n; i++) {
+        if (!pmix_proc_set_has(&in_a, b[i].nspace, b[i].rank, NULL)) {
+            break;
+        }
+        (void) pmix_proc_set_add(&in_b, b[i].nspace, b[i].rank, i);
+    }
+    same = (i == n && in_a.nprocs == in_b.nprocs);
+    pmix_proc_set_fini(&in_a);
+    pmix_proc_set_fini(&in_b);
+    return same;
+}
+
 /* get an existing object for tracking LOCAL participation in a collective
  * operation such as "fence". The only way this function can be
  * called is if at least one local client process is participating
@@ -421,11 +465,10 @@ pmix_server_trkr_t *pmix_server_get_tracker(char *id, pmix_proc_t *procs,
 {
     pmix_server_trkr_t *trk;
     size_t i, j, sz;
-    size_t matches;
     pmix_proclist_t *p;
     pmix_proc_t *ptr;
     pmix_list_t cache;
-    bool found;
+    pmix_proc_set_t set;
 
     pmix_output_verbose(5, pmix_server_globals.fence_output,
                         "pmix_server_get_tracker called with %d procs",
@@ -465,31 +508,37 @@ pmix_server_trkr_t *pmix_server_get_tracker(char *id, pmix_proc_t *procs,
                 /* update tracked procs to include the given ones,
                  * filtered to only keep unique entries */
                 if (NULL != procs) {
-                    for (i=0; i < nprocs; i++) {
-                        found = false;
-                        for (j=0; j < trk->npcs; j++) {
-                            if (PMIX_CHECK_PROCID(&procs[i], &trk->pcs[j])) {
-                                // match - can ignore it
-                                found = true;
-                                break;
-                            }
+                    if (PMIX_SUCCESS != pmix_proc_set_init(&set, trk->npcs, true)) {
+                        /* hand back the tracker without the new
+                         * participants, as the allocation failures below
+                         * do - returning NULL would have the caller create
+                         * a second tracker for an id that already has one */
+                        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+                        PMIX_LIST_DESTRUCT(&cache);
+                        return trk;
+                    }
+                    /* the set does not grow past the size it was made for */
+                    for (j = 0; j < trk->npcs; j++) {
+                        (void) pmix_proc_set_add(&set, trk->pcs[j].nspace, trk->pcs[j].rank, j);
+                    }
+                    for (j = 0; j < nprocs; j++) {
+                        if (pmix_proc_set_match(&set, procs[j].nspace, procs[j].rank, NULL)) {
+                            // match - can ignore it
+                            continue;
                         }
-                        if (!found) {
-                            // new proc, so we need to add it
-                            p = PMIX_NEW(pmix_proclist_t);
-                            if (NULL == p) {
-                                /* hand back the tracker without the new
-                                 * participants, as the allocation failure
-                                 * below does - returning NULL would have
-                                 * the caller create a second tracker for
-                                 * an id that already has one */
-                                PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
-                                PMIX_LIST_DESTRUCT(&cache);
-                                return trk;
-                            }
-                            memcpy(&p->proc, &procs[i], sizeof(pmix_proc_t));
-                            pmix_list_append(&cache, &p->super);
+                        // new proc, so we need to add it
+                        p = PMIX_NEW(pmix_proclist_t);
+                        if (NULL == p) {
+                            break;
                         }
+                        memcpy(&p->proc, &procs[j], sizeof(pmix_proc_t));
+                        pmix_list_append(&cache, &p->super);
+                    }
+                    pmix_proc_set_fini(&set);
+                    if (j < nprocs) {
+                        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+                        PMIX_LIST_DESTRUCT(&cache);
+                        return trk;
                     }
                 }
                 i = pmix_list_get_size(&cache);
@@ -529,21 +578,7 @@ pmix_server_trkr_t *pmix_server_get_tracker(char *id, pmix_proc_t *procs,
             if (type != trk->type) {
                 continue;
             }
-            matches = 0;
-            if (NULL != procs) {
-                for (i = 0; i < nprocs; i++) {
-                    /* the procs may be in different order, so we have
-                     * to do an exhaustive search */
-                    for (j = 0; j < trk->npcs; j++) {
-                        if (0 == strcmp(procs[i].nspace, trk->pcs[j].nspace)
-                            && procs[i].rank == trk->pcs[j].rank) {
-                            ++matches;
-                            break;
-                        }
-                    }
-                }
-            }
-            if (trk->npcs == matches) {
+            if (same_participants(procs, trk->pcs, nprocs)) {
                 return trk;
             }
         }
@@ -634,6 +669,10 @@ pmix_server_trkr_t *pmix_server_new_tracker(char *id, pmix_proc_t *procs,
     all_def = true;
     PMIX_LOAD_NSPACE(first, NULL);
     for (i = 0; i < nprocs; i++) {
+        /* what follows is about the nspace, not the proc */
+        if (0 < i && 0 == strncmp(procs[i].nspace, procs[i - 1].nspace, PMIX_MAX_NSLEN)) {
+            continue;
+        }
         /* is this nspace known to us? */
         nptr = NULL;
         PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
@@ -736,6 +775,13 @@ bool pmix_server_proclist_remove(pmix_list_t *list, const char *nspace, pmix_ran
     return true;
 }
 
+static int compare_ranks(const void *a, const void *b)
+{
+    const pmix_rank_t x = *(const pmix_rank_t *) a, y = *(const pmix_rank_t *) b;
+
+    return (x > y) - (x < y);
+}
+
 /* How many of a namespace's procs on this node are among a collective's
  * participants - which is how many contributions the collective's local
  * phase has to wait for from that namespace.
@@ -766,8 +812,9 @@ bool pmix_server_count_local_participants(const pmix_proc_t *pcs, size_t npcs,
                                           pmix_list_t *excluded)
 {
     pmix_rank_info_t *rinfo;
-    size_t i;
-    bool any = false, wildcard = false;
+    pmix_rank_t *named;
+    size_t i, nnamed = 0;
+    bool wildcard = false;
 
     *count = 0;
     for (i = 0; i < npcs; i++) {
@@ -779,7 +826,7 @@ bool pmix_server_count_local_participants(const pmix_proc_t *pcs, size_t npcs,
             wildcard = true;
             break;
         }
-        any = true;
+        ++nnamed;
     }
     if (wildcard) {
         if (SIZE_MAX == nptr->nlocalprocs) {
@@ -795,30 +842,73 @@ bool pmix_server_count_local_participants(const pmix_proc_t *pcs, size_t npcs,
         }
         return true;
     }
-    if (!any) {
+    if (0 == nnamed) {
         return true;
     }
     if (!nptr->all_registered) {
         return false;
     }
+    named = (pmix_rank_t *) malloc(nnamed * sizeof(pmix_rank_t));
+    if (NULL == named) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        return false;
+    }
+    nnamed = 0;
+    for (i = 0; i < npcs; i++) {
+        if (0 == strncmp(pcs[i].nspace, nptr->nspace, PMIX_MAX_NSLEN)) {
+            named[nnamed++] = pcs[i].rank;
+        }
+    }
+    qsort(named, nnamed, sizeof(pmix_rank_t), compare_ranks);
     /* walk our procs rather than the participants, so that each is
      * counted once however many times the list names it */
     PMIX_LIST_FOREACH (rinfo, &nptr->ranks, pmix_rank_info_t) {
-        for (i = 0; i < npcs; i++) {
-            if (pcs[i].rank == rinfo->pname.rank &&
-                0 == strncmp(pcs[i].nspace, nptr->nspace, PMIX_MAX_NSLEN)) {
-                if (rinfo->lost) {
-                    if (NULL != excluded) {
-                        pmix_server_proclist_add(excluded, nptr->nspace, rinfo->pname.rank);
-                    }
-                } else {
-                    ++(*count);
-                }
-                break;
-            }
+        if (NULL == bsearch(&rinfo->pname.rank, named, nnamed, sizeof(pmix_rank_t),
+                            compare_ranks)) {
+            continue;
+        }
+        if (!rinfo->lost) {
+            ++(*count);
+        } else if (NULL != excluded) {
+            pmix_server_proclist_add(excluded, nptr->nspace, rinfo->pname.rank);
         }
     }
+    free(named);
     return true;
+}
+
+/* Whether every proc the list names in this namespace is on this node */
+static bool all_local(const pmix_proc_t *pcs, size_t npcs, pmix_namespace_t *nptr)
+{
+    pmix_rank_info_t *rinfo;
+    pmix_rank_t *here = NULL;
+    size_t i, nhere = 0;
+    bool answer = true;
+
+    if (0 < pmix_list_get_size(&nptr->ranks)) {
+        here = (pmix_rank_t *) malloc(pmix_list_get_size(&nptr->ranks) * sizeof(pmix_rank_t));
+        if (NULL == here) {
+            PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+            return false;
+        }
+        PMIX_LIST_FOREACH (rinfo, &nptr->ranks, pmix_rank_info_t) {
+            here[nhere++] = rinfo->pname.rank;
+        }
+        qsort(here, nhere, sizeof(pmix_rank_t), compare_ranks);
+    }
+    for (i = 0; answer && i < npcs; i++) {
+        if (0 != strncmp(pcs[i].nspace, nptr->nspace, PMIX_MAX_NSLEN)) {
+            continue;
+        }
+        if (PMIX_RANK_WILDCARD == pcs[i].rank) {
+            answer = (nptr->nprocs == nptr->nlocalprocs);
+        } else {
+            answer = (NULL != here && NULL != bsearch(&pcs[i].rank, here, nhere,
+                                                      sizeof(pmix_rank_t), compare_ranks));
+        }
+    }
+    free(here);
+    return answer;
 }
 
 /* Count one namespace's local participants into a tracker, once.
@@ -856,9 +946,8 @@ bool pmix_server_trk_count_nspace(pmix_server_trkr_t *trk, pmix_namespace_t *npt
 {
     pmix_server_caddy_t *cd;
     pmix_nspace_caddy_t *nm;
-    pmix_rank_info_t *rinfo;
     size_t i, addend = 0;
-    bool found, any = false;
+    bool any = false;
 
     if (NULL == trk || NULL == nptr || NULL == nptr->nspace || NULL == trk->pcs) {
         return true;
@@ -892,26 +981,8 @@ bool pmix_server_trk_count_nspace(pmix_server_trkr_t *trk, pmix_namespace_t *npt
 
     /* what this namespace contributes is now fixed; note whether any of
      * it lies off this node */
-    for (i = 0; i < trk->npcs; i++) {
-        if (0 != strncmp(trk->pcs[i].nspace, nptr->nspace, PMIX_MAX_NSLEN)) {
-            continue;
-        }
-        if (PMIX_RANK_WILDCARD == trk->pcs[i].rank) {
-            if (nptr->nprocs != nptr->nlocalprocs) {
-                trk->local = false;
-            }
-            continue;
-        }
-        found = false;
-        PMIX_LIST_FOREACH (rinfo, &nptr->ranks, pmix_rank_info_t) {
-            if (trk->pcs[i].rank == rinfo->pname.rank) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            trk->local = false;
-        }
+    if (trk->local && !all_local(trk->pcs, trk->npcs, nptr)) {
+        trk->local = false;
     }
 
     nm = PMIX_NEW(pmix_nspace_caddy_t);
