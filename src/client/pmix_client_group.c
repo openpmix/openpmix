@@ -66,7 +66,7 @@
 #include "src/client/pmix_client_ops.h"
 
 /* define a tracking object for group operations */
-typedef struct {
+typedef struct pmix_group_tracker {
     pmix_list_item_t super;
     pmix_lock_t lock;
     pmix_status_t status;
@@ -90,6 +90,9 @@ typedef struct {
     pmix_op_cbfunc_t opcbfunc;
     pmix_info_cbfunc_t cbfunc;
     void *cbdata;
+    /* for a request that a watch completes the caller of, that watch, with
+     * a reference on it: the server may refuse the request */
+    struct pmix_group_tracker *watch;
 } pmix_group_tracker_t;
 
 static void gtcon(pmix_group_tracker_t *p)
@@ -109,6 +112,7 @@ static void gtcon(pmix_group_tracker_t *p)
     p->cbfunc = NULL;
     p->opcbfunc = NULL;
     p->cbdata = NULL;
+    p->watch = NULL;
 }
 static void gtdes(pmix_group_tracker_t *p)
 {
@@ -126,6 +130,9 @@ static void gtdes(pmix_group_tracker_t *p)
         free(p->grpid);
         p->grpid = NULL;
     }
+    if (NULL != p->watch) {
+        PMIX_RELEASE(p->watch);
+    }
 }
 PMIX_CLASS_INSTANCE(pmix_group_tracker_t, pmix_list_item_t, gtcon, gtdes);
 
@@ -139,7 +146,7 @@ typedef struct {
     pmix_group_tracker_t *watch;
     pmix_buffer_t *msg;
     pmix_ptl_cbfunc_t sendfn;
-    pmix_object_t *sendcbdata;
+    pmix_group_tracker_t *sendcbdata;
     /* the caller's completion, copied so a failed registration can still
      * report to it after the watch holding the original is gone */
     pmix_info_cbfunc_t cbfunc;
@@ -1130,7 +1137,7 @@ PMIX_EXPORT pmix_status_t PMIx_Group_invite_nb(const char grp[], const pmix_proc
      * fire on when the leader is us. */
     ws->msg = msg;
     ws->sendfn = invite_cbfunc;
-    ws->sendcbdata = (pmix_object_t *) cb;
+    ws->sendcbdata = cb;
     rc = setup_leader_watch(grp, &pmix_globals.myid, cbfunc, cbdata, ws);
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
         /* nothing was handed off, so nothing will complete - and an error
@@ -1295,6 +1302,18 @@ static void join_complete(pmix_group_tracker_t *cb, pmix_status_t status,
     }
 }
 
+/* The construct will have no outcome for this watch to see: complete the
+ * caller with the reason, unless an outcome was here first */
+static void watch_failed(pmix_group_tracker_t *cb, pmix_status_t status)
+{
+    if (cb->completed) {
+        return;
+    }
+    cb->completed = true;
+    join_complete(cb, status, NULL, 0);
+    watch_teardown(cb);
+}
+
 /* Exactly this process: a wildcard nspace or rank names nobody in
  * particular, so PMIX_CHECK_PROCID's leniency is wrong here */
 static bool same_proc(const pmix_proc_t *a, const pmix_proc_t *b)
@@ -1428,6 +1447,14 @@ static void leader_watch_observer(pmix_status_t status, const pmix_proc_t *sourc
         return;
     }
 
+    /* the outcome comes through our server, so without it there is none */
+    if (PMIX_ERR_LOST_CONNECTION == status) {
+        if (!pmix_atomic_check_bool(&pmix_globals.connected)) {
+            watch_failed(cb, PMIX_ERR_UNREACH);
+        }
+        return;
+    }
+
     /* the affected proc reaches us either as the chain's affected list or as
      * a directive in the info array, depending on how it was generated */
     if (NULL != affected && 0 < naffected) {
@@ -1540,15 +1567,15 @@ static void watch_send_regcb(pmix_status_t status, size_t refid, void *cbdata)
         return;
     }
 
+    /* the reply completes the caller if the server refuses the request */
+    PMIX_RETAIN(cb);
+    ws->sendcbdata->watch = cb;
     PMIX_PTL_SEND_RECV(rc, pmix_client_globals.myserver, ws->msg, ws->sendfn,
                        (void *) ws->sendcbdata);
     if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
         PMIX_RELEASE(ws->msg);
         PMIX_RELEASE(ws->sendcbdata);
-        if (!cb->completed) {
-            cb->completed = true;
-            join_complete(cb, rc, NULL, 0);
-        }
+        watch_failed(cb, rc);
     }
     PMIX_RELEASE(ws);
     /* the rest is the ordinary acknowledgement */
@@ -1583,7 +1610,8 @@ static pmix_status_t setup_leader_watch(const char *grp, const pmix_proc_t *lead
         PMIX_ERR_PROC_ABORTED,
         PMIX_ERR_PROC_TERM_WO_SYNC,
         PMIX_GROUP_CONSTRUCT_COMPLETE,
-        PMIX_GROUP_CONSTRUCT_ABORT
+        PMIX_GROUP_CONSTRUCT_ABORT,
+        PMIX_ERR_LOST_CONNECTION
     };
     size_t ncodes = sizeof(codes) / sizeof(codes[0]);
     pmix_status_t rc;
@@ -1847,7 +1875,7 @@ PMIX_EXPORT pmix_status_t PMIx_Group_join_nb(const char grp[], const pmix_proc_t
         }
         ws->msg = msg;
         ws->sendfn = join_cbfunc;
-        ws->sendcbdata = (pmix_object_t *) cb;
+        ws->sendcbdata = cb;
         rc = setup_leader_watch(grp, leader, cbfunc, cbdata, ws);
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
             /* nothing was handed off, so nothing will complete - report the
@@ -2444,24 +2472,37 @@ done:
     PMIX_RELEASE(cb);
 }
 
-/* The server has taken the invitation. Its outcome arrives later as an
- * event, which the watch armed above completes the caller from - so there
- * is nothing to report here beyond a failure to start. */
+/* The status our server answered a request with - or that it did not: a
+ * zero-byte buffer means the connection was lost */
+static pmix_status_t reply_status(pmix_buffer_t *buf)
+{
+    pmix_status_t rc, ret;
+    int32_t cnt = 1;
+
+    if (PMIX_UNLIKELY(NULL == buf)) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    if (PMIX_BUFFER_IS_EMPTY(buf)) {
+        return PMIX_ERR_UNREACH;
+    }
+    PMIX_BFROPS_UNPACK(rc, pmix_client_globals.myserver, buf, &ret, &cnt, PMIX_STATUS);
+    return (PMIX_SUCCESS == rc) ? ret : rc;
+}
+
+/* The server has taken the invitation, and its outcome arrives later as an
+ * event, which the watch armed above completes the caller from. If the
+ * server did not take it there is no outcome, so complete the caller here. */
 static void invite_cbfunc(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
                           pmix_buffer_t *buf, void *cbdata)
 {
     pmix_group_tracker_t *cb = (pmix_group_tracker_t *) cbdata;
-    pmix_status_t rc, ret;
-    int32_t cnt;
+    pmix_status_t ret;
 
     PMIX_HIDE_UNUSED_PARAMS(pr, hdr);
 
-    if (NULL != buf && !PMIX_BUFFER_IS_EMPTY(buf)) {
-        cnt = 1;
-        PMIX_BFROPS_UNPACK(rc, pmix_client_globals.myserver, buf, &ret, &cnt, PMIX_STATUS);
-        if (PMIX_SUCCESS == rc && PMIX_SUCCESS != ret) {
-            PMIX_ERROR_LOG(ret);
-        }
+    ret = reply_status(buf);
+    if (PMIX_SUCCESS != ret && NULL != cb->watch) {
+        watch_failed(cb->watch, ret);
     }
     PMIX_RELEASE(cb);
 }
@@ -2469,27 +2510,19 @@ static void invite_cbfunc(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
 /* The server has taken our accept/decline and raised the event for us. The
  * caller is completed here only when it is not waiting on the construct -
  * an acceptor that named a leader is completed by the leader watch, exactly
- * as it was when this response went out as our own notification. */
+ * as it was when this response went out as our own notification - or when
+ * the server did not take the answer, so the leader will not hear of it. */
 static void join_cbfunc(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
                         pmix_buffer_t *buf, void *cbdata)
 {
     pmix_group_tracker_t *cb = (pmix_group_tracker_t *) cbdata;
-    pmix_status_t rc, ret;
-    int32_t cnt;
+    pmix_status_t ret;
 
     PMIX_HIDE_UNUSED_PARAMS(pr, hdr);
 
-    if (PMIX_UNLIKELY(NULL == buf)) {
-        ret = PMIX_ERR_BAD_PARAM;
-    } else if (PMIX_BUFFER_IS_EMPTY(buf)) {
-        /* a zero-byte buffer means the connection was lost */
-        ret = PMIX_ERR_UNREACH;
-    } else {
-        cnt = 1;
-        PMIX_BFROPS_UNPACK(rc, pmix_client_globals.myserver, buf, &ret, &cnt, PMIX_STATUS);
-        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
-            ret = rc;
-        }
+    ret = reply_status(buf);
+    if (PMIX_SUCCESS != ret && NULL != cb->watch) {
+        watch_failed(cb->watch, ret);
     }
     op_cbfunc_rel(ret, cb);
 }

@@ -900,6 +900,11 @@ static void wait_cbfunc(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr, pmix_buffer
     pmix_output_verbose(1, pmix_globals.debug_output,
                         "pmix:client recv '%s'", (NULL == n2) ? "NULL" : n2);
 
+    /* an empty name is no namespace, and would match any we hold */
+    if (NULL != n2 && '\0' == n2[0]) {
+        free(n2);
+        n2 = NULL;
+    }
     if (NULL != n2) {
         /* protect length */
         pmix_strncpy(nspace, n2, PMIX_MAX_NSLEN);

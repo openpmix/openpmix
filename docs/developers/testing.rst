@@ -250,7 +250,7 @@ one.
      - Matching the participants of a collective, deciding when it is
        complete, and what happens when one is lost
    * - Groups
-     - ``run_grp*.pl``, ``group_event_source``, ``server_group*``,
+     - ``run_grp*.pl``, ``group_event_source``, ``invite_refused``, ``server_group*``,
        ``server_invite``
      - Construct and destruct, invite and join, decline, timeout, abort,
        and loss of a member or leader

@@ -971,6 +971,11 @@ PMIX_EXPORT pmix_status_t pmix_ptl_base_set_ports(const char *spec, char ***port
 PMIX_EXPORT pmix_status_t pmix_ptl_base_setup_fork(const pmix_proc_t *proc, char ***env);
 PMIX_EXPORT void pmix_ptl_base_send_handler(int sd, short flags, void *cbdata);
 
+/* recv() of what a socket has, up to size bytes, closing any descriptors
+ * that came with them: where the kernel does not discard those there is no
+ * room for (macOS), a plain recv() leaves them open with no way to find them */
+PMIX_EXPORT ssize_t pmix_ptl_base_recv_no_fds(int sd, void *buf, size_t size);
+
 /* Drain everything already queued for this peer onto its socket before that
  * socket is closed in an orderly teardown.  Bounded and best-effort - see
  * the definition. */

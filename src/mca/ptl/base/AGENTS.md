@@ -1858,7 +1858,11 @@ that bite:
     daemon) and drops every record lock the process holds on that file.
     macOS installs descriptors even into a read with no control buffer,
     where nothing could find them to close, so there they are taken and
-    closed (`PMIX_PTL_DISCARDS_UNREAD_FDS`). A
+    closed (`PMIX_PTL_DISCARDS_UNREAD_FDS`). It installs those that do
+    not fit in the control buffer as well, so the buffer has room for more
+    than a sender may attach (`PMIX_PTL_FDS_PER_RECV`). The bytes of a
+    connection request are read the same way
+    (`pmix_ptl_base_recv_no_fds()`). A
     batch the kernel truncated (`MSG_CTRUNC`) from one's server loses the
     connection: the payload would name descriptors that are gone.
   - `test/unit/ptl_fds.c` covers it.
@@ -1868,6 +1872,11 @@ that bite:
   upper half (set in the connection handler), the side that *initiated*
   takes the lower half (set by either connect path on completion). `UINT_MAX` is the
   wildcard the server posts to catch every client command.
+- **A message can outlive its connection.** It is delivered by an event of
+  its own, so the peer may have been torn down since it was read.
+  `process_msg` drops a message whose peer is marked `closed`, except one
+  from our own server or an `upstream` peer: what a server sent before it
+  went away - an event, a reply - is still wanted.
 - **A dynamic-tag recv is one-shot**; `process_msg` removes it after
   firing. The reserved tags below `PMIX_PTL_TAG_DYNAMIC` are persistent
   and are never removed.

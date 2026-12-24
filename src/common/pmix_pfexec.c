@@ -799,7 +799,9 @@ void pmix_pfexec_base_kill_proc(int sd, short args, void *cbdata)
             break;
         }
     }
-    if (NULL == child) {
+    /* one that has been reaped is only waiting for its output to end, and
+     * its pid may be another process's by now */
+    if (NULL == child || child->completed) {
         scd->lock->status = PMIX_SUCCESS;
         PMIX_WAKEUP_THREAD(scd->lock);
         PMIX_RELEASE(scd);
@@ -888,7 +890,9 @@ void pmix_pfexec_base_signal_proc(int sd, short args, void *cbdata)
             break;
         }
     }
-    if (NULL == child) {
+    /* one that has been reaped is only waiting for its output to end, and
+     * its pid may be another process's by now */
+    if (NULL == child || child->completed) {
         scd->lock->status = PMIX_SUCCESS;
         PMIX_WAKEUP_THREAD(scd->lock);
         PMIX_RELEASE(scd);
