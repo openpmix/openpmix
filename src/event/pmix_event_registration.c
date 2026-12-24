@@ -411,8 +411,8 @@ static pmix_status_t _add_hdlr(pmix_rshift_caddy_t *cd, pmix_list_t *xfer)
     if (0 < nactive) {
         pmix_output_verbose(2, pmix_client_globals.event_output,
                             "pmix: _add_hdlr registering with server");
-        rc = pmix_host_server.register_events(cd->codes, nactive, cd2->info, cd2->ninfo,
-                                              reg_cbfunc, cd2);
+        PMIX_HOST_UPCALL(rc, op, register_events, reg_cbfunc, cd2, cd->codes, nactive,
+                         cd2->info, cd2->ninfo);
         if (PMIX_SUCCESS == rc) {
             /* the host will call us back when the registration
              * completes - we will ack the requestor at that time */

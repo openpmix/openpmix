@@ -1505,9 +1505,8 @@ pmix_status_t pmix_server_iofreg(pmix_peer_t *peer, pmix_buffer_t *buf,
     cd->iofreq = req;
 
     /* ask the host to execute the request */
-    rc = pmix_host_server.iof_pull(cd->procs, cd->nprocs,
-                                   cd->info, cd->ninfo,
-                                   cd->channels, cbfunc, cd);
+    PMIX_HOST_UPCALL(rc, op, iof_pull, cbfunc, cd, cd->procs, cd->nprocs, cd->info, cd->ninfo,
+                     cd->channels);
     if (PMIX_OPERATION_SUCCEEDED == rc) {
         /* the host did it atomically - send the response. In
          * this particular case, we can just use the cbfunc
@@ -1699,9 +1698,8 @@ pmix_status_t pmix_server_iofdereg(pmix_peer_t *peer, pmix_buffer_t *buf,
     PMIX_RELEASE(req);
 
     /* tell the server to stop */
-    rc = pmix_host_server.iof_pull(cd->procs, cd->nprocs,
-                                   cd->info, cd->ninfo,
-                                   cd->channels, cbfunc, cd);
+    PMIX_HOST_UPCALL(rc, op, iof_pull, cbfunc, cd, cd->procs, cd->nprocs, cd->info, cd->ninfo,
+                     cd->channels);
     if (PMIX_OPERATION_SUCCEEDED == rc) {
         /* the host did it atomically - send the response. In
          * this particular case, we can just use the cbfunc
@@ -1869,9 +1867,9 @@ pmix_status_t pmix_server_iofstdin(pmix_peer_t *peer,
     /* pass the data to the host */
     pmix_strncpy(source.nspace, peer->nptr->nspace, PMIX_MAX_NSLEN);
     source.rank = peer->info->pname.rank;
-    if (PMIX_SUCCESS
-        != (rc = pmix_host_server.push_stdin(&source, cd->procs, cd->nprocs, cd->info, cd->ninfo,
-                                             cd->bo, stdcbfunc, cd))) {
+    PMIX_HOST_UPCALL(rc, op, push_stdin, stdcbfunc, cd, &source, cd->procs, cd->nprocs,
+                     cd->info, cd->ninfo, cd->bo);
+    if (PMIX_SUCCESS != rc) {
         if (PMIX_OPERATION_SUCCEEDED == rc) {
             /* the host completed atomically and will not call back - invoke
              * the callback ourselves (it sends the reply and releases cd)

@@ -1440,14 +1440,18 @@ static void cancel_cbfunc(pmix_status_t status, pmix_info_t *info, size_t ninfo,
  * false), so no host completion can be in flight for it. */
 static void abort_construct(grp_block_t *blk, pmix_status_t st)
 {
+    pmix_status_t rc;
+
     /* the local phase is ending - stop any pending local-phase timeout */
     if (blk->event_active) {
         pmix_event_del(&blk->ev);
         blk->event_active = false;
     }
     if (NULL != pmix_host_server.group) {
-        pmix_host_server.group(PMIX_GROUP_CANCEL, blk->id, NULL, 0, NULL, 0,
-                               cancel_cbfunc, NULL);
+        PMIX_HOST_UPCALL(rc, info, group, cancel_cbfunc, NULL, PMIX_GROUP_CANCEL, blk->id,
+                         NULL, 0, NULL, 0);
+        /* the construct ends whatever the host makes of it */
+        PMIX_HIDE_UNUSED_PARAMS(rc);
     }
     blk->host_called = true;
     grpcbfunc(st, NULL, 0, blk, NULL, NULL);
@@ -2269,8 +2273,8 @@ static void invite_complete(pmix_server_invite_t *inv)
              * reference of our own across the whole excursion - which
              * also keeps the directives alive for exactly that long */
             PMIX_RETAIN(inv);
-            rc = pmix_host_server.job_control(&inv->leader, NULL, 0, inv->ctxreq,
-                                              inv->nctxreq, invite_ctxid_cb, (void *) inv);
+            PMIX_HOST_UPCALL(rc, info, job_control, invite_ctxid_cb, inv, &inv->leader, NULL,
+                             0, inv->ctxreq, inv->nctxreq);
             if (PMIX_SUCCESS == rc) {
                 /* invite_ctxid_cb will announce */
                 return;
@@ -3328,8 +3332,8 @@ pmix_status_t pmix_server_group(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
         blk->host_called = true;
         blk->host_trk = trk;
         grp_set_participants(blk, &trk->info, &trk->ninfo);
-        rc = pmix_host_server.group(PMIX_GROUP_CONSTRUCT, blk->id, trk->pcs, trk->npcs,
-                                    trk->info, trk->ninfo, grpcbfunc, blk);
+        PMIX_HOST_UPCALL(rc, info, group, grpcbfunc, blk, PMIX_GROUP_CONSTRUCT, blk->id,
+                         trk->pcs, trk->npcs, trk->info, trk->ninfo);
         if (PMIX_SUCCESS == rc) {
             /* the host owes this block a completion - see the sweep in
              * _grpcbfunc, which must not free a block still owed one */
@@ -3421,8 +3425,8 @@ pmix_status_t pmix_server_group(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
     blk->host_called = true;
     blk->host_trk = trk;
     grp_set_participants(blk, &blk->info, &blk->ninfo);
-    rc = pmix_host_server.group(op, blk->id, trk->pcs, trk->npcs,
-                                blk->info, blk->ninfo, grpcbfunc, blk);
+    PMIX_HOST_UPCALL(rc, info, group, grpcbfunc, blk, op, blk->id, trk->pcs, trk->npcs,
+                     blk->info, blk->ninfo);
     if (PMIX_SUCCESS == rc) {
         /* the host owes this block a completion - see the sweep in
          * _grpcbfunc, which must not free a block still owed one */
@@ -3537,8 +3541,8 @@ handup:
     blk->host_called = true;
     blk->host_trk = trk;
     grp_set_participants(blk, &blk->info, &blk->ninfo);
-    rc = pmix_host_server.group(blk->grpop, blk->id, trk->pcs, trk->npcs,
-                                blk->info, blk->ninfo, grpcbfunc, blk);
+    PMIX_HOST_UPCALL(rc, info, group, grpcbfunc, blk, blk->grpop, blk->id, trk->pcs, trk->npcs,
+                     blk->info, blk->ninfo);
     if (PMIX_SUCCESS == rc) {
         /* the host owes this block a completion - see the sweep in
          * _grpcbfunc, which must not free a block still owed one */

@@ -191,9 +191,9 @@ pmix_status_t pmix_server_fabric_register(pmix_server_caddy_t *cd, pmix_buffer_t
     }
 
     /* ask the host to execute the request */
-    if (PMIX_SUCCESS
-        != (rc = pmix_host_server.fabric(&proc, PMIX_FABRIC_REQUEST_INFO, qcd->info, qcd->ninfo,
-                                         cbfunc, qcd))) {
+    PMIX_HOST_UPCALL(rc, info, fabric, cbfunc, qcd, &proc, PMIX_FABRIC_REQUEST_INFO, qcd->info,
+                     qcd->ninfo);
+    if (PMIX_SUCCESS != rc) {
         goto exit;
     }
     return PMIX_SUCCESS;
@@ -281,9 +281,9 @@ pmix_status_t pmix_server_fabric_update(pmix_server_caddy_t *cd, pmix_buffer_t *
     }
 
     /* ask the host to execute the request */
-    if (PMIX_SUCCESS
-        != (rc = pmix_host_server.fabric(&proc, PMIX_FABRIC_UPDATE_INFO, qcd->info, qcd->ninfo,
-                                         cbfunc, qcd))) {
+    PMIX_HOST_UPCALL(rc, info, fabric, cbfunc, qcd, &proc, PMIX_FABRIC_UPDATE_INFO, qcd->info,
+                     qcd->ninfo);
+    if (PMIX_SUCCESS != rc) {
         goto exit;
     }
     return PMIX_SUCCESS;

@@ -207,6 +207,7 @@ static bool pack_ids = false;
 static bool fence_accept = false;
 static int fence_calls = 0;
 static void *fence_cbdata = NULL;
+static pmix_modex_cbfunc_t fence_answer = NULL;
 /* with fence_collect the handler is asked to collect, and an accepting
  * stub keeps the bucket it is handed - it is the host's on the call */
 static bool fence_collect = false;
@@ -219,7 +220,6 @@ static pmix_status_t stub_fence_nb(const pmix_proc_t procs[], size_t nprocs,
                                    pmix_modex_cbfunc_t cbfunc, void *cbdata)
 {
     (void) procs;
-    (void) cbfunc;
 
     fence_fired = true;
     fence_nprocs = nprocs;
@@ -255,6 +255,7 @@ static pmix_status_t stub_fence_nb(const pmix_proc_t procs[], size_t nprocs,
     }
     ++fence_calls;
     fence_cbdata = cbdata;
+    fence_answer = cbfunc;
     /* the blob is ours from this call on, whatever we answer (see
      * pmix_server_fencenb_fn_t): keep it, or free it */
     if (fence_accept && fence_collect) {
@@ -1664,7 +1665,7 @@ static pmix_status_t collecting_fence(pmix_status_t completion, bool *reached)
     progress_barrier();
     *reached = (PMIX_SUCCESS == rc && 1 == fence_calls && NULL != fence_cbdata);
     if (NULL != fence_cbdata) {
-        pmix_server_modex_cbfunc(completion, NULL, 0, fence_cbdata, NULL, NULL);
+        fence_answer(completion, NULL, 0, fence_cbdata, NULL, NULL);
         progress_barrier();
     }
     while (NULL != (reply = take_queued_reply())) {
@@ -2572,7 +2573,7 @@ int main(int argc, char **argv)
         /* resolve it once, which is all the host was ever asked for, and
          * let the completion answer both caddies and free the tracker */
         if (NULL != fence_cbdata) {
-            pmix_server_modex_cbfunc(PMIX_SUCCESS, NULL, 0, fence_cbdata, NULL, NULL);
+            fence_answer(PMIX_SUCCESS, NULL, 0, fence_cbdata, NULL, NULL);
             progress_barrier();
         }
         /* drain what the completion queued for our socket-less peer */
@@ -2622,7 +2623,7 @@ int main(int argc, char **argv)
         report("a fence already with the host is not expired again", PMIX_ERR_NOT_FOUND == rc);
 
         if (NULL != fence_cbdata) {
-            pmix_server_modex_cbfunc(PMIX_ERR_TIMEOUT, NULL, 0, fence_cbdata, NULL, NULL);
+            fence_answer(PMIX_ERR_TIMEOUT, NULL, 0, fence_cbdata, NULL, NULL);
             progress_barrier();
         }
         report("the host's completion answers the member that called",

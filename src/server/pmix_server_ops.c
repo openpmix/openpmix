@@ -240,13 +240,11 @@ pmix_status_t pmix_server_abort(pmix_peer_t *peer, pmix_buffer_t *buf,
         if (PMIX_SUCCESS != rc) {
             goto error;
         }
-        rc = pmix_host_server.abort2(&proc, peer->info->server_object, cd->status,
-                                     cd->nspace, cd->procs, cd->nprocs,
-                                     cd->info, cd->ninfo, abcbfn, cd);
+        PMIX_HOST_UPCALL(rc, op, abort2, abcbfn, cd, &proc, peer->info->server_object,
+                         cd->status, cd->nspace, cd->procs, cd->nprocs, cd->info, cd->ninfo);
     } else if (NULL != pmix_host_server.abort) {
-        rc = pmix_host_server.abort(&proc, peer->info->server_object, cd->status,
-                                    cd->nspace, cd->procs, cd->nprocs,
-                                    abcbfn, cd);
+        PMIX_HOST_UPCALL(rc, op, abort, abcbfn, cd, &proc, peer->info->server_object,
+                         cd->status, cd->nspace, cd->procs, cd->nprocs);
     } else {
         rc = PMIX_ERR_NOT_SUPPORTED;
         goto error;
@@ -892,7 +890,7 @@ pmix_status_t pmix_server_publish(pmix_peer_t *peer, pmix_buffer_t *buf,
     /* call the local server */
     pmix_strncpy(proc.nspace, peer->info->pname.nspace, PMIX_MAX_NSLEN);
     proc.rank = peer->info->pname.rank;
-    rc = pmix_host_server.publish(&proc, cd->info, cd->ninfo, opcbfunc, cd);
+    PMIX_HOST_UPCALL(rc, op, publish, opcbfunc, cd, &proc, cd->info, cd->ninfo);
 
 cleanup:
     if (PMIX_SUCCESS != rc) {
@@ -1055,7 +1053,7 @@ pmix_status_t pmix_server_lookup(pmix_peer_t *peer, pmix_buffer_t *buf,
     /* call the local server */
     pmix_strncpy(proc.nspace, peer->info->pname.nspace, PMIX_MAX_NSLEN);
     proc.rank = peer->info->pname.rank;
-    rc = pmix_host_server.lookup(&proc, cd->keys, cd->info, cd->ninfo, lkcbfunc, cd);
+    PMIX_HOST_UPCALL(rc, lookup, lookup, lkcbfunc, cd, &proc, cd->keys, cd->info, cd->ninfo);
     /* PMIX_OPERATION_SUCCEEDED cannot express this operation's result -
      * the published data that was asked for, which comes back through the
      * callback we always supply. Left alone it would reach the requesting
@@ -1170,7 +1168,7 @@ pmix_status_t pmix_server_unpublish(pmix_peer_t *peer, pmix_buffer_t *buf,
     /* call the local server */
     pmix_strncpy(proc.nspace, peer->info->pname.nspace, PMIX_MAX_NSLEN);
     proc.rank = peer->info->pname.rank;
-    rc = pmix_host_server.unpublish(&proc, cd->keys, cd->info, cd->ninfo, opcbfunc, cd);
+    PMIX_HOST_UPCALL(rc, op, unpublish, opcbfunc, cd, &proc, cd->keys, cd->info, cd->ninfo);
 
 cleanup:
     if (PMIX_SUCCESS != rc) {
@@ -1669,9 +1667,8 @@ pmix_status_t pmix_server_spawn(pmix_peer_t *peer, pmix_buffer_t *buf,
         }
         /* call the local server */
         PMIX_LOAD_PROCID(&proc, peer->info->pname.nspace, peer->info->pname.rank);
-        rc = pmix_host_server.spawn(&proc, cd->info, cd->ninfo,
-                                    cd->apps, cd->napps,
-                                    pmix_server_spcbfunc, cd);
+        PMIX_HOST_UPCALL(rc, spawn, spawn, pmix_server_spcbfunc, cd, &proc, cd->info,
+                         cd->ninfo, cd->apps, cd->napps);
         /* PMIX_OPERATION_SUCCEEDED cannot express this operation's result -
          * the namespace of the job that was started, which comes back
          * through the callback we always supply. Left alone it would reach
@@ -1725,4 +1722,287 @@ cleanup:
         PMIX_RELEASE(cd);
     }
     return rc;
+}
+
+/**** WHAT THE HOST IS ASKED - see pmix_server_ops.h ****/
+
+typedef struct {
+    union {
+        pmix_op_cbfunc_t op;
+        pmix_info_cbfunc_t info;
+        pmix_modex_cbfunc_t modex;
+        pmix_lookup_cbfunc_t lookup;
+        pmix_spawn_cbfunc_t spawn;
+        pmix_credential_cbfunc_t cred;
+        pmix_validation_cbfunc_t valid;
+    } cbfunc;
+    void *cbdata;
+} host_request_t;
+
+/* an answer being delivered, on the stack of the thread delivering it */
+typedef struct host_answer {
+    struct host_answer *next;
+    pthread_t thread;
+    host_request_t req;
+} host_answer_t;
+
+static pthread_mutex_t host_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t host_cond = PTHREAD_COND_INITIALIZER;
+static host_answer_t *host_answers = NULL;
+static pmix_hash_table_t host_requests;
+static bool host_requests_open = false;
+/* never starts over, so that an old answer cannot find a new record */
+static uintptr_t host_last_request = 0;
+
+void pmix_host_requests_open(void)
+{
+    pthread_mutex_lock(&host_lock);
+    if (!host_requests_open) {
+        PMIX_CONSTRUCT(&host_requests, pmix_hash_table_t);
+        pmix_hash_table_init(&host_requests, 256);
+        host_requests_open = true;
+    }
+    pthread_mutex_unlock(&host_lock);
+}
+
+/* with the lock held: is another thread delivering an answer? */
+static bool answers_elsewhere(void)
+{
+    host_answer_t *ans;
+
+    for (ans = host_answers; NULL != ans; ans = ans->next) {
+        if (!pthread_equal(ans->thread, pthread_self())) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void pmix_host_requests_close(void)
+{
+    uint64_t key;
+    void *value, *node;
+    int rc;
+
+    pthread_mutex_lock(&host_lock);
+    if (host_requests_open) {
+        host_requests_open = false;
+        rc = pmix_hash_table_get_first_key_uint64(&host_requests, &key, &value, &node);
+        while (PMIX_SUCCESS == rc) {
+            free(value);
+            rc = pmix_hash_table_get_next_key_uint64(&host_requests, &key, &value, node, &node);
+        }
+        PMIX_DESTRUCT(&host_requests);
+    }
+    /* not for one on our own thread: that is the callback we were called
+     * from */
+    while (answers_elsewhere()) {
+        pthread_cond_wait(&host_cond, &host_lock);
+    }
+    pthread_mutex_unlock(&host_lock);
+}
+
+/* Where a request's record goes in the table. A number is its own hash, and
+ * these are consecutive: in one unbroken run of slots, taking the first out
+ * moves all of the others. No two numbers give the same key */
+static uint64_t request_key(uint64_t id)
+{
+    id = (id ^ (id >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+    id = (id ^ (id >> 27)) * UINT64_C(0x94d049bb133111eb);
+    return id ^ (id >> 31);
+}
+
+static void *add_request(const host_request_t *request)
+{
+    host_request_t *req = (host_request_t *) malloc(sizeof(*req));
+    uintptr_t id;
+
+    if (NULL == req) {
+        return NULL;
+    }
+    *req = *request;
+    pthread_mutex_lock(&host_lock);
+    if (0 == ++host_last_request) {
+        ++host_last_request;
+    }
+    id = host_last_request;
+    if (!host_requests_open) {
+        /* being finalized: the answer will find nothing */
+        free(req);
+    } else if (PMIX_SUCCESS != pmix_hash_table_set_value_uint64(&host_requests,
+                                                                request_key(id), req)) {
+        free(req);
+        id = 0;
+    }
+    pthread_mutex_unlock(&host_lock);
+    return (void *) id;
+}
+
+#define HOST_REQUEST(_kind, _type)                                                        \
+    void *pmix_host_request_##_kind(_type cbfunc, void *cbdata)                           \
+    {                                                                                     \
+        host_request_t req = {.cbfunc._kind = cbfunc, .cbdata = cbdata};                  \
+        return add_request(&req);                                                         \
+    }
+
+HOST_REQUEST(op, pmix_op_cbfunc_t)
+HOST_REQUEST(info, pmix_info_cbfunc_t)
+HOST_REQUEST(modex, pmix_modex_cbfunc_t)
+HOST_REQUEST(lookup, pmix_lookup_cbfunc_t)
+HOST_REQUEST(spawn, pmix_spawn_cbfunc_t)
+HOST_REQUEST(cred, pmix_credential_cbfunc_t)
+HOST_REQUEST(valid, pmix_validation_cbfunc_t)
+
+/* with the lock held: take a request's record, if there is one */
+static bool take_request(void *cbdata, host_request_t *req)
+{
+    void *value;
+    const uint64_t key = request_key((uintptr_t) cbdata);
+
+    if (!host_requests_open || NULL == cbdata ||
+        PMIX_SUCCESS != pmix_hash_table_get_value_uint64(&host_requests, key, &value)) {
+        return false;
+    }
+    pmix_hash_table_remove_value_uint64(&host_requests, key);
+    *req = *(host_request_t *) value;
+    free(value);
+    return true;
+}
+
+pmix_status_t pmix_host_requested(void *hostreq, pmix_status_t rc)
+{
+    host_request_t req;
+
+    if (PMIX_SUCCESS == rc) {
+        /* the record may be gone: the host may have answered already */
+        return PMIX_SUCCESS;
+    }
+    pthread_mutex_lock(&host_lock);
+    (void) take_request(hostreq, &req);
+    pthread_mutex_unlock(&host_lock);
+    return rc;
+}
+
+/* the host has answered: is there still somebody to tell? */
+static bool begin_answer(void *cbdata, host_answer_t *ans)
+{
+    bool found;
+
+    pthread_mutex_lock(&host_lock);
+    found = take_request(cbdata, &ans->req);
+    if (found) {
+        ans->thread = pthread_self();
+        ans->next = host_answers;
+        host_answers = ans;
+    }
+    pthread_mutex_unlock(&host_lock);
+    return found;
+}
+
+static void end_answer(host_answer_t *ans)
+{
+    host_answer_t **ptr;
+
+    pthread_mutex_lock(&host_lock);
+    for (ptr = &host_answers; ans != *ptr; ptr = &(*ptr)->next) {
+        continue;
+    }
+    *ptr = ans->next;
+    pthread_cond_broadcast(&host_cond);
+    pthread_mutex_unlock(&host_lock);
+}
+
+void pmix_host_answer_op(pmix_status_t status, void *cbdata)
+{
+    host_answer_t ans;
+
+    if (begin_answer(cbdata, &ans)) {
+        if (NULL != ans.req.cbfunc.op) {
+            ans.req.cbfunc.op(status, ans.req.cbdata);
+        }
+        end_answer(&ans);
+    }
+}
+
+void pmix_host_answer_info(pmix_status_t status, pmix_info_t *info, size_t ninfo, void *cbdata,
+                           pmix_release_cbfunc_t release_fn, void *release_cbdata)
+{
+    host_answer_t ans;
+    bool found = begin_answer(cbdata, &ans);
+
+    if (found && NULL != ans.req.cbfunc.info) {
+        ans.req.cbfunc.info(status, info, ninfo, ans.req.cbdata, release_fn, release_cbdata);
+    } else if (NULL != release_fn) {
+        release_fn(release_cbdata);
+    }
+    if (found) {
+        end_answer(&ans);
+    }
+}
+
+void pmix_host_answer_modex(pmix_status_t status, const char *data, size_t ndata, void *cbdata,
+                            pmix_release_cbfunc_t release_fn, void *release_cbdata)
+{
+    host_answer_t ans;
+    bool found = begin_answer(cbdata, &ans);
+
+    if (found && NULL != ans.req.cbfunc.modex) {
+        ans.req.cbfunc.modex(status, data, ndata, ans.req.cbdata, release_fn, release_cbdata);
+    } else if (NULL != release_fn) {
+        release_fn(release_cbdata);
+    }
+    if (found) {
+        end_answer(&ans);
+    }
+}
+
+void pmix_host_answer_lookup(pmix_status_t status, pmix_pdata_t data[], size_t ndata,
+                             void *cbdata)
+{
+    host_answer_t ans;
+
+    if (begin_answer(cbdata, &ans)) {
+        if (NULL != ans.req.cbfunc.lookup) {
+            ans.req.cbfunc.lookup(status, data, ndata, ans.req.cbdata);
+        }
+        end_answer(&ans);
+    }
+}
+
+void pmix_host_answer_spawn(pmix_status_t status, pmix_nspace_t nspace, void *cbdata)
+{
+    host_answer_t ans;
+
+    if (begin_answer(cbdata, &ans)) {
+        if (NULL != ans.req.cbfunc.spawn) {
+            ans.req.cbfunc.spawn(status, nspace, ans.req.cbdata);
+        }
+        end_answer(&ans);
+    }
+}
+
+void pmix_host_answer_cred(pmix_status_t status, pmix_byte_object_t *credential,
+                           pmix_info_t info[], size_t ninfo, void *cbdata)
+{
+    host_answer_t ans;
+
+    if (begin_answer(cbdata, &ans)) {
+        if (NULL != ans.req.cbfunc.cred) {
+            ans.req.cbfunc.cred(status, credential, info, ninfo, ans.req.cbdata);
+        }
+        end_answer(&ans);
+    }
+}
+
+void pmix_host_answer_valid(pmix_status_t status, pmix_info_t info[], size_t ninfo,
+                            void *cbdata)
+{
+    host_answer_t ans;
+
+    if (begin_answer(cbdata, &ans)) {
+        if (NULL != ans.req.cbfunc.valid) {
+            ans.req.cbfunc.valid(status, info, ninfo, ans.req.cbdata);
+        }
+        end_answer(&ans);
+    }
 }

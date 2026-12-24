@@ -1075,7 +1075,8 @@ request:
          * flow does not ask a second time for the same tracker - see
          * pmix_pending_nspace_requests */
         lcd->requested = true;
-        rc = pmix_host_server.direct_modex(&lcd->proc, lcd->info, lcd->ninfo, dmdx_cbfunc, lcd);
+        PMIX_HOST_UPCALL(rc, modex, direct_modex, dmdx_cbfunc, lcd, &lcd->proc, lcd->info,
+                         lcd->ninfo);
         /* this up-call's entire product is a data blob delivered through
          * dmdx_cbfunc, so an atomic "success" carrying nothing cannot be
          * acted on - say so rather than treating it as a bare refusal */
@@ -1317,7 +1318,8 @@ void pmix_pending_nspace_requests(pmix_namespace_t *nptr)
                  * comment in pmix_server_get */
                 PMIX_RETAIN(cd);
                 cd->requested = true;
-                rc = pmix_host_server.direct_modex(&cd->proc, cd->info, cd->ninfo, dmdx_cbfunc, cd);
+                PMIX_HOST_UPCALL(rc, modex, direct_modex, dmdx_cbfunc, cd, &cd->proc, cd->info,
+                                 cd->ninfo);
                 if (PMIX_UNLIKELY(PMIX_OPERATION_SUCCEEDED == rc)) {
                     /* see the matching note in pmix_server_get */
                     pmix_show_help("help-pmix-server.txt", "atomic-completion-unsupported",

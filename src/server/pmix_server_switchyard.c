@@ -213,7 +213,8 @@ static void finalize_client(void *cbdata)
          PMIX_PEER_IS_SCHEDULER(peer))) {
         PMIX_LOAD_PROCID(&proc, peer->info->pname.nspace, peer->info->pname.rank);
         /* now tell the host server */
-        rc = pmix_host_server.client_finalized(&proc, peer->info->server_object, op_cbfunc2, cd);
+        PMIX_HOST_UPCALL(rc, op, client_finalized, op_cbfunc2, cd, &proc,
+                         peer->info->server_object);
         if (PMIX_SUCCESS == rc) {
             /* don't reply to them ourselves - we will do so when the host
              * server calls us back */

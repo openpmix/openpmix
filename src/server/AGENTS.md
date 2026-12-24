@@ -189,8 +189,20 @@ here, read the *producing* handler to see which caddy it actually passes.
 ### The host-callback → reply pattern
 
 For any command the local server cannot answer itself, the handler
-up-calls the host module (`pmix_host_server.<fn>`), passing an internal
-completion callback and the caddy as `cbdata`. That callback (e.g.
+up-calls the host module with `PMIX_HOST_UPCALL`, giving it an internal
+completion callback and the caddy as `cbdata`. The host is not handed
+either: it gets the number of a record that holds them, and one of the
+`pmix_host_answer_<kind>` functions. Its answer takes the record, and an
+answer that finds none only gives back the data that came with it. So a
+host may answer late (after `PMIx_server_finalize`, or after a new init),
+twice, or after it returned an error, and no caddy is touched.
+`pmix_host_requests_close()` drops the records at finalize and waits for
+the answers in delivery on other threads. A caddy whose request the host
+never answered is not freed. Do not call a member of `pmix_host_server`
+that takes a callback in any other way (the two `log` calls, which return
+nothing, make the record themselves; the client-connection up-calls in
+`src/mca/ptl/base` and `pmix_server_connect.c` keep records of their own).
+Covered by `test/unit/host_answers`. The completion callback (e.g.
 `op_cbfunc`, `pmix_server_query_cbfunc`, `pmix_server_alloc_cbfunc`, …)
 **may run on the host's own thread**, so it does nothing but
 re-thread-shift onto the progress thread via a `pmix_shift_caddy_t`,

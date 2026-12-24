@@ -234,8 +234,8 @@ static void _jctrlnb(int sd, short args, void *cbdata)
     pmix_status_t rc;
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
-    rc = pmix_host_server.job_control(&pmix_globals.myid, cb->procs, cb->nprocs,
-                                      cb->info, cb->ninfo, jctrl_hostcb, (void*)cb);
+    PMIX_HOST_UPCALL(rc, info, job_control, jctrl_hostcb, cb, &pmix_globals.myid, cb->procs,
+                     cb->nprocs, cb->info, cb->ninfo);
     if (PMIX_OPERATION_SUCCEEDED == rc) {
         /* the host completed the operation and will not call back */
         rc = PMIX_SUCCESS;
