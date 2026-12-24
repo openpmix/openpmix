@@ -505,7 +505,10 @@ Do not confuse them:
   the only users of the macro) — so a burst of failures within the
   window becomes one chain whose info array is *prepended* with one
   `PMIX_PROCID` per additional source (the two reserved trailing slots
-  must stay at the end; that is why the macro prepends). When the timer
+  must stay at the end; that is why the macro prepends). Each source that
+  joins starts the window again, up to `PMIX_EVENT_MAX_WINDOWS` (5) times
+  the window after the chain was opened (`pmix_event_hold_chain()`), so a
+  steady run of losses is still reported. When the timer
   fires, the chain is pushed through the server fan-out (server role)
   or the local chain (everyone else).
 

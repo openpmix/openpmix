@@ -2838,6 +2838,88 @@ static void test_cache_bytes(void)
     report("cache bytes: the oldest of all go first", 5 == r.own_oldest && 0 == r.others);
 }
 
+/* ------------------------------------------------------------------ */
+/* Losses that keep coming are reported while they do                  */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    pmix_peer_t *peer;
+} evut_loss_t;
+
+static volatile int loss_events = 0;
+static volatile int loss_procs = 0;
+
+static void loss_hdlr(size_t id, pmix_status_t status, const pmix_proc_t *source,
+                      pmix_info_t info[], size_t ninfo, pmix_info_t results[], size_t nresults,
+                      pmix_event_notification_cbfunc_fn_t cbfunc, void *cbdata)
+{
+    size_t n;
+
+    PMIX_HIDE_UNUSED_PARAMS(id, status, source, results, nresults);
+
+    /* the first is the source, and any that joined are in the info */
+    ++loss_procs;
+    for (n = 0; n < ninfo; n++) {
+        if (PMIX_CHECK_KEY(&info[n], PMIX_PROCID)) {
+            ++loss_procs;
+        }
+    }
+    ++loss_events;
+    cbfunc(PMIX_EVENT_ACTION_COMPLETE, NULL, 0, NULL, NULL, cbdata);
+}
+
+static void loss_done(pmix_status_t status, void *cbdata)
+{
+    pmix_event_chain_t *chain = (pmix_event_chain_t *) cbdata;
+
+    PMIX_HIDE_UNUSED_PARAMS(status);
+    PMIX_RELEASE(chain);
+}
+
+static void do_loss(int sd, short args, void *cbdata)
+{
+    evut_loss_t *r = (evut_loss_t *) cbdata;
+
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+    PMIX_REPORT_EVENT(PMIX_ERR_LOST_CONNECTION, r->peer, PMIX_RANGE_PROC_LOCAL, loss_done);
+    PMIX_WAKEUP_THREAD(&r->lock);
+}
+
+static void test_loss_window(void)
+{
+    struct timeval saved = pmix_globals.event_window;
+    pmix_status_t code = PMIX_ERR_LOST_CONNECTION;
+    evut_loss_t r;
+    size_t id;
+    int n;
+
+    id = reghdlr(&code, 1, NULL, 0, loss_hdlr);
+    memset(&r, 0, sizeof(r));
+    r.peer = pmix_globals.mypeer;
+    pmix_globals.event_window.tv_sec = 0;
+    pmix_globals.event_window.tv_usec = 400000;
+
+    /* one loss after the other, each well within the window */
+    for (n = 0; n < 400 && 0 == loss_events; n++) {
+        PMIX_CONSTRUCT_LOCK(&r.lock);
+        PMIX_THREADSHIFT(&r, do_loss);
+        PMIX_WAIT_THREAD(&r.lock);
+        PMIX_DESTRUCT_LOCK(&r.lock);
+        usleep(25000);
+    }
+    report("loss window: losses that keep coming are reported while they do",
+           SIZE_MAX != id && 0 < loss_events);
+    /* those since the last report are in the next */
+    for (int k = 0; k < 1000 && loss_procs < n; k++) {
+        usleep(10000);
+    }
+    report("loss window: every one of them is named once", n == loss_procs);
+    pmix_globals.event_window = saved;
+    PMIx_Deregister_event_handler(id, NULL, NULL);
+}
+
 int main(int argc, char **argv)
 {
     pmix_status_t rc;
@@ -2909,6 +2991,9 @@ int main(int argc, char **argv)
 
     /* and their memory is limited */
     test_cache_bytes();
+
+    /* lost connections, held for others to join, are not held for good */
+    test_loss_window();
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
 
