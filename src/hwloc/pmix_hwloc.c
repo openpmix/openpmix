@@ -159,8 +159,9 @@ pmix_status_t pmix_hwloc_register(void)
                                       &testcpuset);
 
     (void) pmix_mca_base_var_register("pmix", "pmix", "hwloc", "max_cpu_index",
-                                      "Largest processor index accepted in a cpuset list, and one less "
-                                      "than the most processors a list may name in all (default: 65535)",
+                                      "Largest processor index accepted in a cpuset list or a received "
+                                      "topology, and one less than the most processors a list may name "
+                                      "in all (default: 65535)",
                                       PMIX_MCA_BASE_VAR_TYPE_UNSIGNED_LONG,
                                       &max_cpu_index);
 
@@ -1172,6 +1173,199 @@ size_t pmix_hwloc_cpulist_size(const char *list)
         words *= 2;
     }
     return words * sizeof(unsigned long);
+}
+
+static bool xml_space(char c)
+{
+    return (' ' == c || '\t' == c || '\n' == c || '\r' == c);
+}
+
+/* The two lines that can come before the first element: "<?xml ... ?>" and
+ * "<!DOCTYPE topology SYSTEM ... >". A DOCTYPE in any form but the one
+ * hwloc writes is not taken for a header. p is at the '<'. Returns the
+ * character after the '>', or NULL. A '[' begins the declarations of
+ * entities, and an encoding other than UTF-8 would have libxml2 read other
+ * characters than we do. Quotes come in pairs, so the '>' found is not
+ * inside one. */
+static const char *xml_header(const char *p)
+{
+    static const char enc[] = "encoding";
+    static const char utf8[] = "=\"UTF-8\"";
+    const char *end;
+    bool quoted = false;
+
+    end = strchr(p, '>');
+    if (NULL == end) {
+        return NULL;
+    }
+    for (++p; p < end; p++) {
+        if ('<' == *p || '[' == *p || '\'' == *p) {
+            return NULL;
+        }
+        if ('"' == *p) {
+            quoted = !quoted;
+        } else if (0 == strncmp(p, enc, strlen(enc)) &&
+                   0 != strncasecmp(p + strlen(enc), utf8, strlen(utf8))) {
+            return NULL;
+        }
+    }
+    return quoted ? NULL : end + 1;
+}
+
+/* Whether [p, end) is digits alone, and a number no larger than max */
+static bool xml_number_ok(const char *p, const char *end, unsigned long max)
+{
+    unsigned long val = 0, digit;
+
+    if (p == end) {
+        return false;
+    }
+    for (; p < end; p++) {
+        if ('0' > *p || '9' < *p) {
+            return false;
+        }
+        digit = *p - '0';
+        if (val > max / 10 || digit > max - 10 * val) {
+            return false;
+        }
+        val = 10 * val + digit;
+    }
+    return true;
+}
+
+/* Whether the attribute or element whose name ends at "end" is "attr". A
+ * name can follow a namespace, which libxml2 leaves out of it. */
+static bool xml_name_is(const char *start, const char *end, const char *attr)
+{
+    size_t len = strlen(attr);
+    const char *name;
+
+    if ((size_t) (end - start) < len || 0 != strncmp(end - len, attr, len)) {
+        return false;
+    }
+    name = end - len;
+    /* not the end of a longer one: "subtype" is not "type" */
+    return (name == start ||
+            !(isalnum((unsigned char) name[-1]) || NULL != strchr("_-.", name[-1])));
+}
+
+/* Whether hwloc may take a type attribute for a PU or a NUMA node. It goes
+ * by the first two letters, in either case ("NUMANode", "node"), and
+ * libxml2 reads letters written as character references. */
+static bool xml_type_is_indexed(const char *p, const char *end)
+{
+    return (NULL != memchr(p, '&', end - p) || 0 == strncasecmp(p, "pu", 2) ||
+            0 == strncasecmp(p, "nu", 2) || 0 == strncasecmp(p, "no", 2));
+}
+
+/* An element, from the character after its '<' to its '>'. Only a double
+ * quote can begin a value, as hwloc's own reader has it. The object count
+ * of a distances section is a plain number in range, and so is the index
+ * of a PU or a NUMA node, which has to be there: the topology's sets are
+ * as large as those indices. */
+static bool xml_attributes_ok(const char *start, const char *end)
+{
+    const char *p = start, *name, *value;
+    bool indexed = false, index_ok = true, has_index = false;
+
+    while (p < end) {
+        if ('"' != *p) {
+            if ('\'' == *p) {
+                return false;
+            }
+            ++p;
+            continue;
+        }
+        /* back from the quote to the end of the name */
+        name = p;
+        while (name > start && xml_space(name[-1])) {
+            --name;
+        }
+        if ('=' != name[-1]) {
+            return false;
+        }
+        --name;
+        while (name > start && xml_space(name[-1])) {
+            --name;
+        }
+        value = ++p;
+        p = memchr(p, '"', end - p);
+        if (NULL == p) {
+            return false;
+        }
+        if (xml_name_is(start, name, "nbobjs")) {
+            if (!xml_number_ok(value, p, PMIX_HWLOC_XML_MAX_OBJS)) {
+                return false;
+            }
+        } else if (xml_name_is(start, name, "os_index")) {
+            has_index = true;
+            index_ok = index_ok && xml_number_ok(value, p, max_cpu_index);
+        } else if (xml_name_is(start, name, "type")) {
+            indexed = indexed || xml_type_is_indexed(value, p);
+        }
+        ++p;
+    }
+    if (!indexed) {
+        return true;
+    }
+    /* other elements name a type with no index, a distances section one */
+    for (name = start; name < end && !xml_space(*name); name++) {
+        continue;
+    }
+    return (index_ok && (has_index || !xml_name_is(start, name, "object")));
+}
+
+bool pmix_hwloc_xml_ok(const char *xml, size_t len)
+{
+    static const char doctype[] = "<!DOCTYPE topology SYSTEM \"";
+    const char *p, *end;
+    unsigned int depth = 0;
+    bool started = false;
+
+    /* hwloc takes the length as an int */
+    if (NULL == xml || 0 == len || INT_MAX < len || strnlen(xml, len) != len - 1) {
+        return false;
+    }
+    /* a first character other than '<' could begin another encoding */
+    if ('<' != *xml) {
+        return false;
+    }
+    for (p = strchr(xml, '<'); NULL != p; p = strchr(p, '<')) {
+        if (!started && (0 == strncmp(p, "<?xml ", 6) || 0 == strncmp(p, doctype, strlen(doctype)))) {
+            p = xml_header(p);
+            if (NULL == p) {
+                return false;
+            }
+            continue;
+        }
+        /* no comment, CDATA section or processing instruction: hwloc
+         * writes none, and its own reader does not know them */
+        if ('!' == p[1] || '?' == p[1]) {
+            return false;
+        }
+        started = true;
+        /* the exporters escape both characters within a value, so the
+         * element ends at the first '>', with no '<' before it */
+        end = strchr(p, '>');
+        if (NULL == end || NULL != memchr(p + 1, '<', end - p - 1)) {
+            return false;
+        }
+        if ('/' == p[1]) {
+            if (0 == depth) {
+                return false;
+            }
+            --depth;
+        } else {
+            if (PMIX_HWLOC_XML_MAX_DEPTH == depth || !xml_attributes_ok(p + 1, end)) {
+                return false;
+            }
+            if ('/' != end[-1]) {
+                ++depth;
+            }
+        }
+        p = end + 1;
+    }
+    return started;
 }
 
 pmix_status_t pmix_hwloc_parse_cpuset_string(const char *cpuset_string, pmix_cpuset_t *cpuset)
@@ -3639,11 +3833,18 @@ static pmix_topology_t *popptr(pmix_cb_t *cb)
 
 static pmix_status_t load_xml(char *xml)
 {
+    size_t len = strlen(xml) + 1;
+
+    if (!pmix_hwloc_xml_ok(xml, len)) {
+        pmix_output_verbose(2, pmix_hwloc_output,
+                            "%s:%s XML refused", __FILE__, __func__);
+        return PMIX_ERR_BAD_PARAM;
+    }
     /* load the topology */
     if (0 != hwloc_topology_init((hwloc_topology_t *) &pmix_globals.topology.topology)) {
         return PMIX_ERROR;
     }
-    if (0 != hwloc_topology_set_xmlbuffer(pmix_globals.topology.topology, xml, strlen(xml) + 1)) {
+    if (0 != hwloc_topology_set_xmlbuffer(pmix_globals.topology.topology, xml, (int) len)) {
         goto discard;
     }
     /* since we are loading this from an external source, we have to

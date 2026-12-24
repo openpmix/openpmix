@@ -699,6 +699,205 @@ static void test_cpuset_array_limit(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* what a topology's XML may hold                                      */
+/* ------------------------------------------------------------------ */
+
+#define XML_HEAD "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" \
+                 "<!DOCTYPE topology SYSTEM \"hwloc2.dtd\">\n"
+
+static bool xml_ok(const char *xml)
+{
+    return pmix_hwloc_xml_ok(xml, strlen(xml) + 1);
+}
+
+/* "depth" elements, each inside the one before */
+static bool nested_ok(int depth, bool closed)
+{
+    size_t len = strlen(XML_HEAD) + 8 * (size_t) depth + 1;
+    char *xml = malloc(len);
+    bool ret;
+    int n;
+
+    snprintf(xml, len, "%s", XML_HEAD);
+    for (n = 1; n < depth; n++) {
+        strncat(xml, "<a>", len - strlen(xml) - 1);
+    }
+    strncat(xml, closed ? "<a/>" : "<a></a>", len - strlen(xml) - 1);
+    for (n = 1; n < depth; n++) {
+        strncat(xml, "</a>", len - strlen(xml) - 1);
+    }
+    ret = xml_ok(xml);
+    free(xml);
+    return ret;
+}
+
+/* Pack a real topology whose machine holds "n" nested Misc objects, and
+ * say how its unpack ends. The topology and machine elements are two
+ * levels more. */
+static pmix_status_t unpack_nested_misc(int n)
+{
+    pmix_topology_t src = PMIX_TOPOLOGY_STATIC_INIT, dst = PMIX_TOPOLOGY_STATIC_INIT;
+    pmix_data_buffer_t buf;
+    hwloc_topology_t t;
+    hwloc_obj_t obj;
+    pmix_status_t rc = PMIX_ERROR;
+    int32_t count = 1;
+
+    if (0 != hwloc_topology_init(&t)) {
+        return PMIX_ERROR;
+    }
+    PMIx_Data_buffer_construct(&buf);
+    if (0 != hwloc_topology_set_synthetic(t, "pack:1 core:1 pu:1") ||
+        0 != hwloc_topology_set_type_filter(t, HWLOC_OBJ_MISC, HWLOC_TYPE_FILTER_KEEP_ALL) ||
+        0 != hwloc_topology_load(t)) {
+        goto done;
+    }
+    for (obj = hwloc_get_root_obj(t); 0 < n && NULL != obj; n--) {
+        obj = hwloc_topology_insert_misc_object(t, obj, "m");
+    }
+    if (NULL == obj) {
+        goto done;
+    }
+    src.source = (char *) "hwloc";
+    src.topology = t;
+    rc = PMIx_Data_pack(NULL, &buf, &src, 1, PMIX_TOPO);
+    if (PMIX_SUCCESS == rc) {
+        rc = PMIx_Data_unpack(NULL, &buf, &dst, &count, PMIX_TOPO);
+        PMIx_Topology_destruct(&dst);
+    }
+done:
+    PMIx_Data_buffer_destruct(&buf);
+    hwloc_topology_destroy(t);
+    return rc;
+}
+
+static void test_topology_xml_limits(void)
+{
+    static const struct {
+        const char *what;
+        const char *xml;
+        bool ok;
+    } cases[] = {
+        {"both headers hwloc writes pass", XML_HEAD "<topology version=\"2.0\"></topology>", true},
+        {"the v1 header passes",
+         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE topology SYSTEM \"hwloc.dtd\">\n"
+         "<topology></topology>", true},
+        {"no header passes", "<topology></topology>", true},
+        {"escapes and an apostrophe in a value pass",
+         "<a><info name=\"n\" value=\"&lt;Vendor's &quot;x&quot;&gt; / y\"/></a>", true},
+        {"the largest object count passes", "<a><d nbobjs=\"65535\"/></a>", true},
+        {"an object count of 0 passes", "<a><d nbobjs=\"0\"/></a>", true},
+        {"an object count past the limit is refused", "<a><d nbobjs=\"65536\"/></a>", false},
+        {"a far larger object count is refused",
+         "<a><d nbobjs=\"18446744073709551617\"/></a>", false},
+        {"a negative object count is refused", "<a><d nbobjs=\"-1\"/></a>", false},
+        {"an object count with a sign is refused", "<a><d nbobjs=\"+1\"/></a>", false},
+        {"an empty object count is refused", "<a><d nbobjs=\"\"/></a>", false},
+        {"an object count in character references is refused",
+         "<a><d nbobjs=\"&#54;5536\"/></a>", false},
+        {"an object count is found past other attributes",
+         "<a><d type=\"PU\" nbobjs=\"65536\" kind=\"5\"/></a>", false},
+        {"an object count with spaces around its '=' is found",
+         "<a><d nbobjs \n=\t \"65536\"/></a>", false},
+        {"a second object count is checked", "<a><d nbobjs=\"2\" nbobjs=\"65536\"/></a>", false},
+        {"an object count with a namespace is checked",
+         "<a><d x:nbobjs=\"65536\"/></a>", false},
+        {"a PU index at the limit passes",
+         "<a><object type=\"PU\" os_index=\"65535\"/></a>", true},
+        {"a PU index past the limit is refused",
+         "<a><object type=\"PU\" os_index=\"65536\"/></a>", false},
+        {"a PU index given before the type is checked",
+         "<a><object os_index=\"65536\" type=\"PU\"/></a>", false},
+        {"a PU index in character references is refused",
+         "<a><object type=\"PU\" os_index=\"&#54;5536\"/></a>", false},
+        {"a type in character references is checked",
+         "<a><object type=\"&#80;U\" os_index=\"65536\"/></a>", false},
+        {"a type in lower case is checked",
+         "<a><object type=\"pu\" os_index=\"65536\"/></a>", false},
+        {"a second type is checked",
+         "<a><object type=\"Bridge\" type=\"PU\" os_index=\"65536\"/></a>", false},
+        {"a first type is checked",
+         "<a><object type=\"PU\" type=\"Bridge\" os_index=\"65536\"/></a>", false},
+        {"a first index is checked",
+         "<a><object type=\"PU\" os_index=\"65536\" os_index=\"1\"/></a>", false},
+        {"a NUMA node index at the limit passes",
+         "<a><object type=\"NUMANode\" os_index=\"65535\"/></a>", true},
+        {"a NUMA node index past the limit is refused",
+         "<a><object type=\"NUMANode\" os_index=\"65536\"/></a>", false},
+        {"a NUMA node by its short name is checked",
+         "<a><object type=\"node\" os_index=\"65536\"/></a>", false},
+        {"a PU with no index is refused",
+         "<a><object type=\"PU\" cpuset=\"0x1\"/></a>", false},
+        {"a NUMA node with no index is refused",
+         "<a><x:object\ttype=\"NUMANode\" cpuset=\"0x1\"></x:object></a>", false},
+        {"a distances section of NUMA nodes needs no index",
+         "<a><distances2 type=\"NUMANode\" nbobjs=\"2\"></distances2></a>", true},
+        {"a package with no index passes", "<a><object type=\"Package\"/></a>", true},
+        {"a bridge index past the limit passes",
+         "<a><object type=\"Bridge\" os_index=\"4194352\"/></a>", true},
+        {"a subtype is not a type",
+         "<a><object type=\"PCIDev\" os_index=\"4198400\" subtype=\"Node\"/></a>", true},
+        {"a single-quoted value is refused", "<a><d nbobjs='65536'/></a>", false},
+        {"'nbobjs' inside a value is not an object count",
+         "<a><d name=\"nbobjs=65536\"/></a>", true},
+        {"an element that is all quotes is refused", "<\"\">", false},
+        {"an element that starts with '=' passes the scan", "<=\"5\"></>", true},
+        {"a '>' inside a value is refused", "<a b=\">\"></a>", false},
+        {"a '<' inside a value is refused", "<a b=\"<c>\"></a>", false},
+        {"a '<' inside an element is refused", "<a <b></a>", false},
+        {"a quote that no '=' comes before is refused", "<a \"b\"></a>", false},
+        {"a comment is refused", "<a><!-- b --></a>", false},
+        {"a CDATA section is refused", "<a><![CDATA[b]]></a>", false},
+        {"a processing instruction is refused", "<a><?b?></a>", false},
+        {"a '<' inside a header is refused",
+         "<!DOCTYPE topology SYSTEM \"x\" <a>\n<a></a>", false},
+        {"a single quote inside a header is refused",
+         "<?xml version='1.0'?>\n<a></a>", false},
+        {"a document type with no system identifier is refused",
+         "<!DOCTYPE topology>\n<topology></topology>", false},
+        {"an entity declaration is refused",
+         "<!DOCTYPE topology SYSTEM \"x\" [<!ENTITY e \"x\">]>\n<a></a>", false},
+        {"an internal subset is refused", "<!DOCTYPE topology SYSTEM \"x\" [ ]>\n<a></a>", false},
+        {"an entity after a quoted '>' is refused",
+         "<!DOCTYPE topology SYSTEM \">\" [<!ENTITY e \"x\">]>\n<a></a>", false},
+        {"a header past the first element is refused",
+         "<a></a><!DOCTYPE topology SYSTEM \"x\">", false},
+        {"UTF-8 in lower case passes",
+         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<a></a>", true},
+        {"another encoding is refused",
+         "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<a></a>", false},
+        {"another encoding past a quoted '>' is refused",
+         "<?xml version=\">\" encoding=\"UTF-7\"?>\n<a></a>", false},
+        {"a byte order mark is refused", "\xef\xbb\xbf<a></a>", false},
+        {"a close with nothing open is refused", "</a><a></a>", false},
+        {"an element that does not end is refused", "<a></a", false},
+        {"text with no element is refused", XML_HEAD, false},
+        {"empty text is refused", "", false},
+    };
+    pmix_status_t rc;
+    size_t n;
+
+    for (n = 0; n < sizeof(cases) / sizeof(cases[0]); n++) {
+        report(cases[n].what, cases[n].ok == xml_ok(cases[n].xml));
+    }
+    report("NULL is refused", !pmix_hwloc_xml_ok(NULL, 1));
+    report("a zero length is refused", !pmix_hwloc_xml_ok("<a/>", 0));
+    report("a NUL inside the text is refused", !pmix_hwloc_xml_ok("<a/>\0<a/>", 10));
+    report("text with no NUL at its end is refused", !pmix_hwloc_xml_ok("<a/>", 4));
+    report("a length past the end of the text is refused", !pmix_hwloc_xml_ok("<a/>", 6));
+
+    report("256 levels pass", nested_ok(256, false));
+    report("256 levels pass, the last one self-closed", nested_ok(256, true));
+    report("257 levels are refused", !nested_ok(257, false));
+    report("257 levels are refused, the last one self-closed", !nested_ok(257, true));
+
+    rc = unpack_nested_misc(254);
+    report("a topology 256 levels deep unpacks", PMIX_SUCCESS == rc);
+    rc = unpack_nested_misc(255);
+    report("a topology 257 levels deep is refused", PMIX_ERR_BAD_PARAM == rc);
+}
+
+/* ------------------------------------------------------------------ */
 /* printing a topology far wider than the render buffer                */
 /* ------------------------------------------------------------------ */
 
@@ -1941,6 +2140,7 @@ int main(int argc, char **argv)
     test_load_topology_request(&topo);
     test_cpuset_index_limit();
     test_cpuset_array_limit();
+    test_topology_xml_limits();
     test_cpuset_string_bad_source();
     test_relative_locality();
     test_empty_topology_value();
@@ -1960,10 +2160,14 @@ int main(int argc, char **argv)
     /* the machine's own topology */
     run_topology_suite(&topo, "local", 1);
 
-    /* every synthetic topology shipped in test/topologies */
+    /* every topology shipped in test/topologies */
 #ifdef PMIX_TEST_TOPO_DIR
     {
-        const char *files[] = {"test-topo.xml", "test-topo2.xml"};
+        const char *files[] = {
+            "test-topo.xml", "test-topo2.xml", "aws-p5en.xml", "aws-p6-b200.xml",
+            "cn5k-hfi.xml", "drm-4gpu.xml", "intel-4gpu.xml", "intel-flat-4gpu.xml",
+            "mi350-bcm57608.xml", "multi-rc.xml", "nvml-4gpu.xml", "opa-hfi.xml",
+            "rdma-fabrics.xml", "slingshot.xml", "unnamed-osdev.xml"};
         size_t i;
         for (i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
             char path[2048];
