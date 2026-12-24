@@ -83,7 +83,9 @@
  *    is the server's own, an object names it by number and has no class
  *    pointer, a hash table names its key type by number, and a
  *    PMIX_POINTER value is stored without its pointer. */
-#define PMIX_GDS_SHMEM3_LAYOUT_VERSION 6u
+/* 7: a hash table carries the random number that the hash of its string
+ *    keys starts from. */
+#define PMIX_GDS_SHMEM3_LAYOUT_VERSION 7u
 
 #define PMIX_GDS_SHMEM3_LAYOUT_ID                                            \
     ((uint32_t)(                                                             \

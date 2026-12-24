@@ -28,15 +28,15 @@
 
 #include "src/class/pmix_hash_table.h"
 #include "src/class/pmix_list.h"
+#include "src/util/pmix_name_fns.h"
 #include "src/util/pmix_output.h"
+#include "src/util/pmix_random_bytes.h"
 
 #include "pmix_common.h"
 
 /*
  * pmix_hash_table_t
  */
-
-#define HASH_MULTIPLIER 31
 
 /*
  * Define the structs that are opaque in the .h
@@ -63,7 +63,7 @@ struct pmix_hash_type_methods_t {
      */
     void (*elt_destructor)(pmix_hash_element_t *elt, pmix_tma_t *tma);
     /* Hash the key of the element -- for growing and adjusting-after-removal */
-    uint64_t (*hash_elt)(pmix_hash_element_t *elt);
+    uint64_t (*hash_elt)(const pmix_hash_table_t *ht, pmix_hash_element_t *elt);
 };
 
 static const struct pmix_hash_type_methods_t *hash_table_methods(const pmix_hash_table_t *ht);
@@ -94,6 +94,7 @@ static void pmix_hash_table_construct(pmix_hash_table_t *ht)
     ht->ht_density_numer = ht->ht_density_denom = 0;
     ht->ht_growth_numer = ht->ht_growth_denom = 0;
     ht->ht_key_type = PMIX_HASH_KEY_NONE;
+    ht->ht_seed = 0;
 }
 
 static void pmix_hash_table_destruct(pmix_hash_table_t *ht)
@@ -166,6 +167,13 @@ pmix_hash_table_init2(pmix_hash_table_t *ht, size_t estimated_max_size, int dens
     ht->ht_growth_denom = growth_denom;
     ht->ht_growth_trigger = capacity * density_numer / density_denom;
     ht->ht_key_type = PMIX_HASH_KEY_NONE;
+    /* Each table has a number of its own, so which strings land together
+     * differs between tables and cannot be told in advance. It is a member
+     * so that a process reading a table in a segment has the one it was
+     * built with */
+    if (PMIX_SUCCESS != pmix_util_random_bytes(&ht->ht_seed, sizeof(ht->ht_seed))) {
+        ht->ht_seed = pmix_util_hash_seed(ht);
+    }
     return PMIX_SUCCESS;
 }
 
@@ -236,7 +244,7 @@ pmix_hash_grow(pmix_hash_table_t *ht)
         pmix_hash_element_t *new_elt;
         old_elt = &old_table[jj];
         if (old_elt->valid) {
-            for (ii = (methods->hash_elt(old_elt) % new_capacity);; ii += 1) {
+            for (ii = (methods->hash_elt(ht, old_elt) % new_capacity);; ii += 1) {
                 if (ii == new_capacity) {
                     ii = 0;
                 }
@@ -299,7 +307,7 @@ pmix_hash_table_remove_elt_at(pmix_hash_table_t *ht, size_t ii)
             break; /* done */
         }
         /* rehash it and move it if necessary */
-        for (jj = methods->hash_elt(elt) % capacity;; jj += 1) {
+        for (jj = methods->hash_elt(ht, elt) % capacity;; jj += 1) {
             if (jj == capacity) {
                 jj = 0;
             }
@@ -322,7 +330,8 @@ pmix_hash_table_remove_elt_at(pmix_hash_table_t *ht, size_t ii)
 
 /***************************************************************************/
 
-static uint64_t pmix_hash_hash_elt_uint32(pmix_hash_element_t *elt)
+static uint64_t pmix_hash_hash_elt_uint32(__pmix_attribute_unused__ const pmix_hash_table_t *ht,
+                                         pmix_hash_element_t *elt)
 {
     return elt->key.u32;
 }
@@ -518,7 +527,8 @@ int pmix_hash_table_remove_value_uint32(pmix_hash_table_t *ht, uint32_t key)
 
 /***************************************************************************/
 
-static uint64_t pmix_hash_hash_elt_uint64(pmix_hash_element_t *elt)
+static uint64_t pmix_hash_hash_elt_uint64(__pmix_attribute_unused__ const pmix_hash_table_t *ht,
+                                         pmix_hash_element_t *elt)
 {
     return elt->key.u64;
 }
@@ -675,16 +685,17 @@ pmix_hash_table_remove_value_uint64(pmix_hash_table_t *ht, uint64_t key)
 /***************************************************************************/
 
 /* helper function used in several places */
-static uint64_t pmix_hash_hash_key_ptr(const void *key, size_t key_size)
+/* The seed has to be mixed in at every byte. Two keys that agreed under a
+ * hash that is linear in it would agree under every seed */
+static uint64_t pmix_hash_hash_key_ptr(uint64_t seed, const void *key, size_t key_size)
 {
-    uint64_t hash;
-    const unsigned char *scanner;
+    uint64_t hash = seed;
+    const unsigned char *scanner = (const unsigned char *) key;
     size_t ii;
 
-    hash = 0;
-    scanner = (const unsigned char *) key;
     for (ii = 0; ii < key_size; ii += 1) {
-        hash = HASH_MULTIPLIER * hash + *scanner++;
+        hash = (hash ^ *scanner++) * UINT64_C(0x100000001b3);
+        hash ^= hash >> 32;
     }
     return hash;
 }
@@ -701,9 +712,9 @@ static void pmix_hash_destruct_elt_ptr(pmix_hash_element_t *elt, pmix_tma_t *tma
     }
 }
 
-static uint64_t pmix_hash_hash_elt_ptr(pmix_hash_element_t *elt)
+static uint64_t pmix_hash_hash_elt_ptr(const pmix_hash_table_t *ht, pmix_hash_element_t *elt)
 {
-    return pmix_hash_hash_key_ptr(elt->key.ptr.key, elt->key.ptr.key_size);
+    return pmix_hash_hash_key_ptr(ht->ht_seed, elt->key.ptr.key, elt->key.ptr.key_size);
 }
 
 static const struct pmix_hash_type_methods_t pmix_hash_type_methods_ptr
@@ -766,7 +777,7 @@ pmix_hash_table_get_value_ptr(pmix_hash_table_t *ht, const void *key, size_t key
     }
 
     hash_table_note_type_for_lookup(ht, PMIX_HASH_KEY_PTR);
-    for (ii = pmix_hash_hash_key_ptr(key, key_size) % capacity;; ii += 1) {
+    for (ii = pmix_hash_hash_key_ptr(ht->ht_seed, key, key_size) % capacity;; ii += 1) {
         if (ii == capacity) {
             ii = 0;
         }
@@ -817,7 +828,7 @@ pmix_hash_table_set_value_ptr(pmix_hash_table_t *ht, const void *key, size_t key
     }
 
     hash_table_set_type(ht, PMIX_HASH_KEY_PTR);
-    for (ii = pmix_hash_hash_key_ptr(key, key_size) % capacity;; ii += 1) {
+    for (ii = pmix_hash_hash_key_ptr(ht->ht_seed, key, key_size) % capacity;; ii += 1) {
         if (ii == capacity) {
             ii = 0;
         }
@@ -882,7 +893,7 @@ pmix_hash_table_remove_value_ptr(pmix_hash_table_t *ht, const void *key, size_t 
     }
 
     hash_table_set_type(ht, PMIX_HASH_KEY_PTR);
-    for (ii = pmix_hash_hash_key_ptr(key, key_size) % capacity;; ii += 1) {
+    for (ii = pmix_hash_hash_key_ptr(ht->ht_seed, key, key_size) % capacity;; ii += 1) {
         pmix_hash_element_t *elt;
         if (ii == capacity) {
             ii = 0;
