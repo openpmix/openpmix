@@ -136,6 +136,7 @@ static void cfdes(pmix_cleanup_file_t *p)
 {
     if (NULL != p->holder) {
         --p->holder->ncleanups;
+        p->holder->nbytes -= strlen(p->path) + 1;
         PMIX_RELEASE(p->holder);
     }
     if (NULL != p->path) {
@@ -158,6 +159,7 @@ static void cddes(pmix_cleanup_dir_t *p)
 {
     if (NULL != p->holder) {
         --p->holder->ncleanups;
+        p->holder->nbytes -= strlen(p->path) + 1;
         PMIX_RELEASE(p->holder);
     }
     if (NULL != p->path) {
@@ -434,6 +436,7 @@ static void info_con(pmix_rank_info_t *info)
     PMIX_CONSTRUCT(&info->modex_marks, pmix_list_t);
     info->grow_epoch = 0;
     info->ngets = 0;
+    info->nbytes = 0;
     info->ncleanups = 0;
     info->ngroups = 0;
 }
@@ -765,9 +768,15 @@ static void cbcon(pmix_cb_t *p)
     p->timer_running = false;
     p->fabric = NULL;
     p->topo = NULL;
+    p->held.info = NULL;
+    p->held.nbytes = 0;
 }
 static void cbdes(pmix_cb_t *p)
 {
+    if (NULL != p->held.info) {
+        p->held.info->nbytes -= p->held.nbytes;
+        PMIX_RELEASE(p->held.info);
+    }
     /* cbcon() constructs this lock unconditionally, so the destructor
      * has to take it down unconditionally - every sibling caddy class
      * in this file does. pthread_mutex_init/pthread_cond_init are
@@ -1003,6 +1012,7 @@ typedef struct {
     const char **ignores; /* sorted */
     size_t nignores;
     size_t nheld;         /* how many paths epilog_hold() has for it */
+    size_t nbytes;        /* and their size */
     char *strings;        /* what all of the above point into */
     pmix_user_gate_t *gate; /* progress thread only */
 } epilog_walk_t;
@@ -1123,11 +1133,12 @@ typedef struct epilog_held_t {
     struct epilog_held_t *next;
     uid_t uid;
     size_t npaths;
+    size_t nbytes;
 } epilog_held_t;
 static epilog_held_t *epilog_held = NULL;
 static pthread_mutex_t epilog_held_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static bool epilog_hold(uid_t uid, size_t npaths)
+static bool epilog_hold(uid_t uid, size_t npaths, size_t nbytes)
 {
     epilog_held_t *h;
 
@@ -1145,12 +1156,13 @@ static bool epilog_hold(uid_t uid, size_t npaths)
     }
     if (NULL != h) {
         h->npaths += npaths;
+        h->nbytes += nbytes;
     }
     pthread_mutex_unlock(&epilog_held_lock);
     return (NULL != h);
 }
 
-static void epilog_let_go(uid_t uid, size_t npaths)
+static void epilog_let_go(uid_t uid, size_t npaths, size_t nbytes)
 {
     epilog_held_t *h, **p;
 
@@ -1158,6 +1170,7 @@ static void epilog_let_go(uid_t uid, size_t npaths)
     for (p = &epilog_held; NULL != (h = *p); p = &h->next) {
         if (uid == h->uid) {
             h->npaths -= npaths;
+            h->nbytes -= nbytes;
             if (0 == h->npaths) {
                 *p = h->next;
                 free(h);
@@ -1168,20 +1181,37 @@ static void epilog_let_go(uid_t uid, size_t npaths)
     pthread_mutex_unlock(&epilog_held_lock);
 }
 
-size_t pmix_epilog_under_way(uid_t uid)
+static void epilog_get_held(uid_t uid, size_t *npaths, size_t *nbytes)
 {
     epilog_held_t *h;
-    size_t npaths = 0;
 
+    *npaths = 0;
+    *nbytes = 0;
     pthread_mutex_lock(&epilog_held_lock);
     for (h = epilog_held; NULL != h; h = h->next) {
         if (uid == h->uid) {
-            npaths = h->npaths;
+            *npaths = h->npaths;
+            *nbytes = h->nbytes;
             break;
         }
     }
     pthread_mutex_unlock(&epilog_held_lock);
+}
+
+size_t pmix_epilog_under_way(uid_t uid)
+{
+    size_t npaths, nbytes;
+
+    epilog_get_held(uid, &npaths, &nbytes);
     return npaths;
+}
+
+size_t pmix_epilog_bytes_under_way(uid_t uid)
+{
+    size_t npaths, nbytes;
+
+    epilog_get_held(uid, &npaths, &nbytes);
+    return nbytes;
 }
 
 static void epilog_release(void *arg)
@@ -1189,7 +1219,7 @@ static void epilog_release(void *arg)
     epilog_walk_t *w = (epilog_walk_t *) arg;
 
     if (0 < w->nheld) {
-        epilog_let_go(w->uid, w->nheld);
+        epilog_let_go(w->uid, w->nheld, w->nbytes);
     }
     free(w->gids);
     free(w->files);
@@ -1275,7 +1305,8 @@ static void epilog_run_as(pmix_epilog_t *epi, uid_t uid, gid_t gid, pmix_user_ga
         }
     }
     qsort(w->ignores, w->nignores, sizeof(char *), path_cmp);
-    if (!epilog_hold(uid, w->nfiles + w->ndirs + w->nignores)) {
+    w->nbytes = at - w->strings;
+    if (!epilog_hold(uid, w->nfiles + w->ndirs + w->nignores, w->nbytes)) {
         PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
         epilog_release(w);
         return;

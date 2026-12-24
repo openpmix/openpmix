@@ -62,6 +62,11 @@ BEGIN_C_DECLS
  * a request without end is answered with an error, rather than taking
  * memory until there is none */
 #define PMIX_COUNT_LIMIT 65536
+/* The most gets one process may have waiting for data */
+#define PMIX_GET_LIMIT 131072
+/* The most memory a server holds for what one process sent it: the gets and
+ * monitor requests it has waiting, and the paths it registered for cleanup */
+#define PMIX_BYTE_LIMIT ((size_t) 1 << 30)
 
 /* some limits */
 #define PMIX_MAX_CRED_SIZE     131072 // set max at 128kbytes
@@ -746,13 +751,21 @@ typedef struct pmix_rank_info_t {
      * collective counted before that does not count it. */
     uint32_t grow_epoch;
     /* A server's: what it holds because this process asked, each kept to
-     * pmix_server_globals.count_limit. Whatever is counted retains this
-     * object, and is taken off the count by its destructor */
-    size_t ngets;       // gets waiting for data
+     * pmix_server_globals.count_limit - or get_limit for the gets, and
+     * byte_limit for the memory. Whatever is counted retains this object,
+     * and is taken off the count by its destructor */
+    size_t ngets;       // gets waiting for data, or that the host has yet to answer
+    size_t nbytes;      // what it sent with the gets, cleanups and monitors held
     size_t ncleanups;   // paths registered for cleanup, ignores included
     size_t ngroups;     // groups, each counted for the first of its members here
 } pmix_rank_info_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_rank_info_t);
+
+/* Memory held for a process, in its nbytes until it is given back */
+typedef struct {
+    pmix_rank_info_t *info;     // retained, NULL if nothing is held
+    size_t nbytes;
+} pmix_held_bytes_t;
 
 /* define a very simple caddy for dealing with pmix_info_t
  * and pmix_query_t objects when transferring portions of arrays */
@@ -1245,6 +1258,8 @@ typedef struct {
     bool timer_running;
     pmix_fabric_t *fabric;
     pmix_topology_t *topo;
+    /* what a server holds of it for the process that sent it */
+    pmix_held_bytes_t held;
 } pmix_cb_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_cb_t);
 
@@ -1561,6 +1576,8 @@ PMIX_EXPORT void pmix_execute_epilog(pmix_epilog_t *ep, struct pmix_user_gate_t 
 /* how many paths pmix_execute_epilog() has given this user's thread that
  * are not dealt with yet */
 PMIX_EXPORT size_t pmix_epilog_under_way(uid_t uid);
+/* and the memory those paths take */
+PMIX_EXPORT size_t pmix_epilog_bytes_under_way(uid_t uid);
 
 PMIX_EXPORT pmix_status_t pmix_notify_event_cache(pmix_notify_caddy_t *cd);
 

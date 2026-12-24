@@ -452,7 +452,8 @@ was accepted for processing; the final status and any data are delivered to
 * ``PMIX_ERR_OUT_OF_RESOURCE`` |mdash| the caller already holds the most
   liveness monitors it may (see `LIVENESS MONITORS`_), or the most repeating
   resource-usage requests (see ``PMIX_MONITOR_RESOURCE_RATE``), or 65536
-  resource-usage requests of the caller's user are waiting on the server.
+  resource-usage requests of the caller's user are waiting on the server, or
+  what the caller has sent, and the server is holding, takes more than 1 GiB.
 * ``PMIX_ERR_NOT_SUPPORTED`` |mdash| the request involves other nodes but the host
   environment provides no monitoring support.
 * ``PMIX_ERR_UNREACH`` |mdash| the caller is not a server and its local PMIx server

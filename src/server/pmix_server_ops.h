@@ -104,7 +104,7 @@ typedef struct {
 } pmix_dmdx_remote_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_dmdx_remote_t);
 
-typedef struct {
+typedef struct pmix_dmdx_local_t {
     pmix_list_item_t super;
     pmix_proc_t proc;     // id of proc whose data is being requested
     pmix_list_t loc_reqs; // list of pmix_dmdx_request_t elem is keeping track of
@@ -119,10 +119,15 @@ typedef struct {
     gid_t gid;
     pmix_nspace_t reqns;
     /* The host still owes an answer, but nobody waits for it: the last
-     * requester's time ran out. It stays in that process's ngets - this is
-     * that process, retained - until the answer comes, the process goes, or
-     * another request joins */
+     * requester's time ran out, or it disconnected. It stays in that
+     * process's ngets - this is that process, retained - until the answer
+     * comes, the host deregisters the process, or another request joins */
     pmix_rank_info_t *holder;
+    size_t nbytes;        // size of info, in the holder's nbytes with it
+    /* On local_reqs, and in local_index: next is the next one there for the
+     * same target. Set by track_get() in pmix_server_get.c alone */
+    bool tracked;
+    struct pmix_dmdx_local_t *next;
 } pmix_dmdx_local_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_dmdx_local_t);
 
@@ -140,6 +145,7 @@ typedef struct {
     pmix_scope_t scope;
     pmix_modex_cbfunc_t cbfunc; // cbfunc to be executed when data is available
     void *cbdata;
+    size_t nbytes;            // what the requester sent, in its rank's nbytes
 } pmix_dmdx_request_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_dmdx_request_t);
 
@@ -211,6 +217,7 @@ typedef struct {
     pmix_list_t remote_pnd; // list of pmix_dmdx_remote_t awaiting arrival of data fror servicing
                             // remote req's
     pmix_list_t local_reqs;     // list of pmix_dmdx_local_t awaiting arrival of data from local neighbours
+    pmix_hash_table_t local_index; // the first of those for each target, by its pmix_proc_t
     pmix_list_t gdata;  // cache of data given to me for passing to all clients
     pmix_list_t events; // list of pmix_regevents_info_t registered events
     pmix_list_t iof;    // IO to be forwarded to clients
@@ -221,6 +228,8 @@ typedef struct {
     size_t max_iof_cache_bytes; // memory they may hold, a quarter of it for any one job [0 = no limit]
     int iof_ended_hold;         // seconds the output of a job that ended is kept
     size_t count_limit;         // PMIX_COUNT_LIMIT, except in a test
+    size_t get_limit;           // PMIX_GET_LIMIT, except in a test
+    size_t byte_limit;          // PMIX_BYTE_LIMIT, except in a test
     size_t max_event_regs_per_peer; // event registration entries one peer may hold [0 = no limit]
     size_t max_iof_reqs_per_peer;   // IOF pull requests one peer may hold [0 = no limit]
     size_t max_invites_per_peer;    // unresolved invitations one peer may lead [0 = no limit]
@@ -330,8 +339,10 @@ PMIX_EXPORT pmix_status_t pmix_pending_resolve(pmix_namespace_t *nptr, pmix_rank
  * its own reference on the tracker and owns the server caddy of the client
  * waiting behind it, so a caller that simply releases the tracker leaks
  * both and leaves those clients waiting forever. */
-/* Answer and drop the gets a departed peer - or every connection of proc,
- * which can name a whole namespace - was waiting on */
+/* Answer the gets that a peer was waiting on when it disconnected or, if
+ * proc is given, those of a process or namespace the host deregisters. What
+ * the host has yet to answer stays on local_reqs, counted for the process,
+ * only in the first case */
 PMIX_EXPORT void pmix_server_drop_gets(pmix_peer_t *peer, const pmix_proc_t *proc,
                                        pmix_status_t status);
 
@@ -1112,6 +1123,17 @@ static inline bool pmix_server_at_limit(size_t held)
 {
     return pmix_server_globals.count_limit <= held;
 }
+
+/* Is there no room for this much more of what this process sent? "held" is
+ * its nbytes, and whatever else is to be counted with it */
+static inline bool pmix_server_at_byte_limit(size_t held, size_t more)
+{
+    return pmix_server_globals.byte_limit < held ||
+           pmix_server_globals.byte_limit - held < more;
+}
+
+/* The memory an array of directives takes */
+PMIX_EXPORT size_t pmix_server_info_bytes(const pmix_info_t info[], size_t ninfo);
 
 static inline pmix_peer_t* pmix_get_peer_object(const pmix_proc_t *proc)
 {

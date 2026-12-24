@@ -91,6 +91,7 @@ pmix_server_globals_t pmix_server_globals = {
     .collectives = PMIX_LIST_STATIC_INIT(pmix_server_globals.collectives),
     .remote_pnd = PMIX_LIST_STATIC_INIT(pmix_server_globals.remote_pnd),
     .local_reqs = PMIX_LIST_STATIC_INIT(pmix_server_globals.local_reqs),
+    .local_index = PMIX_HASH_TABLE_STATIC_INIT,
     .gdata = PMIX_LIST_STATIC_INIT(pmix_server_globals.gdata),
     .events = PMIX_LIST_STATIC_INIT(pmix_server_globals.events),
     .iof = PMIX_LIST_STATIC_INIT(pmix_server_globals.iof),
@@ -101,6 +102,8 @@ pmix_server_globals_t pmix_server_globals = {
     .max_iof_cache_bytes = 0,
     .iof_ended_hold = 120,
     .count_limit = PMIX_COUNT_LIMIT,
+    .get_limit = PMIX_GET_LIMIT,
+    .byte_limit = PMIX_BYTE_LIMIT,
     .max_event_regs_per_peer = 0,
     .max_iof_reqs_per_peer = 0,
     .max_invites_per_peer = 0,
@@ -386,6 +389,7 @@ pmix_status_t pmix_server_initialize(void)
     PMIX_CONSTRUCT(&pmix_server_globals.collectives, pmix_list_t);
     PMIX_CONSTRUCT(&pmix_server_globals.remote_pnd, pmix_list_t);
     PMIX_CONSTRUCT(&pmix_server_globals.local_reqs, pmix_list_t);
+    PMIX_CONSTRUCT(&pmix_server_globals.local_index, pmix_hash_table_t);
     PMIX_CONSTRUCT(&pmix_server_globals.gdata, pmix_list_t);
     PMIX_CONSTRUCT(&pmix_server_globals.events, pmix_list_t);
     PMIX_CONSTRUCT(&pmix_server_globals.iof, pmix_list_t);
@@ -655,6 +659,7 @@ static void server_teardown(void)
     PMIX_LIST_DESTRUCT(&pmix_server_globals.collectives);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.remote_pnd);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.local_reqs);
+    PMIX_DESTRUCT(&pmix_server_globals.local_index);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.gdata);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.events);
     /* Close the jobs' output sinks while the residual list they flush

@@ -1256,7 +1256,7 @@ static void test_cleanup_limit(void)
 {
     pmix_info_t at[2];
     pmix_rank_info_t *info = standin()->info;
-    size_t before;
+    size_t before, held;
     pmix_status_t rc;
 
     drain_epilog_files();
@@ -1319,6 +1319,28 @@ static void test_cleanup_limit(void)
     PMIX_INFO_DESTRUCT(&at[0]);
     drain_epilog_files();
     pmix_server_globals.count_limit = PMIX_COUNT_LIMIT;
+
+    /* and only so much memory taken by them */
+    held = info->nbytes;
+    pmix_server_globals.byte_limit = held + 2 * sizeof(CTLUT_DIR "/b0");
+    PMIX_INFO_LOAD(&at[0], PMIX_REGISTER_CLEANUP, CTLUT_DIR "/b0," CTLUT_DIR "/b1", PMIX_STRING);
+    rc = do_job_ctrl(at, 1);
+    PMIX_INFO_DESTRUCT(&at[0]);
+    report("cleanup limit: paths that just fit in memory are registered",
+           PMIX_OPERATION_SUCCEEDED == rc && 2 == count_epilog_files() &&
+               pmix_server_globals.byte_limit == info->nbytes);
+    PMIX_INFO_LOAD(&at[0], PMIX_REGISTER_CLEANUP_DIR, CTLUT_DIR "/b2", PMIX_STRING);
+    rc = do_job_ctrl(at, 1);
+    report("cleanup limit: one more is refused", PMIX_ERR_OUT_OF_RESOURCE == rc);
+    drain_epilog_files();
+    report("cleanup limit: what is gone takes none", held == info->nbytes);
+    rc = do_job_ctrl(at, 1);
+    report("cleanup limit: and there is room again",
+           PMIX_OPERATION_SUCCEEDED == rc && held + sizeof(CTLUT_DIR "/b2") == info->nbytes);
+    PMIX_INFO_DESTRUCT(&at[0]);
+    drain_epilog_dirs();
+    report("cleanup limit: directories give theirs back", held == info->nbytes);
+    pmix_server_globals.byte_limit = PMIX_BYTE_LIMIT;
 }
 
 /* PMIx_Abort's server-role branch, which hands the request to the host
@@ -1562,6 +1584,14 @@ static void test_monitor_codes(void)
     rc = do_monitor(7);
     report("monitor: a positive code is accepted",
            PMIX_SUCCESS == rc && mon_host_asked && 7 == mon_host_error);
+
+    report("monitor: a request that is over holds nothing", 0 == standin()->info->nbytes);
+    pmix_server_globals.byte_limit = sizeof(pmix_info_t);
+    rc = do_monitor(7);
+    pmix_server_globals.byte_limit = PMIX_BYTE_LIMIT;
+    report("monitor: one larger than the server may hold is refused",
+           PMIX_ERR_OUT_OF_RESOURCE == rc && !mon_host_asked &&
+               0 == standin()->info->nbytes);
 }
 
 static void test_monitor_host_reply(void)
