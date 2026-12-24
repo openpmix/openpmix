@@ -234,6 +234,86 @@ static void test_compare_proc_special_ranks(void)
            0 == pmix_util_compare_proc(&undef, &undef));
 }
 
+/* ------------------------------------------------------------------ */
+/* proc sets                                                            */
+/* ------------------------------------------------------------------ */
+
+#define NSET 400
+
+static void test_proc_set(void)
+{
+    static const char *names[] = {"set-a", "set-b", "set-c", ""};
+    static const pmix_rank_t ranks[] = {0, 1, 2, 3, 4, 5, PMIX_RANK_UNDEF, PMIX_RANK_WILDCARD};
+    pmix_proc_set_t set, exact;
+    pmix_proc_t procs[NSET], want;
+    size_t round, n, k, i, nprocs, number, first, same;
+    bool found, ok_match = true, ok_has = true, ok_count = true;
+    unsigned int x = 12345;
+
+    /* small sets of few names, so that every way for two procs to match
+     * comes up, held against comparing with each in turn */
+    for (round = 0; round < 200; round++) {
+        nprocs = 1 + round % 7;
+        pmix_proc_set_init(&set, 0, true);
+        pmix_proc_set_init(&exact, 0, false);
+        same = 0;
+        for (n = 0; n < nprocs; n++) {
+            x = x * 1103515245u + 12345u;
+            PMIX_LOAD_PROCID(&procs[n], names[(x >> 16) % 4], ranks[(x >> 20) % 8]);
+            for (k = 0; k < n; k++) {
+                if (0 == pmix_util_compare_proc(&procs[k], &procs[n])) {
+                    ++same;
+                    break;
+                }
+            }
+            pmix_proc_set_add(&set, procs[n].nspace, procs[n].rank, n);
+            pmix_proc_set_add(&exact, procs[n].nspace, procs[n].rank, n);
+        }
+        ok_count = ok_count && nprocs - same == set.nprocs && set.nprocs == exact.nprocs;
+        for (i = 0; i < 4; i++) {
+            for (k = 0; k < 8; k++) {
+                PMIX_LOAD_PROCID(&want, names[i], ranks[k]);
+                first = SIZE_MAX;
+                same = SIZE_MAX;
+                for (n = nprocs; 0 < n; n--) {
+                    if (PMIX_CHECK_PROCID(&procs[n - 1], &want)) {
+                        first = n - 1;
+                    }
+                    if (0 == pmix_util_compare_proc(&procs[n - 1], &want)) {
+                        same = n - 1;
+                    }
+                }
+                number = SIZE_MAX;
+                found = pmix_proc_set_match(&set, want.nspace, want.rank, &number);
+                ok_match = ok_match && found == (SIZE_MAX != first) && number == first;
+                number = SIZE_MAX;
+                found = pmix_proc_set_has(&exact, want.nspace, want.rank, &number);
+                ok_has = ok_has && found == (SIZE_MAX != same) && number == same;
+            }
+        }
+        pmix_proc_set_fini(&set);
+        pmix_proc_set_fini(&exact);
+    }
+    report("proc_set: matches as PMIX_CHECK_PROCID does, and gives the first", ok_match);
+    report("proc_set: finds the same proc, and gives the first", ok_has);
+    report("proc_set: counts a proc added twice once", ok_count);
+
+    /* one that grows past what it was made for */
+    pmix_proc_set_init(&set, 0, true);
+    for (n = 0; n < NSET; n++) {
+        PMIX_LOAD_PROCID(&procs[n], (0 == n % 2) ? "set-a" : "set-b", n);
+        pmix_proc_set_add(&set, procs[n].nspace, procs[n].rank, n);
+    }
+    for (n = 0; n < NSET; n++) {
+        if (!pmix_proc_set_has(&set, procs[n].nspace, procs[n].rank, &number) || number != n ||
+            pmix_proc_set_has(&set, (0 == n % 2) ? "set-b" : "set-a", n, NULL)) {
+            break;
+        }
+    }
+    report("proc_set: keeps what it holds as it grows", NSET == n && NSET == set.nprocs);
+    pmix_proc_set_fini(&set);
+}
+
 int main(int argc, char **argv)
 {
     PMIX_HIDE_UNUSED_PARAMS(argc, argv);
@@ -259,6 +339,8 @@ int main(int argc, char **argv)
     test_compare_proc_nspace_diff();
     test_compare_proc_rank_order();
     test_compare_proc_special_ranks();
+
+    test_proc_set();
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
     return (nfail > 0) ? 1 : 0;

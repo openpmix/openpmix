@@ -41,6 +41,7 @@
 #    include <time.h>
 #endif
 
+#include "src/class/pmix_hash_table.h"
 #include "src/class/pmix_list.h"
 #include "src/common/pmix_attributes.h"
 #include "src/common/pmix_monitor.h"
@@ -444,6 +445,15 @@ typedef struct {
     pmix_list_t newignores;
     pmix_list_t newdirs;
     pmix_list_t newfiles;
+    /* What is on those lists and the epilog's own, by path. An entry is
+     * removed as the peer that asked for it, so another peer's entry for
+     * the same path is a different entry - it must neither stand in for
+     * this one nor be widened by it - and only the requester's own
+     * directories and files are here. */
+    pmix_hash_table_t ignores;
+    pmix_hash_table_t dirs;    /* on the epilog */
+    pmix_hash_table_t adding;  /* directories of this request */
+    pmix_hash_table_t files;
 } pmix_srvr_epi_caddy_t;
 static void epicon(pmix_srvr_epi_caddy_t *p)
 {
@@ -451,6 +461,10 @@ static void epicon(pmix_srvr_epi_caddy_t *p)
     PMIX_CONSTRUCT(&p->newignores, pmix_list_t);
     PMIX_CONSTRUCT(&p->newdirs, pmix_list_t);
     PMIX_CONSTRUCT(&p->newfiles, pmix_list_t);
+    PMIX_CONSTRUCT(&p->ignores, pmix_hash_table_t);
+    PMIX_CONSTRUCT(&p->dirs, pmix_hash_table_t);
+    PMIX_CONSTRUCT(&p->adding, pmix_hash_table_t);
+    PMIX_CONSTRUCT(&p->files, pmix_hash_table_t);
 }
 static void epides(pmix_srvr_epi_caddy_t *p)
 {
@@ -460,6 +474,10 @@ static void epides(pmix_srvr_epi_caddy_t *p)
     PMIX_LIST_DESTRUCT(&p->newignores);
     PMIX_LIST_DESTRUCT(&p->newdirs);
     PMIX_LIST_DESTRUCT(&p->newfiles);
+    PMIX_DESTRUCT(&p->ignores);
+    PMIX_DESTRUCT(&p->dirs);
+    PMIX_DESTRUCT(&p->adding);
+    PMIX_DESTRUCT(&p->files);
 }
 static PMIX_CLASS_INSTANCE(pmix_srvr_epi_caddy_t, pmix_list_item_t, epicon, epides);
 
@@ -474,66 +492,74 @@ typedef struct {
 } pmix_srvr_epi_upgrade_t;
 static PMIX_CLASS_INSTANCE(pmix_srvr_epi_upgrade_t, pmix_list_item_t, NULL, NULL);
 
-/* Is path already registered for cleanup on this list by this identity?
- * An entry is removed as the peer that asked for it, so another peer's
- * entry for the same path is a different entry - it must neither stand in
- * for this one nor be widened by it */
-static bool epi_has_file_as(pmix_list_t *list, const char *path, uid_t uid, gid_t gid)
+/* A path is looked up by its hash from a seed of our own, and not as a
+ * string: how evenly those spread depends on the strings alone */
+static uint64_t path_key(const char *path)
+{
+    static uint64_t seed = 0;
+
+    if (0 == seed) {
+        seed = ((uint64_t) pmix_util_hash_seed(&seed) << 32) | pmix_util_hash_seed(path) | 1;
+    }
+    return pmix_util_hash_string(seed, path);
+}
+
+static void *path_find(pmix_hash_table_t *ht, const char *path)
+{
+    void *val = NULL;
+
+    if (PMIX_SUCCESS != pmix_hash_table_get_value_uint64(ht, path_key(path), &val)) {
+        return NULL;
+    }
+    return val;
+}
+
+static pmix_status_t path_add(pmix_hash_table_t *ht, const char *path, void *entry)
+{
+    return pmix_hash_table_set_value_uint64(ht, path_key(path), entry);
+}
+
+/* fill in the paths the epilog has already */
+static pmix_status_t epi_index(pmix_srvr_epi_caddy_t *epicd, uid_t uid, gid_t gid)
 {
     pmix_cleanup_file_t *cf;
-
-    PMIX_LIST_FOREACH (cf, list, pmix_cleanup_file_t) {
-        if (uid == cf->uid && gid == cf->gid && 0 == strcmp(cf->path, path)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static pmix_cleanup_dir_t *epi_find_dir_as(pmix_list_t *list, const char *path, uid_t uid,
-                                           gid_t gid)
-{
     pmix_cleanup_dir_t *cd;
+    pmix_status_t rc = PMIX_SUCCESS;
 
-    PMIX_LIST_FOREACH (cd, list, pmix_cleanup_dir_t) {
-        if (uid == cd->uid && gid == cd->gid && 0 == strcmp(cd->path, path)) {
-            return cd;
+    pmix_hash_table_init(&epicd->ignores, pmix_list_get_size(&epicd->epi->ignores) + 16);
+    pmix_hash_table_init(&epicd->dirs, pmix_list_get_size(&epicd->epi->cleanup_dirs) + 16);
+    pmix_hash_table_init(&epicd->adding, 16);
+    pmix_hash_table_init(&epicd->files, pmix_list_get_size(&epicd->epi->cleanup_files) + 16);
+
+    PMIX_LIST_FOREACH (cf, &epicd->epi->ignores, pmix_cleanup_file_t) {
+        rc = path_add(&epicd->ignores, cf->path, cf);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
         }
     }
-    return NULL;
-}
-
-/* Is path already named on this list of cleanup files? Every entry
- * carries a non-NULL path by construction, so the strcmp is unguarded. */
-static bool epi_has_file(pmix_list_t *list, const char *path)
-{
-    pmix_cleanup_file_t *cf;
-
-    PMIX_LIST_FOREACH (cf, list, pmix_cleanup_file_t) {
-        if (0 == strcmp(cf->path, path)) {
-            return true;
+    PMIX_LIST_FOREACH (cd, &epicd->epi->cleanup_dirs, pmix_cleanup_dir_t) {
+        if (uid == cd->uid && gid == cd->gid) {
+            rc = path_add(&epicd->dirs, cd->path, cd);
+            if (PMIX_SUCCESS != rc) {
+                return rc;
+            }
         }
     }
-    return false;
-}
-
-static pmix_cleanup_dir_t *epi_find_dir(pmix_list_t *list, const char *path)
-{
-    pmix_cleanup_dir_t *cd;
-
-    PMIX_LIST_FOREACH (cd, list, pmix_cleanup_dir_t) {
-        if (0 == strcmp(cd->path, path)) {
-            return cd;
+    PMIX_LIST_FOREACH (cf, &epicd->epi->cleanup_files, pmix_cleanup_file_t) {
+        if (uid == cf->uid && gid == cf->gid) {
+            rc = path_add(&epicd->files, cf->path, cf);
+            if (PMIX_SUCCESS != rc) {
+                return rc;
+            }
         }
     }
-    return NULL;
+    return PMIX_SUCCESS;
 }
 
-/* Build a cleanup-file entry carrying its own copy of the path. Every
- * scan above strcmp's that member, so an entry with a NULL path must
- * never reach a list - which is why the strdup failure takes the entry
- * with it. */
-static pmix_cleanup_file_t *epi_new_file(const char *path)
+/* Build a cleanup-file entry carrying its own copy of the path, which is
+ * the first "len" characters. An entry with a NULL path must never reach a
+ * list - which is why the failure to copy it takes the entry with it. */
+static pmix_cleanup_file_t *epi_new_file(const char *path, size_t len)
 {
     pmix_cleanup_file_t *cf;
 
@@ -541,7 +567,7 @@ static pmix_cleanup_file_t *epi_new_file(const char *path)
     if (NULL == cf) {
         return NULL;
     }
-    cf->path = strdup(path);
+    cf->path = strndup(path, len);
     if (NULL == cf->path) {
         PMIX_RELEASE(cf);
         return NULL;
@@ -549,7 +575,7 @@ static pmix_cleanup_file_t *epi_new_file(const char *path)
     return cf;
 }
 
-static pmix_cleanup_dir_t *epi_new_dir(const char *path)
+static pmix_cleanup_dir_t *epi_new_dir(const char *path, size_t len)
 {
     pmix_cleanup_dir_t *cdir;
 
@@ -557,7 +583,7 @@ static pmix_cleanup_dir_t *epi_new_dir(const char *path)
     if (NULL == cdir) {
         return NULL;
     }
-    cdir->path = strdup(path);
+    cdir->path = strndup(path, len);
     if (NULL == cdir->path) {
         PMIX_RELEASE(cdir);
         return NULL;
@@ -579,64 +605,158 @@ static pmix_cleanup_dir_t *epi_new_dir(const char *path)
  * here could see the paths inside one. Expanding at registration makes
  * every one of those a whole-path comparison, and leaves the epilog
  * nothing left to split. */
-static pmix_status_t epi_cache_files(pmix_list_t *list, const char *paths)
+static pmix_status_t epi_cache_paths(pmix_list_t *list, const char *paths, bool dirs)
 {
     pmix_cleanup_file_t *cf;
-    char **tmp;
-    size_t n;
+    pmix_cleanup_dir_t *cdir;
+    size_t len;
+    bool any = false;
 
-    tmp = PMIx_Argv_split(paths, ',');
-    if (NULL == tmp) {
-        /* the value named no path at all - a string of nothing but
-         * delimiters, which reached pmix_execute_epilog as an entry
-         * whose own split then returned NULL and was indexed */
-        return PMIX_ERR_BAD_PARAM;
-    }
-    for (n = 0; NULL != tmp[n]; n++) {
-        cf = epi_new_file(tmp[n]);
-        if (NULL == cf) {
-            PMIx_Argv_free(tmp);
-            return PMIX_ERR_NOMEM;
+    for (; '\0' != *paths; paths += len) {
+        if (',' == *paths) {
+            len = 1;
+            continue;
         }
-        pmix_list_append(list, &cf->super);
+        len = strcspn(paths, ",");
+        any = true;
+        if (dirs) {
+            cdir = epi_new_dir(paths, len);
+            if (NULL == cdir) {
+                return PMIX_ERR_NOMEM;
+            }
+            pmix_list_append(list, &cdir->super);
+        } else {
+            cf = epi_new_file(paths, len);
+            if (NULL == cf) {
+                return PMIX_ERR_NOMEM;
+            }
+            pmix_list_append(list, &cf->super);
+        }
     }
-    PMIx_Argv_free(tmp);
+    /* a value that is nothing but delimiters names no path at all */
+    return any ? PMIX_SUCCESS : PMIX_ERR_BAD_PARAM;
+}
+
+/* The first of these sorted procs that is not before this namespace */
+static size_t first_of_nspace(const pmix_proc_t *procs, size_t nprocs, const char *nspace)
+{
+    size_t lo = 0, hi = nprocs, mid;
+
+    while (lo < hi) {
+        mid = lo + (hi - lo) / 2;
+        if (0 > strncmp(procs[mid].nspace, nspace, PMIX_MAX_NSLEN)) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+static bool names_nspace(const pmix_proc_t *procs, size_t nprocs, const char *nspace)
+{
+    const size_t n = first_of_nspace(procs, nprocs, nspace);
+
+    return (n < nprocs && 0 == strncmp(procs[n].nspace, nspace, PMIX_MAX_NSLEN));
+}
+
+static pmix_status_t add_epilog(pmix_list_t *epicache, pmix_epilog_t *epi)
+{
+    pmix_srvr_epi_caddy_t *epicd = PMIX_NEW(pmix_srvr_epi_caddy_t);
+
+    if (NULL == epicd) {
+        return PMIX_ERR_NOMEM;
+    }
+    epicd->epi = epi;
+    pmix_list_append(epicache, &epicd->super);
     return PMIX_SUCCESS;
 }
 
-static pmix_status_t epi_cache_dirs(pmix_list_t *list, const char *paths)
+/* Find the epilogs of a request's targets, each once however often it is
+ * named: a job's own for a wildcard rank, else that of the local client.
+ * "procs" is sorted, and its repeats are taken out. Sets "unknown" if a
+ * target is of a job we do not know. */
+static pmix_status_t find_epilogs(pmix_proc_t *procs, size_t *nprocs, pmix_list_t *epicache,
+                                  bool *unknown)
 {
-    pmix_cleanup_dir_t *cdir;
-    char **tmp;
-    size_t n;
+    pmix_namespace_t *nptr;
+    pmix_peer_t *pr;
+    pmix_proc_t key, *hit;
+    pmix_status_t rc = PMIX_SUCCESS;
+    size_t n, m, nknown = 0;
+    bool *done;
+    int i;
 
-    tmp = PMIx_Argv_split(paths, ',');
-    if (NULL == tmp) {
-        return PMIX_ERR_BAD_PARAM;
-    }
-    for (n = 0; NULL != tmp[n]; n++) {
-        cdir = epi_new_dir(tmp[n]);
-        if (NULL == cdir) {
-            PMIx_Argv_free(tmp);
-            return PMIX_ERR_NOMEM;
+    qsort(procs, *nprocs, sizeof(pmix_proc_t), pmix_util_compare_proc);
+    for (n = 0, m = 0; n < *nprocs; n++) {
+        /* a target must name a valid namespace */
+        if (PMIx_Nspace_invalid(procs[n].nspace)) {
+            return PMIX_ERR_BAD_PARAM;
         }
-        pmix_list_append(list, &cdir->super);
+        if (0 == m || 0 != pmix_util_compare_proc(&procs[m - 1], &procs[n])) {
+            if (m != n) {
+                memcpy(&procs[m], &procs[n], sizeof(pmix_proc_t));
+            }
+            ++m;
+        }
     }
-    PMIx_Argv_free(tmp);
-    return PMIX_SUCCESS;
+    *nprocs = m;
+
+    PMIX_LIST_FOREACH (nptr, &pmix_globals.nspaces, pmix_namespace_t) {
+        n = first_of_nspace(procs, m, nptr->nspace);
+        for (; n < m && 0 == strncmp(procs[n].nspace, nptr->nspace, PMIX_MAX_NSLEN); n++) {
+            ++nknown;
+            if (PMIX_RANK_WILDCARD == procs[n].rank) {
+                rc = add_epilog(epicache, &nptr->epilog);
+                if (PMIX_SUCCESS != rc) {
+                    return rc;
+                }
+            }
+        }
+    }
+    /* a job we do not know has no epilog to put cleanup on, and a peer
+     * naming one must not make us invent it - that left a namespace on our
+     * list for the life of the server, with no owner, for anyone to fill.
+     * The host may still know the target, so the request goes on to it;
+     * cleanup aimed there is refused later */
+    *unknown = (nknown < m);
+
+    done = (bool *) calloc(m, sizeof(bool));
+    if (NULL == done) {
+        return PMIX_ERR_NOMEM;
+    }
+    /* we can only do cleanup for a local client */
+    for (i = 0; i < pmix_server_globals.clients.size; i++) {
+        pr = (pmix_peer_t *) pmix_pointer_array_get_item(&pmix_server_globals.clients, i);
+        if (NULL == pr || PMIX_RANK_WILDCARD == pr->info->pname.rank) {
+            continue;
+        }
+        PMIX_LOAD_PROCID(&key, pr->info->pname.nspace, pr->info->pname.rank);
+        hit = (pmix_proc_t *) bsearch(&key, procs, m, sizeof(pmix_proc_t),
+                                      pmix_util_compare_proc);
+        if (NULL == hit || done[hit - procs]) {
+            continue;
+        }
+        done[hit - procs] = true;
+        rc = add_epilog(epicache, &pr->epilog);
+        if (PMIX_SUCCESS != rc) {
+            break;
+        }
+    }
+    free(done);
+    return rc;
 }
 
 pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
                                    pmix_info_cbfunc_t cbfunc,
                                    void *cbdata)
 {
-    int32_t cnt, m;
+    int32_t cnt;
     pmix_status_t rc;
     pmix_query_caddy_t *cd;
-    pmix_namespace_t *nptr, *tmp;
-    pmix_peer_t *pr;
-    pmix_proc_t proc;
-    size_t n, nid = 0;
+    pmix_namespace_t *nptr;
+    pmix_proc_t proc, *targets = NULL;
+    size_t n, nid = 0, ntargets = 0;
     bool recurse = false, empty = false, leave_topdir = false;
     pmix_list_t cachedirs, cachefiles, ignorefiles, epicache, upgrades;
     pmix_srvr_epi_caddy_t *epicd = NULL;
@@ -701,70 +821,22 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
 
     /* check targets to find proper place to put any epilog requests */
     if (NULL == cd->targets) {
-        epicd = PMIX_NEW(pmix_srvr_epi_caddy_t);
-        if (NULL == epicd) {
+        rc = add_epilog(&epicache, &peer->nptr->epilog);
+        if (PMIX_SUCCESS != rc) {
+            goto exit;
+        }
+    } else {
+        /* the host gets the targets as they were given */
+        ntargets = cd->ntargets;
+        PMIX_PROC_CREATE(targets, ntargets);
+        if (NULL == targets) {
             rc = PMIX_ERR_NOMEM;
             goto exit;
         }
-        epicd->epi = &peer->nptr->epilog;
-        pmix_list_append(&epicache, &epicd->super);
-    } else {
-        for (n = 0; n < cd->ntargets; n++) {
-            /* a target must name a valid namespace */
-            if (PMIx_Nspace_invalid(cd->targets[n].nspace)) {
-                rc = PMIX_ERR_BAD_PARAM;
-                goto exit;
-            }
-            /* find the nspace of this proc */
-            nptr = NULL;
-            PMIX_LIST_FOREACH (tmp, &pmix_globals.nspaces, pmix_namespace_t) {
-                if (0 == strcmp(tmp->nspace, cd->targets[n].nspace)) {
-                    nptr = tmp;
-                    break;
-                }
-            }
-            if (NULL == nptr) {
-                /* a job we do not know has no epilog to put cleanup on,
-                 * and a peer naming one must not make us invent it - that
-                 * left a namespace on our list for the life of the server,
-                 * with no owner, for anyone to fill. The host may still
-                 * know the target, so the request goes on to it; cleanup
-                 * aimed there is refused below */
-                unknown_target = true;
-                continue;
-            }
-            /* if the rank is wildcard, then we use the epilog for the nspace */
-            if (PMIX_RANK_WILDCARD == cd->targets[n].rank) {
-                epicd = PMIX_NEW(pmix_srvr_epi_caddy_t);
-                if (NULL == epicd) {
-                    rc = PMIX_ERR_NOMEM;
-                    goto exit;
-                }
-                epicd->epi = &nptr->epilog;
-                pmix_list_append(&epicache, &epicd->super);
-            } else {
-                /* we need to find the precise peer - we can only
-                 * do cleanup for a local client */
-                for (m = 0; m < pmix_server_globals.clients.size; m++) {
-                    pr = (pmix_peer_t *)pmix_pointer_array_get_item(&pmix_server_globals.clients, m);
-                    if (NULL == pr) {
-                        continue;
-                    }
-                    if (!PMIX_CHECK_NSPACE(pr->info->pname.nspace, cd->targets[n].nspace)) {
-                        continue;
-                    }
-                    if (pr->info->pname.rank == cd->targets[n].rank) {
-                        epicd = PMIX_NEW(pmix_srvr_epi_caddy_t);
-                        if (NULL == epicd) {
-                            rc = PMIX_ERR_NOMEM;
-                            goto exit;
-                        }
-                        epicd->epi = &pr->epilog;
-                        pmix_list_append(&epicache, &epicd->super);
-                        break;
-                    }
-                }
-            }
+        memcpy(targets, cd->targets, ntargets * sizeof(pmix_proc_t));
+        rc = find_epilogs(targets, &ntargets, &epicache, &unknown_target);
+        if (PMIX_SUCCESS != rc) {
+            goto exit;
         }
     }
 
@@ -813,7 +885,7 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
                 rc = PMIX_ERR_BAD_PARAM;
                 goto exit;
             }
-            rc = epi_cache_files(&cachefiles, cd->info[n].value.data.string);
+            rc = epi_cache_paths(&cachefiles, cd->info[n].value.data.string, false);
             if (PMIX_SUCCESS != rc) {
                 /* return an error */
                 goto exit;
@@ -825,7 +897,7 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
                 rc = PMIX_ERR_BAD_PARAM;
                 goto exit;
             }
-            rc = epi_cache_dirs(&cachedirs, cd->info[n].value.data.string);
+            rc = epi_cache_paths(&cachedirs, cd->info[n].value.data.string, true);
             if (PMIX_SUCCESS != rc) {
                 /* return an error */
                 goto exit;
@@ -847,7 +919,7 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
                 rc = PMIX_ERR_BAD_PARAM;
                 goto exit;
             }
-            rc = epi_cache_files(&ignorefiles, cd->info[n].value.data.string);
+            rc = epi_cache_paths(&ignorefiles, cd->info[n].value.data.string, false);
             if (PMIX_SUCCESS != rc) {
                 /* return an error */
                 goto exit;
@@ -874,17 +946,13 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
         }
         uid = peer->info->uid;
         gid = peer->info->gid;
-        for (n = 0; NULL != cd->targets && n < cd->ntargets; n++) {
-            nptr = NULL;
-            PMIX_LIST_FOREACH (tmp, &pmix_globals.nspaces, pmix_namespace_t) {
-                if (0 == strcmp(tmp->nspace, cd->targets[n].nspace)) {
-                    nptr = tmp;
-                    break;
+        if (NULL != targets) {
+            PMIX_LIST_FOREACH (nptr, &pmix_globals.nspaces, pmix_namespace_t) {
+                if (names_nspace(targets, ntargets, nptr->nspace) &&
+                    !pmix_server_peer_permitted(peer, nptr)) {
+                    rc = PMIX_ERR_NO_PERMISSIONS;
+                    goto exit;
                 }
-            }
-            if (!pmix_server_peer_permitted(peer, nptr)) {
-                rc = PMIX_ERR_NO_PERMISSIONS;
-                goto exit;
             }
         }
         /* Stage the whole request against every target epilog before any
@@ -912,6 +980,13 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
             goto exit;
         }
 
+        PMIX_LIST_FOREACH (epicd, &epicache, pmix_srvr_epi_caddy_t) {
+            rc = epi_index(epicd, uid, gid);
+            if (PMIX_SUCCESS != rc) {
+                goto exit;
+            }
+        }
+
         /* the ignores, which are what the two loops below conflict
          * against - a directive naming a path this request is also asking
          * to clean must be refused whichever order the info array put
@@ -930,20 +1005,23 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
                  * naming a path already registered for cleanup was
                  * silently dropped, so the epilog deleted a file the
                  * client had asked it to leave alone */
-                if (epi_has_file(&epicd->epi->ignores, cf->path) ||
-                    epi_has_file(&epicd->newignores, cf->path)) {
+                if (NULL != path_find(&epicd->ignores, cf->path)) {
                     continue;
                 }
                 /* stage a copy - cf itself is a member of the local
                  * ignorefiles list (destructed below), so staging
                  * &cf->super would put one item on two lists and leave a
                  * dangling entry when ignorefiles is freed */
-                cfptr = epi_new_file(cf->path);
+                cfptr = epi_new_file(cf->path, strlen(cf->path));
                 if (NULL == cfptr) {
                     rc = PMIX_ERR_NOMEM;
                     goto exit;
                 }
                 pmix_list_append(&epicd->newignores, &cfptr->super);
+                rc = path_add(&epicd->ignores, cfptr->path, cfptr);
+                if (PMIX_SUCCESS != rc) {
+                    goto exit;
+                }
             }
         }
         /* now look at the directories */
@@ -951,7 +1029,7 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
             PMIX_LIST_FOREACH (epicd, &epicache, pmix_srvr_epi_caddy_t) {
                 /* scan the existing list of directories for any duplicate
                  * registered by the same peer identity */
-                cdir2 = epi_find_dir_as(&epicd->epi->cleanup_dirs, cdir->path, uid, gid);
+                cdir2 = (pmix_cleanup_dir_t *) path_find(&epicd->dirs, cdir->path);
                 if (NULL != cdir2) {
                     /* duplicate - check for difference in flags per RFC
                      * precedence rules. The entry that has to absorb the
@@ -976,7 +1054,7 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
                     }
                     continue;
                 }
-                if (NULL != epi_find_dir(&epicd->newdirs, cdir->path)) {
+                if (NULL != path_find(&epicd->adding, cdir->path)) {
                     /* an earlier copy in this same request already staged
                      * it, and every entry this request stages carries the
                      * request's own flags, so there is nothing to widen */
@@ -984,13 +1062,12 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
                 }
                 /* check for conflict with an ignore - one already
                  * registered, or one this request is adding */
-                if (epi_has_file(&epicd->epi->ignores, cdir->path) ||
-                    epi_has_file(&epicd->newignores, cdir->path)) {
+                if (NULL != path_find(&epicd->ignores, cdir->path)) {
                     /* return an error */
                     rc = PMIX_ERR_CONFLICTING_CLEANUP_DIRECTIVES;
                     goto exit;
                 }
-                cdirptr = epi_new_dir(cdir->path);
+                cdirptr = epi_new_dir(cdir->path, strlen(cdir->path));
                 if (NULL == cdirptr) {
                     rc = PMIX_ERR_NOMEM;
                     goto exit;
@@ -1001,24 +1078,26 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
                 cdirptr->uid = uid;
                 cdirptr->gid = gid;
                 pmix_list_append(&epicd->newdirs, &cdirptr->super);
+                rc = path_add(&epicd->adding, cdirptr->path, cdirptr);
+                if (PMIX_SUCCESS != rc) {
+                    goto exit;
+                }
             }
         }
         PMIX_LIST_FOREACH (cf, &cachefiles, pmix_cleanup_file_t) {
             PMIX_LIST_FOREACH (epicd, &epicache, pmix_srvr_epi_caddy_t) {
                 /* scan the existing list of files for any duplicate
                  * registered by the same peer identity */
-                if (epi_has_file_as(&epicd->epi->cleanup_files, cf->path, uid, gid) ||
-                    epi_has_file(&epicd->newfiles, cf->path)) {
+                if (NULL != path_find(&epicd->files, cf->path)) {
                     continue;
                 }
                 /* check for conflict with an ignore */
-                if (epi_has_file(&epicd->epi->ignores, cf->path) ||
-                    epi_has_file(&epicd->newignores, cf->path)) {
+                if (NULL != path_find(&epicd->ignores, cf->path)) {
                     /* return an error */
                     rc = PMIX_ERR_CONFLICTING_CLEANUP_DIRECTIVES;
                     goto exit;
                 }
-                cfptr = epi_new_file(cf->path);
+                cfptr = epi_new_file(cf->path, strlen(cf->path));
                 if (NULL == cfptr) {
                     rc = PMIX_ERR_NOMEM;
                     goto exit;
@@ -1026,6 +1105,10 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
                 cfptr->uid = uid;
                 cfptr->gid = gid;
                 pmix_list_append(&epicd->newfiles, &cfptr->super);
+                rc = path_add(&epicd->files, cfptr->path, cfptr);
+                if (PMIX_SUCCESS != rc) {
+                    goto exit;
+                }
             }
         }
 
@@ -1082,10 +1165,12 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
     PMIX_LIST_DESTRUCT(&cachefiles);
     PMIX_LIST_DESTRUCT(&ignorefiles);
     PMIX_LIST_DESTRUCT(&upgrades);
+    free(targets);
     return PMIX_SUCCESS;
 
 exit:
     PMIX_RELEASE(cd);
+    free(targets);
     PMIX_LIST_DESTRUCT(&epicache);
     PMIX_LIST_DESTRUCT(&cachedirs);
     PMIX_LIST_DESTRUCT(&cachefiles);

@@ -70,6 +70,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "cost.h"
+
 #define OPSUT_ABORT_MSG "server-ops-ut abort"
 #define OPSUT_CHILD     "server-ops-ut-child"
 
@@ -107,6 +109,9 @@ static size_t publish_nuid = 0;
 static size_t publish_ngid = 0;
 
 static bool lookup_fired = false;
+/* the keys the host was handed: how many, and whether each was in its place */
+static size_t lookup_nkeys = 0;
+static bool lookup_in_order = false;
 
 static bool spawn_fired = false;
 static size_t spawn_ninfo = 0;   /* not counting the requester's identity or type */
@@ -219,15 +224,29 @@ static pmix_status_t stub_lookup(const pmix_proc_t *proc, char **keys,
                                  const pmix_info_t info[], size_t ninfo,
                                  pmix_lookup_cbfunc_t cbfunc, void *cbdata)
 {
+    char want[32];
+
     (void) proc;
-    (void) keys;
     (void) info;
     (void) ninfo;
     (void) cbfunc;
     (void) cbdata;
 
     lookup_fired = true;
+    lookup_in_order = true;
+    for (lookup_nkeys = 0; NULL != keys && NULL != keys[lookup_nkeys]; lookup_nkeys++) {
+        snprintf(want, sizeof(want), "key-%zu", lookup_nkeys);
+        lookup_in_order = lookup_in_order && 0 == strcmp(want, keys[lookup_nkeys]);
+    }
     return PMIX_OPERATION_SUCCEEDED;
+}
+
+static pmix_status_t stub_unpublish(const pmix_proc_t *proc, char **keys,
+                                    const pmix_info_t info[], size_t ninfo,
+                                    pmix_op_cbfunc_t cbfunc, void *cbdata)
+{
+    (void) cbfunc;
+    return stub_lookup(proc, keys, info, ninfo, NULL, cbdata);
 }
 
 static pmix_status_t stub_spawn(const pmix_proc_t *proc,
@@ -725,6 +744,139 @@ static pmix_iof_channel_t child_iof_channels(void)
     return channels;
 }
 
+/* --- many keys ---
+ *
+ * Packed as a client packs them: each key in a call of its own */
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    size_t nkeys;    /* the count to put on the wire */
+    size_t nreal;    /* how many keys actually to pack */
+    bool unpublish;
+    pmix_status_t status;
+} keys_req_t;
+
+static void do_keys(int sd, short args, void *cbdata)
+{
+    keys_req_t *r = (keys_req_t *) cbdata;
+    pmix_server_caddy_t *cd;
+    pmix_buffer_t buf;
+    pmix_status_t rc;
+    size_t n, ninfo = 0;
+    char name[32], *key = name;
+
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    PMIX_BFROPS_ASSIGN_TYPE(pmix_globals.mypeer, &buf);
+    rc = pack_uid(&buf);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, &r->nkeys, 1, PMIX_SIZE);
+    }
+    for (n = 0; PMIX_SUCCESS == rc && n < r->nreal; n++) {
+        snprintf(name, sizeof(name), "key-%zu", n);
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, &key, 1, PMIX_STRING);
+    }
+    if (PMIX_SUCCESS == rc && r->nkeys == r->nreal) {
+        PMIX_BFROPS_PACK(rc, pmix_globals.mypeer, &buf, &ninfo, 1, PMIX_SIZE);
+    }
+    if (PMIX_SUCCESS == rc) {
+        cd = PMIX_NEW(pmix_server_caddy_t);
+        PMIX_RETAIN(pmix_globals.mypeer);
+        cd->peer = pmix_globals.mypeer;
+        rc = r->unpublish ? pmix_server_unpublish(cd->peer, &buf, NULL, cd)
+                          : pmix_server_lookup(cd->peer, &buf, NULL, cd);
+        PMIX_RELEASE(cd);
+    }
+    PMIX_DESTRUCT(&buf);
+    r->status = rc;
+    PMIX_WAKEUP_THREAD(&r->lock);
+}
+
+static pmix_status_t drive_keys(size_t nkeys, size_t nreal, bool unpublish)
+{
+    keys_req_t req;
+    pmix_status_t rc;
+
+    memset(&req, 0, sizeof(req));
+    PMIX_CONSTRUCT_LOCK(&req.lock);
+    req.nkeys = nkeys;
+    req.nreal = nreal;
+    req.unpublish = unpublish;
+    lookup_fired = false;
+    lookup_nkeys = 0;
+    PMIX_THREADSHIFT(&req, do_keys);
+    PMIX_WAIT_THREAD(&req.lock);
+    rc = req.status;
+    PMIX_DESTRUCT_LOCK(&req.lock);
+    return rc;
+}
+
+static void lookup_many(size_t n, void *arg)
+{
+    (void) drive_keys(n, n, *(bool *) arg);
+}
+
+static void test_many_keys(void)
+{
+    bool unpublish;
+    int n;
+
+    for (n = 0; n < 2; n++) {
+        unpublish = (1 == n);
+        (void) drive_keys(100, 100, unpublish);
+        report(unpublish ? "an unpublish hands the host its keys, in order"
+                         : "a lookup hands the host its keys, in order",
+               lookup_fired && 100 == lookup_nkeys && lookup_in_order);
+        (void) drive_keys(3, 2, unpublish);
+        report("and is refused when it holds fewer than it says", !lookup_fired);
+        report("as it is with a count no message could hold",
+               PMIX_SUCCESS != drive_keys(SIZE_MAX, 1, unpublish) && !lookup_fired);
+        report("the cost follows the number of keys",
+               cost_follows_input(unpublish ? "unpublish" : "lookup", lookup_many, 2000,
+                                  &unpublish));
+    }
+}
+
+/* a user or group named many times is resolved each time it is named */
+static void test_many_names(void)
+{
+    pmix_info_t info[2], *out = NULL;
+    pmix_data_array_t *da;
+    struct passwd *pw = getpwuid(geteuid());
+    size_t n, nout = 0, good = 0;
+    pmix_status_t rc;
+
+    if (NULL == pw) {
+        fprintf(stdout, "  SKIP: this user has no name\n");
+        return;
+    }
+    PMIX_DATA_ARRAY_CREATE(da, 500, PMIX_STRING);
+    for (n = 0; n < 500; n++) {
+        ((char **) da->array)[n] = strdup((1 == n % 5) ? "0" : pw->pw_name);
+    }
+    PMIX_INFO_LOAD(&info[0], PMIX_ACCESS_USERIDS, da, PMIX_DATA_ARRAY);
+    PMIX_DATA_ARRAY_FREE(da);
+    PMIX_INFO_LOAD(&info[1], PMIX_USERID, pw->pw_name, PMIX_STRING);
+    rc = pmix_server_normalize_ids(info, 2, &out, &nout);
+    if (PMIX_SUCCESS == rc && 2 == nout && PMIX_DATA_ARRAY == out[0].value.type &&
+        PMIX_UINT32 == out[0].value.data.darray->type && 500 == out[0].value.data.darray->size) {
+        for (n = 0; n < 500; n++) {
+            if (((uint32_t *) out[0].value.data.darray->array)[n] ==
+                ((1 == n % 5) ? 0 : (uint32_t) geteuid())) {
+                ++good;
+            }
+        }
+    }
+    report("a user named many times is resolved each time", 500 == good);
+    report("in a list and out of it", 2 == nout && PMIX_UINT32 == out[1].value.type &&
+                                          (uint32_t) geteuid() == out[1].value.data.uint32);
+    if (NULL != out) {
+        PMIX_INFO_FREE(out, nout);
+    }
+    PMIX_INFO_DESTRUCT(&info[0]);
+    PMIX_INFO_DESTRUCT(&info[1]);
+}
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
@@ -740,6 +892,7 @@ int main(int argc, char **argv)
     mymodule.abort = stub_abort;
     mymodule.publish = stub_publish;
     mymodule.lookup = stub_lookup;
+    mymodule.unpublish = stub_unpublish;
     mymodule.spawn = stub_spawn;
 
     rc = PMIx_server_init(&mymodule, NULL, 0);
@@ -957,6 +1110,9 @@ int main(int argc, char **argv)
         free(abort_msg);
         abort_msg = NULL;
     }
+    test_many_keys();
+    test_many_names();
+
     PMIx_server_finalize();
 
     fprintf(stdout, "server_ops: %d passed, %d failed\n", npass, nfail);

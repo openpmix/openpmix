@@ -23,7 +23,11 @@
 #include "pmix_config.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#ifdef HAVE_SYS_TIME_H
+#    include <sys/time.h>
+#endif
 
 #include "pmix_common.h"
 
@@ -258,4 +262,223 @@ int pmix_util_compare_proc(const void *a, const void *b)
         return 1;
     }
     return 0;
+}
+
+uint32_t pmix_util_hash_seed(const void *table)
+{
+    struct timeval tv;
+
+    gettimeofday(&tv, NULL);
+    return ((uint32_t) tv.tv_usec * 0x9E3779B1u) ^ (uint32_t) ((uintptr_t) table >> 4);
+}
+
+uint32_t pmix_util_hash_nspace(uint32_t seed, const char *nspace)
+{
+    uint32_t h = seed;
+    size_t n;
+
+    for (n = 0; n < PMIX_MAX_NSLEN && '\0' != nspace[n]; n++) {
+        h = (h ^ (unsigned char) nspace[n]) * 16777619u;
+        h ^= h >> 15;
+    }
+    return h;
+}
+
+uint64_t pmix_util_hash_string(uint64_t seed, const char *str)
+{
+    uint64_t h = seed;
+
+    for (; '\0' != *str; str++) {
+        h = (h ^ (unsigned char) *str) * UINT64_C(0x100000001b3);
+        h ^= h >> 32;
+    }
+    return h;
+}
+
+/* What an entry of a proc set answers for. A set for matching has four
+ * entries for each proc, so that each way to match is one lookup. */
+typedef enum {
+    SET_UNUSED = 0,
+    SET_PROC,    /* this namespace and rank */
+    SET_NSPACE,  /* this namespace, any rank */
+    SET_RANK,    /* any namespace, this rank */
+    SET_ANY
+} set_kind_t;
+
+struct pmix_proc_set_entry {
+    const char *nspace;
+    size_t number;
+    pmix_rank_t rank;
+    uint32_t hash;
+    set_kind_t kind;
+};
+
+static uint32_t set_hash(const pmix_proc_set_t *set, set_kind_t kind, const char *nspace,
+                         pmix_rank_t rank)
+{
+    uint32_t h = set->seed ^ (uint32_t) kind;
+
+    if (SET_PROC == kind || SET_NSPACE == kind) {
+        h = pmix_util_hash_nspace(h, nspace);
+    }
+    if (SET_PROC == kind || SET_RANK == kind) {
+        h = (h ^ rank) * 0x9E3779B1u;
+    }
+    return h ^ (h >> 15);
+}
+
+/* the entry for this, or the unused one it would go in */
+static struct pmix_proc_set_entry *set_find(const pmix_proc_set_t *set, set_kind_t kind,
+                                            const char *nspace, pmix_rank_t rank)
+{
+    const uint32_t hash = set_hash(set, kind, nspace, rank);
+    struct pmix_proc_set_entry *e;
+    size_t n;
+
+    for (n = hash & (set->capacity - 1);; n = (n + 1) & (set->capacity - 1)) {
+        e = &set->entries[n];
+        if (SET_UNUSED == e->kind) {
+            e->hash = hash;
+            return e;
+        }
+        if (hash == e->hash && kind == e->kind &&
+            (SET_NSPACE == kind || SET_ANY == kind || rank == e->rank) &&
+            (SET_RANK == kind || SET_ANY == kind ||
+             0 == strncmp(nspace, e->nspace, PMIX_MAX_NSLEN))) {
+            return e;
+        }
+    }
+}
+
+pmix_status_t pmix_proc_set_init(pmix_proc_set_t *set, size_t estimate, bool matching)
+{
+    memset(set, 0, sizeof(*set));
+    set->matching = matching;
+    if (matching) {
+        estimate *= 4;
+    }
+    for (set->capacity = 64; set->capacity / 2 < estimate; set->capacity *= 2) {
+        ;
+    }
+    set->entries = (struct pmix_proc_set_entry *) calloc(set->capacity,
+                                                         sizeof(struct pmix_proc_set_entry));
+    if (NULL == set->entries) {
+        set->capacity = 0;
+        return PMIX_ERR_NOMEM;
+    }
+    set->seed = pmix_util_hash_seed(set->entries);
+    return PMIX_SUCCESS;
+}
+
+void pmix_proc_set_fini(pmix_proc_set_t *set)
+{
+    free(set->entries);
+    memset(set, 0, sizeof(*set));
+}
+
+static bool set_put(pmix_proc_set_t *set, set_kind_t kind, const char *nspace,
+                    pmix_rank_t rank, size_t number)
+{
+    struct pmix_proc_set_entry *e = set_find(set, kind, nspace, rank);
+
+    if (SET_UNUSED != e->kind) {
+        if (number < e->number) {
+            e->number = number;
+        }
+        return false;
+    }
+    e->kind = kind;
+    e->nspace = nspace;
+    e->rank = rank;
+    e->number = number;
+    ++set->used;
+    return true;
+}
+
+pmix_status_t pmix_proc_set_add(pmix_proc_set_t *set, const char *nspace, pmix_rank_t rank,
+                                size_t number)
+{
+    struct pmix_proc_set_entry *old = set->entries, *e;
+    const size_t oldcap = set->capacity;
+    size_t n;
+
+    if (set->capacity / 2 < set->used + 4) {
+        e = (struct pmix_proc_set_entry *) calloc(2 * oldcap, sizeof(*e));
+        if (NULL == e) {
+            return PMIX_ERR_NOMEM;
+        }
+        set->entries = e;
+        set->capacity = 2 * oldcap;
+        for (n = 0; n < oldcap; n++) {
+            if (SET_UNUSED != old[n].kind) {
+                *set_find(set, old[n].kind, old[n].nspace, old[n].rank) = old[n];
+            }
+        }
+        free(old);
+    }
+    if (set_put(set, SET_PROC, nspace, rank, number)) {
+        ++set->nprocs;
+    }
+    if (set->matching) {
+        (void) set_put(set, SET_NSPACE, nspace, rank, number);
+        (void) set_put(set, SET_RANK, nspace, rank, number);
+        (void) set_put(set, SET_ANY, nspace, rank, number);
+    }
+    return PMIX_SUCCESS;
+}
+
+static bool set_look(const pmix_proc_set_t *set, set_kind_t kind, const char *nspace,
+                     pmix_rank_t rank, size_t *lowest)
+{
+    const struct pmix_proc_set_entry *e = set_find(set, kind, nspace, rank);
+
+    if (SET_UNUSED == e->kind) {
+        return false;
+    }
+    if (e->number < *lowest) {
+        *lowest = e->number;
+    }
+    return true;
+}
+
+bool pmix_proc_set_has(const pmix_proc_set_t *set, const char *nspace, pmix_rank_t rank,
+                       size_t *number)
+{
+    size_t lowest = SIZE_MAX;
+
+    if (!set_look(set, SET_PROC, nspace, rank, &lowest)) {
+        return false;
+    }
+    if (NULL != number) {
+        *number = lowest;
+    }
+    return true;
+}
+
+bool pmix_proc_set_match(const pmix_proc_set_t *set, const char *nspace, pmix_rank_t rank,
+                         size_t *number)
+{
+    size_t lowest = SIZE_MAX;
+    bool found;
+
+    if (PMIX_RANK_WILDCARD == rank) {
+        if (PMIx_Nspace_invalid(nspace)) {
+            found = set_look(set, SET_ANY, "", 0, &lowest);
+        } else {
+            found = set_look(set, SET_NSPACE, nspace, 0, &lowest);
+            found |= set_look(set, SET_NSPACE, "", 0, &lowest);
+        }
+    } else if (PMIx_Nspace_invalid(nspace)) {
+        found = set_look(set, SET_RANK, "", rank, &lowest);
+        found |= set_look(set, SET_RANK, "", PMIX_RANK_WILDCARD, &lowest);
+    } else {
+        found = set_look(set, SET_PROC, nspace, rank, &lowest);
+        found |= set_look(set, SET_PROC, nspace, PMIX_RANK_WILDCARD, &lowest);
+        found |= set_look(set, SET_PROC, "", rank, &lowest);
+        found |= set_look(set, SET_PROC, "", PMIX_RANK_WILDCARD, &lowest);
+    }
+    if (found && NULL != number) {
+        *number = lowest;
+    }
+    return found;
 }

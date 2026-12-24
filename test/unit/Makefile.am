@@ -260,7 +260,7 @@ gds_request_realm_LDADD = \
     $(top_builddir)/src/libpmix.la
 
 gds_datastore_SOURCES = \
-        gds_datastore.c
+        gds_datastore.c cost.h
 gds_datastore_LDFLAGS = $(PMIX_PKG_CONFIG_LDFLAGS)
 gds_datastore_LDADD = \
     $(top_builddir)/src/libpmix.la
@@ -651,7 +651,7 @@ iof_jobdirs_tool_LDADD = \
 # The pstat framework's request-parsing helpers. See the header comment in
 # pstat_parse.c for why the malformed cases matter.
 pstat_parse_SOURCES = \
-        pstat_parse.c
+        pstat_parse.c cost.h
 pstat_parse_LDFLAGS = $(PMIX_PKG_CONFIG_LDFLAGS)
 pstat_parse_LDADD = \
     $(top_builddir)/src/libpmix.la
@@ -1211,7 +1211,7 @@ psensor_scope_LDADD = \
     $(top_builddir)/src/libpmix.la
 
 pstat_peers_SOURCES = \
-        pstat_peers.c
+        pstat_peers.c cost.h
 pstat_peers_LDFLAGS = $(PMIX_PKG_CONFIG_LDFLAGS)
 pstat_peers_LDADD = \
     $(top_builddir)/src/libpmix.la

@@ -521,6 +521,24 @@ rules follow:
   Only the global index is counted - a table with no TMA uses it, and a
   segment's index goes away with the segment.
 
+**A rank with many values has an index of them.** The values of a rank
+are in a pointer array, and finding one there means looking at each. From
+64 values up, `pmix_hash.c` keeps an index beside the array - chains by key
+number and qualifiers, in `key_index_t` - and finds a value through that.
+It gives the same answer as the walk: the lowest slot whose key and
+qualifiers match (`find_value()`). What to know when changing it:
+
+- It is on this process's own heap and never in a segment, so the layout
+  other processes read is what it was, and a reader walks as before. A
+  table on the heap keeps an index for each rank that needs one. For a
+  segment there is one, for the rank being filled, and only between
+  `pmix_hash_fill_begin()` and `pmix_hash_fill_end()`. Call them around a
+  loop that stores many values, and leave no path out of it without the
+  second.
+- Every removal of a value goes through `drop_entry()`, which takes it out
+  of the index too. An entry removed any other way stays in the chains.
+- An index that cannot be allocated is not an error: the walk still works.
+
 Four invariants in here are easy to break and hard to see broken.
 
 - **A wildcard removal with a `NULL` key must empty the table, not just
@@ -1027,6 +1045,18 @@ Four things about how it is built decide how these two functions behave.
 Both functions are pure reads of a `const` table with static storage duration:
 reentrant, safe on any thread, and safe to call from inside the library. The
 returned string belongs to the library and must never be freed.
+
+### `pmix_name_fns` — asking whether a proc is among many
+
+A list of procs can be as long as a job is large, and two such lists
+compared proc by proc cost the product of their lengths. `pmix_proc_set_t`
+holds one of them so that each proc of the other is one lookup.
+`pmix_proc_set_has()` finds the same proc. `pmix_proc_set_match()` answers
+as `PMIX_CHECK_PROCID` would for each, wildcard ranks and empty namespaces
+included, and gives the first that matches; a set made for it has four
+entries for each proc. The set keeps the address of each namespace, not a
+copy, so what it was given has to stay in place until
+`pmix_proc_set_fini()`.
 
 ### `pmix_name_fns` — printing a name costs two buffers, not one
 

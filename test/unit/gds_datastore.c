@@ -72,6 +72,10 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
+#include "src/util/pmix_hash.h"
+
+#include "cost.h"
+
 static int npass = 0;
 static int nfail = 0;
 
@@ -1397,6 +1401,43 @@ static void test_malformed_job_info(void)
     report("the datastore still answers after the rejected input",
            PMIX_SUCCESS == rc && 0 < pmix_list_get_size(&kvs));
     PMIX_LIST_DESTRUCT(&kvs);
+}
+
+/* values of one key, each for a process of its own */
+static void qualified_many(size_t n, void *arg)
+{
+    pmix_hash_table_t table;
+    pmix_info_t qual;
+    pmix_kval_t kv;
+    pmix_value_t val;
+    pmix_proc_t proc;
+    uint32_t v = 7;
+    size_t k;
+
+    PMIX_HIDE_UNUSED_PARAMS(arg);
+    PMIX_CONSTRUCT(&table, pmix_hash_table_t);
+    pmix_hash_table_init(&table, 256);
+    PMIX_VALUE_LOAD(&val, &v, PMIX_UINT32);
+    PMIX_CONSTRUCT(&kv, pmix_kval_t);
+    kv.key = (char *) "gds.uq.key";
+    kv.value = &val;
+    for (k = 0; k < n; k++) {
+        PMIX_LOAD_PROCID(&proc, "gds-qualified-many", k);
+        PMIX_INFO_LOAD(&qual, "gds.uq.qual", &proc, PMIX_PROC);
+        PMIX_INFO_SET_QUALIFIER(&qual);
+        if (PMIX_SUCCESS != pmix_hash_store(&table, 0, &kv, &qual, 1, NULL)) {
+            ++nfail;
+        }
+        PMIX_INFO_DESTRUCT(&qual);
+    }
+    pmix_hash_remove_data(&table, PMIX_RANK_WILDCARD, NULL, NULL);
+    PMIX_DESTRUCT(&table);
+}
+
+static void test_qualified_many(void)
+{
+    report("the cost of storing a key for many processes follows their number",
+           cost_follows_input("qualified by a process", qualified_many, 256, NULL));
 }
 
 /* A PMIX_QUALIFIED_VALUE is its value followed by its qualifiers, and
@@ -7788,6 +7829,7 @@ int main(int argc, char **argv)
     test_derived_proc_info();
     test_malformed_job_info();
     test_qualified_unmarked();
+    test_qualified_many();
     test_mislabeled_info_arrays();
     test_scope_routing();
     test_one_copy();

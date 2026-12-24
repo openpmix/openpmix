@@ -511,8 +511,7 @@ Do not confuse them:
 else about that peer's registrations.** This is the single most important
 thing to get right when touching the fan-out, and it was wrong until
 August 2026: the loop also required the event's affected procs to
-intersect `pr->affected`, the affected-proc list carried by one
-registration *message*.
+intersect the affected-proc list carried by one registration *message*.
 
 That cannot work, because a peer's handlers do not agree on it and the
 server is not told when they disagree. `_add_hdlr` sends a registration
@@ -547,9 +546,9 @@ source range never leaves its own process.**
 `pmix_peer_events_info_t` has no range member. An event forwarded to a
 process whose only handler for that code registered a range is therefore
 routine, and arriving-and-matching-nothing is an ordinary outcome rather
-than a corner case. `pmix_peer_events_info_t::affected` is still recorded
-— `_check_cached_events` replays against it — it just does not gate
-delivery.
+than a corner case. The registration's affected-proc list is not kept in
+`pmix_peer_events_info_t` either: only `_check_cached_events` goes by it,
+and it has the list on its caddy.
 
 Covered by [`test/unit/event_forward.c`](../../test/unit/event_forward.c),
 whose two cases drive a real client behind a real socket; each fails

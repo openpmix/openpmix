@@ -112,6 +112,74 @@ static bool has_key(pmix_info_t *results, size_t nresults, const char *key)
     return false;
 }
 
+/* how many entries for this function or key the answers hold, and of how
+ * many answers */
+static size_t count_attrs(const pmix_info_t *results, size_t nresults, const char *key,
+                          size_t *nanswers)
+{
+    const pmix_info_t *in;
+    size_t n, m, cnt = 0;
+
+    *nanswers = 0;
+    for (n = 0; n < nresults; n++) {
+        if (!PMIX_CHECK_KEY(&results[n], PMIX_QUERY_ATTRIBUTE_SUPPORT)) {
+            continue;
+        }
+        ++(*nanswers);
+        in = (const pmix_info_t *) results[n].value.data.darray->array;
+        for (m = 0; m < results[n].value.data.darray->size; m++) {
+            if (PMIX_CHECK_KEY(&in[m], key)) {
+                ++cnt;
+            }
+        }
+    }
+    return cnt;
+}
+
+/* A request is told of a function's attributes, and of the functions at a
+ * level, once - however many of its queries, keys and qualifiers ask */
+static void test_attr_repeats(void)
+{
+    char *attrs[] = {(char *) "PMIX_TIMEOUT", NULL};
+    pmix_info_t *results = NULL;
+    size_t nresults = 0, n, na;
+    pmix_query_t *q;
+    pmix_status_t rc;
+
+    (void) PMIx_Register_attributes((char *) "host_one", attrs);
+    (void) PMIx_Register_attributes((char *) "host_two", attrs);
+
+    PMIX_QUERY_CREATE(q, 2);
+    for (n = 0; n < 3; n++) {
+        PMIx_Argv_append_nosize(&q[0].keys, PMIX_QUERY_ATTRIBUTE_SUPPORT);
+    }
+    q[0].nqual = 5;
+    PMIX_INFO_CREATE(q[0].qualifiers, 5);
+    PMIX_INFO_LOAD(&q[0].qualifiers[0], PMIX_HOST_ATTRIBUTES, "host_one", PMIX_STRING);
+    PMIX_INFO_LOAD(&q[0].qualifiers[1], PMIX_HOST_ATTRIBUTES, "host_two", PMIX_STRING);
+    PMIX_INFO_LOAD(&q[0].qualifiers[2], PMIX_HOST_ATTRIBUTES, "host_two,host_one", PMIX_STRING);
+    PMIX_INFO_LOAD(&q[0].qualifiers[3], PMIX_HOST_FUNCTIONS, NULL, PMIX_BOOL);
+    PMIX_INFO_LOAD(&q[0].qualifiers[4], PMIX_HOST_FUNCTIONS, NULL, PMIX_BOOL);
+    PMIx_Argv_append_nosize(&q[1].keys, PMIX_QUERY_ATTRIBUTE_SUPPORT);
+    q[1].nqual = 1;
+    PMIX_INFO_CREATE(q[1].qualifiers, 1);
+    PMIX_INFO_LOAD(&q[1].qualifiers[0], PMIX_HOST_ATTRIBUTES, "host_two", PMIX_STRING);
+
+    for (n = 0; n < 2; n++) {
+        rc = PMIx_Query_info(q, 2, &results, &nresults);
+        report((0 == n) ? "a query for attributes succeeds" : "and again", PMIX_SUCCESS == rc);
+        report("each function's attributes are given once",
+               1 == count_attrs(results, nresults, "host_two", &na) &&
+                   1 == count_attrs(results, nresults, "host_one", &na));
+        report("and so are the names of the functions",
+               1 == count_attrs(results, nresults, PMIX_HOST_FUNCTIONS, &na));
+        report("each qualifier that adds something has its answer", 3 == na);
+        PMIX_INFO_FREE(results, nresults);
+        results = NULL;
+    }
+    PMIX_QUERY_FREE(q, 2);
+}
+
 int main(int argc, char **argv)
 {
     pmix_query_t *q;
@@ -166,6 +234,8 @@ int main(int argc, char **argv)
         PMIx_Argv_free(seen_keys[n]);
         free(seen_qual[n]);
     }
+
+    test_attr_repeats();
 
     PMIx_server_finalize();
     fprintf(stdout, "\n=== %d passed, %d failed ===\n", npass, nfail);

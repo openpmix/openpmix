@@ -5407,6 +5407,7 @@ server_store_modex_cb(pmix_proc_t *proc,
     // requested, so it only contains REMOTE/GLOBAL data. The byte object
     // contains the rank followed by pmix_kval_ts.
     // Unpack the values until we hit the end of the buffer.
+    pmix_hash_fill_begin();
     while (true) {
         // it is okay to use a static variable here and construct it
         // because we are NOT going to actually store the variable
@@ -5492,6 +5493,7 @@ server_store_modex_cb(pmix_proc_t *proc,
         }
         PMIX_DESTRUCT(&kv);
     }
+    pmix_hash_fill_end();
 
     if (PMIX_ERR_SILENT == rc) {
         return rc;
@@ -6103,6 +6105,7 @@ local_write(
         return rc;
     }
 
+    pmix_hash_fill_begin();
     PMIX_LIST_FOREACH (lrk, ranks, local_rank_kvs_t) {
         for (size_t t = 0; t < 2; t++) {
             pmix_list_t *const src = (0 == t) ? &lrk->kvs : &lrk->gkvs;
@@ -6117,15 +6120,18 @@ local_write(
                     rc = pmix_hash_store(ht, lrk->rank, kv, NULL, 0, job->smlocal->keyindex);
                 }
                 if (local_build_exhausted(job)) {
+                    pmix_hash_fill_end();
                     return PMIX_ERR_SILENT;
                 }
                 if (PMIX_SUCCESS != rc) {
                     PMIX_ERROR_LOG(rc);
+                    pmix_hash_fill_end();
                     return rc;
                 }
             }
         }
     }
+    pmix_hash_fill_end();
     pmix_gds_shmem3_set_status(job, PMIX_GDS_SHMEM3_LOCAL_ID, PMIX_GDS_SHMEM3_READY_FOR_USE);
     return PMIX_SUCCESS;
 }

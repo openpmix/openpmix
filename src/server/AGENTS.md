@@ -1047,7 +1047,10 @@ whole `NULL != id` branch of `pmix_server_get_tracker` and
 as a facility awaiting a user, not as working code: its participant-merge
 arm, for one, would `memcpy` from the NULL `trk->pcs` of an id-keyed
 tracker created with no procs.
-`pmix_server_get_tracker` brute-force-searches `pmix_server_globals.collectives`;
+`pmix_server_get_tracker` goes through `pmix_server_globals.collectives`
+one by one, and compares participants as sets (`same_participants()`): the
+order does not matter, nor how often a list names a proc, but each has to
+name every proc the other does;
 `pmix_server_new_tracker` creates one, **copies** the participant array
 into `trk->pcs` (it does not take ownership of the caller's `procs`),
 appends the tracker to `collectives`, and walks the participating
@@ -1479,8 +1482,9 @@ window, which is why the cross-version CI job is where it was caught.
 **A tracker the host already owns must not be *modified* either.**
 `pmix_server_connect` assembles the request between the tracker lookup
 and the `local_cbs` append: it drains the client's optional trailing
-blobs and adds this rank's own contribution, both through
-`add_trk_info`, which rebuilds `trk->info` and frees the old array. That
+blobs and adds this rank's own contribution - unless a call of the rank is
+on the tracker already, which brought it - both through `add_trk_info`,
+which moves `trk->info` to a larger array and frees the old one. That
 array is the one this server passed to `pmix_host_server.connect`, and
 the host may read it until it calls back - so a late contributor freed
 it underneath the host. Worse, a failure anywhere in that stretch jumps
@@ -1808,6 +1812,12 @@ parsers (`pmix_server_process_grpinfo()` and the client's
 value. Because the log keeps only each key's newest entry, this is one
 pass. It used to scan every later entry for each entry, quadratic in a
 log that only grew.
+
+A connect has one such entry for each rank, however many calls the rank
+makes before it completes. A later call replaces the entry
+(`find_proc_info()`), because the rank may have committed more since, or
+been lost and started again. Once the host has the operation the entry
+stays as it is.
 
 The two paths differ in one element and deliberately so: a group array
 leads with `PMIX_PROCID` **and** `PMIX_DATA_SCOPE`, which is the shape
@@ -2683,6 +2693,16 @@ is what keeps that true when several blocks share an id). And
 `pmix_server_notify_client_of_event` and destructs it on the next line:
 that entry point deep-copies the array into its own caddy *before*
 thread-shifting, so nothing is borrowed across the shift.
+
+### Finding and expanding a group
+
+Every proc that a fence, connect or get names is looked up as a group ID,
+since any of them might be one, so `pmix_server_grpmbr.c` keeps its groups
+in a hash table as well as on the list. `grp_add()` and `grp_remove()` are
+the only places that change either. `pmix_server_grp_expand()` deals with
+each entry of the list once, counts through a group once for all the group
+ranks the list names, and holds the result in a `pmix_proc_set_t` to keep
+each proc in it once.
 
 ## `pmix_server_resolve.c` is a twin of `src/client/pmix_client_resolve.c`
 
@@ -4455,9 +4475,8 @@ misbehave by design).
   no path at all — `","` — was worse than any of them: `PMIx_Argv_split`
   returns **NULL** rather than an empty array for a string with no
   tokens, and the epilog indexed it, so such a value has to be refused
-  when it arrives rather than met at job termination. `epi_cache_files` /
-  `epi_cache_dirs` expand at registration and refuse a value that names
-  nothing; `pmix_server_job_ctrl` is the only thing in the tree that
+  when it arrives rather than met at job termination. `epi_cache_paths`
+  expands at registration and refuses a value that names nothing; `pmix_server_job_ctrl` is the only thing in the tree that
   builds an epilog entry, so after that no entry carries a comma and the
   epilog has nothing left to split.
 - **`PMIX_CLEANUP_RECURSIVE` and `PMIX_CLEANUP_EMPTY` are mutually
@@ -4569,10 +4588,17 @@ misbehave by design).
   `test/unit/user_work.c` covers all of this.
 - **Another peer's entry is a different entry.** Duplicate detection and
   the more-permissive-wins widening match a registered entry only when
-  path *and* identity match (`epi_has_file_as`, `epi_find_dir_as`), so
+  path *and* identity match, so
   one user can neither stand in for another's entry nor turn it
   recursive. Ignores are matched by path alone: an ignore only spares
-  data, whoever registered it.
+  data, whoever registered it. Each path is looked up in a table, not by
+  walking the list: `epi_index()` makes one of each of the epilog's lists
+  for the request, holding only the entries of this identity, and each
+  addition goes into it. The tables are keyed by a seeded hash
+  (`path_key()`), so the cost does not depend on which paths are given. The
+  targets are sorted and their repeats taken
+  out first (`find_epilogs()`), on a copy - the host is given them as they
+  came.
 - **Job control never invents a namespace.** A target naming a job we do
   not know used to get a `pmix_namespace_t` created and listed - for
   every job-control request, cleanup or not - with no owner, for anyone

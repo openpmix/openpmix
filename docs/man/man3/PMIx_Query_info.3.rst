@@ -150,6 +150,9 @@ Commonly used **keys**:
 * ``PMIX_QUERY_ATTRIBUTE_SUPPORT`` |mdash| return the attributes supported by a
   named function. Must appear first in the ``keys`` array, followed by the
   user-level API names (e.g., ``"PMIx_Get"``) whose support is being queried.
+  A request is given the attributes of each function once, and the list of
+  functions at each level once, however many of its queries, keys and
+  qualifiers ask for them.
 * ``PMIX_QUERY_NUM_PSETS`` / ``PMIX_QUERY_PSET_NAMES`` |mdash| return the number,
   or the names, of the defined process sets.
 * ``PMIX_GROUP_NAMES`` (pmix_data_array_t*) |mdash| return an array of the string

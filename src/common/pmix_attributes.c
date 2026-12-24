@@ -46,12 +46,15 @@ typedef struct {
     pmix_list_item_t super;
     char *function;
     char **attrs;
+    /* the last request answered with this - see pmix_attrs_query_start */
+    uint64_t answered;
 } pmix_attribute_trk_t;
 
 static void atrkcon(pmix_attribute_trk_t *p)
 {
     p->function = NULL;
     p->attrs = NULL;
+    p->answered = 0;
 }
 static void atrkdes(pmix_attribute_trk_t *p)
 {
@@ -1430,6 +1433,22 @@ PMIX_EXPORT pmix_status_t pmix_register_tool_attrs(void)
 
 /*****   PROCESS QUERY ATTRS    *****/
 
+/* A request is answered once with the attributes of a function, and once
+ * with the names of the functions at a level, however many of its queries,
+ * keys and qualifiers ask for them. These run on the progress thread, and
+ * a request is worked through without a break, so its number is enough to
+ * tell what it has had. */
+static uint64_t request = 0;
+static uint64_t asked_client = 0;
+static uint64_t asked_server = 0;
+static uint64_t asked_host = 0;
+static uint64_t asked_tool = 0;
+
+PMIX_EXPORT void pmix_attrs_query_start(void)
+{
+    ++request;
+}
+
 static void _get_attrs(pmix_list_t *lst, pmix_info_t *info, pmix_list_t *attrs)
 {
     pmix_attribute_trk_t *trk, *tptr;
@@ -1455,6 +1474,9 @@ static void _get_attrs(pmix_list_t *lst, pmix_info_t *info, pmix_list_t *attrs)
 
     /* search the list for these functions */
     PMIX_LIST_FOREACH (tptr, attrs, pmix_attribute_trk_t) {
+        if (request == tptr->answered) {
+            continue;
+        }
         if (NULL == fns) {
             // want them all - ignore if no attrs
             if (NULL == tptr->attrs) {
@@ -1473,6 +1495,7 @@ static void _get_attrs(pmix_list_t *lst, pmix_info_t *info, pmix_list_t *attrs)
             }
         }
         /* add the found attrs to the results */
+        tptr->answered = request;
         ip = PMIX_NEW(pmix_infolist_t);
         PMIX_LOAD_KEY(ip->info.key, tptr->function);
         /* create the data array to hold the results */
@@ -1519,11 +1542,16 @@ static void _get_attrs(pmix_list_t *lst, pmix_info_t *info, pmix_list_t *attrs)
     PMIx_Argv_free(fns);
 }
 
-static void _get_fns(pmix_list_t *lst, char *key, pmix_list_t *attrs)
+static void _get_fns(pmix_list_t *lst, char *key, pmix_list_t *attrs, uint64_t *answered)
 {
     pmix_attribute_trk_t *tptr;
     pmix_infolist_t *ip;
     char **fns = NULL, *tmp;
+
+    if (request == *answered) {
+        return;
+    }
+    *answered = request;
 
     /* search the list for these functions */
     PMIX_LIST_FOREACH (tptr, attrs, pmix_attribute_trk_t) {
@@ -1585,15 +1613,15 @@ PMIX_EXPORT void pmix_attrs_query_support(pmix_query_caddy_t *cd,
         /* everyone has access to the client attrs */
         _get_attrs(&kyresults, NULL, &client_attrs);
         /* everyone has access to the client functions */
-        _get_fns(&kyresults, PMIX_CLIENT_FUNCTIONS, &client_attrs);
+        _get_fns(&kyresults, PMIX_CLIENT_FUNCTIONS, &client_attrs, &asked_client);
        /* if I am a server... */
         if (PMIX_PEER_IS_SERVER(pmix_globals.mypeer)) {
             // add in my attrs and fns
             _get_attrs(&kyresults, NULL, &server_attrs);
-            _get_fns(&kyresults, PMIX_SERVER_FUNCTIONS, &server_attrs);
+            _get_fns(&kyresults, PMIX_SERVER_FUNCTIONS, &server_attrs, &asked_server);
             // and add in my hosts
             _get_attrs(&kyresults, NULL, &host_attrs);
-            _get_fns(&kyresults, PMIX_HOST_FUNCTIONS, &host_attrs);
+            _get_fns(&kyresults, PMIX_HOST_FUNCTIONS, &host_attrs, &asked_host);
         } else {
             forward_qual(&fwd, PMIX_SERVER_ATTRIBUTES, NULL);
             forward_qual(&fwd, PMIX_SERVER_FUNCTIONS, NULL);
@@ -1604,7 +1632,7 @@ PMIX_EXPORT void pmix_attrs_query_support(pmix_query_caddy_t *cd,
         if (PMIX_PEER_IS_TOOL(pmix_globals.mypeer)) {
             // add in my attrs and fns
             _get_attrs(&kyresults, NULL, &tool_attrs);
-            _get_fns(&kyresults, PMIX_TOOL_FUNCTIONS, &tool_attrs);
+            _get_fns(&kyresults, PMIX_TOOL_FUNCTIONS, &tool_attrs, &asked_tool);
         }
         // collect the results
         if (0 < (p = pmix_list_get_size(&kyresults))) {
@@ -1634,7 +1662,7 @@ PMIX_EXPORT void pmix_attrs_query_support(pmix_query_caddy_t *cd,
 
         } else if (PMIX_CHECK_KEY(&query->qualifiers[m], PMIX_CLIENT_FUNCTIONS)) {
             /* everyone has access to the client functions */
-            _get_fns(&kyresults, PMIX_CLIENT_FUNCTIONS, &client_attrs);
+            _get_fns(&kyresults, PMIX_CLIENT_FUNCTIONS, &client_attrs, &asked_client);
 
         } else if (PMIX_CHECK_KEY(&query->qualifiers[m], PMIX_SERVER_ATTRIBUTES)) {
             /* if I am a server, add in my attrs */
@@ -1647,7 +1675,7 @@ PMIX_EXPORT void pmix_attrs_query_support(pmix_query_caddy_t *cd,
         } else if (PMIX_CHECK_KEY(&query->qualifiers[m], PMIX_SERVER_FUNCTIONS)) {
             /* if I am a server, add in my fns */
             if (PMIX_PEER_IS_SERVER(pmix_globals.mypeer)) {
-                _get_fns(&kyresults, PMIX_SERVER_FUNCTIONS, &server_attrs);
+                _get_fns(&kyresults, PMIX_SERVER_FUNCTIONS, &server_attrs, &asked_server);
             } else {
                 forward_qual(&fwd, PMIX_SERVER_FUNCTIONS, &query->qualifiers[m]);
             }
@@ -1659,7 +1687,7 @@ PMIX_EXPORT void pmix_attrs_query_support(pmix_query_caddy_t *cd,
 
         } else if (PMIX_CHECK_KEY(&query->qualifiers[m], PMIX_TOOL_FUNCTIONS)) {
             if (PMIX_PEER_IS_TOOL(pmix_globals.mypeer)) {
-                _get_fns(&kyresults, PMIX_TOOL_FUNCTIONS, &tool_attrs);
+                _get_fns(&kyresults, PMIX_TOOL_FUNCTIONS, &tool_attrs, &asked_tool);
             }
 
         } else if (PMIX_CHECK_KEY(&query->qualifiers[m], PMIX_HOST_ATTRIBUTES)) {
@@ -1673,7 +1701,7 @@ PMIX_EXPORT void pmix_attrs_query_support(pmix_query_caddy_t *cd,
         } else if (PMIX_CHECK_KEY(&query->qualifiers[m], PMIX_HOST_FUNCTIONS)) {
             /* if I am a server, add in the host's */
             if (PMIX_PEER_IS_SERVER(pmix_globals.mypeer)) {
-                _get_fns(&kyresults, PMIX_HOST_FUNCTIONS, &host_attrs);
+                _get_fns(&kyresults, PMIX_HOST_FUNCTIONS, &host_attrs, &asked_host);
             } else {
                 forward_qual(&fwd, PMIX_HOST_FUNCTIONS, &query->qualifiers[m]);
             }

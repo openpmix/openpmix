@@ -333,6 +333,7 @@ void pmix_parse_localquery(int sd, short args, void *cbdata)
 
     // setup the list of unresolved queries
     PMIX_CONSTRUCT(&unresolved, pmix_list_t);
+    pmix_attrs_query_start();
     for (n = 0; n < nqueries; n++) {
         rank_given = false;
         PMIX_LOAD_PROCID(&proc, NULL, PMIX_RANK_INVALID);

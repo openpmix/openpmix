@@ -1223,6 +1223,7 @@ pmix_gds_shmem3_modex_replay(
             return rc;
         }
         drop_tombstoned(job, rank, &kvs, seg->generation, TS_MODEX, 0);
+        pmix_hash_fill_begin();
         PMIX_LIST_FOREACH (kv, &kvs, pmix_kval_t) {
             if (PMIX_CHECK_KEY(kv, PMIX_QUALIFIED_VALUE)) {
                 rc = pmix_gds_shmem3_store_qualified(ht, rank, kv->value, keyindex);
@@ -1233,6 +1234,7 @@ pmix_gds_shmem3_modex_replay(
                 break;
             }
         }
+        pmix_hash_fill_end();
         PMIX_LIST_DESTRUCT(&kvs);
         if (PMIX_SUCCESS != rc) {
             return rc;
