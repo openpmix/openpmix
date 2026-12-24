@@ -472,6 +472,159 @@ static void test_check_exclusive(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* values a parameter cannot have                                      */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    const char *value;
+    pmix_mca_base_var_type_t type;
+    bool good;
+    uint64_t expect;    // as the type stores it
+} setting_t;
+
+/* register a parameter whose environment variable is set to value */
+static int register_setting(const char *project, const char *value,
+                            pmix_mca_base_var_type_t type, void *storage)
+{
+    static int count = 0;
+    char name[32], envar[96];
+    int rc;
+
+    snprintf(name, sizeof(name), "p%d", count++);
+    snprintf(envar, sizeof(envar), "%s_MCA_utest_set_%s",
+             (0 == strcmp(project, "pmix")) ? "PMIX" : "OTHER", name);
+    setenv(envar, value, 1);
+    rc = pmix_mca_base_var_register(project, "utest", "set", name, "a setting", type, storage);
+    unsetenv(envar);
+    return rc;
+}
+
+#define T_INT  PMIX_MCA_BASE_VAR_TYPE_INT
+#define T_UINT PMIX_MCA_BASE_VAR_TYPE_UNSIGNED_INT
+#define T_SIZE PMIX_MCA_BASE_VAR_TYPE_SIZE_T
+#define T_ULL  PMIX_MCA_BASE_VAR_TYPE_UNSIGNED_LONG_LONG
+#define T_BOOL PMIX_MCA_BASE_VAR_TYPE_BOOL
+
+static const setting_t settings[] = {
+    {"17", T_INT, true, 17},
+    {" 17 ", T_INT, true, 17},
+    {"-7", T_INT, true, (uint32_t) -7},
+    {"0x10", T_INT, true, 16},
+    {"2147483647", T_INT, true, 2147483647},
+    {"-2147483648", T_INT, true, 2147483648u},
+    {"-1k", T_INT, true, (uint32_t) -1024},
+    {"2147483648", T_INT, false, 0},
+    {"-2147483649", T_INT, false, 0},
+    {"4g", T_INT, false, 0},
+    {"-4g", T_INT, false, 0},
+    {"", T_INT, false, 0},
+    {"  ", T_INT, false, 0},
+    {"abc", T_INT, false, 0},
+    {"k", T_INT, false, 0},
+    {"-", T_INT, false, 0},
+    {"12abc", T_INT, false, 0},
+    {"1,2", T_INT, false, 0},
+    {"1.5", T_INT, false, 0},
+    {"10kk", T_INT, false, 0},
+    {"4294967295", T_UINT, true, 4294967295u},
+    {"4294967296", T_UINT, false, 0},
+    {"-1", T_UINT, false, 0},
+    {"10M", T_SIZE, true, 10485760},
+    {"10MB", T_SIZE, true, 10485760},
+    {"1 M", T_SIZE, false, 0},
+    {"-1", T_SIZE, true, UINT64_MAX},
+    {"-5", T_SIZE, false, 0},
+    {"18446744073709551615", T_ULL, true, UINT64_MAX},
+    {"18446744073709551616", T_ULL, false, 0},
+    {"17179869183g", T_ULL, true, UINT64_C(17179869183) << 30},
+    {"17179869184g", T_ULL, false, 0},
+    {"yes", T_BOOL, true, 1},
+    {"n", T_BOOL, true, 0},
+    {"Enabled", T_BOOL, true, 1},
+    {"disable", T_BOOL, true, 0},
+    {"on", T_BOOL, true, 1},
+    {"off", T_BOOL, true, 0},
+    {"2", T_BOOL, true, 1},
+    {"-1", T_BOOL, true, 1},
+    {"0x1", T_BOOL, true, 1},
+    {"0x0", T_BOOL, true, 0},
+    {"00", T_BOOL, true, 0},
+    {"-0", T_BOOL, true, 0},
+    {" 1 ", T_BOOL, true, 1},
+    {"4294967296", T_BOOL, true, 1},
+    {"99999999999999999999999", T_BOOL, true, 1},
+    {"tru", T_BOOL, true, 1},
+    {"Fal", T_BOOL, true, 0},
+    {"12abc", T_BOOL, false, 0},
+    {"0abc", T_BOOL, false, 0},
+    {"0x", T_BOOL, false, 0},
+    {"1.5", T_BOOL, false, 0},
+    {"-", T_BOOL, false, 0},
+    {"trux", T_BOOL, false, 0},
+    {"", T_BOOL, false, 0},
+    {"maybe", T_BOOL, false, 0},
+};
+
+static void test_bad_settings(void)
+{
+    union {
+        uint64_t u64;
+        unsigned int uint;
+        bool flag;
+        double dbl;
+    } storage;
+    uint64_t dflt, got;
+    char label[128];
+    size_t n;
+    int rc;
+
+    report("settings: nothing has been wrong so far",
+           PMIX_SUCCESS == pmix_mca_base_var_check_settings());
+    for (n = 0; n < sizeof(settings) / sizeof(settings[0]); n++) {
+        const setting_t *s = &settings[n];
+
+        storage.u64 = 0;
+        if (T_BOOL == s->type) {
+            storage.flag = !s->expect;
+        } else if (T_INT == s->type || T_UINT == s->type) {
+            storage.uint = 99;
+        } else {
+            storage.u64 = 99;
+        }
+        dflt = storage.u64;
+        rc = register_setting("pmix", s->value, s->type, &storage);
+        got = (T_BOOL == s->type)                       ? storage.flag
+              : (T_INT == s->type || T_UINT == s->type) ? storage.uint
+                                                        : storage.u64;
+        snprintf(label, sizeof(label), "settings: \"%s\" for type %d is %s", s->value,
+                 (int) s->type, s->good ? "read" : "refused, and the default stays");
+        report(label, s->good ? (0 <= rc && s->expect == got) : (0 > rc && dflt == storage.u64));
+    }
+
+    storage.dbl = 1.5;
+    rc = register_setting("pmix", "2.25", PMIX_MCA_BASE_VAR_TYPE_DOUBLE, &storage);
+    report("settings: a double is read", 0 <= rc && 2.25 == storage.dbl);
+    rc = register_setting("pmix", "2.25x", PMIX_MCA_BASE_VAR_TYPE_DOUBLE, &storage);
+    report("settings: a double with something after it is refused",
+           0 > rc && 2.25 == storage.dbl);
+    rc = register_setting("pmix", "", PMIX_MCA_BASE_VAR_TYPE_DOUBLE, &storage);
+    report("settings: an empty double is refused", 0 > rc && 2.25 == storage.dbl);
+    report("settings: one that was wrong is remembered",
+           PMIX_SUCCESS != pmix_mca_base_var_check_settings());
+}
+
+/* the parameters of another project that uses this code are its own */
+static void test_other_project(void)
+{
+    int storage = 3, rc;
+
+    rc = register_setting("other", "abc", T_INT, &storage);
+    report("settings: another project's bad value is refused", 0 > rc && 3 == storage);
+    report("settings: and is not counted as ours",
+           PMIX_SUCCESS == pmix_mca_base_var_check_settings());
+}
+
+/* ------------------------------------------------------------------ */
 /* groups                                                              */
 /* ------------------------------------------------------------------ */
 
@@ -555,6 +708,8 @@ int main(int argc, char **argv)
     test_deregister();
     test_check_exclusive();
     test_groups();
+    test_other_project();
+    test_bad_settings();
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
 

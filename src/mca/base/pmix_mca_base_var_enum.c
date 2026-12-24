@@ -77,37 +77,17 @@ static int pmix_mca_base_var_enum_bool_vfs(pmix_mca_base_var_enum_t *self, const
                                            int *value)
 {
     PMIX_HIDE_UNUSED_PARAMS(self);
-    char *tmp;
-    int v;
+    bool flag;
+    int rc;
 
-    /* skip whitespace */
-    string_value += strspn(string_value, " \t\n\v\f\r");
-
-    v = strtol(string_value, &tmp, 10);
-    if (*tmp != '\0') {
-        /* NOTE: this list must stay in step with what
-         * pmix_mca_base_var_enum_bool_dump() advertises as valid - that
-         * dump is what a user sees from "pmix_info --all", so anything
-         * it names has to actually be accepted here. Matching is
-         * case-insensitive because the non-enumerated bool path in
-         * pmix_mca_base_var.c is. */
-        if (0 == strcasecmp(string_value, "true") || 0 == strcasecmp(string_value, "t")
-            || 0 == strcasecmp(string_value, "enabled") || 0 == strcasecmp(string_value, "yes")
-            || 0 == strcasecmp(string_value, "y")) {
-            v = 1;
-        } else if (0 == strcasecmp(string_value, "false") || 0 == strcasecmp(string_value, "f")
-                   || 0 == strcasecmp(string_value, "disabled")
-                   || 0 == strcasecmp(string_value, "no")
-                   || 0 == strcasecmp(string_value, "n")) {
-            v = 0;
-        } else {
-            return PMIX_ERR_VALUE_OUT_OF_BOUNDS;
-        }
+    /* NOTE: whatever pmix_mca_base_var_enum_bool_dump() advertises as valid
+     * has to be accepted here - that dump is what a user sees from
+     * "pmix_info --all" */
+    rc = pmix_mca_base_var_bool_from_string(string_value, &flag);
+    if (PMIX_SUCCESS == rc) {
+        *value = flag ? 1 : 0;
     }
-
-    *value = !!v;
-
-    return PMIX_SUCCESS;
+    return rc;
 }
 
 static int pmix_mca_base_var_enum_bool_sfv(pmix_mca_base_var_enum_t *self, const int value,
@@ -139,8 +119,10 @@ static int pmix_mca_base_var_enum_bool_dump(pmix_mca_base_var_enum_t *self, char
         }
     }
 
-    ret = pmix_asprintf(out, "%s0%s|%sf%s|%sfalse%s|%sdisabled%s|%sno%s|%sn%s, "
-                        "%s1%s|%st%s|%strue%s|%senabled%s|%syes%s|%sy%s",
+    ret = pmix_asprintf(out, "%s0%s|%sf%s|%sfalse%s|%sdisabled%s|%sno%s|%sn%s|%soff%s, "
+                        "%s1%s|%st%s|%strue%s|%senabled%s|%syes%s|%sy%s|%son%s",
+                        color_vv, color_reset,
+                        color_vv, color_reset,
                         color_vv, color_reset,
                         color_vv, color_reset,
                         color_vv, color_reset,

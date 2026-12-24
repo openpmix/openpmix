@@ -262,7 +262,10 @@ Settings that now fail
 **What changed.** PMIx no longer ignores a setting it cannot honor.
 Naming a component that no longer exists, a user in
 ``ptl_base_server_access`` the system does not know, or a relative
-socket directory makes the process fail to start, with a message.
+socket directory makes the process fail to start, with a message. So
+does a number or a boolean that is not one, does not fit the parameter,
+or is empty: ``12abc`` was read as 12, and an empty value as 0 or false.
+See :ref:`label-running-mca-param-values`.
 
 **What to do.** Check parameter files (``pmix-mca-params.conf``) and
 ``PMIX_MCA_*`` settings in module files and job scripts against this

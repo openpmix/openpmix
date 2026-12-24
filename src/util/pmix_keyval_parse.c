@@ -192,46 +192,42 @@ static int ensure_room(char **buf, size_t *len, size_t needed)
 static int read_line(FILE *fp, char **buf, size_t *buflen, size_t *budget)
 {
     size_t used = 0;
-    size_t chunk;
-    int rc;
+    bool any = false, skip = false;
+    int rc, c;
 
-    for (;;) {
-        rc = ensure_room(buf, buflen, used + PMIX_KEYVAL_LINE_INIT);
-        if (PMIX_SUCCESS != rc) {
-            return rc;
-        }
-
-        if (NULL == fgets(*buf + used, (int) (*buflen - used), fp)) {
-            /* end of file, or a read error.  Either way, what we have
-             * collected so far is the last line. */
-            break;
-        }
-
-        chunk = strlen(*buf + used);
-        if (0 == chunk) {
-            /* fgets stopped on a NUL byte, so it cannot tell us how far
-             * it actually got.  A parameter file is text; treat this as
-             * the end of the line rather than spinning here. */
-            break;
-        }
-        if (chunk > *budget) {
+    while (EOF != (c = getc(fp))) {
+        if (0 == *budget) {
             return PMIX_ERR_BAD_PARAM;
         }
-        *budget -= chunk;
-        used += chunk;
-
-        if ('\n' == (*buf)[used - 1]) {
+        --*budget;
+        any = true;
+        if ('\n' == c) {
             break;
         }
-        /* the buffer filled before the line ended - go round again */
+        /* a parameter file is text: a NUL in it ends the line's text, and
+         * what follows on that line is not part of it */
+        if ('\0' == c) {
+            skip = true;
+        }
+        if (skip) {
+            continue;
+        }
+        if (*buflen < used + 2) {
+            rc = ensure_room(buf, buflen, used + PMIX_KEYVAL_LINE_INIT);
+            if (PMIX_SUCCESS != rc) {
+                return rc;
+            }
+        }
+        (*buf)[used++] = (char) c;
     }
 
-    if (0 == used) {
+    if (!any) {
+        /* end of file, or a read error */
         return PMIX_ERR_NOT_FOUND;
     }
-
-    if ('\n' == (*buf)[used - 1]) {
-        used--;
+    rc = ensure_room(buf, buflen, used + 1);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
     }
     if (0 < used && '\r' == (*buf)[used - 1]) {
         used--;

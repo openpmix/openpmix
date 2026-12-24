@@ -1362,6 +1362,10 @@ static pmix_status_t server_init(pmix_server_module_t *module, size_t modsize,
     if (PMIX_SUCCESS != (rc = pmix_pstat_base_select())) {
         goto errout;
     }
+    /* the parameters of the frameworks a server adds */
+    if (PMIX_SUCCESS != (rc = pmix_mca_base_var_check_settings())) {
+        goto errout;
+    }
 
     /* Bind our socket and publish how to reach it. We do NOT begin
      * accepting yet - that happens at the foot of this function, once

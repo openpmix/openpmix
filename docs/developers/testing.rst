@@ -283,8 +283,8 @@ one.
      - Logging, programming-model settings, regular expressions,
        compression, and installation paths
    * - Runtime and threads
-     - ``runtime_init``, ``progress_threads``, ``threads_primitives``,
-       ``info_support``, ``server_extprogress``
+     - ``runtime_init``, ``bad_setting``, ``progress_threads``,
+       ``threads_primitives``, ``info_support``, ``server_extprogress``
      - Startup decisions, progress threads, and locks
    * - Compatibility
      - ``abi_v4_symbols``, ``deprecated_stats``, ``attr_dictionary``,

@@ -647,6 +647,13 @@ int pmix_rte_init(uint32_t type, pmix_info_t info[], size_t ninfo, pmix_ptl_cbfu
         goto return_error;
     }
 
+    /* every framework has registered its parameters: go no further if one of
+     * them, or of ours, was given a value it cannot have. It was reported
+     * when it was found */
+    if (PMIX_SUCCESS != (ret = pmix_mca_base_var_check_settings())) {
+        goto return_error;
+    }
+
     /* initialize the attribute support system */
     pmix_init_registered_attrs();
 

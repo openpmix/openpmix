@@ -239,6 +239,36 @@ others can write:
              ``$HOME/.pmix/mca-params.conf`` or
              ``$prefix/etc/pmix-mca-params.conf``
 
+.. _label-running-mca-param-values:
+
+What a value may be
+^^^^^^^^^^^^^^^^^^^
+
+A value that its parameter cannot have is an error. PMIx prints the
+name of the parameter and the value, and its initialization fails. It
+does not start with the default instead.
+
+* **A number** is a whole number, in decimal, octal (``017``) or
+  hexadecimal (``0xf``). It may be followed by ``K``, ``M`` or ``G`` for so
+  many times 2\ :sup:`10`, 2\ :sup:`20` or 2\ :sup:`30`, with or without a
+  ``B`` after it. It must fit the type of the parameter, and nothing else
+  may follow it. Some parameters also take ``-1``, for no limit or the
+  largest number their type has.
+* **A boolean** is true if it is ``true``, ``t``, ``yes``, ``y``, ``on``,
+  ``enable``, ``enabled`` or a number other than zero, and false if it is
+  ``false``, ``f``, ``no``, ``n``, ``off``, ``disable``, ``disabled`` or
+  zero. Case does not matter, and ``true`` and ``false`` may be cut short,
+  as in ``tru``. The number is a whole number, in decimal, octal or
+  hexadecimal, with nothing after it.
+* **A string** may be anything, including empty.
+
+A number or boolean that is set to nothing (``PMIX_MCA_<param_name>=``)
+is an error too. To leave a parameter at its default, do not set it.
+
+If the system's override file (``pmix-mca-params-override.conf``) gives a
+parameter a value that it cannot have, a value from the environment does
+not replace it: that is an error like any other.
+
 /////////////////////////////////////////////////////////////////////////
 
 .. _label-running-selecting-framework-components:

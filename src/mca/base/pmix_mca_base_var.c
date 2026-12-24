@@ -40,6 +40,8 @@
 #    include <sys/param.h>
 #endif
 #include <errno.h>
+#include <limits.h>
+#include <math.h>
 
 #include "pmix_common.h"
 #include "src/include/pmix_stdint.h"
@@ -63,6 +65,8 @@
  * global variables
  */
 bool pmix_mca_base_var_initialized = false;
+/* a parameter of ours was given a value it cannot have */
+static bool pmix_mca_base_var_bad_setting = false;
 pmix_list_t pmix_mca_base_var_file_values = PMIX_LIST_STATIC_INIT(pmix_mca_base_var_file_values);
 pmix_list_t pmix_mca_base_var_override_values = PMIX_LIST_STATIC_INIT(pmix_mca_base_var_override_values);
 
@@ -587,98 +591,137 @@ static int var_set_string(pmix_mca_base_var_t *var, char *value)
     return PMIX_SUCCESS;
 }
 
-static int int_from_string(const char *src, pmix_mca_base_var_enum_t *enumerator,
-                           uint64_t *value_out)
+/* Is there nothing after this but blanks? */
+static bool at_end(const char *str)
 {
-    uint64_t value;
-    bool is_int;
+    return '\0' == str[strspn(str, " \t\n\v\f\r")];
+}
+
+/* Read a whole number: decimal, octal or hexadecimal, and optionally one of
+ * K, M or G for so many times 2^10, 2^20 or 2^30 (a B after it is allowed).
+ * A negative one comes back as its two's complement, with "negative" set.
+ * Anything else in the string, nothing at all in it, or a number that takes
+ * more than 64 bits is PMIX_ERR_VALUE_OUT_OF_BOUNDS. */
+static int int_from_string(const char *src, uint64_t *value_out, bool *negative)
+{
+    uint64_t value, top;
+    int shift = 0;
     char *tmp;
 
-    if (NULL == src || 0 == strlen(src)) {
-        if (NULL == enumerator) {
-            *value_out = 0;
-        }
+    if (NULL == src || at_end(src)) {
+        return PMIX_ERR_VALUE_OUT_OF_BOUNDS;
+    }
+    src += strspn(src, " \t\n\v\f\r");
+    *negative = ('-' == src[0]);
 
-        return PMIX_SUCCESS;
+    errno = 0;
+    value = *negative ? (uint64_t) strtoll(src, &tmp, 0) : strtoull(src, &tmp, 0);
+    if (tmp == src || 0 != errno) {
+        return PMIX_ERR_VALUE_OUT_OF_BOUNDS;
     }
 
-    if (enumerator) {
-        int int_val, ret;
-        ret = enumerator->value_from_string(enumerator, src, &int_val);
-        if (PMIX_SUCCESS != ret) {
-            return ret;
-        }
-        *value_out = (uint64_t) int_val;
-
-        return PMIX_SUCCESS;
+    switch (tmp[0]) {
+    case 'G':
+    case 'g':
+        shift = 30;
+        break;
+    case 'M':
+    case 'm':
+        shift = 20;
+        break;
+    case 'K':
+    case 'k':
+        shift = 10;
+        break;
+    default:
+        break;
     }
-
-    /* Check for an integer value */
-    value = strtoull(src, &tmp, 0);
-    if (tmp[0] == '\0') {
-        is_int = true;
-    } else {
-        is_int = false;
-    }
-
-    if (!is_int && tmp != src) {
-        switch (tmp[0]) {
-        case 'G':
-        case 'g':
-            value <<= 30;
-            break;
-        case 'M':
-        case 'm':
-            value <<= 20;
-            break;
-        case 'K':
-        case 'k':
-            value <<= 10;
-            break;
-        default:
-            break;
+    if (0 < shift) {
+        ++tmp;
+        if ('B' == tmp[0] || 'b' == tmp[0]) {
+            ++tmp;
         }
+        /* what is shifted out must be nothing but the sign */
+        top = value >> (64 - shift);
+        if (*negative ? ((UINT64_C(1) << shift) - 1 != top ||
+                         0 == ((value << shift) >> 63))
+                      : (0 != top)) {
+            return PMIX_ERR_VALUE_OUT_OF_BOUNDS;
+        }
+        value <<= shift;
+    }
+    if (!at_end(tmp)) {
+        return PMIX_ERR_VALUE_OUT_OF_BOUNDS;
     }
 
     *value_out = value;
-
     return PMIX_SUCCESS;
 }
 
-/*
- * Parse a string as a boolean: any string strtoull() reads as an integer
- * (zero is false, anything else true), or "true"/"false" (any prefix,
- * case-insensitive). Returns PMIX_SUCCESS and sets *value, or
- * PMIX_ERR_VALUE_OUT_OF_BOUNDS (leaving *value untouched) if src matches
- * neither.
- */
-static int bool_from_string(const char *src, bool *value)
+/* Read a boolean, as PMIx_Value_true() does - except that a setting with
+ * nothing in it is not one. There, it means true: an attribute that is
+ * given without a value is one the caller wants. A parameter that is
+ * given without a value is a mistake. And what starts as a number has to be
+ * one, of any size: there, only the decimal digits it starts with are read.
+ * Leaves *value alone and returns PMIX_ERR_VALUE_OUT_OF_BOUNDS if src is not
+ * a boolean. */
+int pmix_mca_base_var_bool_from_string(const char *src, bool *value)
 {
-    char *tmp;
-    uint64_t int_value;
+    pmix_value_t val;
+    pmix_boolean_t answer;
+    unsigned long long number;
+    char *end;
 
-    int_value = strtoull(src, &tmp, 0);
-    if ('\0' == tmp[0]) {
-        *value = !!int_value;
+    if (NULL == src || at_end(src)) {
+        return PMIX_ERR_VALUE_OUT_OF_BOUNDS;
+    }
+    src += strspn(src, " \t\n\v\f\r");
+    if (NULL != strchr("+-0123456789", src[0])) {
+        /* one too large for the type is given as its largest */
+        number = strtoull(src, &end, 0);
+        if (end == src || !at_end(end)) {
+            return PMIX_ERR_VALUE_OUT_OF_BOUNDS;
+        }
+        *value = (0 != number);
         return PMIX_SUCCESS;
     }
-    if (0 == strncasecmp(src, "true", strlen(src))) {
-        *value = true;
-        return PMIX_SUCCESS;
+    PMIX_VALUE_CONSTRUCT(&val);
+    val.type = PMIX_STRING;
+    val.data.string = (char *) src; // only read
+    answer = PMIx_Value_true(&val);
+    if (PMIX_NON_BOOL == answer) {
+        return PMIX_ERR_VALUE_OUT_OF_BOUNDS;
     }
-    if (0 == strncasecmp(src, "false", strlen(src))) {
-        *value = false;
-        return PMIX_SUCCESS;
-    }
-    return PMIX_ERR_VALUE_OUT_OF_BOUNDS;
+    *value = (PMIX_BOOL_TRUE == answer);
+    return PMIX_SUCCESS;
 }
 
+static int double_from_string(const char *src, double *value)
+{
+    double val;
+    char *tmp;
+
+    if (NULL == src || at_end(src)) {
+        return PMIX_ERR_VALUE_OUT_OF_BOUNDS;
+    }
+    val = strtod(src, &tmp);
+    if (tmp == src || !at_end(tmp) || !isfinite(val)) {
+        return PMIX_ERR_VALUE_OUT_OF_BOUNDS;
+    }
+    *value = val;
+    return PMIX_SUCCESS;
+}
+
+/* Put a value that was given for a parameter into its storage. One that the
+ * parameter cannot have is reported, and the storage keeps what it has */
 static int var_set_from_string(pmix_mca_base_var_t *var, char *src)
 {
     pmix_mca_base_var_storage_t *dst = var->mbv_storage;
+    const char *expected = "a whole number, optionally followed by K, M or G";
+    char *valid_values = NULL;
     uint64_t int_value = 0;
-    int ret;
-    bool *boolcastme;
+    bool negative = false;
+    int ret, enum_value;
 
     switch (var->mbv_type) {
     case PMIX_MCA_BASE_VAR_TYPE_INT:
@@ -686,60 +729,92 @@ static int var_set_from_string(pmix_mca_base_var_t *var, char *src)
     case PMIX_MCA_BASE_VAR_TYPE_UNSIGNED_LONG:
     case PMIX_MCA_BASE_VAR_TYPE_UNSIGNED_LONG_LONG:
     case PMIX_MCA_BASE_VAR_TYPE_SIZE_T:
-        ret = int_from_string(src, var->mbv_enumerator, &int_value);
-        if (PMIX_ERR_VALUE_OUT_OF_BOUNDS == ret
-            || (PMIX_MCA_BASE_VAR_TYPE_INT == var->mbv_type
-                && ((int) int_value != (int64_t) int_value))
-            || (PMIX_MCA_BASE_VAR_TYPE_UNSIGNED_INT == var->mbv_type
-                && ((unsigned int) int_value != int_value))) {
-            if (var->mbv_enumerator) {
-                char *valid_values;
-                (void) var->mbv_enumerator->dump(var->mbv_enumerator, &valid_values,
-                                                 PMIX_MCA_BASE_VAR_ENUM_DUMP_READABLE);
-                pmix_show_help("help-pmix-mca-var.txt", "invalid-value-enum", true,
-                               var->mbv_full_name, src, valid_values);
-                free(valid_values);
-            } else {
-                pmix_show_help("help-pmix-mca-var.txt", "invalid-value", true, var->mbv_full_name,
-                               src);
+        if (NULL != var->mbv_enumerator) {
+            ret = PMIX_ERR_VALUE_OUT_OF_BOUNDS;
+            if (NULL != src && !at_end(src)) {
+                ret = var->mbv_enumerator->value_from_string(var->mbv_enumerator, src,
+                                                             &enum_value);
             }
-
-            return PMIX_ERR_VALUE_OUT_OF_BOUNDS;
+            if (PMIX_SUCCESS == ret) {
+                int_value = (uint64_t) enum_value;
+                negative = (0 > enum_value);
+            }
+        } else {
+            ret = int_from_string(src, &int_value, &negative);
+        }
+        if (PMIX_SUCCESS != ret) {
+            break;
         }
 
-        if (PMIX_MCA_BASE_VAR_TYPE_INT == var->mbv_type
-            || PMIX_MCA_BASE_VAR_TYPE_UNSIGNED_INT == var->mbv_type) {
-            int *castme = (int *) var->mbv_storage;
-            *castme = int_value;
+        /* it has to fit the type. A type without a sign takes -1, though,
+         * for the largest number it has, unless it is an unsigned int */
+        ret = PMIX_ERR_VALUE_OUT_OF_BOUNDS;
+        expected = "a whole number in the range of this parameter";
+        if (PMIX_MCA_BASE_VAR_TYPE_INT == var->mbv_type) {
+            if (negative ? ((int64_t) int_value < INT_MIN) : (int_value > INT_MAX)) {
+                break;
+            }
+            *(int *) dst = (int) int_value;
+        } else if (negative && (PMIX_MCA_BASE_VAR_TYPE_UNSIGNED_INT == var->mbv_type ||
+                                UINT64_MAX != int_value)) {
+            break;
+        } else if (PMIX_MCA_BASE_VAR_TYPE_UNSIGNED_INT == var->mbv_type) {
+            if ((unsigned int) int_value != int_value) {
+                break;
+            }
+            *(unsigned int *) dst = (unsigned int) int_value;
         } else if (PMIX_MCA_BASE_VAR_TYPE_UNSIGNED_LONG == var->mbv_type) {
-            unsigned long *castme = (unsigned long *) var->mbv_storage;
-            *castme = (unsigned long) int_value;
+            if (!negative && (unsigned long) int_value != int_value) {
+                break;
+            }
+            *(unsigned long *) dst = (unsigned long) int_value;
         } else if (PMIX_MCA_BASE_VAR_TYPE_UNSIGNED_LONG_LONG == var->mbv_type) {
-            unsigned long long *castme = (unsigned long long *) var->mbv_storage;
-            *castme = (unsigned long long) int_value;
-        } else if (PMIX_MCA_BASE_VAR_TYPE_SIZE_T == var->mbv_type) {
-            size_t *castme = (size_t *) var->mbv_storage;
-            *castme = (size_t) int_value;
+            *(unsigned long long *) dst = (unsigned long long) int_value;
+        } else {
+            if (!negative && (size_t) int_value != int_value) {
+                break;
+            }
+            *(size_t *) dst = (size_t) int_value;
         }
-
-        return ret;
+        return PMIX_SUCCESS;
 
     case PMIX_MCA_BASE_VAR_TYPE_BOOL:
-        boolcastme = (bool *) var->mbv_storage;
-        return bool_from_string(src, boolcastme);
+        expected = "true, yes, on, enabled or a non-zero number; "
+                   "or false, no, off, disabled or 0";
+        ret = pmix_mca_base_var_bool_from_string(src, (bool *) dst);
+        break;
 
     case PMIX_MCA_BASE_VAR_TYPE_DOUBLE:
-        dst->lfval = strtod(src, NULL);
+        expected = "a number";
+        ret = double_from_string(src, &dst->lfval);
         break;
+
     case PMIX_MCA_BASE_VAR_TYPE_STRING:
     case PMIX_MCA_BASE_VAR_TYPE_VERSION_STRING:
-        var_set_string(var, src);
-        break;
+        return var_set_string(var, src);
+
     case PMIX_MCA_BASE_VAR_TYPE_MAX:
+    default:
         return PMIX_ERROR;
     }
 
-    return PMIX_SUCCESS;
+    if (PMIX_SUCCESS != ret) {
+        if (NULL == src) {
+            src = "";
+        }
+        if (NULL != var->mbv_enumerator &&
+            PMIX_SUCCESS == var->mbv_enumerator->dump(var->mbv_enumerator, &valid_values,
+                                                      PMIX_MCA_BASE_VAR_ENUM_DUMP_READABLE)) {
+            pmix_show_help("help-pmix-mca-var.txt", "invalid-value-enum", true,
+                           var->mbv_full_name, src, valid_values);
+            free(valid_values);
+        } else {
+            pmix_show_help("help-pmix-mca-var.txt", "invalid-value", true, var->mbv_full_name,
+                           src, expected);
+        }
+        ret = PMIX_ERR_VALUE_OUT_OF_BOUNDS;
+    }
+    return ret;
 }
 
 /*
@@ -1057,6 +1132,7 @@ int pmix_mca_base_var_finalize(void)
         }
 
         pmix_mca_base_var_initialized = false;
+        pmix_mca_base_var_bad_setting = false;
         pmix_mca_base_var_count = 0;
 
         if (NULL != pmix_mca_base_var_file_list) {
@@ -1187,6 +1263,11 @@ static int read_files(char *file_list, pmix_list_t *file_values, char sep)
     pmix_mca_base_internal_env_store(file_values);
 
     return PMIX_SUCCESS;
+}
+
+int pmix_mca_base_var_check_settings(void)
+{
+    return pmix_mca_base_var_bad_setting ? PMIX_ERR_SILENT : PMIX_SUCCESS;
 }
 
 /******************************************************************************/
@@ -1415,6 +1496,12 @@ static int register_variable(const char *project_name, const char *framework_nam
 
     ret = var_set_initial(var, original);
     if (PMIX_SUCCESS != ret) {
+        /* most callers do not look at what we return, so remember it for
+         * pmix_mca_base_var_check_settings(). Another project's parameters
+         * are its own to judge */
+        if (NULL == project_name || 0 == strcmp(project_name, "pmix")) {
+            pmix_mca_base_var_bad_setting = true;
+        }
         return ret;
     }
 
@@ -1575,8 +1662,8 @@ static int var_set_from_env(pmix_mca_base_var_t *var, pmix_mca_base_var_t *origi
             if (PMIX_SUCCESS == oret) {
                 if (PMIX_MCA_BASE_VAR_TYPE_BOOL == original->mbv_type) {
                     bool a, b;
-                    redundant = (PMIX_SUCCESS == bool_from_string(orig_value, &a))
-                                && (PMIX_SUCCESS == bool_from_string(value_env, &b))
+                    redundant = (PMIX_SUCCESS == pmix_mca_base_var_bool_from_string(orig_value, &a))
+                                && (PMIX_SUCCESS == pmix_mca_base_var_bool_from_string(value_env, &b))
                                 && a == b;
                 } else {
                     redundant = (0 == strcmp(orig_value, value_env));
@@ -1704,6 +1791,10 @@ static int var_set_initial(pmix_mca_base_var_t *var, pmix_mca_base_var_t *origin
          * wrote the deprecated spelling of the name. */
         var->mbv_source = PMIX_MCA_BASE_VAR_SOURCE_OVERRIDE;
         original->mbv_source = PMIX_MCA_BASE_VAR_SOURCE_OVERRIDE;
+    } else if (PMIX_ERR_NOT_FOUND != ret) {
+        /* the site has set it, though to something it cannot be: nothing
+         * else may set it instead */
+        return ret;
     }
 
     ret = var_set_from_env(var, original);

@@ -130,6 +130,30 @@ process `pmix_mca_base_var_cache_files()` returns early, so
 `PMIX_MCA_SOURCE_*` variables are still present in the environment.
 Anything comparing against those file names has to tolerate `NULL`.
 
+### A value a parameter cannot have
+
+`var_set_from_string()` reports it by name, leaves the default in the
+storage, and returns an error through `pmix_mca_base_var_register()`. Few
+callers look at that, so `register_variable()` also records it, and
+`pmix_mca_base_var_check_settings()` answers for all of them. Every init
+calls that once the frameworks it opens have registered: `pmix_rte_init()`
+for all roles, and the server and tool inits again after opening theirs. An
+init that opens another framework must call it after that.
+
+Only parameters of the `pmix` project are recorded. PRRTE registers its
+own through this code, and gets the message and the returned error, but
+whether to go on is for PRRTE to say.
+
+An override file's bad value is an error too. It does not make way for the
+environment: the site set that parameter, if badly.
+
+**Every boolean goes through `pmix_mca_base_var_bool_from_string()`**, and
+so through `PMIx_Value_true()`. It differs in one thing. An empty string
+is true to `PMIx_Value_true()`, because an attribute given with no value is
+one the caller wants, and that must not change. A parameter set to nothing
+is a mistake. Spellings may be added to `PMIx_Value_true()`; what it reads
+as true or false today must stay so.
+
 ### Synonyms
 
 `pmix_mca_base_var_register_synonym()` creates a second name for an

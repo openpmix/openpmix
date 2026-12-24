@@ -88,11 +88,20 @@ static void test_bool_values(void)
     /* leading whitespace is explicitly skipped */
     check_bool_accepts("   true", 1);
 
-    /* the empty string parses as the integer 0, i.e. false - it is not
-     * an error */
-    check_bool_accepts("", 0);
+    /* a parameter set to nothing is an error, not false */
+    check_bool_rejects("");
+    check_bool_rejects("  ");
+    check_bool_accepts("on", 1);
+    check_bool_accepts("OFF", 0);
+    check_bool_accepts("enable", 1);
+    check_bool_accepts("disable", 0);
+    check_bool_accepts("-1", 1);
+    check_bool_accepts("tru", 1);
+    check_bool_accepts("fals", 0);
+    check_bool_accepts("0x1", 1);
 
     check_bool_rejects("maybe");
+    check_bool_rejects("12abc");
     check_bool_rejects("truthy");
 }
 
