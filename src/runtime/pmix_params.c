@@ -441,6 +441,15 @@ pmix_status_t pmix_register_params(void)
                                       PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
                                       &pmix_server_globals.max_iof_cache);
 
+    /* and how much memory they may hold */
+    pmix_server_globals.max_iof_cache_bytes = 256 * 1024 * 1024;
+    (void) pmix_mca_base_var_register("pmix", "pmix", "max", "iof_cache_bytes",
+                                      "Maximum memory (in bytes) used to cache IOF messages. "
+                                      "Any one job may use a quarter of it, and loses its "
+                                      "own oldest output beyond that [0 = no limit]",
+                                      PMIX_MCA_BASE_VAR_TYPE_SIZE_T,
+                                      &pmix_server_globals.max_iof_cache_bytes);
+
     /* how many event registration entries one peer may hold */
     pmix_server_globals.max_event_regs_per_peer = 1024;
     (void) pmix_mca_base_var_register("pmix", "pmix", "server", "max_event_regs_per_peer",

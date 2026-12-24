@@ -240,10 +240,74 @@ done:
     return same;
 }
 
+/* The procs that are here - this server itself and its connected clients -
+ * with a wildcard for each of their jobs, so that a member with a wildcard
+ * rank is found by any of them. The number of one is 0 for this server, or
+ * one more than its place among the clients */
+static pmix_status_t local_procs(pmix_proc_set_t *set)
+{
+    const pmix_peer_t *peer;
+    const char *nspace;
+    pmix_rank_t rank;
+    pmix_status_t rc;
+    int n;
+
+    rc = pmix_proc_set_init(set, 0, false);
+    for (n = -1; PMIX_SUCCESS == rc && n < pmix_server_globals.clients.size; n++) {
+        if (0 > n) {
+            nspace = pmix_globals.myid.nspace;
+            rank = pmix_globals.myid.rank;
+        } else {
+            peer = (pmix_peer_t *) pmix_pointer_array_get_item(&pmix_server_globals.clients, n);
+            if (NULL == peer || NULL == peer->info || NULL == peer->info->pname.nspace) {
+                continue;
+            }
+            nspace = peer->info->pname.nspace;
+            rank = peer->info->pname.rank;
+        }
+        rc = pmix_proc_set_add(set, nspace, rank, n + 1);
+        if (PMIX_SUCCESS == rc) {
+            rc = pmix_proc_set_add(set, nspace, PMIX_RANK_WILDCARD, n + 1);
+        }
+    }
+    if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+        pmix_proc_set_fini(set);
+    }
+    return rc;
+}
+
+/* The process a group is counted for: the first of its members connected
+ * here. NULL if that is this server, or none is */
+static pmix_rank_info_t *group_holder(const pmix_proc_t *members, size_t nmembers)
+{
+    pmix_rank_info_t *info = NULL;
+    pmix_proc_set_t locals;
+    pmix_peer_t *peer;
+    size_t n, num;
+
+    if (PMIX_SUCCESS != local_procs(&locals)) {
+        return NULL;
+    }
+    for (n = 0; n < nmembers; n++) {
+        if (pmix_proc_set_has(&locals, members[n].nspace, members[n].rank, &num)) {
+            if (0 < num) {
+                peer = (pmix_peer_t *) pmix_pointer_array_get_item(&pmix_server_globals.clients,
+                                                                   (int) num - 1);
+                info = peer->info;
+            }
+            break;
+        }
+    }
+    pmix_proc_set_fini(&locals);
+    return info;
+}
+
 pmix_status_t pmix_server_grp_record(const char *grpid, const pmix_proc_t *members,
                                      size_t nmembers, size_t ctxid, bool notterm, bool sort)
 {
     pmix_group_t *grp;
+    pmix_rank_info_t *holder;
     pmix_proc_t *mbrs = NULL;
 
     if (PMIx_Nspace_invalid(grpid) || NULL == members || 0 == nmembers) {
@@ -284,6 +348,11 @@ pmix_status_t pmix_server_grp_record(const char *grpid, const pmix_proc_t *membe
         }
         return PMIX_SUCCESS;
     }
+    holder = group_holder(mbrs, nmembers);
+    if (NULL != holder && pmix_server_at_limit(holder->ngroups)) {
+        PMIX_PROC_FREE(mbrs, nmembers);
+        return PMIX_ERR_OUT_OF_RESOURCE;
+    }
     if (NULL == grp) {
         grp = PMIX_NEW(pmix_group_t);
         if (NULL == grp) {
@@ -302,6 +371,11 @@ pmix_status_t pmix_server_grp_record(const char *grpid, const pmix_proc_t *membe
             return PMIX_ERR_NOMEM;
         }
     }
+    if (NULL != holder && NULL == grp->holder) {
+        PMIX_RETAIN(holder);
+        grp->holder = holder;
+        ++holder->ngroups;
+    }
     grp->members = mbrs;
     grp->nmbrs = nmembers;
     grp->ctxid = ctxid;
@@ -317,42 +391,6 @@ void pmix_server_grp_drop(const char *grpid)
     if (NULL != grp) {
         grp_remove(grp);
     }
-}
-
-/* The procs that are here - this server itself and its connected clients -
- * with a wildcard for each of their jobs, so that a member with a wildcard
- * rank is found by any of them */
-static pmix_status_t local_procs(pmix_proc_set_t *set)
-{
-    const pmix_peer_t *peer;
-    const char *nspace;
-    pmix_rank_t rank;
-    pmix_status_t rc;
-    int n;
-
-    rc = pmix_proc_set_init(set, 0, false);
-    for (n = -1; PMIX_SUCCESS == rc && n < pmix_server_globals.clients.size; n++) {
-        if (0 > n) {
-            nspace = pmix_globals.myid.nspace;
-            rank = pmix_globals.myid.rank;
-        } else {
-            peer = (pmix_peer_t *) pmix_pointer_array_get_item(&pmix_server_globals.clients, n);
-            if (NULL == peer || NULL == peer->info || NULL == peer->info->pname.nspace) {
-                continue;
-            }
-            nspace = peer->info->pname.nspace;
-            rank = peer->info->pname.rank;
-        }
-        rc = pmix_proc_set_add(set, nspace, rank, 0);
-        if (PMIX_SUCCESS == rc) {
-            rc = pmix_proc_set_add(set, nspace, PMIX_RANK_WILDCARD, 0);
-        }
-    }
-    if (PMIX_SUCCESS != rc) {
-        PMIX_ERROR_LOG(rc);
-        pmix_proc_set_fini(set);
-    }
-    return rc;
 }
 
 static bool any_local(const pmix_proc_set_t *locals, const pmix_proc_t *procs, size_t nprocs)

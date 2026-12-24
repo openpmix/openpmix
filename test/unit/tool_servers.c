@@ -22,6 +22,10 @@
  * whose bfrops module does too, where an earlier one is built). The
  * tool's handler must see both, with the info the event carried.
  *
+ * Large events: an event the tool raises for itself is kept for handlers
+ * registered later, unless it is larger than what is kept of all events
+ * together. It reaches the handlers there are in either case.
+ *
  * Attaching: the same tool then attaches to a real server (the parent
  * process) without asking for it as its primary. It must still report
  * itself not connected, since its primary is still itself; once it makes
@@ -304,6 +308,40 @@ static void check_event_formats(void)
     PMIX_RELEASE(other);
 }
 
+static volatile int got_large = 0;
+
+static void count_large(size_t id, pmix_status_t status, const pmix_proc_t *source,
+                        pmix_info_t info[], size_t ninfo, pmix_info_t results[], size_t nresults,
+                        pmix_event_notification_cbfunc_fn_t cbfunc, void *cbdata)
+{
+    PMIX_HIDE_UNUSED_PARAMS(id, status, source, info, ninfo, results, nresults);
+    ++got_large;
+    if (NULL != cbfunc) {
+        cbfunc(PMIX_EVENT_ACTION_COMPLETE, NULL, 0, NULL, NULL, cbdata);
+    }
+}
+
+static void check_large_event(void)
+{
+    pmix_status_t code = PMIX_EXTERNAL_ERR_BASE - 77, rc, hdlr;
+    pmix_byte_object_t bo;
+    pmix_info_t info;
+
+    hdlr = PMIx_Register_event_handler(&code, 1, NULL, 0, count_large, NULL, NULL);
+    bo.size = 17 * 1024 * 1024;
+    bo.bytes = (char *) calloc(1, bo.size);
+    PMIX_INFO_LOAD(&info, "tool-servers.large", &bo, PMIX_BYTE_OBJECT);
+    free(bo.bytes);
+    rc = PMIx_Notify_event(code, NULL, PMIX_RANGE_PROC_LOCAL, &info, 1, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&info);
+    report("a tool's event for itself that is too large to keep is delivered",
+           0 <= hdlr && (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) &&
+               wait_for(&got_large), PMIx_Error_string(rc));
+    if (0 <= hdlr) {
+        PMIx_Deregister_event_handler((size_t) hdlr, NULL, NULL);
+    }
+}
+
 static void check_attach(int urifd)
 {
     pmix_proc_t myproc, server;
@@ -526,6 +564,7 @@ static int run_tool(int urifd)
     }
 
     check_event_formats();
+    check_large_event();
     check_attach(urifd);
     if (PMIx_tool_is_connected()) {
         check_switch();

@@ -65,7 +65,8 @@ Registering a handler
   process at all.
 * A server limits how many registrations one connection may hold (the
   ``pmix_server_max_event_regs_per_peer`` MCA parameter, 1024 by default,
-  0 for no limit).
+  0 for no limit). One registration may name at most 65536 affected
+  processes. Either is refused with ``PMIX_ERR_OUT_OF_RESOURCE``.
 
 Raising an event
 ----------------
@@ -277,7 +278,10 @@ raised before it registered for it:
   (120 by default). Events whose source is in one job other than the
   server's own may fill at most ``pmix_max_events_per_source`` entries
   (a quarter of the cache by default); a job at that limit replaces its
-  own oldest entry.
+  own oldest entry. The events also use at most 16 MB of memory, and those
+  raised by any one user at most a quarter of that; beyond it the oldest go
+  first, the user's own in the second case. A larger event is delivered but
+  not cached.
 * **Targeted events.** An event aimed at named processes
   (``PMIX_RANGE_CUSTOM``) leaves the cache once every named process has
   been sent it - or refused it by the check above.

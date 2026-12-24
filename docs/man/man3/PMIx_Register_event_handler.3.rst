@@ -234,6 +234,8 @@ the final status and the assigned reference identifier are delivered to
   or ``PMIX_EVENT_HDLR_AFTER`` could not be found.
 * ``PMIX_ERR_BAD_PARAM`` |mdash| an invalid argument was supplied (e.g., a
   malformed ``PMIX_EVENT_CUSTOM_RANGE`` value).
+* ``PMIX_ERR_OUT_OF_RESOURCE`` |mdash| the caller has as many registrations as
+  the server allows, or named more than 65536 affected processes.
 * ``PMIX_ERR_NOMEM`` |mdash| the library was unable to allocate memory for the
   registration.
 * ``PMIX_ERR_NOT_AVAILABLE`` |mdash| the operation cannot be serviced because

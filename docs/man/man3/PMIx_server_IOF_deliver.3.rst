@@ -172,6 +172,13 @@ registration API :ref:`PMIx_IOF_pull(3) <man3-PMIx_IOF_pull>`: the host RM
 collects output from remote processes and injects it here, and the library
 routes it to whichever local clients requested it.
 
+Output that nobody has requested is held for a client or tool that asks for
+it later. The memory it uses is limited by the ``pmix_max_iof_cache_bytes``
+MCA parameter (256 MB by default, 0 for no limit). Output of any one job may
+use a quarter of it, and the job's oldest output is dropped to make room for
+more; past the whole limit, the oldest output of all is dropped. Once the host
+deregisters the job, its remaining output is dropped after 120 seconds.
+
 
 .. include:: /man/no-blocking-in-progress-thread.rst
 

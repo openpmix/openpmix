@@ -1989,6 +1989,20 @@ int main(int argc, char **argv)
     test_dereg_while_waiting(PMIX_EVENT_HDLR_FIRST, PMIX_ERR_NOT_SUPPORTED);
 
     /* --- counts that do not survive the trip through int32_t ---------- */
+    {
+        pmix_data_array_t affected;
+        pmix_info_t many;
+
+        PMIX_DATA_ARRAY_CONSTRUCT(&affected, 4, PMIX_PROC);
+        PMIX_INFO_LOAD(&many, PMIX_EVENT_AFFECTED_PROCS, &affected, PMIX_DATA_ARRAY);
+        PMIX_DATA_ARRAY_DESTRUCT(&affected);
+        pmix_server_globals.count_limit = 3;
+        rc = do_register(1, codes, 1, 1, &many);
+        pmix_server_globals.count_limit = PMIX_COUNT_LIMIT;
+        PMIX_INFO_DESTRUCT(&many);
+        report("a registration naming too many affected procs is refused",
+               PMIX_ERR_OUT_OF_RESOURCE == rc);
+    }
     rc = do_register(1, codes, SEUT_WRAPPING_COUNT, 1, &dir);
     report("register_events rejects an unusable info count", PMIX_ERR_BAD_PARAM == rc);
 

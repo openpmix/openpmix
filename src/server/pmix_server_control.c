@@ -591,6 +591,23 @@ static pmix_cleanup_dir_t *epi_new_dir(const char *path, size_t len)
     return cdir;
 }
 
+/* Count an entry for the process asking for it, unless it has as many as
+ * it may. The entry's destructor takes it off the count, so one that is
+ * staged and never committed leaves nothing behind. "under_way" is what
+ * pmix_epilog_under_way() has for the process's user: paths that have left
+ * a process's count and still have to be removed */
+static pmix_status_t epi_count(pmix_rank_info_t *info, size_t under_way,
+                               struct pmix_rank_info_t **holder)
+{
+    if (pmix_server_at_limit(info->ncleanups + under_way)) {
+        return PMIX_ERR_OUT_OF_RESOURCE;
+    }
+    PMIX_RETAIN(info);
+    *holder = info;
+    ++info->ncleanups;
+    return PMIX_SUCCESS;
+}
+
 /* Expand a comma-delimited path list into one entry per path.
  * PMIX_REGISTER_CLEANUP, PMIX_REGISTER_CLEANUP_DIR and
  * PMIX_CLEANUP_IGNORE are all documented as comma-delimited lists, and
@@ -619,6 +636,9 @@ static pmix_status_t epi_cache_paths(pmix_list_t *list, const char *paths, bool 
         }
         len = strcspn(paths, ",");
         any = true;
+        if (pmix_server_at_limit(pmix_list_get_size(list))) {
+            return PMIX_ERR_OUT_OF_RESOURCE;
+        }
         if (dirs) {
             cdir = epi_new_dir(paths, len);
             if (NULL == cdir) {
@@ -756,7 +776,7 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
     pmix_query_caddy_t *cd;
     pmix_namespace_t *nptr;
     pmix_proc_t proc, *targets = NULL;
-    size_t n, nid = 0, ntargets = 0;
+    size_t n, nid = 0, ntargets = 0, under_way;
     bool recurse = false, empty = false, leave_topdir = false;
     pmix_list_t cachedirs, cachefiles, ignorefiles, epicache, upgrades;
     pmix_srvr_epi_caddy_t *epicd = NULL;
@@ -975,6 +995,7 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
          * alone. A request asking for both has not said what it wants,
          * and guessing either way destroys or spares data the client did
          * not ask us to destroy or spare */
+        under_way = pmix_epilog_under_way(uid);
         if (recurse && empty) {
             rc = PMIX_ERR_CONFLICTING_CLEANUP_DIRECTIVES;
             goto exit;
@@ -1018,6 +1039,10 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
                     goto exit;
                 }
                 pmix_list_append(&epicd->newignores, &cfptr->super);
+                rc = epi_count(peer->info, under_way, &cfptr->holder);
+                if (PMIX_SUCCESS != rc) {
+                    goto exit;
+                }
                 rc = path_add(&epicd->ignores, cfptr->path, cfptr);
                 if (PMIX_SUCCESS != rc) {
                     goto exit;
@@ -1078,6 +1103,10 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
                 cdirptr->uid = uid;
                 cdirptr->gid = gid;
                 pmix_list_append(&epicd->newdirs, &cdirptr->super);
+                rc = epi_count(peer->info, under_way, &cdirptr->holder);
+                if (PMIX_SUCCESS != rc) {
+                    goto exit;
+                }
                 rc = path_add(&epicd->adding, cdirptr->path, cdirptr);
                 if (PMIX_SUCCESS != rc) {
                     goto exit;
@@ -1105,6 +1134,10 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
                 cfptr->uid = uid;
                 cfptr->gid = gid;
                 pmix_list_append(&epicd->newfiles, &cfptr->super);
+                rc = epi_count(peer->info, under_way, &cfptr->holder);
+                if (PMIX_SUCCESS != rc) {
+                    goto exit;
+                }
                 rc = path_add(&epicd->files, cfptr->path, cfptr);
                 if (PMIX_SUCCESS != rc) {
                     goto exit;

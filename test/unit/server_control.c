@@ -190,6 +190,7 @@
 #include "user_work.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1240,6 +1241,86 @@ static void test_many_cleanups(void)
            cost_follows_input("identities", identities_many, 1024, NULL));
 }
 
+static atomic_int walk_held;
+
+static void hold_walk(void *arg)
+{
+    PMIX_HIDE_UNUSED_PARAMS(arg);
+    while (0 != atomic_load(&walk_held)) {
+        usleep(1000);
+    }
+}
+
+/* a process may have only so many paths registered */
+static void test_cleanup_limit(void)
+{
+    pmix_info_t at[2];
+    pmix_rank_info_t *info = standin()->info;
+    size_t before;
+    pmix_status_t rc;
+
+    drain_epilog_files();
+    drain_epilog_dirs();
+    drain_epilog_ignores();
+    before = info->ncleanups;
+    pmix_server_globals.count_limit = before + 3;
+
+    PMIX_INFO_LOAD(&at[0], PMIX_REGISTER_CLEANUP, CTLUT_DIR "/l0," CTLUT_DIR "/l1", PMIX_STRING);
+    rc = do_job_ctrl(at, 1);
+    report("cleanup limit: paths within it are registered, and counted",
+           PMIX_OPERATION_SUCCEEDED == rc && 2 == count_epilog_files() &&
+           before + 2 == info->ncleanups);
+    rc = do_job_ctrl(at, 1);
+    report("cleanup limit: the same paths again count once",
+           PMIX_OPERATION_SUCCEEDED == rc && before + 2 == info->ncleanups);
+    PMIX_INFO_DESTRUCT(&at[0]);
+
+    PMIX_INFO_LOAD(&at[0], PMIX_CLEANUP_IGNORE, CTLUT_DIR "/l2", PMIX_STRING);
+    PMIX_INFO_LOAD(&at[1], PMIX_REGISTER_CLEANUP_DIR, CTLUT_DIR "/l3", PMIX_STRING);
+    rc = do_job_ctrl(at, 2);
+    report("cleanup limit: a request that would pass it is refused",
+           PMIX_ERR_OUT_OF_RESOURCE == rc);
+    report("cleanup limit: and none of it is registered",
+           2 == count_epilog_files() && 0 == count_epilog_ignores() &&
+           before + 2 == info->ncleanups);
+    PMIX_INFO_DESTRUCT(&at[0]);
+    PMIX_INFO_DESTRUCT(&at[1]);
+
+    drain_epilog_files();
+    report("cleanup limit: paths that are gone are not counted", before == info->ncleanups);
+
+    pmix_server_globals.count_limit = 3;
+    PMIX_INFO_LOAD(&at[0], PMIX_REGISTER_CLEANUP,
+                   CTLUT_DIR "/m," CTLUT_DIR "/m," CTLUT_DIR "/m," CTLUT_DIR "/m", PMIX_STRING);
+    rc = do_job_ctrl(at, 1);
+    PMIX_INFO_DESTRUCT(&at[0]);
+    report("cleanup limit: so is the number of paths read from one request",
+           PMIX_ERR_OUT_OF_RESOURCE == rc && 0 == count_epilog_files());
+
+    /* those that have left the count and are still to be removed */
+    atomic_store(&walk_held, 1);
+    (void) pmix_user_worker_submit(geteuid(), PMIX_USER_WORKER_FILES, hold_walk, NULL, NULL,
+                                   NULL);
+    PMIX_INFO_LOAD(&at[0], PMIX_REGISTER_CLEANUP, CTLUT_DIR "/n0," CTLUT_DIR "/n1", PMIX_STRING);
+    rc = do_job_ctrl(at, 1);
+    pmix_execute_epilog(&pmix_globals.mypeer->nptr->epilog, NULL);
+    report("cleanup limit: paths being removed are counted for their user",
+           PMIX_OPERATION_SUCCEEDED == rc && before == info->ncleanups &&
+           2 == pmix_epilog_under_way(geteuid()));
+    rc = do_job_ctrl(at, 1);
+    report("cleanup limit: and leave room for so many fewer",
+           PMIX_ERR_OUT_OF_RESOURCE == rc && 0 == count_epilog_files());
+    atomic_store(&walk_held, 0);
+    pmix_test_user_work_wait();
+    report("cleanup limit: until they are gone", 0 == pmix_epilog_under_way(geteuid()));
+    rc = do_job_ctrl(at, 1);
+    report("cleanup limit: when there is room again",
+           PMIX_OPERATION_SUCCEEDED == rc && 2 == count_epilog_files());
+    PMIX_INFO_DESTRUCT(&at[0]);
+    drain_epilog_files();
+    pmix_server_globals.count_limit = PMIX_COUNT_LIMIT;
+}
+
 /* PMIx_Abort's server-role branch, which hands the request to the host
  * through pmix_server_abort_fn_t.
  *
@@ -2208,6 +2289,7 @@ int main(int argc, char **argv)
 
     /* --- many paths, and many targets --------------------------------- */
     test_many_cleanups();
+    test_cleanup_limit();
 
     /* --- PMIX_CLEANUP_EMPTY, and its exclusion with RECURSIVE --------- */
     {

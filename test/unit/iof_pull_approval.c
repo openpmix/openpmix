@@ -473,6 +473,204 @@ static void test_request_cap(void)
     PMIX_RELEASE(p2);
 }
 
+/* deliver this much stdout from a job, all of it the one character */
+static void deliver_from(const char *nspace, char what, size_t size)
+{
+    pmix_proc_t src;
+    pmix_byte_object_t bo;
+
+    PMIX_LOAD_PROCID(&src, nspace, 0);
+    bo.bytes = (char *) malloc(size);
+    memset(bo.bytes, what, size);
+    bo.size = size;
+    (void) PMIx_server_IOF_deliver(&src, PMIX_FWD_STDOUT_CHANNEL, &bo, NULL, 0, NULL, NULL);
+    progress_barrier();
+    free(bo.bytes);
+}
+
+/* the first characters of what is held for a job, in order */
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    const char *nspace;
+    char *text;
+    size_t size;
+} held_t;
+
+/* the progress thread may be dropping some of it */
+static void read_held(int sd, short args, void *cbdata)
+{
+    held_t *h = (held_t *) cbdata;
+    pmix_iof_cache_t *iof;
+    size_t n = 0;
+
+    (void) sd;
+    (void) args;
+    PMIX_LIST_FOREACH (iof, &pmix_server_globals.iof, pmix_iof_cache_t) {
+        if (0 == strcmp(iof->source.nspace, h->nspace) && n < h->size - 1) {
+            h->text[n++] = iof->bo->bytes[0];
+        }
+    }
+    h->text[n] = '\0';
+    PMIX_WAKEUP_THREAD(&h->lock);
+}
+
+static const char *held_for(const char *nspace)
+{
+    static char text[64];
+    held_t h;
+
+    memset(&h, 0, sizeof(h));
+    PMIX_CONSTRUCT_LOCK(&h.lock);
+    h.nspace = nspace;
+    h.text = text;
+    h.size = sizeof(text);
+    PMIX_THREADSHIFT(&h, read_held);
+    PMIX_WAIT_THREAD(&h.lock);
+    PMIX_DESTRUCT_LOCK(&h.lock);
+    return text;
+}
+
+#define IPA_CHUNK (100 * 1024)
+
+/* The memory unread output holds is limited, and so is one job's part */
+static void test_cache_bytes(void)
+{
+    size_t saved = pmix_server_globals.max_iof_cache_bytes;
+    pmix_peer_t *p;
+    int n;
+
+    /* room for some 15 chunks, and 3 from any one job */
+    pmix_server_globals.max_iof_cache_bytes = 16 * IPA_CHUNK;
+
+    deliver_from("ipa-one", 'x', 10);
+    for (n = 0; n < 8; n++) {
+        deliver_from("ipa-two", 'a' + n, IPA_CHUNK);
+    }
+    report("cache bytes: a job holds no more than its part, the newest of its output",
+           0 == strcmp("fgh", held_for("ipa-two")));
+    report("cache bytes: another job's older output stays", 0 == strcmp("x", held_for("ipa-one")));
+    deliver_from("ipa-two", 'z', 5 * IPA_CHUNK);
+    report("cache bytes: output larger than that is not held, and pushes nothing out",
+           0 == strcmp("fgh", held_for("ipa-two")));
+
+    for (n = 0; n < 3; n++) {
+        deliver_from("ipa-three", 'a' + n, IPA_CHUNK);
+        deliver_from("ipa-four", 'a' + n, IPA_CHUNK);
+        deliver_from("ipa-five", 'a' + n, IPA_CHUNK);
+        deliver_from("ipa-six", 'a' + n, IPA_CHUNK);
+    }
+    /* 15 chunks, and the few bytes of the first job */
+    report("cache bytes: what fits the limit is all held",
+           16 == cached() && 0 == strcmp("x", held_for("ipa-one")));
+    deliver_from("ipa-seven", 'a', IPA_CHUNK);
+    report("cache bytes: past the limit, the oldest of all goes first",
+           0 == strcmp("", held_for("ipa-one")) && 0 == strcmp("gh", held_for("ipa-two")) &&
+           0 == strcmp("a", held_for("ipa-seven")) && 15 == cached());
+
+    /* what a tool takes makes room again */
+    p = make_peer(IPA_REQ_NSPACE);
+    reset_pull();
+    (void) do_pull(p, "ipa-two");
+    host_answers(PMIX_SUCCESS);
+    drop_peer_requests(p);
+    PMIX_RELEASE(p);
+    report("cache bytes: a request is given what is held",
+           0 == strcmp("", held_for("ipa-two")) && 13 == cached());
+    deliver_from("ipa-two", 'n', IPA_CHUNK);
+    deliver_from("ipa-two", 'o', IPA_CHUNK);
+    report("cache bytes: and what it took no longer counts",
+           0 == strcmp("no", held_for("ipa-two")) && 15 == cached() &&
+           0 == strcmp("abc", held_for("ipa-three")));
+
+    pmix_server_globals.max_iof_cache_bytes = 0;
+    for (n = 0; n < 6; n++) {
+        deliver_from("ipa-eight", 'a' + n, IPA_CHUNK);
+    }
+    report("cache bytes: zero is no limit",
+           0 == strcmp("abcdef", held_for("ipa-eight")) && 21 == cached());
+    pmix_server_globals.max_iof_cache_bytes = saved;
+}
+
+static bool start_job(const char *name)
+{
+    pmix_nspace_t ns;
+    pmix_info_t info;
+    uint32_t size = 1;
+    pmix_status_t rc;
+
+    PMIX_LOAD_NSPACE(ns, name);
+    PMIX_INFO_LOAD(&info, PMIX_JOB_SIZE, &size, PMIX_UINT32);
+    rc = PMIx_server_register_nspace(ns, 1, &info, 1, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&info);
+    return PMIX_OPERATION_SUCCEEDED == rc;
+}
+
+static void end_job(const char *name)
+{
+    pmix_nspace_t ns;
+
+    PMIX_LOAD_NSPACE(ns, name);
+    PMIx_server_deregister_nspace(ns, NULL, NULL);
+    progress_barrier();
+}
+
+/* wait for what is held for a job to be this */
+static bool comes_to(const char *name, const char *what)
+{
+    int n;
+
+    for (n = 0; n < 1000 && 0 != strcmp(what, held_for(name)); n++) {
+        usleep(10000);
+    }
+    return 0 == strcmp(what, held_for(name));
+}
+
+/* Output nobody asked for goes some time after its job has ended */
+static void test_ended_job(void)
+{
+    int saved = pmix_server_globals.iof_ended_hold;
+    bool ok;
+
+    /* long enough for none of it to go while this looks */
+    pmix_server_globals.iof_ended_hold = 1000;
+    ok = start_job("ipa-ends");
+    deliver_from("ipa-ends", 'a', 10);
+    end_job("ipa-ends");
+    report("ended job: its output is kept for a while",
+           ok && 0 == strcmp("a", held_for("ipa-ends")));
+    deliver_from("ipa-ends", 'b', 10);
+    report("ended job: what comes late is kept with it", 0 == strcmp("ab", held_for("ipa-ends")));
+
+    pmix_server_globals.iof_ended_hold = 1;
+    ok = start_job("ipa-goes");
+    deliver_from("ipa-goes", 'a', 10);
+    deliver_from("ipa-stays", 'a', 10);
+    end_job("ipa-goes");
+    /* a new job of that name has nothing to do with it */
+    ok = start_job("ipa-goes") && ok;
+    deliver_from("ipa-goes", 'c', 10);
+    report("ended job: then it goes, and a new job's does not", ok && comes_to("ipa-goes", "c"));
+    report("ended job: nor does any other job's", 0 == strcmp("a", held_for("ipa-stays")));
+
+    /* a job that had written nothing when it ended */
+    ok = start_job("ipa-late");
+    end_job("ipa-late");
+    pmix_server_globals.iof_ended_hold = 1000;
+    deliver_from("ipa-late", 'l', 10);
+    report("ended job: output that only comes late is kept",
+           ok && 0 == strcmp("l", held_for("ipa-late")));
+    pmix_server_globals.iof_ended_hold = 1;
+    ok = start_job("ipa-later");
+    end_job("ipa-later");
+    deliver_from("ipa-later", 'l', 10);
+    report("ended job: and goes as well", ok && comes_to("ipa-later", ""));
+
+    /* and some is left waiting for its time as the server finalizes */
+    pmix_server_globals.iof_ended_hold = saved;
+    end_job("ipa-goes");
+}
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
@@ -495,6 +693,8 @@ int main(int argc, char **argv)
     test_refused();
     test_slot_reused();
     test_request_cap();
+    test_cache_bytes();
+    test_ended_job();
 
     PMIx_server_finalize();
 

@@ -707,6 +707,10 @@ pmix_status_t pmix_server_register_events(pmix_peer_t *peer, pmix_buffer_t *buf,
                 rc = PMIX_ERR_BAD_PARAM;
                 goto cleanup;
             }
+            if (pmix_server_globals.count_limit < info[n].value.data.darray->size) {
+                rc = PMIX_ERR_OUT_OF_RESOURCE;
+                goto cleanup;
+            }
             naffected = info[n].value.data.darray->size;
             PMIX_PROC_CREATE(affected, naffected);
             if (NULL == affected) {
