@@ -177,6 +177,7 @@ static void opcon(pmix_pstat_op_t *p)
     p->sampling = false;
     p->uid = (uid_t) -1;
     p->collect = NULL;
+    p->readers = NULL;
     p->hostname = NULL;
     p->nodeid = UINT32_MAX;
     p->procs = false;

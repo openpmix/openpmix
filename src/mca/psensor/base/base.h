@@ -80,7 +80,8 @@ PMIX_EXPORT void pmix_psensor_base_release_peer(pmix_peer_t *peer);
 
 /* Count one more monitor held by peer, unless it already holds
  * psensor_base_max_monitors_per_peer of them - then
- * PMIX_ERR_OUT_OF_RESOURCE. A component claims before it builds a
+ * PMIX_ERR_OUT_OF_RESOURCE - or its connection has closed, which is
+ * PMIX_ERR_LOST_CONNECTION. A component claims before it builds a
  * tracker, and the tracker releases the claim when it is destructed; the
  * tracker retains the peer, so the peer outlives its claims. Either may
  * be called from any thread. */

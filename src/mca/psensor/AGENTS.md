@@ -373,8 +373,9 @@ lives, so each process may hold at most
 file together. A component calls `pmix_psensor_base_claim(requestor)`
 once it has validated a request and before it hands the tracker to the
 monitor thread, and fails the request with `PMIX_ERR_OUT_OF_RESOURCE`
-when the claim is refused; the tracker records that it holds a claim
-(`claimed`), and its destructor gives it back with
+when the claim is refused, which it also is once the requestor's
+connection has closed (`PMIX_ERR_LOST_CONNECTION`); the tracker records
+that it holds a claim (`claimed`), and its destructor gives it back with
 `pmix_psensor_base_unclaim()` before releasing the requestor.
 
 The count lives in the base, under its own mutex, because the two ends

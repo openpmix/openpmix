@@ -182,13 +182,32 @@ PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_pstat_target_t);
 
 typedef struct pmix_pstat_op_t pmix_pstat_op_t;
 
-/* A component's collector: add what the op asks for to answer, a list made
+/* A collector: add what the op asks for to answer, a list made
  * by PMIx_Info_list_start(). It runs on a thread of the requester's user,
  * so it may take as long as it likes, and may read the op's description of
  * the request and nothing else of the library's - not pmix_globals, not
  * the op's timer or lists it is on. PMIX_ERR_PARTIAL_SUCCESS: what is in
  * the list is good, but the limit was reached */
 typedef pmix_status_t (*pmix_pstat_base_collect_fn_t)(pmix_pstat_op_t *op, void *answer);
+
+/* A component's sampler for one process: add its statistics to answer.
+ * PMIX_ERR_NOT_FOUND means the process is gone, or is not the one the
+ * target means - skipped, not an error */
+typedef pmix_status_t (*pmix_pstat_base_sample_fn_t)(void *answer, pmix_pstat_op_t *op,
+                                                     const pmix_pstat_target_t *tgt, pid_t pid);
+
+/* What a component gives the base: a reader for each kind of statistics.
+ * Each adds to answer, a list made by PMIx_Info_list_start(), the fields that
+ * are set in the last argument, for the networks or disks that are named, or
+ * for all if "names" is NULL. PMIX_ERR_NOT_FOUND means there is nothing of
+ * the kind here, which is not an error. They are called by a collector, and
+ * what is said of one above holds for them */
+typedef struct {
+    pmix_pstat_base_sample_fn_t proc;
+    pmix_status_t (*node)(void *answer, pmix_ndstats_t *stats);
+    pmix_status_t (*net)(void *answer, char **names, pmix_netstats_t *stats);
+    pmix_status_t (*disk)(void *answer, char **names, pmix_dkstats_t *stats);
+} pmix_pstat_base_readers_t;
 
 struct pmix_pstat_op_t {
     pmix_list_item_t super;
@@ -198,6 +217,7 @@ struct pmix_pstat_op_t {
     /* ---- fixed before the first sample, and only read after that */
     uid_t uid;          // on whose thread it is sampled
     pmix_pstat_base_collect_fn_t collect;
+    const pmix_pstat_base_readers_t *readers;
     char *hostname;     // ours
     uint32_t nodeid;
     bool procs;         // it samples processes: targets come from the directives
@@ -246,8 +266,18 @@ typedef struct {
 } pmix_pstat_user_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_pstat_user_t);
 
+/* The query function of every component's module, given its readers: parse
+ * the request, and start it, or cancel an earlier one */
+PMIX_EXPORT pmix_status_t pmix_pstat_base_query(const pmix_pstat_base_readers_t *readers,
+                                                pmix_proc_t *requestor,
+                                                const pmix_info_t *monitor,
+                                                pmix_status_t eventcode,
+                                                const pmix_info_t directives[], size_t ndirs,
+                                                pmix_pstat_base_cbfunc_t cbfunc, void *cbdata);
+
 /* Take the first sample of an op, answer the request with it, and repeat it
- * if the op has a rate. The return is that of the module's query function.
+ * if the op has a rate. The return is that of the module's query function,
+ * and PMIX_ERR_LOST_CONNECTION if the requester has left.
  * Takes over the op in every case. */
 PMIX_EXPORT pmix_status_t pmix_pstat_base_start(pmix_pstat_op_t *op,
                                                 pmix_pstat_base_collect_fn_t collect,
@@ -307,12 +337,6 @@ PMIX_EXPORT pmix_status_t pmix_pstat_base_targets(const pmix_proc_t *requestor,
  * PMIX_ERR_NOT_FOUND for no such process, PMIX_ERR_NOT_SUPPORTED where
  * this platform offers no way to ask */
 PMIX_EXPORT pmix_status_t pmix_pstat_base_pid_owner(pid_t pid, uid_t *owner);
-
-/* A component's sampler for one process: add its statistics to answer.
- * PMIX_ERR_NOT_FOUND means the process is gone, or is not the one the
- * target means - skipped, not an error */
-typedef pmix_status_t (*pmix_pstat_base_sample_fn_t)(void *answer, pmix_pstat_op_t *op,
-                                                     const pmix_pstat_target_t *tgt, pid_t pid);
 
 /* Sample every process an op covers, with the component's sampler. A
  * target of every process of a uid is looked up afresh each time, as
