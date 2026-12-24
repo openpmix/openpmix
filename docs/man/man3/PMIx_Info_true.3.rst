@@ -44,10 +44,13 @@ The value is interpreted as follows:
   of the key defaults to indicating "true".
 * A ``PMIX_BOOL`` value reports its stored flag directly.
 * A ``PMIX_STRING`` value is parsed leniently. An empty or all-whitespace string
-  is ``true``; a numeric string is ``false`` if it evaluates to zero and ``true``
-  otherwise; the words ``yes``, ``true``, ``y``, ``t``, and ``enable`` (case
-  insensitive, matched by prefix) are ``true``, while ``no``, ``false``, ``n``,
-  ``f``, and ``disable`` are ``false``.
+  is ``true``; a numeric string, with or without a sign, is ``false`` if it
+  evaluates to zero and ``true`` otherwise; the words ``yes``, ``true``, ``y``,
+  ``t``, ``on``, and ``enable`` (case insensitive) are ``true``, while ``no``,
+  ``false``, ``n``, ``f``, ``off``, and ``disable`` are ``false``. Words that
+  start with ``yes``, ``true``, ``enable``, ``no``, ``false``, or ``disable``
+  are taken as that word, and so are the first letters of ``true`` and
+  ``false``, such as ``tru``.
 * Any other value |mdash| including a string that matches none of the recognized
   tokens |mdash| is reported as non-boolean.
 

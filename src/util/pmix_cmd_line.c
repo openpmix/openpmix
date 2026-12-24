@@ -1041,11 +1041,15 @@ static void setdes(pmix_cli_setting_t *p)
 }
 static PMIX_CLASS_INSTANCE(pmix_cli_setting_t, pmix_list_item_t, setcon, setdes);
 
-/* A value as compared: the boolean spellings MCA accepts are one value */
+/* A value as compared: the boolean spellings are one value. The parameter's
+ * type is not known here, so this is not PMIx_Value_true(), to which 5 and 7
+ * would be the same */
 static const char *setting_norm(const char *value)
 {
-    static const char *yes[] = {"1", "true", "yes", "y", "t", "on", "enabled", NULL};
-    static const char *no[] = {"0", "false", "no", "n", "f", "off", "disabled", NULL};
+    static const char *yes[] = {"1", "true", "yes", "y", "t", "on", "enable", "enabled",
+                                NULL};
+    static const char *no[] = {"0", "false", "no", "n", "f", "off", "disable", "disabled",
+                               NULL};
     int n;
 
     for (n = 0; NULL != yes[n]; n++) {

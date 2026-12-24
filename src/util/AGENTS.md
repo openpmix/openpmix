@@ -2330,7 +2330,8 @@ it.
 is how `pmdl/ompi` reads a job's Open MPI parameter file on the job's
 behalf, so it differs from a parse by name in two ways: it reads at most
 the `maxbytes` its caller gives (a line longer than what is left ends the
-parse, so the line buffer cannot outgrow the budget either), and it
+parse, so the line buffer cannot outgrow the budget either; and what
+follows a NUL on a line is dropped but still counted), and it
 passes over `-x` directives rather than adding them to `env_str`, which
 is this process's own list. `env_str` keeps its length in `envlen`, so an
 append costs the length of what is appended, not of everything before it.
