@@ -294,6 +294,7 @@ static void dmrqcon(pmix_dmdx_request_t *p)
     p->lcd = NULL;
     p->peer = NULL;
     p->key = NULL;
+    p->nbytes = 0;
     p->scope = PMIX_SCOPE_UNDEF;
     /* three sites in the get path ask "NULL != req->cbfunc" before
      * calling it, so NULL has to mean something here - left
@@ -322,6 +323,7 @@ static void dmrqdes(pmix_dmdx_request_t *p)
     }
     if (NULL != p->peer) {
         --p->peer->info->ngets;
+        p->peer->info->nbytes -= p->nbytes;
         PMIX_RELEASE(p->peer);
     }
     if (NULL != p->key) {
@@ -343,11 +345,15 @@ static void lmcon(pmix_dmdx_local_t *p)
     p->gid = (gid_t) -1;
     memset(p->reqns, 0, sizeof(pmix_nspace_t));
     p->holder = NULL;
+    p->nbytes = 0;
+    p->tracked = false;
+    p->next = NULL;
 }
 static void lmdes(pmix_dmdx_local_t *p)
 {
     if (NULL != p->holder) {
         --p->holder->ngets;
+        p->holder->nbytes -= p->nbytes;
         PMIX_RELEASE(p->holder);
     }
     if (NULL != p->info) {

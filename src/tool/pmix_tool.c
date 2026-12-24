@@ -2058,6 +2058,7 @@ PMIX_EXPORT pmix_status_t PMIx_tool_finalize(void)
     pmix_server_drain_remote_pnd(PMIX_ERR_UNREACH);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.remote_pnd);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.local_reqs);
+    PMIX_DESTRUCT(&pmix_server_globals.local_index);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.gdata);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.events);
     /* the jobs' output sinks flush into iof_residuals when they close, and

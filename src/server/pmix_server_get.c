@@ -120,19 +120,79 @@ static void relfn(void *cbdata)
     }
 }
 
-/* Is this tracker still on the pending list? A tracker handed to the host
- * for a direct modex carries a reference of its own, so it outlives being
- * retired - but a retired tracker must not be resolved or removed again. */
-static bool tracker_is_pending(pmix_dmdx_local_t *lcd)
+/* The first tracker for a target, or NULL. The others follow from "next" */
+static pmix_dmdx_local_t *first_tracker(const char *nspace, pmix_rank_t rank)
 {
-    pmix_dmdx_local_t *cd;
+    pmix_proc_t key;
+    void *first = NULL;
 
-    PMIX_LIST_FOREACH (cd, &pmix_server_globals.local_reqs, pmix_dmdx_local_t) {
-        if (cd == lcd) {
-            return true;
+    if (0 == pmix_list_get_size(&pmix_server_globals.local_reqs)) {
+        return NULL;
+    }
+    /* every byte of the key counts */
+    memset(&key, 0, sizeof(key));
+    PMIX_LOAD_PROCID(&key, nspace, rank);
+    if (PMIX_SUCCESS != pmix_hash_table_get_value_ptr(&pmix_server_globals.local_index, &key,
+                                                      sizeof(key), &first)) {
+        return NULL;
+    }
+    return (pmix_dmdx_local_t *) first;
+}
+
+static pmix_status_t set_first_tracker(const pmix_proc_t *target, pmix_dmdx_local_t *lcd)
+{
+    pmix_hash_table_t *index = &pmix_server_globals.local_index;
+    pmix_proc_t key;
+
+    memset(&key, 0, sizeof(key));
+    PMIX_LOAD_PROCID(&key, target->nspace, target->rank);
+    if (NULL == lcd) {
+        return pmix_hash_table_remove_value_ptr(index, &key, sizeof(key));
+    }
+    if (0 == index->ht_capacity && PMIX_SUCCESS != pmix_hash_table_init(index, 64)) {
+        return PMIX_ERR_NOMEM;
+    }
+    return pmix_hash_table_set_value_ptr(index, &key, sizeof(key), lcd);
+}
+
+/* Put a new tracker on the pending list, and in its index */
+static pmix_status_t track_get(pmix_dmdx_local_t *lcd)
+{
+    lcd->next = first_tracker(lcd->proc.nspace, lcd->proc.rank);
+    if (PMIX_SUCCESS != set_first_tracker(&lcd->proc, lcd)) {
+        /* it may be in there even so, if what failed was making room for more */
+        (void) set_first_tracker(&lcd->proc, lcd->next);
+        lcd->next = NULL;
+        return PMIX_ERR_NOMEM;
+    }
+    pmix_list_append(&pmix_server_globals.local_reqs, &lcd->super);
+    lcd->tracked = true;
+    return PMIX_SUCCESS;
+}
+
+/* Take a tracker off the pending list, and drop the list's reference. A
+ * tracker handed to the host for a direct modex carries a reference of its
+ * own, so it outlives this - but one that is not "tracked" must not be
+ * resolved or removed again. */
+static void untrack_get(pmix_dmdx_local_t *lcd)
+{
+    pmix_dmdx_local_t *cd = first_tracker(lcd->proc.nspace, lcd->proc.rank);
+
+    if (cd == lcd) {
+        /* the key is there, so this makes no room and cannot fail */
+        (void) set_first_tracker(&lcd->proc, lcd->next);
+    } else {
+        while (NULL != cd && lcd != cd->next) {
+            cd = cd->next;
+        }
+        if (NULL != cd) {
+            cd->next = lcd->next;
         }
     }
-    return false;
+    lcd->next = NULL;
+    lcd->tracked = false;
+    pmix_list_remove_item(&pmix_server_globals.local_reqs, &lcd->super);
+    PMIX_RELEASE(lcd);
 }
 
 /* Discard a local dmodex tracker that we created for a request we then
@@ -151,16 +211,29 @@ static void discard_local_tracker(pmix_dmdx_local_t *lcd)
     while (NULL != (req = (pmix_dmdx_request_t *) pmix_list_remove_first(&lcd->loc_reqs))) {
         PMIX_RELEASE(req);
     }
-    pmix_list_remove_item(&pmix_server_globals.local_reqs, &lcd->super);
-    PMIX_RELEASE(lcd);
+    untrack_get(lcd);
 }
 
-/* a requester whose time ran out may leave a tracker with the host - count
- * it for that process no longer */
+/* The last requester on this tracker is gone: its time ran out, or it
+ * disconnected. If the host has yet to answer, keep the tracker on the list,
+ * so that asking again does not ask the host again, and keep it counted for
+ * that process */
+static void keep_for_host(pmix_dmdx_local_t *lcd, pmix_rank_info_t *info)
+{
+    if (lcd->requested && NULL == lcd->holder && 0 == pmix_list_get_size(&lcd->loc_reqs)) {
+        PMIX_RETAIN(info);
+        lcd->holder = info;
+        ++info->ngets;
+        info->nbytes += lcd->nbytes;
+    }
+}
+
+/* take a tracker that was kept for the host off the count of that process */
 static void clear_holder(pmix_dmdx_local_t *lcd)
 {
     if (NULL != lcd->holder) {
         --lcd->holder->ngets;
+        lcd->holder->nbytes -= lcd->nbytes;
         PMIX_RELEASE(lcd->holder);
         lcd->holder = NULL;
     }
@@ -185,17 +258,15 @@ void pmix_server_fail_local_reqs(pmix_dmdx_local_t *lcd, pmix_status_t status)
     }
     /* the host may hold on to it a while longer */
     clear_holder(lcd);
-    pmix_list_remove_item(&pmix_server_globals.local_reqs, &lcd->super);
-    PMIX_RELEASE(lcd);
+    untrack_get(lcd);
 }
 
-/* Take a tracker nobody waits on off the list. If the host has the request
- * it holds a reference of its own, and its answer finds the tracker gone */
+/* Take a tracker off the list if nobody waits on it and it is not kept for
+ * the host */
 static void drop_if_idle(pmix_dmdx_local_t *lcd)
 {
     if (0 == pmix_list_get_size(&lcd->loc_reqs) && NULL == lcd->holder) {
-        pmix_list_remove_item(&pmix_server_globals.local_reqs, &lcd->super);
-        PMIX_RELEASE(lcd);
+        untrack_get(lcd);
     }
 }
 
@@ -203,9 +274,10 @@ void pmix_server_drop_gets(pmix_peer_t *peer, const pmix_proc_t *proc, pmix_stat
 {
     pmix_dmdx_local_t *lcd, *lnext;
     pmix_dmdx_request_t *req, *rnext;
-    pmix_rank_info_t *info = (NULL == peer) ? NULL : peer->info;
+    bool left;
 
     PMIX_LIST_FOREACH_SAFE (lcd, lnext, &pmix_server_globals.local_reqs, pmix_dmdx_local_t) {
+        left = false;
         PMIX_LIST_FOREACH_SAFE (req, rnext, &lcd->loc_reqs, pmix_dmdx_request_t) {
             if ((NULL == peer || req->peer != peer) &&
                 (NULL == proc || !PMIX_CHECK_NAMES(proc, &req->peer->info->pname))) {
@@ -218,10 +290,15 @@ void pmix_server_drop_gets(pmix_peer_t *peer, const pmix_proc_t *proc, pmix_stat
             }
             pmix_list_remove_item(&lcd->loc_reqs, &req->super);
             PMIX_RELEASE(req);
+            left = true;
         }
-        if (NULL != lcd->holder &&
-            (lcd->holder == info ||
-             (NULL != proc && PMIX_CHECK_NAMES(proc, &lcd->holder->pname)))) {
+        if (NULL == proc) {
+            /* it disconnected, and may be back: as if its time ran out */
+            if (left) {
+                keep_for_host(lcd, peer->info);
+            }
+        } else if (NULL != lcd->holder && PMIX_CHECK_NAMES(proc, &lcd->holder->pname)) {
+            /* the host deregistered it */
             clear_holder(lcd);
         }
         drop_if_idle(lcd);
@@ -1034,23 +1111,24 @@ static pmix_status_t create_local_tracker(char nspace[], pmix_rank_t rank, char 
     pmix_dmdx_local_t *lcd, *cd;
     pmix_dmdx_request_t *req;
     pmix_status_t rc;
-    size_t n, nkeep;
+    size_t n, nkeep, nbytes;
 
     /* define default */
     *ld = NULL;
     *rq = NULL;
 
-    if (pmix_server_at_limit(peer->info->ngets)) {
+    if (pmix_server_globals.get_limit <= peer->info->ngets) {
+        return PMIX_ERR_OUT_OF_RESOURCE;
+    }
+    nbytes = pmix_server_info_bytes(info, ninfo) + ((NULL == key) ? 0 : strlen(key) + 1);
+    if (pmix_server_at_byte_limit(peer->info->nbytes, nbytes)) {
         return PMIX_ERR_OUT_OF_RESOURCE;
     }
 
     /* see if we already have an existing request for data
      * from this namespace/rank */
     lcd = NULL;
-    PMIX_LIST_FOREACH (cd, &pmix_server_globals.local_reqs, pmix_dmdx_local_t) {
-        if (!PMIX_CHECK_NSPACE(nspace, cd->proc.nspace) || rank != cd->proc.rank) {
-            continue;
-        }
+    for (cd = first_tracker(nspace, rank); NULL != cd; cd = cd->next) {
         /* shared only by the same requester identity - the server holding
          * the data decides for that identity */
         if (cd->uid != peer->info->uid || cd->gid != peer->info->gid ||
@@ -1120,7 +1198,17 @@ static pmix_status_t create_local_tracker(char nspace[], pmix_rank_t rank, char 
         PMIX_RELEASE(lcd);
         return rc;
     }
-    pmix_list_append(&pmix_server_globals.local_reqs, &lcd->super);
+    lcd->nbytes = pmix_server_info_bytes(lcd->info, lcd->ninfo);
+    if (pmix_server_at_byte_limit(peer->info->nbytes, nbytes + lcd->nbytes)) {
+        PMIX_RELEASE(lcd);
+        return PMIX_ERR_OUT_OF_RESOURCE;
+    }
+    nbytes += lcd->nbytes;
+    rc = track_get(lcd);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_RELEASE(lcd);
+        return rc;
+    }
     rc = PMIX_ERR_NOT_FOUND; // indicates that we created a new request tracker
 
 complete:
@@ -1134,8 +1222,7 @@ complete:
              * than leaving an empty tracker there for the life of the
              * server. Leave *ld NULL: nothing is parked, so no caller may
              * hand this tracker to the host */
-            pmix_list_remove_item(&pmix_server_globals.local_reqs, &lcd->super);
-            PMIX_RELEASE(lcd);
+            untrack_get(lcd);
         }
         return PMIX_ERR_NOMEM;
     }
@@ -1157,8 +1244,7 @@ complete:
              * and does not contain a reserved key at all */
             PMIX_RELEASE(req);
             if (PMIX_ERR_NOT_FOUND == rc) {
-                pmix_list_remove_item(&pmix_server_globals.local_reqs, &lcd->super);
-                PMIX_RELEASE(lcd);
+                untrack_get(lcd);
             }
             return PMIX_ERR_NOMEM;
         }
@@ -1169,6 +1255,8 @@ complete:
     PMIX_RETAIN(peer);
     req->peer = peer;
     ++peer->info->ngets;
+    req->nbytes = nbytes;
+    peer->info->nbytes += nbytes;
     req->cbfunc = cbfunc;
     pmix_list_append(&lcd->loc_reqs, &req->super);
     /* the cbdata is a pmix_server_caddy_t that is unique to this
@@ -1250,8 +1338,7 @@ void pmix_pending_nspace_requests(pmix_namespace_t *nptr)
                     pmix_list_remove_item(&cd->loc_reqs, &req->super);
                     PMIX_RELEASE(req);
                 }
-                pmix_list_remove_item(&pmix_server_globals.local_reqs, &cd->super);
-                PMIX_RELEASE(cd);
+                untrack_get(cd);
             }
         }
     }
@@ -1692,34 +1779,37 @@ static void check_req(pmix_namespace_t *nptr,
     }
 }
 
+/* Resolve every pending request for one target */
+static void resolve_target(pmix_namespace_t *nptr, pmix_rank_t rank, pmix_status_t status)
+{
+    pmix_dmdx_local_t *cd, *next;
+
+    for (cd = first_tracker(nptr->nspace, rank); NULL != cd; cd = next) {
+        next = cd->next;
+        check_req(nptr, rank, status, cd);
+        if (0 == pmix_list_get_size(&cd->loc_reqs)) {
+            untrack_get(cd);
+        }
+    }
+}
+
 /* Resolve pending requests to this namespace/rank */
 pmix_status_t pmix_pending_resolve(pmix_namespace_t *nptr,
                                    pmix_rank_t rank,
                                    pmix_status_t status,
                                    pmix_dmdx_local_t *lcd)
 {
-    pmix_dmdx_local_t *cd, *cdnext;
-
     /* find corresponding request (if exists) */
     if (NULL == lcd) {
-        PMIX_LIST_FOREACH_SAFE(cd, cdnext, &pmix_server_globals.local_reqs, pmix_dmdx_local_t) {
-            if (!PMIX_CHECK_NSPACE(nptr->nspace, cd->proc.nspace) ) {
-                continue;
-            }
-            if (PMIX_RANK_UNDEF == cd->proc.rank ||
-                rank == cd->proc.rank) {
-                check_req(nptr, cd->proc.rank, status, cd);
-            }
-            if (0 == pmix_list_get_size(&cd->loc_reqs)) {
-                pmix_list_remove_item(&pmix_server_globals.local_reqs, &cd->super);
-                PMIX_RELEASE(cd);
-            }
+        resolve_target(nptr, rank, status);
+        if (PMIX_RANK_UNDEF != rank) {
+            /* those that did not say which rank */
+            resolve_target(nptr, PMIX_RANK_UNDEF, status);
         }
     } else {
         check_req(nptr, rank, status, lcd);
         if (0 == pmix_list_get_size(&lcd->loc_reqs)) {
-            pmix_list_remove_item(&pmix_server_globals.local_reqs, &lcd->super);
-            PMIX_RELEASE(lcd);
+            untrack_get(lcd);
         }
     }
 
@@ -1758,7 +1848,7 @@ static void _process_dmdx_reply(int sd, short args, void *cbdata)
      * a deregistered namespace fails and discards every tracker naming it,
      * and those waiters have already been told. There is then nothing to
      * resolve, and nothing to store the data for */
-    if (!tracker_is_pending(caddy->lcd)) {
+    if (!caddy->lcd->tracked) {
         pmix_output_verbose(2, pmix_server_globals.get_output,
                             "[%s:%d] dmdx reply for a retired tracker - discarding",
                             __FILE__, __LINE__);
@@ -2067,14 +2157,7 @@ static void get_timeout(int sd, short args, void *cbdata)
     }
     req->event_active = false;
     pmix_list_remove_item(&lcd->loc_reqs, &req->super);
-    if (lcd->requested && 0 == pmix_list_get_size(&lcd->loc_reqs)) {
-        /* Nobody is left waiting, but the host has yet to answer. Keep the
-         * tracker, so that asking again does not ask the host again, and
-         * keep it counted for this process */
-        PMIX_RETAIN(info);
-        lcd->holder = info;
-        ++info->ngets;
-    }
+    keep_for_host(lcd, info);
     PMIX_RELEASE(req);
     drop_if_idle(lcd);
 }

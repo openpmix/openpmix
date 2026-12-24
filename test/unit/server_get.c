@@ -118,6 +118,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "cost.h"
+
 #define GETUT_NSPACE  "server-get-ut"
 #define GETUT_NPROCS  4
 #define GETUT_NLOCAL  2   /* ranks 0 and 1 are ours; 2 and 3 are not */
@@ -1141,13 +1143,63 @@ static bool timed_out_get(pmix_peer_t *peer, bool with_host)
     return cb_fired && PMIX_ERR_TIMEOUT == cb_status;
 }
 
+/* a host that has yet to answer anything it was asked */
+static struct {
+    pmix_modex_cbfunc_t cbfunc;
+    void *cbdata;
+} owed[COST_FACTOR * 1024];
+static size_t nowed = 0;
+
+static pmix_status_t owing_stub(const pmix_proc_t *proc, const pmix_info_t info[], size_t ninfo,
+                                pmix_modex_cbfunc_t cbfunc, void *cbdata)
+{
+    PMIX_HIDE_UNUSED_PARAMS(proc, info, ninfo);
+
+    if (COST_FACTOR * 1024 == nowed) {
+        return PMIX_ERR_OUT_OF_RESOURCE;
+    }
+    owed[nowed].cbfunc = cbfunc;
+    owed[nowed].cbdata = cbdata;
+    ++nowed;
+    return PMIX_SUCCESS;
+}
+
+/* n gets for as many targets on other nodes, each of them answered */
+static void many_gets(size_t n, void *arg)
+{
+    size_t m;
+
+    for (m = 0; m < n; m++) {
+        if (PMIX_SUCCESS != do_get_as((pmix_peer_t *) arg, GETUT_NSPACE, 100 + m, "getut.never",
+                                      NULL, 0)) {
+            report("index: a get is taken", 0);
+            break;
+        }
+    }
+    for (m = 0; m < nowed; m++) {
+        owed[m].cbfunc(PMIX_ERR_NOT_FOUND, NULL, 0, owed[m].cbdata, NULL, NULL);
+    }
+    nowed = 0;
+    progress_barrier();
+}
+
 /* What waits for a requester goes with it, and there is a limit to it */
 static void test_waiting(void)
 {
     pmix_peer_t *p1 = requester(11), *p2 = requester(12);
     pmix_dmdx_local_t *lcd;
+    pmix_namespace_t *ns, *nptr = NULL;
     pmix_status_t rc;
+    size_t held, more, nlocal;
+    pmix_proc_t gone;
     int n;
+
+    PMIX_LOAD_PROCID(&gone, p1->info->pname.nspace, p1->info->pname.rank);
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (0 == strcmp(ns->nspace, GETUT_NSPACE)) {
+            nptr = ns;
+        }
+    }
 
     rc = do_get_as(p1, GETUT_NSPACE, 1, "getut.never", NULL, 0);
     report("waiting: a get that has to wait is counted for its requester",
@@ -1170,12 +1222,48 @@ static void test_waiting(void)
            PMIX_SUCCESS == rc && 1 == pmix_list_get_size(&pmix_server_globals.local_reqs) &&
            1 == parked_requesters() && 1 == p1->info->ngets);
     pmix_server_purge_events(p1, NULL, PMIX_ERR_LOST_CONNECTION);
-    report("waiting: the requester leaving ends that too",
-           nothing_parked() && 0 == p1->info->ngets);
-    report("waiting: a second one the host has times out", timed_out_get(p1, true));
+    report("waiting: the requester disconnecting is answered, and the record stays",
+           cb_fired && PMIX_ERR_LOST_CONNECTION == cb_status && !nothing_parked() &&
+               0 == parked_requesters() && 1 == p1->info->ngets);
     pmix_server_purge_events(p1, NULL, PMIX_ERR_LOST_CONNECTION);
-    report("waiting: the requester leaving ends a record with no request",
-           nothing_parked() && 0 == p1->info->ngets);
+    report("waiting: and is counted once, though it disconnects again",
+           !nothing_parked() && 1 == p1->info->ngets);
+    pmix_server_purge_events(NULL, &gone, PMIX_ERR_LOST_CONNECTION);
+    report("waiting: the host deregistering the requester ends it",
+           nothing_parked() && 0 == p1->info->ngets && 0 == p1->info->nbytes);
+    rc = do_get_as(p1, GETUT_NSPACE, 1, "getut.never", NULL, 0);
+    lcd = (pmix_dmdx_local_t *) pmix_list_get_last(&pmix_server_globals.local_reqs);
+    lcd->requested = true;
+    pmix_server_purge_events(NULL, &gone, PMIX_ERR_LOST_CONNECTION);
+    report("waiting: and one it still waits on",
+           PMIX_SUCCESS == rc && cb_fired && nothing_parked() && 0 == p1->info->ngets);
+
+    /* the same with a host that has yet to answer */
+    pmix_host_server.direct_modex = owing_stub;
+    pmix_server_globals.get_limit = 2;
+    for (n = 0; n < 2; n++) {
+        rc = do_get_as(p1, GETUT_NSPACE, 100 + n, "getut.never", NULL, 0);
+        report("waiting: the host is asked", PMIX_SUCCESS == rc && (size_t) n + 1 == nowed);
+    }
+    pmix_server_purge_events(p1, NULL, PMIX_ERR_LOST_CONNECTION);
+    report("waiting: what the host owes is counted for a requester that disconnected",
+           0 == parked_requesters() && 2 == p1->info->ngets);
+    rc = do_get_as(p1, GETUT_NSPACE, 102, "getut.never", NULL, 0);
+    report("waiting: which is at its limit when it is back",
+           PMIX_ERR_OUT_OF_RESOURCE == rc && 2 == nowed);
+    pmix_server_globals.get_limit = PMIX_GET_LIMIT;
+    rc = do_get_as(p1, GETUT_NSPACE, 100, "getut.never", NULL, 0);
+    report("waiting: and asking again does not ask the host again",
+           PMIX_SUCCESS == rc && !cb_fired && 2 == nowed && 2 == p1->info->ngets);
+    for (held = 0; held < nowed; held++) {
+        owed[held].cbfunc(PMIX_ERR_NOT_FOUND, NULL, 0, owed[held].cbdata, NULL, NULL);
+    }
+    nowed = 0;
+    progress_barrier();
+    report("waiting: the host's answers end them all",
+           cb_fired && PMIX_ERR_NOT_FOUND == cb_status && nothing_parked() &&
+               0 == p1->info->ngets && 0 == p1->info->nbytes);
+    pmix_host_server.direct_modex = NULL;
 
     report("waiting: a third one the host has times out", timed_out_get(p1, true));
     lcd = (pmix_dmdx_local_t *) pmix_list_get_last(&pmix_server_globals.local_reqs);
@@ -1186,7 +1274,7 @@ static void test_waiting(void)
            nothing_parked() && 0 == p1->info->ngets && NULL == lcd->holder);
     PMIX_RELEASE(lcd);
 
-    pmix_server_globals.count_limit = 3;
+    pmix_server_globals.get_limit = 3;
     for (n = 0, rc = PMIX_SUCCESS; PMIX_SUCCESS == rc && n < 10; n++) {
         rc = do_get_as(p1, GETUT_NSPACE, 1, "getut.never", NULL, 0);
     }
@@ -1194,10 +1282,75 @@ static void test_waiting(void)
            4 == n && PMIX_ERR_OUT_OF_RESOURCE == rc && 3 == parked_requesters());
     report("waiting: another process has its own",
            PMIX_SUCCESS == do_get_as(p2, GETUT_NSPACE, 1, "getut.never", NULL, 0));
-    pmix_server_globals.count_limit = PMIX_COUNT_LIMIT;
+    pmix_server_globals.get_limit = PMIX_GET_LIMIT;
     pmix_server_purge_events(p1, NULL, PMIX_ERR_LOST_CONNECTION);
     pmix_server_purge_events(p2, NULL, PMIX_ERR_LOST_CONNECTION);
     report("waiting: nothing is left of either", nothing_parked());
+
+    /* what they hold is kept to a limit as well */
+    rc = do_get_as(p1, GETUT_NSPACE, 1, "getut.never", NULL, 0);
+    held = p1->info->nbytes;
+    report("waiting: what a get sent is counted for its requester",
+           PMIX_SUCCESS == rc && strlen("getut.never") < held);
+    rc = do_get_as(p1, GETUT_NSPACE, 1, "getut.never", NULL, 0);
+    more = p1->info->nbytes - held;
+    report("waiting: so is what a second one sent", PMIX_SUCCESS == rc && 0 < more);
+    pmix_server_globals.byte_limit = p1->info->nbytes + more;
+    rc = do_get_as(p1, GETUT_NSPACE, 1, "getut.never", NULL, 0);
+    report("waiting: one that just fits is taken", PMIX_SUCCESS == rc);
+    rc = do_get_as(p1, GETUT_NSPACE, 1, "getut.never", NULL, 0);
+    report("waiting: one that does not fit is refused",
+           PMIX_ERR_OUT_OF_RESOURCE == rc && 3 == parked_requesters());
+    rc = do_get_as(p1, GETUT_NSPACE, 0, "getut.never", NULL, 0);
+    report("waiting: nor does one for another target, which leaves nothing",
+           PMIX_ERR_OUT_OF_RESOURCE == rc &&
+               1 == pmix_list_get_size(&pmix_server_globals.local_reqs));
+    pmix_server_globals.byte_limit = PMIX_BYTE_LIMIT;
+    pmix_server_purge_events(p1, NULL, PMIX_ERR_LOST_CONNECTION);
+    report("waiting: what is gone is not counted", nothing_parked() && 0 == p1->info->nbytes);
+    report("waiting: one the host has times out", timed_out_get(p1, true));
+    report("waiting: what its record holds stays counted", 0 < p1->info->nbytes);
+    pmix_server_purge_events(NULL, &gone, PMIX_ERR_LOST_CONNECTION);
+    report("waiting: until that goes too", nothing_parked() && 0 == p1->info->nbytes);
+
+    /* requesters of different identities have a tracker each for the same
+     * target, and one that is resolved leaves the others alone */
+    p2->info->gid = p1->info->gid + 1;
+    rc = (NULL == nptr) ? PMIX_ERR_NOT_FOUND
+                        : do_get_as(p1, GETUT_NSPACE, 1, "getut.index", NULL, 0);
+    if (PMIX_SUCCESS == rc) {
+        rc = do_get_as(p2, GETUT_NSPACE, 1, "getut.index", NULL, 0);
+    }
+    if (PMIX_SUCCESS == rc) {
+        /* one that names no rank waits only where all the ranks are */
+        nlocal = nptr->nlocalprocs;
+        nptr->nlocalprocs = nptr->nprocs;
+        rc = do_get_as(p1, GETUT_NSPACE, PMIX_RANK_UNDEF, "getut.index", NULL, 0);
+        nptr->nlocalprocs = nlocal;
+    }
+    if (PMIX_SUCCESS == rc) {
+        rc = do_get_as(p1, GETUT_NSPACE, 0, "getut.index", NULL, 0);
+    }
+    report("index: each identity, and each target, has a tracker",
+           PMIX_SUCCESS == rc && 4 == pmix_list_get_size(&pmix_server_globals.local_reqs));
+    pmix_server_purge_events(p2, NULL, PMIX_ERR_LOST_CONNECTION);
+    report("index: one of two for a target can go",
+           3 == pmix_list_get_size(&pmix_server_globals.local_reqs) && 3 == p1->info->ngets);
+    rc = do_get_as(p2, GETUT_NSPACE, 1, "getut.index", NULL, 0);
+    report("index: and come back",
+           PMIX_SUCCESS == rc && 4 == pmix_list_get_size(&pmix_server_globals.local_reqs));
+    rc = land(1, "getut.index", "found");
+    report("index: a commit answers all that wait for its rank, and those that named none",
+           PMIX_SUCCESS == rc && 1 == pmix_list_get_size(&pmix_server_globals.local_reqs) &&
+               1 == p1->info->ngets && 0 == p2->info->ngets);
+    pmix_server_purge_events(p1, NULL, PMIX_ERR_LOST_CONNECTION);
+    report("index: the last one goes with its requester", nothing_parked());
+
+    pmix_host_server.direct_modex = owing_stub;
+    report("index: the cost of waiting gets follows how many there are",
+           cost_follows_input("waiting gets", many_gets, 1024, p1));
+    pmix_host_server.direct_modex = NULL;
+    report("index: and nothing is left of them", nothing_parked() && 0 == p1->info->nbytes);
 
     PMIX_RELEASE(p1);
     PMIX_RELEASE(p2);

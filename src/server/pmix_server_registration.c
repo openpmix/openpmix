@@ -1483,7 +1483,7 @@ void pmix_server_purge_events(pmix_peer_t *peer, pmix_proc_t *proc,
     /* and abort any group invitation it leads */
     pmix_server_grp_leader_departed(peer, proc);
 
-    /* the gets it was waiting on, or its last timed-out ones */
+    /* the gets it was waiting on */
     pmix_server_drop_gets(peer, proc, status);
 
     /* see if this proc is involved in any direct modex requests */
