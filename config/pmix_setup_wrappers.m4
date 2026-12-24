@@ -33,6 +33,10 @@ dnl
 #   PMIX_WRAPPER_FLAGS_ADD(CFLAGS, "-pthread")
 # will add -pthread to the list of CFLAGS the wrappers use when invoked.
 #
+# LIBS and STATIC_LIBS are the exception: a library that is already
+# there is moved to the end, since in a static link it must follow
+# everything that uses it.
+#
 # This macro MAY NOT be invoked from configure macros for MCA components.
 # See the comment in SETUP_WRAPPER_INIT (below) for more information.
 AC_DEFUN([PMIX_WRAPPER_FLAGS_ADD], [
@@ -42,8 +46,8 @@ AC_DEFUN([PMIX_WRAPPER_FLAGS_ADD], [
           [$1], [CFLAGS], [PMIX_FLAGS_APPEND_UNIQ([wrapper_extra_cflags], [$2])],
           [$1], [LDFLAGS], [PMIX_FLAGS_APPEND_UNIQ([wrapper_extra_ldflags], [$2])],
           [$1], [STATIC_LDFLAGS], [PMIX_FLAGS_APPEND_UNIQ([wrapper_extra_static_ldflags], [$2])],
-          [$1], [LIBS], [PMIX_FLAGS_APPEND_UNIQ([wrapper_extra_libs], [$2])],
-          [$1], [STATIC_LIBS], [PMIX_FLAGS_APPEND_UNIQ([wrapper_extra_static_libs], [$2])],
+          [$1], [LIBS], [PMIX_FLAGS_APPEND_MOVE([wrapper_extra_libs], [$2])],
+          [$1], [STATIC_LIBS], [PMIX_FLAGS_APPEND_MOVE([wrapper_extra_static_libs], [$2])],
           [$1], [PC_MODULES], [PMIX_APPEND_UNIQ([wrapper_extra_pkgconfig_modules], [$2])],
           [m4_fatal([Unknown wrapper flag type $1])])
 ])
