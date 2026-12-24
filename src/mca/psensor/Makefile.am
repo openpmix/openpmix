@@ -10,8 +10,6 @@
 # $HEADER$
 #
 
-AM_CPPFLAGS = $(LTDLINCL)
-
 # main library setup
 noinst_LTLIBRARIES = libmca_psensor.la
 libmca_psensor_la_SOURCES =

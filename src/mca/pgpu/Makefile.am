@@ -21,8 +21,6 @@
 # $HEADER$
 #
 
-AM_CPPFLAGS = $(LTDLINCL)
-
 # main library setup
 noinst_LTLIBRARIES = libmca_pgpu.la
 libmca_pgpu_la_SOURCES =

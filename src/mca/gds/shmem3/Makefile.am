@@ -24,8 +24,6 @@
 # $HEADER$
 #
 
-AM_CPPFLAGS = $(gds_shmem3_CPPFLAGS)
-
 headers = \
         gds_shmem3.h \
         gds_shmem3_utils.h \
@@ -58,13 +56,11 @@ endif
 mcacomponentdir = $(pmixlibdir)
 mcacomponent_LTLIBRARIES = $(component)
 pmix_mca_gds_shmem3_la_SOURCES = $(component_sources)
-pmix_mca_gds_shmem3_la_LIBADD = $(gds_shmem3_LIBS)
-pmix_mca_gds_shmem3_la_LDFLAGS = -module -avoid-version $(gds_shmem3_LDFLAGS)
+pmix_mca_gds_shmem3_la_LDFLAGS = -module -avoid-version
 if NEED_LIBPMIX
-pmix_mca_gds_shmem3_la_LIBADD += $(top_builddir)/src/libpmix.la
+pmix_mca_gds_shmem3_la_LIBADD = $(top_builddir)/src/libpmix.la
 endif
 
 noinst_LTLIBRARIES = $(lib)
 libpmix_mca_gds_shmem3_la_SOURCES = $(lib_sources)
-libpmix_mca_gds_shmem3_la_LIBADD = $(gds_shmem3_LIBS)
-libpmix_mca_gds_shmem3_la_LDFLAGS = -module -avoid-version $(gds_shmem3_LDFLAGS)
+libpmix_mca_gds_shmem3_la_LDFLAGS = -module -avoid-version

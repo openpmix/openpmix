@@ -3,7 +3,7 @@
 # Copyright (c) 2009-2015 Cisco Systems, Inc.  All rights reserved.
 #
 # Copyright (c) 2017      Intel, Inc.  All rights reserved.
-# Copyright (c) 2021-2023 Nanook Consulting.  All rights reserved.
+# Copyright (c) 2021-2026 Nanook Consulting.  All rights reserved.
 # Copyright (c) 2022      Amazon.com, Inc. or its affiliates.
 #                         All Rights reserved.
 # $COPYRIGHT$
@@ -87,6 +87,14 @@ AC_DEFUN([MCA_pmix_pdl_plibltdl_CONFIG],[
           [pmix_pdl_plibltdl_ADD_CPPFLAGS=$pmix_pdl_plibltdl_CPPFLAGS
            pmix_pdl_plibltdl_ADD_LDFLAGS=$pmix_pdl_plibltdl_LDFLAGS
            pmix_pdl_plibltdl_ADD_LIBS=$pmix_pdl_plibltdl_LIBS
+           # The wrapper flags of a static component are looked up as
+           # pdl_plibltdl_<flag>, while OAC_CHECK_PACKAGE was given a
+           # prefix of pmix_pdl_plibltdl, so hand them over by name
+           pdl_plibltdl_WRAPPER_EXTRA_LDFLAGS=$pmix_pdl_plibltdl_LDFLAGS
+           pdl_plibltdl_WRAPPER_EXTRA_STATIC_LDFLAGS=$pmix_pdl_plibltdl_STATIC_LDFLAGS
+           pdl_plibltdl_WRAPPER_EXTRA_LIBS=$pmix_pdl_plibltdl_LIBS
+           pdl_plibltdl_WRAPPER_EXTRA_STATIC_LIBS=$pmix_pdl_plibltdl_STATIC_LIBS
+           pdl_plibltdl_WRAPPER_EXTRA_PC_MODULES=$pmix_pdl_plibltdl_PC_MODULES
            $1],
           [AS_IF([test ! -z "$with_libltdl" && \
                   test "$with_libltdl" != "no"],

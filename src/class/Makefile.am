@@ -20,9 +20,6 @@
 # $HEADER$
 #
 
-AM_CPPFLAGS = \
-    $(LTDLINCL)
-
 noinst_LTLIBRARIES = libpmix_class.la
 
 # Source code files

@@ -19,12 +19,6 @@
 # $HEADER$
 #
 
-# Need this so that the base knows where to load dynamic components from
-# (by default)
-
-AM_CPPFLAGS = \
-    $(LTDLINCL)
-
 noinst_LTLIBRARIES = libpmix_mca_base.la
 
 EXTRA_DIST = help-pmix-mca-base.txt help-pmix-mca-var.txt
