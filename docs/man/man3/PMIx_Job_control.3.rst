@@ -223,7 +223,8 @@ for processing and the final status will be delivered to ``cbfunc``.
 * ``PMIX_ERR_OUT_OF_RESOURCE`` |mdash| the request would give the caller more
   than 65536 paths registered for cleanup, counting one for each process or
   job it is registered with, and the paths being removed for the caller's user
-  at the time. None of the request's paths is registered.
+  at the time |mdash| or if what the caller has sent, and the server is holding,
+  would take more than 1 GiB. None of the request's paths is registered.
 * ``PMIX_ERR_NO_PERMISSIONS`` |mdash| cleanup directives name a job the
   caller's user may not access, or the host refused the request. See
   :doc:`/hosts/access-control`.

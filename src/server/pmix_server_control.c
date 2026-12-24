@@ -595,16 +595,22 @@ static pmix_cleanup_dir_t *epi_new_dir(const char *path, size_t len)
  * it may. The entry's destructor takes it off the count, so one that is
  * staged and never committed leaves nothing behind. "under_way" is what
  * pmix_epilog_under_way() has for the process's user: paths that have left
- * a process's count and still have to be removed */
+ * a process's count and still have to be removed. "bytes_under_way" is the
+ * memory they take */
 static pmix_status_t epi_count(pmix_rank_info_t *info, size_t under_way,
+                               size_t bytes_under_way, const char *path,
                                struct pmix_rank_info_t **holder)
 {
-    if (pmix_server_at_limit(info->ncleanups + under_way)) {
+    const size_t len = strlen(path) + 1;
+
+    if (pmix_server_at_limit(info->ncleanups + under_way) ||
+        pmix_server_at_byte_limit(info->nbytes + bytes_under_way, len)) {
         return PMIX_ERR_OUT_OF_RESOURCE;
     }
     PMIX_RETAIN(info);
     *holder = info;
     ++info->ncleanups;
+    info->nbytes += len;
     return PMIX_SUCCESS;
 }
 
@@ -776,7 +782,7 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
     pmix_query_caddy_t *cd;
     pmix_namespace_t *nptr;
     pmix_proc_t proc, *targets = NULL;
-    size_t n, nid = 0, ntargets = 0, under_way;
+    size_t n, nid = 0, ntargets = 0, under_way, bytes_under_way;
     bool recurse = false, empty = false, leave_topdir = false;
     pmix_list_t cachedirs, cachefiles, ignorefiles, epicache, upgrades;
     pmix_srvr_epi_caddy_t *epicd = NULL;
@@ -996,6 +1002,7 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
          * and guessing either way destroys or spares data the client did
          * not ask us to destroy or spare */
         under_way = pmix_epilog_under_way(uid);
+        bytes_under_way = pmix_epilog_bytes_under_way(uid);
         if (recurse && empty) {
             rc = PMIX_ERR_CONFLICTING_CLEANUP_DIRECTIVES;
             goto exit;
@@ -1039,7 +1046,8 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
                     goto exit;
                 }
                 pmix_list_append(&epicd->newignores, &cfptr->super);
-                rc = epi_count(peer->info, under_way, &cfptr->holder);
+                rc = epi_count(peer->info, under_way, bytes_under_way, cfptr->path,
+                               &cfptr->holder);
                 if (PMIX_SUCCESS != rc) {
                     goto exit;
                 }
@@ -1103,7 +1111,8 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
                 cdirptr->uid = uid;
                 cdirptr->gid = gid;
                 pmix_list_append(&epicd->newdirs, &cdirptr->super);
-                rc = epi_count(peer->info, under_way, &cdirptr->holder);
+                rc = epi_count(peer->info, under_way, bytes_under_way, cdirptr->path,
+                               &cdirptr->holder);
                 if (PMIX_SUCCESS != rc) {
                     goto exit;
                 }
@@ -1134,7 +1143,8 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
                 cfptr->uid = uid;
                 cfptr->gid = gid;
                 pmix_list_append(&epicd->newfiles, &cfptr->super);
-                rc = epi_count(peer->info, under_way, &cfptr->holder);
+                rc = epi_count(peer->info, under_way, bytes_under_way, cfptr->path,
+                               &cfptr->holder);
                 if (PMIX_SUCCESS != rc) {
                     goto exit;
                 }
@@ -1236,6 +1246,7 @@ pmix_status_t pmix_server_monitor(pmix_peer_t *peer, pmix_buffer_t *buf,
     int32_t cnt;
     pmix_status_t rc;
     pmix_cb_t *cb;
+    size_t nbytes;
 
     if (pmix_atomic_check_bool(&pmix_globals.progress_thread_stopped)) {
         return PMIX_ERR_NOT_AVAILABLE;
@@ -1328,6 +1339,18 @@ pmix_status_t pmix_server_monitor(pmix_peer_t *peer, pmix_buffer_t *buf,
         goto exit;
     }
     cb->dircopy = true;
+
+    /* it may have to wait for its turn */
+    nbytes = pmix_server_info_bytes(cb->info, cb->ninfo) +
+             pmix_server_info_bytes(cb->directives, cb->ndirs);
+    if (pmix_server_at_byte_limit(peer->info->nbytes, nbytes)) {
+        rc = PMIX_ERR_OUT_OF_RESOURCE;
+        goto exit;
+    }
+    PMIX_RETAIN(peer->info);
+    cb->held.info = peer->info;
+    cb->held.nbytes = nbytes;
+    peer->info->nbytes += nbytes;
 
     // pass this over to be processed
     PMIX_THREADSHIFT(cb, pmix_monitor_processing);

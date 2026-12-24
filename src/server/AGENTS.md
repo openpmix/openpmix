@@ -412,17 +412,21 @@ no limit. Covered by `test/unit/server_events.c`,
 
 **So is whatever else a process can have the server hold.** The gets
 waiting for it, the paths it registered for cleanup (ignores included) and
-its groups are each kept to `pmix_server_globals.count_limit`, and so are
-the affected procs one event registration names. That is
-`PMIX_COUNT_LIMIT`, 65536: no application comes near it, so it is not a
-parameter, and only a test lowers it. The counts are `ngets`, `ncleanups`
-and `ngroups` in the rank's `pmix_rank_info_t`. What is counted retains that
+its groups are each kept to a limit, and so are the affected procs one
+event registration names. For gets that is `PMIX_GET_LIMIT`
+(`pmix_server_globals.get_limit`), 131072, and for the others
+`PMIX_COUNT_LIMIT` (`count_limit`), 65536: no application comes near them,
+so they are not parameters, and only a test lowers them. The counts are
+`ngets`, `ncleanups` and `ngroups` in the rank's `pmix_rank_info_t`. The
+memory taken by what one process sent with its gets, monitor requests and
+cleanup paths is kept to `PMIX_BYTE_LIMIT` (`byte_limit`), 1 GiB, in
+`nbytes` beside them. What is counted retains that
 object and is taken off the count by its destructor, so no path that
 releases one can forget to. A path is counted once for each process or job
 it is registered with. It leaves the count when its removal is handed out,
 which can take as long as the file system it is on, so the paths being
-removed for the requester's user (`pmix_epilog_under_way()`) are added when
-a cleanup request is checked. A group is counted for the first of its
+removed for the requester's user (`pmix_epilog_under_way()`,
+`pmix_epilog_bytes_under_way()`) are added when a cleanup request is checked. A group is counted for the first of its
 members connected here (`group_holder()`).
 
 **An invitation goes with its leader.** `pmix_server_purge_events` -
@@ -2062,7 +2066,7 @@ it (see below), so the bare pointer the host was holding was a dangling
 one. Each up-call therefore takes a `PMIX_RETAIN` on the lcd and gives
 it back on exactly one of three arms: the host declines the call,
 `dmdx_cbfunc` finds the progress thread stopped, or `_process_dmdx_reply`
-finishes. The reply handler then has to ask `tracker_is_pending` whether
+finishes. The reply handler then has to look at `tracked` for whether
 the tracker is still on `local_reqs` before touching it - our reference
 keeps the object alive, it does not put it back on the list, and
 resolving an unlinked tracker would `pmix_list_remove_item` it a second
@@ -2269,10 +2273,14 @@ lands or on commit). `get_timeout` fails a single waiting requester with
 `pmix_server_drop_gets()`, which answers every request of the peer or job
 that is leaving - the callback is also what releases its caddy - and takes a
 tracker nobody waits on any longer off `local_reqs`. A request that times
-out does the same, with one exception: a tracker the host has been asked
-about (`requested`) stays until the host answers or that requester leaves,
-so that asking again joins it instead of asking the host again. It stays
-counted for that process, through `holder`. Covered by `test_waiting` in
+out does the same. The exception, for one that timed out and one whose
+requester disconnected alike (`keep_for_host()`), is a tracker the host has
+been asked about (`requested`): it stays until the host answers, so that
+asking again joins it instead of asking the host again, and stays counted
+for that process, through `holder`. So a process that comes back finds its
+count as it left it. It goes earlier only if the host deregisters the process
+or its job, or the target of the get departs; the host's own reference then
+keeps the object until its answer. Covered by `test_waiting` in
 `test/unit/server_get.c`.
 
 **`PMIX_LOAD_BUFFER` consumes the pointer it is handed**, NULLing the

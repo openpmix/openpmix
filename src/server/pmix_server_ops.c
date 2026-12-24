@@ -79,6 +79,20 @@
 #include "src/client/pmix_client_ops.h"
 #include "pmix_server_ops.h"
 
+size_t pmix_server_info_bytes(const pmix_info_t info[], size_t ninfo)
+{
+    size_t n, sz, total = 0;
+
+    for (n = 0; NULL != info && n < ninfo; n++) {
+        if (PMIX_SUCCESS != PMIx_Info_get_size(&info[n], &sz)) {
+            /* a key with no value */
+            sz = sizeof(pmix_info_t);
+        }
+        total += sz;
+    }
+    return total;
+}
+
 pmix_server_module_t pmix_host_server = {
     .client_connected = NULL,
     .client_finalized = NULL,
