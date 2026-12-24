@@ -87,10 +87,12 @@ in the override variable file (pmix-mca-params-override.conf).
 The user-supplied value was ignored.
 #
 [invalid-value]
-An invalid value was supplied for an MCA variable.
+An MCA parameter was given a value that it cannot have. The value may be
+from the environment, the command line or a parameter file.
 
-  Variable     : %s
-  Value        : %s
+  Parameter    : %s
+  Value        : "%s"
+  Expected     : %s
 #
 [invalid-value-enum]
 An invalid value was supplied for an enum variable.

@@ -889,6 +889,7 @@ static int parse_stream_text(const char *contents, size_t maxbytes)
 static void test_stream_limits(void)
 {
     const char *text = "a = 1\nb = 2\nc = 3\n"; /* 18 bytes */
+    FILE *fp;
     char *big;
     size_t n;
     int rc;
@@ -919,6 +920,24 @@ static void test_stream_limits(void)
         report("stream: a single line past the limit is refused",
                PMIX_ERR_BAD_PARAM == rc && 0 == nseen);
         free(big);
+    }
+
+    /* what a NUL hides is still read, and so still counted */
+    fp = tmpfile();
+    if (NULL == fp) {
+        report("stream: could not build the NUL fixture", 0);
+    } else {
+        fwrite("a = 1\0junk\nb = 2\n", 1, 17, fp);
+        rewind(fp);
+        reset_seen();
+        rc = pmix_util_keyval_parse_stream(fp, "nul", 17, collect, NULL);
+        report("stream: a NUL ends its line, and no more than that",
+               PMIX_SUCCESS == rc && value_is("a", "1") && value_is("b", "2"));
+        rewind(fp);
+        reset_seen();
+        rc = pmix_util_keyval_parse_stream(fp, "nul", 16, collect, NULL);
+        report("stream: what follows a NUL is counted", PMIX_ERR_BAD_PARAM == rc);
+        fclose(fp);
     }
 
     /* -x directives in a stream are passed over */

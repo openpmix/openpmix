@@ -44,10 +44,13 @@ can be encoded:
 * A ``type`` of ``PMIX_BOOL`` returns the state of the stored flag.
 * A ``type`` of ``PMIX_STRING`` is parsed for a boolean interpretation. A
   ``NULL`` or empty (whitespace-only) string is treated as "true". A leading
-  numeric string is "false" when it evaluates to zero and "true" otherwise.
-  The words ``yes``, ``true``, ``y``, ``t``, and ``enable`` (case
-  insensitive) are "true"; ``no``, ``false``, ``n``, ``f``, and ``disable``
-  are "false".
+  numeric string, with or without a sign, is "false" when it evaluates to
+  zero and "true" otherwise. The words ``yes``, ``true``, ``y``, ``t``,
+  ``on``, and ``enable`` (case insensitive) are "true"; ``no``, ``false``,
+  ``n``, ``f``, ``off``, and ``disable`` are "false". Words that start with
+  ``yes``, ``true``, ``enable``, ``no``, ``false``, or ``disable`` are taken
+  as that word, and so are the first letters of ``true`` and ``false``, such
+  as ``tru``.
 
 Any value that cannot be interpreted as a boolean is reported as such rather
 than being forced to true or false.

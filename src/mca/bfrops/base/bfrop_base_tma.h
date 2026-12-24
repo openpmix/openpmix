@@ -743,13 +743,16 @@ pmix_boolean_t pmix_bfrops_base_tma_value_true(const pmix_value_t *value,
         }
         ptr = value->data.string;
         /* Trim leading whitespace */
-        while (isspace(*ptr)) {
+        while (isspace((unsigned char) *ptr)) {
             ++ptr;
         }
         if ('\0' == *ptr) {
             return PMIX_BOOL_TRUE;
         }
-        if (isdigit(*ptr)) {
+        /* What is read as true or false below stays so: callers have long
+         * relied on it. More may be added, of what is neither now */
+        if (isdigit((unsigned char) *ptr) ||
+            (('-' == *ptr || '+' == *ptr) && isdigit((unsigned char) ptr[1]))) {
             if (0 == atoi(ptr)) {
                 return PMIX_BOOL_FALSE;
             } else {
@@ -757,14 +760,16 @@ pmix_boolean_t pmix_bfrops_base_tma_value_true(const pmix_value_t *value,
             }
         } else if (0 == strncasecmp(ptr, "yes", 3) ||
                    0 == strncasecmp(ptr, "true", 4) ||
+                   0 == strncasecmp(ptr, "true", strlen(ptr)) || // t, tr, tru
                    0 == strcasecmp(ptr, "y") ||
-                   0 == strcasecmp(ptr, "t") ||
+                   0 == strcasecmp(ptr, "on") ||
                    0 == strncasecmp(ptr, "enable", 6)) {
             return PMIX_BOOL_TRUE;
         } else if (0 == strncasecmp(ptr, "no", 2) ||
                    0 == strncasecmp(ptr, "false", 5) ||
+                   0 == strncasecmp(ptr, "false", strlen(ptr)) || // f, fa, fal, fals
                    0 == strcasecmp(ptr, "n") ||
-                   0 == strcasecmp(ptr, "f") ||
+                   0 == strcasecmp(ptr, "off") ||
                    0 == strncasecmp(ptr, "disable", 7)) {
             return PMIX_BOOL_FALSE;
         }

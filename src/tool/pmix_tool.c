@@ -1085,6 +1085,9 @@ PMIX_EXPORT int PMIx_tool_init(pmix_proc_t *proc, pmix_info_t info[], size_t nin
     if (PMIX_SUCCESS != (rc = pmix_pmdl_base_select())) {
         return rc;
     }
+    if (PMIX_SUCCESS != (rc = pmix_mca_base_var_check_settings())) {
+        return rc;
+    }
 
     /* setup IOF */
     PMIX_IOF_SINK_DEFINE(&pmix_client_globals.iof_stdout, &pmix_globals.myid, 1,
@@ -1221,6 +1224,10 @@ PMIX_EXPORT int PMIx_tool_init(pmix_proc_t *proc, pmix_info_t info[], size_t nin
             return rc;
         }
         if (PMIX_SUCCESS != (rc = pmix_pgpu_base_select())) {
+            return rc;
+        }
+        /* the parameters of the frameworks opened here */
+        if (PMIX_SUCCESS != (rc = pmix_mca_base_var_check_settings())) {
             return rc;
         }
 

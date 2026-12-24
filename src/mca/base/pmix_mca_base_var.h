@@ -570,6 +570,29 @@ PMIX_EXPORT int pmix_mca_base_var_build_env(char ***env, int *num_env);
  */
 PMIX_EXPORT int pmix_mca_base_var_finalize(void);
 
+/**
+ * Was one of PMIx's own parameters given a value it cannot have?
+ *
+ * @returns PMIX_SUCCESS if not
+ * @returns PMIX_ERR_SILENT if so. The value was reported to the user when
+ * the parameter was registered.
+ *
+ * Registering a parameter returns an error for a bad value, but few callers
+ * look at it. So each init function calls this once the frameworks it opens
+ * have registered theirs. The parameters of another project that uses this
+ * code (PRRTE) are reported as well, but are not included here.
+ */
+PMIX_EXPORT int pmix_mca_base_var_check_settings(void);
+
+/**
+ * Read a boolean from the string given for a parameter.
+ *
+ * It takes what PMIx_Value_true() takes, except that an empty string is not
+ * a boolean here. Returns PMIX_ERR_VALUE_OUT_OF_BOUNDS, leaving *value as
+ * it is, for a string that is not one.
+ */
+PMIX_EXPORT int pmix_mca_base_var_bool_from_string(const char *src, bool *value);
+
 typedef enum {
     /* Dump human-readable strings */
     PMIX_MCA_BASE_VAR_DUMP_READABLE = 0,
