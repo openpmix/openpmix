@@ -801,6 +801,12 @@ static void cbdes(pmix_cb_t *p)
     if (p->dircopy) {
         PMIX_INFO_FREE(p->directives, p->ndirs);
     }
+    /* device distances are always our own copy: a caller is only lent
+     * them until it calls its release function, and one that keeps them
+     * (PMIx_Compute_distances) takes them off the caddy first */
+    if (NULL != p->dist) {
+        PMIX_DEVICE_DIST_FREE(p->dist, p->nvals);
+    }
     PMIX_LIST_DESTRUCT(&p->kvs);
 }
 PMIX_EXPORT PMIX_CLASS_INSTANCE(pmix_cb_t,
