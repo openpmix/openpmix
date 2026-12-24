@@ -1370,7 +1370,7 @@ static pmix_status_t server_init(pmix_server_module_t *module, size_t modsize,
         goto errout;
     }
     /* the parameters of the frameworks a server adds */
-    if (PMIX_SUCCESS != (rc = pmix_mca_base_var_check_settings())) {
+    if (PMIX_SUCCESS != (rc = pmix_mca_base_var_check_settings("pmix"))) {
         goto errout;
     }
 

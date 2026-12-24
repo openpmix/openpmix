@@ -650,7 +650,7 @@ int pmix_rte_init(uint32_t type, pmix_info_t info[], size_t ninfo, pmix_ptl_cbfu
     /* every framework has registered its parameters: go no further if one of
      * them, or of ours, was given a value it cannot have. It was reported
      * when it was found */
-    if (PMIX_SUCCESS != (ret = pmix_mca_base_var_check_settings())) {
+    if (PMIX_SUCCESS != (ret = pmix_mca_base_var_check_settings("pmix"))) {
         goto return_error;
     }
 
