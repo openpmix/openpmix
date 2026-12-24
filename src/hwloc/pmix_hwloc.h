@@ -71,6 +71,10 @@ PMIX_EXPORT pmix_status_t pmix_hwloc_parse_cpuset_string(const char *cpuset_stri
  * it is handed and sets each range's bits as often as it is named */
 PMIX_EXPORT bool pmix_hwloc_cpulist_ok(const char *list);
 
+/* The bytes hwloc allocates for the bitmap of a cpuset list, or zero for
+ * a list pmix_hwloc_cpulist_ok() refuses */
+PMIX_EXPORT size_t pmix_hwloc_cpulist_size(const char *list);
+
 /* Get locality string */
 PMIX_EXPORT pmix_status_t pmix_hwloc_generate_locality_string(const pmix_cpuset_t *cpuset, char **loc);
 

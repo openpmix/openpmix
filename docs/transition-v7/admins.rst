@@ -164,7 +164,9 @@ service account, name that account in ``ptl_base_server_access``
 **A size limit is optional.** A process allocates a message as its
 bytes arrive, and decompresses and unpacks it in proportion to what
 was received, so its memory follows what it is actually sent and no
-setting is needed for that. One parameter, ``bfrops_base_max_unpack_size``,
+setting is needed for that. (Compressed strings and cpusets can be much
+larger than what was received, up to 4 GiB in all for one call to unpack.)
+One parameter, ``bfrops_base_max_unpack_size``,
 puts a hard ceiling on every size a process reads from another - the
 memory one call to unpack may allocate, the largest message it
 accepts, and what compressed data may expand to - for a site that

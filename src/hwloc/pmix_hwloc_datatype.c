@@ -73,6 +73,7 @@ pmix_status_t pmix_hwloc_unpack_cpuset(pmix_buffer_t *buf, pmix_cpuset_t *dest,
     pmix_status_t rc;
     int cnt;
     char *tmp;
+    size_t size;
 
     /* unpack the cpustring */
     cnt = 1;
@@ -89,12 +90,25 @@ pmix_status_t pmix_hwloc_unpack_cpuset(pmix_buffer_t *buf, pmix_cpuset_t *dest,
          * like a real binding. pmix_hwloc_parse_cpuset_string screens the
          * same call for the same reason, and leaves nothing half-built
          * behind - a caller given an error has no reason to destruct. */
-        if (!pmix_hwloc_cpulist_ok(tmp)) {
+        size = pmix_hwloc_cpulist_size(tmp);
+        if (0 == size) {
             dest->bitmap = NULL;
             free(tmp);
             return PMIX_ERR_BAD_PARAM;
         }
+        /* the bitmap is as large as the highest index makes it, however
+         * short the list - so it is charged as a compressed string is, to
+         * what this unpack may expand and not to a multiple of its bytes */
+        if (!pmix_bfrop_decompress_charge(size)) {
+            dest->bitmap = NULL;
+            free(tmp);
+            return PMIX_ERR_UNPACK_FAILURE;
+        }
         dest->bitmap = hwloc_bitmap_alloc();
+        if (NULL == dest->bitmap) {
+            free(tmp);
+            return PMIX_ERR_NOMEM;
+        }
         if (0 != hwloc_bitmap_list_sscanf(dest->bitmap, tmp)) {
             hwloc_bitmap_free(dest->bitmap);
             dest->bitmap = NULL;
