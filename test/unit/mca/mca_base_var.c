@@ -579,7 +579,7 @@ static void test_bad_settings(void)
     int rc;
 
     report("settings: nothing has been wrong so far",
-           PMIX_SUCCESS == pmix_mca_base_var_check_settings());
+           PMIX_SUCCESS == pmix_mca_base_var_check_settings("pmix"));
     for (n = 0; n < sizeof(settings) / sizeof(settings[0]); n++) {
         const setting_t *s = &settings[n];
 
@@ -610,7 +610,7 @@ static void test_bad_settings(void)
     rc = register_setting("pmix", "", PMIX_MCA_BASE_VAR_TYPE_DOUBLE, &storage);
     report("settings: an empty double is refused", 0 > rc && 2.25 == storage.dbl);
     report("settings: one that was wrong is remembered",
-           PMIX_SUCCESS != pmix_mca_base_var_check_settings());
+           PMIX_SUCCESS != pmix_mca_base_var_check_settings("pmix"));
 }
 
 /* the parameters of another project that uses this code are its own */
@@ -621,7 +621,9 @@ static void test_other_project(void)
     rc = register_setting("other", "abc", T_INT, &storage);
     report("settings: another project's bad value is refused", 0 > rc && 3 == storage);
     report("settings: and is not counted as ours",
-           PMIX_SUCCESS == pmix_mca_base_var_check_settings());
+           PMIX_SUCCESS == pmix_mca_base_var_check_settings("pmix"));
+    report("settings: but is remembered for that project",
+           PMIX_SUCCESS != pmix_mca_base_var_check_settings("other"));
 }
 
 /* ------------------------------------------------------------------ */

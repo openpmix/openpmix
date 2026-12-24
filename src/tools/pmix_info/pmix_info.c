@@ -193,6 +193,12 @@ int main(int argc, char *argv[])
         exit(1);
     }
 
+    /* go no further if one of them was given a value it cannot have. It
+     * was reported when it was found */
+    if (PMIX_SUCCESS != pmix_mca_base_var_check_settings("pmix")) {
+        exit(1);
+    }
+
     /* Execute the desired action(s) */
     want_all = pmix_cmd_line_is_taken(&results, PMIX_CLI_INFO_ALL);
 
