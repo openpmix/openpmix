@@ -12,7 +12,7 @@ dnl Copyright (c) 2004-2005 The Regents of the University of California.
 dnl                         All rights reserved.
 dnl Copyright (c) 2010-2015 Cisco Systems, Inc.  All rights reserved.
 dnl Copyright (c) 2013-2019 Intel, Inc.  All rights reserved.
-dnl Copyright (c) 2021-2025 Nanook Consulting  All rights reserved.
+dnl Copyright (c) 2021-2026 Nanook Consulting  All rights reserved.
 dnl Copyright (c) 2018-2021 Amazon.com, Inc. or its affiliates.
 dnl                         All Rights reserved.
 dnl $COPYRIGHT$
@@ -766,16 +766,15 @@ AC_DEFUN([MCA_PROCESS_COMPONENT],[
            PMIX_APPEND_UNIQ([pmix_mca_wrapper_extra_pc_modules], [$tmp_flags])
 
            AS_VAR_SET_IF([$1_$2_WRAPPER_EXTRA_LIBS],
-              [AS_VAR_COPY([tmp_flags], [$1_$1_WRAPPER_EXTRA_LIBS])],
+              [AS_VAR_COPY([tmp_flags], [$1_$2_WRAPPER_EXTRA_LIBS])],
               [AS_VAR_COPY([tmp_all_flags], [$1_$2_LIBS])
                PMIX_MCA_STRIP_LAFILES([tmp_flags], [$tmp_all_flags])])
            PMIX_FLAGS_APPEND_MOVE([pmix_mca_wrapper_extra_libs], [$tmp_flags])
 
            AS_VAR_SET_IF([$1_$2_WRAPPER_EXTRA_STATIC_LIBS],
-              [AS_VAR_COPY([tmp_flags], [$1_$1_WRAPPER_EXTRA_STATIC_LIBS])],
+              [AS_VAR_COPY([tmp_flags], [$1_$2_WRAPPER_EXTRA_STATIC_LIBS])],
               [AS_VAR_COPY([tmp_all_flags], [$1_$2_STATIC_LIBS])
                PMIX_MCA_STRIP_LAFILES([tmp_flags], [$tmp_all_flags])])
-           echo "Adding static libs $tmp_flags"
            PMIX_FLAGS_APPEND_MOVE([pmix_mca_wrapper_extra_static_libs], [$tmp_flags])])
 
     # WRAPPER_EXTRA_CPPFLAGS are only needed for STOP_AT_FIRST
@@ -787,10 +786,9 @@ AC_DEFUN([MCA_PROCESS_COMPONENT],[
     # clause in the literal check.
     AS_LITERAL_IF([$2],
         [AS_IF([test "$$1_$2_WRAPPER_EXTRA_CPPFLAGS" != ""],
-           [m4_if(PMIX_EVAL_ARG([MCA_$1_CONFIGURE_MODE]), [STOP_AT_FIRST], [stop_at_first=1], [stop_at_first=0])
-            AS_IF([test "$8" = "static" && test "$stop_at_first" = "1"],
-              [AS_IF([test "$with_devel_headers" = "yes"],
-                     [PMIX_FLAGS_APPEND_UNIQ([pmix_mca_wrapper_extra_cppflags], [$$2_$3_WRAPPER_EXTRA_CPPFLAGS])])],
+           [m4_if(PMIX_EVAL_ARG([MCA_pmix_$1_CONFIGURE_MODE]), [STOP_AT_FIRST], [stop_at_first=1], [stop_at_first=0])
+            AS_IF([test "$7" = "static" && test "$stop_at_first" = "1"],
+              [PMIX_FLAGS_APPEND_UNIQ([pmix_mca_wrapper_extra_cppflags], [$$1_$2_WRAPPER_EXTRA_CPPFLAGS])],
               [AC_MSG_WARN([ignoring $1_$2_WRAPPER_EXTRA_CPPFLAGS ($$1_$2_WRAPPER_EXTRA_CPPFLAGS): component conditions not met])])])])
 ])
 
