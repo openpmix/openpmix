@@ -433,7 +433,7 @@ static pmix_status_t load_imported_xml(const char *xml, size_t len, hwloc_topolo
     hwloc_topology_t t;
     unsigned long flags;
 
-    if (INT_MAX < len) {
+    if (!pmix_hwloc_xml_ok(xml, len)) {
         return PMIX_ERR_BAD_PARAM;
     }
     if (0 != hwloc_topology_init(&t)) {
