@@ -32,10 +32,13 @@
 #include "src/include/pmix_globals.h"
 #include "src/mca/pstat/base/base.h"
 #include "src/mca/pstat/pstat.h"
+#include "src/common/pmix_user_worker.h"
 #include "src/server/pmix_server_ops.h"
+#include "src/util/pmix_runas.h"
 
 #include <errno.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -214,12 +217,24 @@ typedef struct {
     bool query;
     pmix_info_t *results;
     size_t nresults;
+    atomic_int answered;
 } call_t;
+
+static void answered(pmix_status_t status, pmix_info_t *results, size_t nresults, void *cbdata)
+{
+    call_t *c = (call_t *) cbdata;
+
+    c->rc = status;
+    c->results = results;
+    c->nresults = nresults;
+    atomic_store(&c->answered, 1);
+}
 
 static void do_call(void *arg)
 {
     call_t *c = (call_t *) arg;
     pmix_info_t monitor;
+    pmix_status_t rc;
 
     if (!c->query) {
         c->rc = pmix_pstat_base_targets(&c->requestor, c->dirs, c->ndirs, &c->targets);
@@ -228,8 +243,29 @@ static void do_call(void *arg)
     /* every field */
     PMIX_INFO_CONSTRUCT(&monitor);
     PMIX_LOAD_KEY(monitor.key, PMIX_MONITOR_PROC_RESOURCE_USAGE);
-    c->rc = pmix_pstat.query(&c->requestor, &monitor, PMIX_SUCCESS, c->dirs, c->ndirs,
-                             &c->results, &c->nresults);
+    rc = pmix_pstat.query(&c->requestor, &monitor, PMIX_SUCCESS, c->dirs, c->ndirs, answered, c);
+    if (PMIX_SUCCESS != rc) {
+        answered(rc, NULL, 0, c);
+    }
+}
+
+static bool wait_answer(call_t *c)
+{
+    int n;
+
+    for (n = 0; n < 10000 && 0 == atomic_load(&c->answered); n++) {
+        usleep(1000);
+    }
+    return 0 != atomic_load(&c->answered);
+}
+
+/* make the call, and wait for the answer to a query */
+static void run_call(call_t *c)
+{
+    on_progress(do_call, c);
+    if (c->query && !wait_answer(c)) {
+        report("a query is answered", false);
+    }
 }
 
 static void call_init(call_t *c, const char *ns, pmix_rank_t rank)
@@ -357,7 +393,7 @@ static void test_named(void)
     as_host(&c);
     c.dirs = target_procs(NS_MINE, PMIX_RANK_WILDCARD);
     c.ndirs = 1;
-    on_progress(do_call, &c);
+    run_call(&c);
     t = only_target(&c);
     report("a named job covers the processes its host recorded a pid for",
            PMIX_SUCCESS == c.rc && NULL != t && t->named && 0 == t->name.rank &&
@@ -368,7 +404,7 @@ static void test_named(void)
     as_host(&c);
     c.dirs = target_procs(NS_MINE, 1);
     c.ndirs = 1;
-    on_progress(do_call, &c);
+    run_call(&c);
     report("a named process with no recorded pid is skipped",
            PMIX_SUCCESS == c.rc && 0 == pmix_list_get_size(&c.targets));
     PMIX_INFO_FREE(c.dirs, c.ndirs);
@@ -379,7 +415,7 @@ static void test_named(void)
     c.dirs = target_procs(NS_MINE, 0);
     c.ndirs = 1;
     c.query = true;
-    on_progress(do_call, &c);
+    run_call(&c);
     report("a named process is sampled at its recorded pid",
            PMIX_SUCCESS == c.rc && 1 == sampled(&c, &self) && self);
     PMIX_INFO_FREE(c.dirs, c.ndirs);
@@ -391,7 +427,7 @@ static void test_named(void)
     c.dirs = target_procs(NS_OTHER, 0);
     c.ndirs = 1;
     c.query = true;
-    on_progress(do_call, &c);
+    run_call(&c);
     report("a recorded pid whose process is not the registered user's is not sampled",
            PMIX_SUCCESS == c.rc && 0 == sampled(&c, &self));
     PMIX_INFO_FREE(c.dirs, c.ndirs);
@@ -408,14 +444,14 @@ static void test_jobs(pmix_peer_t *stranger)
     call_init(&c, stranger->info->pname.nspace, stranger->info->pname.rank);
     c.dirs = target_procs(NS_MINE, PMIX_RANK_WILDCARD);
     c.ndirs = 1;
-    on_progress(do_call, &c);
+    run_call(&c);
     report("a client naming another user's job is refused", PMIX_ERR_NO_PERMISSIONS == c.rc);
     PMIX_INFO_FREE(c.dirs, c.ndirs);
     call_done(&c);
 
     /* "every process" leaves it out */
     call_init(&c, stranger->info->pname.nspace, stranger->info->pname.rank);
-    on_progress(do_call, &c);
+    run_call(&c);
     t = only_target(&c);
     report("every process, for a client, is only those of jobs it may access",
            PMIX_SUCCESS == c.rc && NULL != t && 0 == strcmp(t->name.nspace, NS_OTHER));
@@ -435,7 +471,7 @@ static void test_pids(pmix_peer_t *me)
     c.dirs = target_pid(getpid());
     c.ndirs = 1;
     c.query = true;
-    on_progress(do_call, &c);
+    run_call(&c);
     report("a client may monitor a process it owns",
            PMIX_SUCCESS == c.rc && 1 == sampled(&c, &self) && self);
     PMIX_INFO_FREE(c.dirs, c.ndirs);
@@ -446,7 +482,7 @@ static void test_pids(pmix_peer_t *me)
     c.dirs = target_pid(absent_pid());
     c.ndirs = 1;
     c.query = true;
-    on_progress(do_call, &c);
+    run_call(&c);
     report("a pid with no process is answered with no results",
            PMIX_SUCCESS == c.rc && 0 == c.nresults);
     PMIX_INFO_FREE(c.dirs, c.ndirs);
@@ -459,7 +495,7 @@ static void test_pids(pmix_peer_t *me)
         call_init(&c, me->info->pname.nspace, me->info->pname.rank);
         c.dirs = target_pid(1);
         c.ndirs = 1;
-        on_progress(do_call, &c);
+        run_call(&c);
         report("a process the client does not own is left out",
                PMIX_SUCCESS == c.rc && 0 == pmix_list_get_size(&c.targets));
         PMIX_INFO_FREE(c.dirs, c.ndirs);
@@ -469,7 +505,7 @@ static void test_pids(pmix_peer_t *me)
         c.dirs = target_pid(1);
         c.ndirs = 1;
         c.query = true;
-        on_progress(do_call, &c);
+        run_call(&c);
         report("and is answered as a pid with no process is",
                PMIX_SUCCESS == c.rc && 0 == c.nresults);
         PMIX_INFO_FREE(c.dirs, c.ndirs);
@@ -481,7 +517,7 @@ static void test_pids(pmix_peer_t *me)
         c.dirs = target_pids(both, 2);
         c.ndirs = 1;
         c.query = true;
-        on_progress(do_call, &c);
+        run_call(&c);
         report("a request naming one of each samples the client's own",
                PMIX_SUCCESS == c.rc && 1 == sampled(&c, &self) && self);
         PMIX_INFO_FREE(c.dirs, c.ndirs);
@@ -490,7 +526,7 @@ static void test_pids(pmix_peer_t *me)
         as_host(&c);
         c.dirs = target_pid(1);
         c.ndirs = 1;
-        on_progress(do_call, &c);
+        run_call(&c);
         t = only_target(&c);
         report("the host may monitor any process", PMIX_SUCCESS == c.rc && NULL != t &&
                                                        1 == t->pid && 0 == t->owner);
@@ -502,13 +538,13 @@ static void test_pids(pmix_peer_t *me)
     call_init(&c, me->info->pname.nspace, me->info->pname.rank);
     c.dirs = target_pid(-1);
     c.ndirs = 1;
-    on_progress(do_call, &c);
+    run_call(&c);
     t = only_target(&c);
     report("pid -1 is every process with the requester's uid",
            PMIX_SUCCESS == c.rc && NULL != t && -1 == t->pid && geteuid() == t->owner);
     /* named twice, sampled once */
     c.rc = PMIX_ERROR;
-    on_progress(do_call, &c);
+    run_call(&c);
     report("pid -1 named twice is one target",
            PMIX_SUCCESS == c.rc && 1 == pmix_list_get_size(&c.targets));
     PMIX_INFO_FREE(c.dirs, c.ndirs);
@@ -517,7 +553,7 @@ static void test_pids(pmix_peer_t *me)
     c.dirs = target_pid(-1);
     c.ndirs = 1;
     c.query = true;
-    on_progress(do_call, &c);
+    run_call(&c);
     report("pid -1 samples the requester's own processes",
            PMIX_SUCCESS == c.rc && 1 <= sampled(&c, &self) && self);
     PMIX_INFO_FREE(c.dirs, c.ndirs);
@@ -571,7 +607,7 @@ static void test_paren_command(pmix_peer_t *me)
     c.dirs = target_pid(child);
     c.ndirs = 1;
     c.query = true;
-    on_progress(do_call, &c);
+    run_call(&c);
     for (n = 0; NULL != c.results && n < c.nresults; n++) {
         if (!PMIx_Check_key(c.results[n].key, PMIX_PROC_RESOURCE_USAGE) ||
             PMIX_DATA_ARRAY != c.results[n].value.type) {
@@ -615,7 +651,7 @@ static void test_relay(void)
     PMIX_INFO_LOAD(&dirs[0], PMIX_MONITOR_PROXY, &remote, PMIX_PROC);
     c.dirs = dirs;
     c.ndirs = 1;
-    on_progress(do_call, &c);
+    run_call(&c);
     report("a relayed request that does not say for whom is refused",
            PMIX_ERR_NO_PERMISSIONS == c.rc);
     PMIX_INFO_FREE(dirs, 1);
@@ -628,7 +664,7 @@ static void test_relay(void)
     PMIX_INFO_LOAD(&dirs[1], PMIX_USERID, &uid, PMIX_UINT32);
     c.dirs = dirs;
     c.ndirs = 2;
-    on_progress(do_call, &c);
+    run_call(&c);
     report("a relayed request is held to the user it is for",
            PMIX_SUCCESS == c.rc && 0 == pmix_list_get_size(&c.targets));
     PMIX_INFO_FREE(dirs, 2);
@@ -651,7 +687,7 @@ static void start_monitor(pmix_peer_t *me)
     PMIX_INFO_LOAD(&c.dirs[1], PMIX_MONITOR_ID, "pstp-mon", PMIX_STRING);
     c.ndirs = 2;
     c.query = true;
-    on_progress(do_call, &c);
+    run_call(&c);
     PMIX_INFO_FREE(c.dirs, c.ndirs);
     call_done(&c);
 }
@@ -668,7 +704,7 @@ static pmix_status_t start_periodic(const pmix_proc_t *requester)
     PMIX_INFO_LOAD(&c.dirs[0], PMIX_MONITOR_RESOURCE_RATE, &rate, PMIX_UINT32);
     c.ndirs = 1;
     c.query = true;
-    on_progress(do_call, &c);
+    run_call(&c);
     rc = c.rc;
     PMIX_INFO_FREE(c.dirs, c.ndirs);
     call_done(&c);
@@ -742,7 +778,7 @@ static void test_empty_periodic(pmix_peer_t *me)
     PMIX_INFO_LOAD(&c.dirs[1], PMIX_MONITOR_RESOURCE_RATE, &rate, PMIX_UINT32);
     c.ndirs = 2;
     c.query = true;
-    on_progress(do_call, &c);
+    run_call(&c);
     report("a periodic monitor that finds nothing at first answers with no results",
            PMIX_SUCCESS == c.rc && 0 == c.nresults);
     report("and is kept", before + 1 == pmix_list_get_size(&pmix_pstat_base.ops));
@@ -751,11 +787,262 @@ static void test_empty_periodic(pmix_peer_t *me)
     on_progress(lost, me);
 }
 
+/* ---- samples are taken on the requester's thread ---- */
+
+static atomic_int holding, held;
+
+static void hold_work(void *arg)
+{
+    (void) arg;
+    atomic_fetch_add(&held, 1);
+    while (0 != atomic_load(&holding)) {
+        usleep(2000);
+    }
+    atomic_fetch_sub(&held, 1);
+}
+
+static bool hold(uid_t uid)
+{
+    int n;
+
+    atomic_store(&holding, 1);
+    (void) pmix_user_worker_submit(uid, PMIX_USER_WORKER_SAMPLES, hold_work, NULL, NULL, NULL);
+    for (n = 0; n < 5000 && 0 == atomic_load(&held); n++) {
+        usleep(1000);
+    }
+    return 0 != atomic_load(&held);
+}
+
+static void let_go(void)
+{
+    atomic_store(&holding, 0);
+}
+
+static void nothing(void *arg)
+{
+    (void) arg;
+}
+
+static size_t nwaiting;
+static void count_waiting(void *arg)
+{
+    pmix_pstat_user_t *user;
+    (void) arg;
+
+    nwaiting = 0;
+    PMIX_LIST_FOREACH (user, &pmix_pstat_base.users, pmix_pstat_user_t) {
+        nwaiting += pmix_list_get_size(&user->waiting) + (NULL != user->running ? 1 : 0);
+    }
+}
+
+/* ask for our own process, and do not wait */
+static void ask_own(call_t *c, pmix_peer_t *me)
+{
+    call_init(c, me->info->pname.nspace, me->info->pname.rank);
+    c->dirs = target_pid(getpid());
+    c->ndirs = 1;
+    c->query = true;
+    on_progress(do_call, c);
+}
+
+static void own_done(call_t *c)
+{
+    PMIX_INFO_FREE(c->dirs, c->ndirs);
+    call_done(c);
+}
+
+static void test_held(pmix_peer_t *me, pmix_peer_t *stranger)
+{
+    static call_t c[3], other;
+    bool self, waited, ok = true;
+    int n;
+
+    report("fixture: the requester's thread is held", hold(me->info->uid));
+    for (n = 0; n < 3; n++) {
+        ask_own(&c[n], me);
+    }
+    /* each of these is run by the progress thread */
+    on_progress(nothing, NULL);
+    waited = true;
+    for (n = 0; n < 3; n++) {
+        waited = waited && 0 == atomic_load(&c[n].answered);
+    }
+    report("the progress thread does not take the sample itself", waited);
+
+    /* somebody else's request is not behind them */
+    call_init(&other, stranger->info->pname.nspace, stranger->info->pname.rank);
+    other.dirs = target_pid(absent_pid());
+    other.ndirs = 1;
+    other.query = true;
+    on_progress(do_call, &other);
+    report("another user's sample is taken meanwhile",
+           wait_answer(&other) && PMIX_SUCCESS == other.rc && 0 == atomic_load(&c[0].answered));
+    PMIX_INFO_FREE(other.dirs, other.ndirs);
+    call_done(&other);
+
+    let_go();
+    for (n = 0; n < 3; n++) {
+        ok = wait_answer(&c[n]) && PMIX_SUCCESS == c[n].rc && 1 == sampled(&c[n], &self) &&
+             self && ok;
+        own_done(&c[n]);
+    }
+    report("and all of them are answered once it is let go", ok);
+    on_progress(count_waiting, NULL);
+    report("a user with nothing waiting is forgotten", 0 == nwaiting);
+}
+
+/* A repeating monitor whose last sample is not over skips its turn */
+static void test_skip(pmix_peer_t *me)
+{
+    call_t c;
+    uint32_t rate = 1;
+    size_t most = 0, before = pmix_list_get_size(&pmix_pstat_base.ops);
+    int n;
+
+    call_init(&c, me->info->pname.nspace, me->info->pname.rank);
+    PMIX_INFO_CREATE(c.dirs, 1);
+    PMIX_INFO_LOAD(&c.dirs[0], PMIX_MONITOR_RESOURCE_RATE, &rate, PMIX_UINT32);
+    c.ndirs = 1;
+    c.query = true;
+    run_call(&c);
+    (void) hold(me->info->uid);
+    for (n = 0; n < 32; n++) {
+        usleep(100000);
+        on_progress(count_waiting, NULL);
+        most = (most < nwaiting) ? nwaiting : most;
+    }
+    report("a repeating monitor has one sample outstanding, not one per turn", 1 == most);
+    /* it ends while that one is still to come */
+    on_progress(lost, me);
+    report("a monitor can end with a sample under way",
+           before == pmix_list_get_size(&pmix_pstat_base.ops));
+    let_go();
+    for (n = 0; n < 5000 && 0 < pmix_user_worker_count(true); n++) {
+        usleep(1000);
+    }
+    on_progress(count_waiting, NULL);
+    report("and the sample is then dropped", 0 == nwaiting);
+    PMIX_INFO_FREE(c.dirs, c.ndirs);
+    call_done(&c);
+}
+
+/* A request still waiting for its turn when its requester leaves */
+static void test_gone(pmix_peer_t *me)
+{
+    static call_t c[2];
+    int n;
+
+    (void) hold(me->info->uid);
+    ask_own(&c[0], me);
+    ask_own(&c[1], me);
+    on_progress(lost, me);
+    report("a waiting request ends with its requester",
+           0 == atomic_load(&c[0].answered) && 0 != atomic_load(&c[1].answered) &&
+               PMIX_ERR_LOST_CONNECTION == c[1].rc);
+    let_go();
+    report("and one the thread has is answered when it is over", wait_answer(&c[0]));
+    for (n = 0; n < 2; n++) {
+        own_done(&c[n]);
+    }
+}
+
+/* a sample that is not over until we say so */
+static atomic_int stuck;
+static call_t stuck_call;
+
+static pmix_status_t stuck_sample(pmix_pstat_op_t *op, void *answer)
+{
+    (void) op;
+    (void) answer;
+    atomic_store(&stuck, 1);
+    while (0 != atomic_load(&holding)) {
+        usleep(2000);
+    }
+    return PMIX_SUCCESS;
+}
+
+static void start_stuck(void *arg)
+{
+    pmix_peer_t *p = (pmix_peer_t *) arg;
+    pmix_pstat_op_t *op = PMIX_NEW(pmix_pstat_op_t);
+
+    PMIX_LOAD_PROCID(&op->requestor, p->info->pname.nspace, p->info->pname.rank);
+    (void) pmix_pstat_base_start(op, stuck_sample, NULL, 0, answered, &stuck_call);
+}
+
+/* One answer reports so many processes and no more, and says so */
+static void test_most_procs(pmix_peer_t *me)
+{
+    size_t saved = pmix_pstat_base.max_procs;
+    bool self;
+    call_t c;
+
+    pmix_pstat_base.max_procs = 1;
+    call_init(&c, me->info->pname.nspace, me->info->pname.rank);
+    c.dirs = target_pid(-1);
+    c.ndirs = 1;
+    c.query = true;
+    run_call(&c);
+    report("a sample stops at the most processes it may report",
+           PMIX_ERR_PARTIAL_SUCCESS == c.rc && 1 == sampled(&c, &self));
+    PMIX_INFO_FREE(c.dirs, c.ndirs);
+    call_done(&c);
+    ask_own(&c, me);
+    report("a sample that is complete at that number says so",
+           wait_answer(&c) && PMIX_SUCCESS == c.rc && 1 == sampled(&c, &self) && self);
+    own_done(&c);
+    pmix_pstat_base.max_procs = saved;
+}
+
+#if defined(__linux__)
+/* The proportional set size is the sum of the "Pss" lines of smaps, and
+ * not of the lines that break it down */
+static void test_pss(pmix_peer_t *me)
+{
+    char line[512];
+    pmix_data_array_t *da;
+    pmix_info_t *f;
+    float got = -1.0;
+    double want = 0.0, kb;
+    size_t n;
+    call_t c;
+    FILE *fp;
+
+    fp = fopen("/proc/self/smaps", "r");
+    while (NULL != fp && NULL != fgets(line, sizeof(line), fp)) {
+        if (1 == sscanf(line, "Pss: %lf", &kb)) {
+            want += kb;
+        }
+    }
+    if (NULL != fp) {
+        fclose(fp);
+    }
+    want /= 1024.0;
+    ask_own(&c, me);
+    if (wait_answer(&c) && 0 < c.nresults) {
+        da = c.results[0].value.data.darray;
+        f = (pmix_info_t *) da->array;
+        for (n = 0; n < da->size; n++) {
+            if (PMIx_Check_key(f[n].key, PMIX_PROC_PSS)) {
+                got = f[n].value.data.fval;
+            }
+        }
+    }
+    report("the proportional set size is counted once",
+           0.0 < want && 0.8 * want < got && got < 1.2 * want);
+    own_done(&c);
+}
+#endif
+
+/* what is still waiting when the server goes is answered */
+static call_t late[2];
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
     pmix_peer_t *me, *stranger;
     pmix_status_t rc;
+    int n;
 
     (void) argc;
     (void) argv;
@@ -794,10 +1081,40 @@ int main(int argc, char **argv)
     test_departure(me);
     test_empty_periodic(me);
     test_limit(me);
+    test_held(me, stranger);
+    test_skip(me);
+    test_most_procs(me);
+#if defined(__linux__)
+    test_pss(me);
+#endif
 
+    test_gone(me);
+
+    /* three requests outstanding when the server goes: the sample of one is
+     * being taken, one is with the thread, behind what holds it, and the
+     * other waits for its turn */
+    atomic_store(&holding, 1);
+    on_progress(start_stuck, stranger);
+    for (n = 0; n < 5000 && 0 == atomic_load(&stuck); n++) {
+        usleep(1000);
+    }
+    (void) hold(me->info->uid);
+    ask_own(&late[0], me);
+    ask_own(&late[1], me);
+    on_progress(nothing, NULL);
     drop_peer(stranger);
     drop_peer(me);
+    pmix_util_runas_timeout = 1;
     PMIx_server_finalize();
+    report("requests outstanding when the server goes are answered",
+           0 != atomic_load(&late[0].answered) && 0 != atomic_load(&late[1].answered) &&
+               PMIX_ERR_NOT_AVAILABLE == late[0].rc && PMIX_ERR_NOT_AVAILABLE == late[1].rc);
+    report("and so is one whose sample was not over",
+           0 != atomic_load(&stuck) && 0 != atomic_load(&stuck_call.answered) &&
+               PMIX_ERR_NOT_AVAILABLE == stuck_call.rc);
+    own_done(&late[0]);
+    own_done(&late[1]);
+    let_go();
 
     fprintf(stdout, "pstat_peers: %d passed, %d failed\n", npass, nfail);
     return (0 == nfail) ? 0 : 1;

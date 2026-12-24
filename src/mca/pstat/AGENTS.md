@@ -87,12 +87,12 @@ compiles against. It is deliberately tiny:
   - `init` (`pmix_pstat_base_module_init_fn_t`) — one-time setup; returns
     `PMIX_SUCCESS`.
   - `query` (`pmix_pstat_base_module_query_fn_t`) — **the workhorse**.
-    This is where all the OS reading happens. Signature:
+    It parses the request and says what is to be collected. Signature:
     ```c
     pmix_status_t (*query)(pmix_proc_t *requestor,
                            const pmix_info_t *monitor, pmix_status_t error,
                            const pmix_info_t directives[], size_t ndirs,
-                           pmix_info_t **results, size_t *nresults);
+                           pmix_pstat_base_cbfunc_t cbfunc, void *cbdata);
     ```
   - `finalize` (`pmix_pstat_base_module_fini_fn_t`) — teardown.
 
@@ -111,12 +111,15 @@ compiles against. It is deliberately tiny:
 
 ### The `query` contract
 
-`query` is **synchronous and runs on the progress thread** — it does not
-take a callback. It returns a freshly allocated `pmix_info_t` array
-through `*results` / `*nresults`; ownership passes to the caller
-(`pmix_monitor_processing` in `pmix_monitor.c`). The caller has already
-determined that the request involves the local node before calling
-`query`, so a component may assume "this is for us."
+`query` **runs on the progress thread and collects nothing itself**. It
+returns `PMIX_SUCCESS` when a sample has been asked for, and the answer
+then comes to `cbfunc`, on the progress thread, never before `query` has
+returned; the results belong to the callback. `PMIX_OPERATION_SUCCEEDED`
+means done with nothing to report (a cancel), and an error means nothing
+was started; `cbfunc` is not called for either. The caller
+(`pmix_monitor_processing` in `pmix_monitor.c`) keeps the directives until
+the answer comes. It has already determined that the request involves the
+local node, so a component may assume "this is for us."
 
 The `monitor` argument's **key** names *what kind* of statistics are
 wanted; its **value** (a `PMIX_DATA_ARRAY` of `pmix_info_t`) names the
@@ -168,11 +171,12 @@ here, to decide whom it is for.)
    `pmix_pstat.query(...)` — i.e. the selected component's `query`. This
    is the boundary into the framework.
 
-4. **Result delivery.** `query` returns an info array; the monitor code
-   either returns it to the caller (one-shot) or — for a periodic monitor
-   — the component keeps an *op* alive that re-samples on a timer and
-   pushes each update out as a PMIx **event** (`PMIx_Notify_event`)
-   targeted at the requestor.
+4. **Result delivery.** The first sample comes back through the callback,
+   and the monitor code returns it to the caller, after the host has added
+   what other nodes found if they have a part in the request. For a
+   periodic monitor the base keeps an *op* alive that samples again on a
+   timer and pushes each update out as a PMIx **event**
+   (`PMIx_Notify_event`) targeted at the requestor.
 
 That last point is the framework's most important structural idea, so it
 gets its own section.
@@ -197,7 +201,11 @@ cancelled). Both paths are driven by the same per-request state object,
 | `targets` | `pmix_pstat_target_t` list of the processes to sample (see below) |
 | `disks` / `nets` | argv of specific disk / network IDs to report (NULL ⇒ all) |
 | `pstats` / `dkstats` / `netstats` / `ndstats` | which individual fields to collect |
-| `cb` | non-NULL during a **synchronous** collection pass (see below) |
+| `uid` | the requester's user: on whose thread it is sampled |
+| `collect` | the component's collector |
+| `hostname` / `nodeid` | copies, for the collector |
+| `procs` / `node` | whether targets come from the directives, and whether the answer is a node's |
+| `sampling` / `ended` | a sample is outstanding; it was cancelled or its requester left |
 
 The op's constructor/destructor live in `pstat_base_frame.c`
 (`PMIX_CLASS_INSTANCE(pmix_pstat_op_t, ...)`); the destructor deletes an
@@ -245,135 +253,94 @@ periodic monitors it asked for: the connection teardown calls
 `pmix_pstat_base_peer_lost()`, which releases them once no other live
 connection under the requester's name remains.
 
-### Who owns the answer list (get this wrong and it is a double free)
+### Where a sample is taken
 
-`update()` appends into an info-list handle called `answer`, and **which
-side owns it depends on the mode**:
+Reading statistics can be slow: a user may have many processes, and the
+kernel takes long to produce the memory map of a large one. So the progress
+thread never does it. A component's `query` fills in the op and gives it,
+with its `collect` function, to `pmix_pstat_base_start()`, and the base does
+the rest (end of [`base/pstat_base_fns.c`](base/pstat_base_fns.c)):
 
-- **Timer fire (`op->cb == NULL`)** — `update()` created the list itself.
-  It owns it, converts it, and releases it.
-- **Synchronous pass (`op->cb != NULL`)** — the list is
-  `op->cb->cbdata`, created by `query()` on its own stack caddy.
-  `query()` reads it the instant `update()` returns. `update()` must
-  **not** release it on any path.
+1. The sample (`pmix_pstat_sample_t`) goes on the list of the requester's
+   user (`pmix_pstat_user_t`). Each user has one sample under way at a time;
+   what waits is limited to `PMIX_COUNT_LIMIT` requests.
+2. When its turn comes, the progress thread looks up the processes the
+   request covers. It is done then, not when the request arrives, so that
+   what waits takes little memory.
+3. `take_sample()` runs `collect` on the user's thread
+   (`PMIX_USER_WORKER_SAMPLES`, see
+   [`src/common/pmix_user_worker.h`](../../common/pmix_user_worker.h)).
+   This is not the thread that does the user's file work.
+4. Back on the progress thread, `deliver()` answers the request and arms the
+   timer if there is a rate, or raises the event of a periodic monitor.
 
-So an error inside `update()` cannot simply release `answer` and bail:
-on the synchronous path that leaves `query()` converting and releasing
-freed memory. Report the failure through `op->cb->status` instead and
-leave the list alone; `query()` checks that status after every
-synchronous `update()` call and tears the list down itself.
+A timer that fires while its op's last sample is outstanding does nothing.
 
-The same asymmetry governs the converted arrays. `PMIx_Info_list_add()`
-with `PMIX_DATA_ARRAY` **deep-copies** the array into the list (it goes
-through `PMIx_Info_load` → `pmix_bfrops_base_copy_darray`), so the
-`pmix_data_array_t` a reader just built with `PMIx_Info_list_convert()`
-is still the reader's to `PMIX_DATA_ARRAY_DESTRUCT`. Forgetting that
-leaks a whole sample on every tick of a periodic monitor.
+**`collect` may use the op's description of the request and nothing else of
+the library's** - no `pmix_globals`, no peers or namespaces, not the op's
+timer. The progress thread does not change those members once the first
+sample has been asked for. Several users' samples can run at once, so a
+reader keeps no static state.
+
+**An op ends through `pmix_pstat_base_end()`**, which stops the timer and
+drops the list's reference. A sample under way has a reference of its own,
+is let finish, and is not reported.
+
+**Every request is answered once, however it ends.** When its requester
+leaves, one still waiting for its turn is answered with
+`PMIX_ERR_LOST_CONNECTION` and dropped (`pmix_pstat_base_peer_lost()`), and
+one whose sample is under way when that is over. At finalize, all that are
+left are answered with `PMIX_ERR_NOT_AVAILABLE` (`pmix_pstat_base_stop()`),
+including one whose thread was given up on: `user->running` is the sample
+that thread has, with a reference of its own.
+
+**A thread may still be in `collect` when the library is finalized**:
+`pmix_user_worker_finalize()` waits only so long. The component is code that
+thread is running, so `pmix_pstat_base_close()` then has the component
+repository keep it loaded, and the classes of the objects in use are not
+torn down (`pmix_user_worker_left()`).
+
+`collect` appends to the list it is given and never releases it, whatever it
+returns. `PMIx_Info_list_add()` with `PMIX_DATA_ARRAY` **deep-copies** the
+array into the list (it goes through `PMIx_Info_load` →
+`pmix_bfrops_base_copy_darray`), so the `pmix_data_array_t` a reader just
+built with `PMIx_Info_list_convert()` is still the reader's to
+`PMIX_DATA_ARRAY_DESTRUCT`. Forgetting that leaks a whole sample on every
+tick of a periodic monitor.
+
+One sample reports at most `pmix_pstat_base.max_procs` processes
+(`PMIX_COUNT_LIMIT`). `pmix_pstat_base_sample_targets()` stops there and
+returns `PMIX_ERR_PARTIAL_SUCCESS`, which `collect` passes on after adding
+what else was asked for, and which the requester gets with the results.
 
 ### "Not found" is not a failure
 
 The category readers return `PMIX_ERR_NOT_FOUND` when the thing they
 read is simply absent — no `/proc/diskstats`, no `/proc/net/dev`, a
 process that exited between being selected and being sampled. That is
-ordinary on a live node, and `update()` treats it as "no data in this
+ordinary on a live node, and `collect()` treats it as "no data in this
 category" rather than aborting the whole sample. Reserve real error
 codes for real failures.
 
-### The `op->cb` duality (read this before touching a component)
+### The timer
 
-Each component has an `update()` timer handler that does the actual
-collection. It is invoked in two very different modes, distinguished
-solely by whether `op->cb` is set:
+`PMIX_PSTAT_OP_START` arms an **`EV_PERSIST`** timer on
+`pmix_globals.evbase`, which libevent re-arms before it enters the callback.
+A callback must never re-arm its own op's timer: ending an op from another
+thread waits for a callback under way, but a re-arm at the end of that
+callback would come after the event had been removed.
+`test/unit/pstat_frame`'s `op_timer_lifetime` covers it. A persistent timer
+also keeps the interval that was asked for, whatever a sample takes.
 
-- **`op->cb != NULL` — synchronous collection.** `query` sets `op->cb` to
-  point at a stack `pmix_cb_t` whose `cbdata` holds an *info-list builder
-  handle* (`PMIx_Info_list_start()`), then calls `update()` directly (not
-  via a timer). `update()` appends its results into that existing list and
-  returns; the `noreset` flag is set so it does **not** re-arm a timer.
-  `query` then converts the list to the `*results` array. This is how the
-  immediate/one-shot answer is produced — and also how the *first* sample
-  of a periodic monitor is produced.
-- **`op->cb == NULL` — periodic timer fire.** When the libevent timer
-  later fires, `op->cb` is NULL. `update()` builds its own fresh
-  info-list, converts it, and delivers it asynchronously via
-  `PMIx_Notify_event(op->eventcode, ...)` scoped to `op->requestor`; then
-  it re-arms the timer (`!noreset`).
-
-So `query` always calls `update()` once synchronously to get the initial
-numbers, and *additionally* — if a rate was given — appends the op to
-`pmix_pstat_base.ops` and arms the timer with `PMIX_PSTAT_OP_START` so the
-same `update()` will fire again periodically in event mode. A one-shot op
-is `PMIX_RELEASE`d immediately after the synchronous pass.
-
-### Releasing an op from another thread
-
-This matters only when `pstat_base_use_separate_thread` is set. In the
-default configuration the framework's base *is* `pmix_globals.evbase`,
-so `query` and `update` run on the same thread and are serialized by the
-event loop. With the parameter on, `query` still runs on the main
-progress thread (the monitor API thread-shifts there) while `update`
-fires on the `"PSTAT"` thread, and the two run concurrently —
-`PMIX_MONITOR_CANCEL` removes an op from `pmix_pstat_base.ops` and
-`PMIX_RELEASE`s it while a sample may be running on it.
-
-That is safe, but only because of how the timer is armed, and the
-reasoning is worth having written down before someone simplifies it.
-
-`opdes()` ends an op with `pmix_event_del()`. `pmix_init.c` calls
-`pmix_event_use_threads()` before it creates any event base, and
-libevent's `event_del()` defaults to `EVENT_DEL_AUTOBLOCK`: called from a
-thread that is not the base's own, it waits on `current_event_cond`
-until the callback running on that event returns. So the delete does
-block for a sample in flight.
-
-**Blocking is not sufficient on its own.** `event_del` removes the event
-once, up front, and then waits. A repeating timer built the obvious way
-— a one-shot that the sampler re-arms on its way out — does that re-arm
-*after* the removal and *outside* the base's lock, so `event_del`
-returned to a freshly armed timer and the op was freed with a live timer
-pointing into it. The next tick ran on freed memory. That was a real
-use-after-free, and `test/unit/pstat_frame`'s `op_timer_lifetime`
-reproduces it deterministically: restore the one-shot arming and the
-test does not fail, it dies.
-
-`PMIX_PSTAT_OP_START` therefore arms an **`EV_PERSIST`** timer, which
-moves the re-arm into `event_persist_closure()` — made while it still
-holds the base lock, before the callback is entered. A concurrent
-`event_del` either takes the lock first and removes the pending timeout,
-or takes it afterwards and removes the re-armed one; every interleaving
-returns disarmed. The rule that falls out of this is short: **a sampler
-must never re-arm its own op's timer.** See the comment on the macro in
-[`base/base.h`](base/base.h).
-
-It also fixes the cadence, which is a visible if minor change.
-`event_persist_closure()` schedules the next fire relative to the time
-this one was *due*, and falls back to "now" only when that has already
-passed — so a monitor asked for a sample every N seconds gets one every
-N seconds. Re-arming from the end of the sampler meant N *plus* however
-long the sample took, every time, so the interval a caller asked for was
-always the floor and never the period.
-
-Two dependencies of that argument are invisible at this level and load
-bearing. The first is `pmix_event_use_threads()` — without libevent
-locking, `event_del` does not wait at all. The second is
-`pmix_event_del_checked()` (in `src/include/pmix_globals.c`), which is
-what `pmix_event_del` actually resolves to: it declines to delete
-anything while `pmix_globals.evbase` is `NULL`. The library always has
-one by the time an op can exist, and `pmix_rte_finalize` does not clear
-it until well after the frameworks have closed — but a unit test that
-stops at `pmix_init_util()` has no such base, and there `opdes()`'s
-delete is a silent no-op. `op_timer_lifetime` stands up a real progress
-thread for exactly that reason.
-
-Note that the *arming* side needs none of this: `pmix_event_add` from
-another thread is safe with libevent threading enabled, and an op is not
-reachable by anything else until its timer is armed.
+`pmix_event_del()` is `pmix_event_del_checked()`, which deletes nothing while
+`pmix_globals.evbase` is `NULL`; a unit test that stops at
+`pmix_init_util()` has to stand up a progress thread.
 
 ### Cancellation
 
 A `PMIX_MONITOR_CANCEL` request carries the `PMIX_MONITOR_ID` string in
-its value. `query` walks `pmix_pstat_base.ops`, matches the id, removes
-the op from the list and `PMIX_RELEASE`s it (which deletes the timer).
+its value. `query` walks `pmix_pstat_base.ops`, matches the id, and ends
+the op with `pmix_pstat_base_end()`.
 Cancelling an unknown id is deliberately **not** an error.
 
 Two things about the id are worth knowing before you compare against it.
@@ -407,7 +374,7 @@ Each has `PMIX_*_INIT(a)` (zero it — collect nothing) and `PMIX_*_ALL(a)`
 (set all — collect everything) convenience macros built on `memset`.
 Because these are plain `bool` structs, a component tests "did the caller
 ask for *anything* in this category?" cheaply with a single `memcmp`
-against a zeroed instance — that idiom appears throughout `update()`.
+against a zeroed instance — that idiom appears throughout `collect()`.
 
 **Keep these structs all-`bool`, and keep them flat.** Three separate
 things depend on it and none of them will complain if you break it:
@@ -467,7 +434,7 @@ this array directly must do the same.
 ### The op macros (`base.h`)
 
 - **`PMIX_PSTAT_OP_START(p, s, cb)`** — arm the periodic timer: bind
-  `cb` (the `update` handler) to `p->ev` on the framework event base, set
+  `cb` (the base's `tick`) to `p->ev` on the framework event base, set
   the interval to `s` seconds, mark the op active, and add the timer. Note
   the `PMIX_POST_OBJECT(p)` memory barrier before the op is handed to the
   event engine.
@@ -476,65 +443,23 @@ this array directly must do the same.
 
 ### Globals and lifecycle (`pstat_base_frame.c`)
 
-- **`pmix_pstat_base`** (`pmix_pstat_base_t`): holds the framework event
-  base (`evbase`) and the `ops` list of live periodic monitors.
+- **`pmix_pstat_base`** (`pmix_pstat_base_t`): holds the event base the
+  timers are on (`evbase`, the library's own), the `ops` list of live
+  periodic monitors, and the `users` with samples outstanding.
 - **`pmix_pstat`** — the active module. Initialized to the three
   `unsupported` stubs; `pmix_pstat_base_select()` overwrites it with the
   winning component's module (or leaves the stubs in place if none runs).
 - **`pmix_pstat_base_component`** — back-pointer to the selected component.
 
-**Open (`pmix_pstat_base_open`)** decides where periodic timers run.
-The framework-level MCA parameter **`pstat_base_use_separate_thread`**
-(bool, default false) controls this:
-
-- **false (default):** `evbase` is aliased to `pmix_globals.evbase` — the
-  library's main progress thread. Periodic sampling shares that thread.
-- **true:** a dedicated progress thread named `"PSTAT"` is spun up so
-  sampling cannot perturb the main thread. `close` takes it back down.
-  Standing one up takes **two** calls, not one:
-  `pmix_progress_thread_init("PSTAT")` builds the event base and the
-  thread object and hands the base back, but leaves the engine parked;
-  `pmix_progress_thread_start("PSTAT")` is what actually spins it. The
-  library does the same two-step for its own thread, several hundred
-  lines apart in `pmix_init.c`. Miss the second call and everything
-  still *looks* right — the base is non-NULL, ops arm their timers on it
-  without complaint — and no sample ever fires, because nothing is
-  running the loop. That is the failure this configuration had, and it
-  is silent in both directions: no error, and no data.
-
-Then it constructs `pmix_pstat_base.ops` and opens all components. If
-opening the components fails, `open` undoes all of that itself: when a
-framework's open fails the base never sets the OPEN flag, and so never
+**Open (`pmix_pstat_base_open`)** constructs the lists and opens all
+components. If opening the components fails, `open` undoes that itself: when
+a framework's open fails the base never sets the OPEN flag, and so never
 calls the framework's close function.
 
-**Close (`pmix_pstat_base_close`)** is ordered the way it is for two
-reasons that pull against each other, and getting either wrong is a
-memory-safety bug rather than a leak. The sequence is **pause → destruct
-ops → finalize → stop**:
-
-- The ops must not be destructed while the sampling thread is running.
-  Each live op owns a timer armed on the framework's base.
-  `pmix_progress_thread_pause()` joins the thread, so nothing is in
-  flight once it returns, and that is what makes the destructs that
-  follow safe. A cancel cannot pause the thread the way close can, which
-  is why the arming discipline described under "Releasing an op from
-  another thread" above is what carries that path.
-- The base must still exist while the ops are destructed, because
-  `opdes` deletes each op's timer and `pmix_event_del` reads the base out
-  of the event.
-
-That is why the teardown is a `pause` before and a `stop` after, rather
-than one call. **`pmix_progress_thread_stop()` frees the event base** —
-it drops the last reference to the progress tracker, whose destructor
-calls `pmix_event_base_free`. Do not call `pmix_event_base_free` on it as
-well; that was a double free. `pmix_psensor_base_close` is the correct
-sibling to compare against.
-
-In the **default** configuration none of this applies: `evbase` is the
-library's shared base, and `PMIx_server_finalize` calls
-`PMIx_Progress_thread_stop(NULL, 0)` near the top — well before it closes
-any framework — so the shared thread is already quiesced by the time
-this runs, and the base belongs to the runtime rather than to `pstat`.
+**Close (`pmix_pstat_base_close`)** runs after the progress thread has
+stopped and `pmix_user_worker_finalize()` has been called.
+`pmix_pstat_base_stop()` ends every op and answers the requests still waiting
+with `PMIX_ERR_NOT_AVAILABLE`.
 
 Close also puts the `unsupported` stubs back into `pmix_pstat` and clears
 `pmix_pstat_base_component`. The module it was holding belongs to a
@@ -543,11 +468,10 @@ component `components_close` is about to release, which under
 `pmix_pstat` when it *finds* a component, so a second init cycle that
 found none would otherwise still be pointing into that plugin.
 
-`test/unit/pstat_frame` drives this whole path with the parameter turned
-on, since nothing else in the suite does.
-
-**Register (`pmix_pstat_register`)** registers the single
-`pstat_base_use_separate_thread` MCA parameter.
+**Register (`pmix_pstat_register`)** registers
+`pstat_base_max_monitors_per_peer`, and `pstat_base_use_separate_thread`,
+which is accepted and has no effect: it used to put the timers, and with them
+the samples, on a thread of the framework's.
 
 The framework itself is declared with
 `PMIX_MCA_BASE_FRAMEWORK_DECLARE(pmix, pstat, "process statistics", ...)`.
@@ -583,19 +507,15 @@ Two failure modes, and they are **not** treated alike:
 
 ## Threading
 
-Everything in `pstat` runs on a PMIx progress thread — either the main one
-or the dedicated `"PSTAT"` thread, per the MCA parameter above. `query` is
-reached only through the thread-shift already performed by the monitor API
-(`PMIX_THREADSHIFT(cb, pmix_monitor_processing)`), so components may touch
-`pmix_server_globals.clients` and other shared server state directly.
-Periodic `update()` fires from the same event base. Do **not** invent a
-new path that calls `pmix_pstat.query` from an arbitrary user thread
-without thread-shifting first.
+`query`, and everything in the base but `take_sample()`, runs on the progress
+thread. `query` is reached only through the thread-shift already performed by
+the monitor API (`PMIX_THREADSHIFT(cb, pmix_monitor_processing)`), so do
+**not** call `pmix_pstat.query` from another thread. A component's `collect`,
+and the readers it calls, run on the thread of the requester's user - see
+"Where a sample is taken".
 
-Note that the modules build their result arrays with the public
-`PMIx_Info_list_*` builder helpers and raise periodic updates with the
-public `PMIx_Notify_event` — these are the info-list/event utilities the
-rest of the library also uses.
+The modules build their result arrays with the public `PMIx_Info_list_*`
+helpers, which touch nothing but the list they are given.
 
 ## Building
 
@@ -633,13 +553,11 @@ Remember the top-level golden rules that bite here:
   `pmix_pstat_base_module_t` and a priority. Return no module / a failure
   when the component cannot run in this environment.
 - Implement `query` following the established shape: parse the request
-  into a `pmix_pstat_op_t` with the base helpers, build its targets with
-  `pmix_pstat_base_targets()`, sample them in `update()` with
-  `pmix_pstat_base_sample_targets()` and a per-process reader that
-  checks each target's owner, run `update()` synchronously through
-  `op->cb` for the immediate answer, and — if a rate was given — append
-  the op to `pmix_pstat_base.ops` and arm the timer with
-  `PMIX_PSTAT_OP_START`. Honor `PMIX_MONITOR_CANCEL`.
+  into a `pmix_pstat_op_t` with the base helpers, set `procs` or `node`
+  where that applies, and hand the op to `pmix_pstat_base_start()` with a
+  `collect` function. That one samples processes with
+  `pmix_pstat_base_sample_targets()` and a per-process reader that checks
+  each target's owner. Honor `PMIX_MONITOR_CANCEL`.
 - Return each result value under the correct published attribute
   (`PMIX_PROC_RESOURCE_USAGE`, `PMIX_NODE_RESOURCE_USAGE`,
   `PMIX_DISK_RESOURCE_USAGE`, `PMIX_NETWORK_RESOURCE_USAGE`, each a

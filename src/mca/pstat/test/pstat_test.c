@@ -47,7 +47,7 @@ static pmix_status_t module_init(void);
 static pmix_status_t query(pmix_proc_t *requestor,
                            const pmix_info_t *monitor, pmix_status_t error,
                            const pmix_info_t directives[], size_t ndirs,
-                           pmix_info_t **results, size_t *nresults);
+                           pmix_pstat_base_cbfunc_t cbfunc, void *cbdata);
 static pmix_status_t module_fini(void);
 
 /*
@@ -73,9 +73,10 @@ static pmix_status_t module_fini(void)
 
 
 /* Fabricated statistics - nothing is read, so there is no owner to check */
-static pmix_status_t proc_stat(void *answer, const pmix_pstat_target_t *tgt, pid_t pid,
-                               pmix_procstats_t *pst)
+static pmix_status_t proc_stat(void *answer, pmix_pstat_op_t *op,
+                               const pmix_pstat_target_t *tgt, pid_t pid)
 {
+    pmix_procstats_t *pst = &op->pstats;
     pmix_proc_t proc;
     pmix_status_t rc;
     char state[2];
@@ -106,7 +107,7 @@ static pmix_status_t proc_stat(void *answer, const pmix_pstat_target_t *tgt, pid
         return rc;
     }
     // add the hostname
-    rc = PMIx_Info_list_add(cache, PMIX_HOSTNAME, pmix_globals.hostname, PMIX_STRING);
+    rc = PMIx_Info_list_add(cache, PMIX_HOSTNAME, op->hostname, PMIX_STRING);
     if (PMIX_SUCCESS != rc) {
         PMIx_Info_list_release(cache);
         return rc;
@@ -598,68 +599,31 @@ static pmix_status_t node_stat(void *ilist, pmix_ndstats_t *ndst)
     return PMIX_SUCCESS;
 }
 
-static void evrelease(pmix_status_t status, void *cbdata)
+/* Collect what an op asks for. This runs on a thread of the requester's
+ * user - see pmix_pstat_base_collect_fn_t */
+static pmix_status_t collect(pmix_pstat_op_t *op, void *answer)
 {
-    pmix_cb_t *cb = (pmix_cb_t*)cbdata;
-    PMIX_HIDE_UNUSED_PARAMS(status);
-    PMIX_RELEASE(cb);
-}
-
-static void update(int sd, short args, void *cbdata)
-{
-    pmix_pstat_op_t *op = (pmix_pstat_op_t*)cbdata;
-    void *answer, *ilist;
+    void *ilist;
     pmix_status_t rc;
     pmix_data_array_t darray;
-    pmix_cb_t *cb;
     pmix_procstats_t zproc;
     pmix_ndstats_t znd;
     pmix_netstats_t znet;
     pmix_dkstats_t zdk;
-    bool nettaken, dktaken, syncpass;
-    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+    bool nettaken = false, dktaken = false, partial = false;
 
-    cb = op->cb;
-    if (NULL == cb) {
-        answer = PMIx_Info_list_start();
-        syncpass = false;
-    } else {
-        answer = cb->cbdata;
-        syncpass = true;
-    }
     PMIX_PROCSTATS_INIT(&zproc);
     PMIX_NDSTATS_INIT(&znd);
     PMIX_NETSTATS_INIT(&znet);
     PMIX_DKSTATS_INIT(&zdk);
-    nettaken = false;
-    dktaken = false;
-
-    // start with general directives
-
-    if (op->active) {
-        /* Avoid the default event. Both of these have to make it into the
-         * answer: without them the sample is delivered as a default event
-         * with no range restriction - to every handler in the job rather
-         * than to the one process that asked for it - so a failure here
-         * is not something to shrug off. */
-        PMIX_INFO_LIST_ADD(rc, answer, PMIX_EVENT_NON_DEFAULT, NULL, PMIX_BOOL);
-        if (PMIX_SUCCESS != rc) {
-            goto error;
-        }
-
-        /* target this notification solely to the requestor */
-        PMIX_INFO_LIST_ADD(rc, answer, PMIX_EVENT_CUSTOM_RANGE, &op->requestor, PMIX_PROC);
-        if (PMIX_SUCCESS != rc) {
-            goto error;
-        }
-    }
 
     // check for pstat request
     if (0 != memcmp(&op->pstats, &zproc, sizeof(pmix_procstats_t))) {
         rc = pmix_pstat_base_sample_targets(answer, op, proc_stat);
-        if (PMIX_SUCCESS != rc) {
-            PMIX_ERROR_LOG(rc);
-            goto error;
+        if (PMIX_ERR_PARTIAL_SUCCESS == rc) {
+            partial = true;
+        } else if (PMIX_SUCCESS != rc) {
+            return rc;
         }
     }
 
@@ -667,29 +631,29 @@ static void update(int sd, short args, void *cbdata)
     if (0 != memcmp(&op->ndstats, &znd, sizeof(pmix_ndstats_t))) {
         ilist = PMIx_Info_list_start();
         // start with hostname
-        rc = PMIx_Info_list_add(ilist, PMIX_HOSTNAME, pmix_globals.hostname, PMIX_STRING);
+        rc = PMIx_Info_list_add(ilist, PMIX_HOSTNAME, op->hostname, PMIX_STRING);
         if (PMIX_SUCCESS != rc) {
             PMIx_Info_list_release(ilist);
-            goto error;
+            return rc;
         }
         // add our nodeID
-        rc = PMIx_Info_list_add(ilist, PMIX_NODEID, &pmix_globals.nodeid, PMIX_UINT32);
+        rc = PMIx_Info_list_add(ilist, PMIX_NODEID, &op->nodeid, PMIX_UINT32);
         if (PMIX_SUCCESS != rc) {
             PMIx_Info_list_release(ilist);
-            goto error;
+            return rc;
         }
         // collect the stats
         rc = node_stat(ilist, &op->ndstats);
         if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
             PMIx_Info_list_release(ilist);
-            goto error;
+            return rc;
         }
         if (0 != memcmp(&op->netstats, &znet, sizeof(pmix_netstats_t))) {
             nettaken = true;
             rc = net_stat(ilist, op->nets, &op->netstats);
             if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
                 PMIx_Info_list_release(ilist);
-                goto error;
+                return rc;
             }
         }
         if (0 != memcmp(&op->dkstats, &zdk, sizeof(pmix_dkstats_t))) {
@@ -697,7 +661,7 @@ static void update(int sd, short args, void *cbdata)
             rc = disk_stat(ilist, op->disks, &op->dkstats);
             if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
                 PMIx_Info_list_release(ilist);
-                goto error;
+                return rc;
             }
         }
         // add this to the final answer
@@ -707,12 +671,12 @@ static void update(int sd, short args, void *cbdata)
             /* the conversion creates its array before filling it, so a
              * failure partway still leaves one here to release */
             PMIX_DATA_ARRAY_DESTRUCT(&darray);
-            goto error;
+            return rc;
         }
         rc = PMIx_Info_list_add(answer, PMIX_NODE_RESOURCE_USAGE, &darray, PMIX_DATA_ARRAY);
         PMIX_DATA_ARRAY_DESTRUCT(&darray);
         if (PMIX_SUCCESS != rc) {
-            goto error;
+            return rc;
         }
     }
 
@@ -720,7 +684,7 @@ static void update(int sd, short args, void *cbdata)
     if (!nettaken && 0 != memcmp(&op->netstats, &znet, sizeof(pmix_netstats_t))) {
         rc = net_stat(answer, op->nets, &op->netstats);
         if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
-            goto error;
+            return rc;
         }
     }
 
@@ -728,53 +692,10 @@ static void update(int sd, short args, void *cbdata)
     if (!dktaken && 0 != memcmp(&op->dkstats, &zdk, sizeof(pmix_dkstats_t))) {
         rc = disk_stat(answer, op->disks, &op->dkstats);
         if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
-            goto error;
+            return rc;
         }
     }
-
-    if (NULL == cb) {
-        // convert to info array
-        rc = PMIx_Info_list_convert(answer, &darray);
-        PMIx_Info_list_release(answer);
-        if (PMIX_SUCCESS != rc) {
-            /* nothing was collected this time around - that is an empty
-             * sample, not a failure, and logging it would put a line in
-             * the output on every tick of the timer */
-            if (PMIX_ERR_EMPTY != rc) {
-                PMIX_ERROR_LOG(rc);
-            }
-            PMIX_DATA_ARRAY_DESTRUCT(&darray);
-            return;
-        }
-        // setup the event
-        cb = PMIX_NEW(pmix_cb_t);
-        cb->info = (pmix_info_t*)darray.array;
-        cb->ninfo = darray.size;
-        cb->infocopy = true;
-        rc = PMIx_Notify_event(op->eventcode, &pmix_globals.myid,
-                               PMIX_RANGE_CUSTOM, cb->info, cb->ninfo,
-                               evrelease, (void*)cb);
-        if (PMIX_SUCCESS != rc) {
-            /* evrelease only runs once the notification has been
-             * delivered, so a rejected notification leaves the caddy -
-             * and the sample it carries - ours to release */
-            PMIX_ERROR_LOG(rc);
-            PMIX_RELEASE(cb);
-        }
-    }
-    return;
-
-error:
-    /* On the timer path the answer list is ours and has to go. On the
-     * synchronous path it belongs to query(), which reads it as soon as
-     * we return - releasing it here left query() converting and
-     * releasing freed memory. Hand the failure back through the caddy
-     * instead and leave the list alone. */
-    if (syncpass) {
-        op->cb->status = rc;
-    } else {
-        PMIx_Info_list_release(answer);
-    }
+    return partial ? PMIX_ERR_PARTIAL_SUCCESS : PMIX_SUCCESS;
 }
 
 /* The monitor's value carries the list of fields being requested as a
@@ -819,23 +740,13 @@ static pmix_status_t monitor_fields(const pmix_info_t *monitor,
 static pmix_status_t query(pmix_proc_t *requestor,
                            const pmix_info_t *monitor, pmix_status_t eventcode,
                            const pmix_info_t directives[], size_t ndirs,
-                           pmix_info_t **results, size_t *nresults)
+                           pmix_pstat_base_cbfunc_t cbfunc, void *cbdata)
 {
     pmix_info_t *iptr;
     size_t sz;
     size_t n;
     pmix_status_t rc;
-    pmix_data_array_t darray;
     pmix_pstat_op_t *op;
-    pmix_netstats_t znet;
-    pmix_dkstats_t zdk;
-    pmix_info_t *xfer;
-    pmix_cb_t cb;
-
-    *results = NULL;
-    *nresults = 0;
-    PMIX_NETSTATS_INIT(&znet);
-    PMIX_DKSTATS_INIT(&zdk);
 
     if (PMIx_Check_key(monitor->key, PMIX_MONITOR_CANCEL)) {
         // cancel an existing monitor operation - ID must be the provided value
@@ -846,7 +757,7 @@ static pmix_status_t query(pmix_proc_t *requestor,
         // cycle through our list of ops operations
         if (0 == pmix_list_get_size(&pmix_pstat_base.ops)) {
             // we don't have any operations - this is okay
-            return PMIX_SUCCESS;
+            return PMIX_OPERATION_SUCCEEDED;
         }
         PMIX_LIST_FOREACH(op, &pmix_pstat_base.ops, pmix_pstat_op_t) {
             /* an op only carries an id if the request that created it
@@ -861,13 +772,12 @@ static pmix_status_t query(pmix_proc_t *requestor,
                 0 == strncmp(op->requestor.nspace, requestor->nspace, PMIX_MAX_NSLEN) &&
                 op->requestor.rank == requestor->rank) {
                 // terminate this operation
-                pmix_list_remove_item(&pmix_pstat_base.ops, &op->super);
-                PMIX_RELEASE(op);
-                return PMIX_SUCCESS;
+                pmix_pstat_base_end(op);
+                return PMIX_OPERATION_SUCCEEDED;
             }
         }
         // didn't find the operation - this is okay
-        return PMIX_SUCCESS;
+        return PMIX_OPERATION_SUCCEEDED;
     }
 
     op = PMIX_NEW(pmix_pstat_op_t);
@@ -922,55 +832,8 @@ static pmix_status_t query(pmix_proc_t *requestor,
         }
         pmix_pstat_parse_procstats(&op->pstats, iptr, sz);
 
-        // which processes, and which of them the requester may see
-        rc = pmix_pstat_base_targets(requestor, directives, ndirs, &op->targets);
-        if (PMIX_SUCCESS != rc) {
-            PMIX_RELEASE(op);
-            return rc;
-        }
-        PMIX_CONSTRUCT(&cb, pmix_cb_t);
-        cb.cbdata = PMIx_Info_list_start();
-        op->cb = &cb;
-        update(0, 0, (void*)op);
-        /* update() reports a collection failure through the caddy - the
-         * list it filled is ours, so tear it down here rather than
-         * handing the caller a half-built answer under a success */
-        if (PMIX_SUCCESS != cb.status) {
-            rc = cb.status;
-            PMIx_Info_list_release(cb.cbdata);
-            PMIX_DESTRUCT(&cb);
-            op->cb = NULL;
-            PMIX_RELEASE(op);
-            return rc;
-        }
-        // convert to info array
-        rc = PMIx_Info_list_convert(cb.cbdata, &darray);
-        PMIx_Info_list_release(cb.cbdata);
-        PMIX_DESTRUCT(&cb);
-        op->cb = NULL;
-        if (PMIX_SUCCESS == rc) {
-            *results = (pmix_info_t*)darray.array;
-            *nresults = darray.size;
-        } else if (PMIX_ERR_EMPTY == rc) {
-            // nothing found is not an error - and a monitor given a
-            // rate still runs, reporting what each sample finds
-            PMIX_DATA_ARRAY_DESTRUCT(&darray);
-        } else {
-            PMIX_DATA_ARRAY_DESTRUCT(&darray);
-            PMIX_RELEASE(op);
-            return rc;
-        }
-
-        // if we were given a rate, then setup the event to generate
-        // the requested updates
-        if (0 < op->rate) {
-            pmix_list_append(&pmix_pstat_base.ops, &op->super);
-            PMIX_PSTAT_OP_START(op, op->rate, update);
-        } else {
-            // otherwise, this was a one-time request, so we are done with the op
-            PMIX_RELEASE(op);
-        }
-        return PMIX_SUCCESS;
+        op->procs = true;
+        return pmix_pstat_base_start(op, collect, directives, ndirs, cbfunc, cbdata);
     }
 
     if (PMIx_Check_key(monitor->key, PMIX_MONITOR_NODE_RESOURCE_USAGE)) {
@@ -985,77 +848,8 @@ static pmix_status_t query(pmix_proc_t *requestor,
         pmix_pstat_parse_ndstats(&op->ndstats, iptr, sz);
         pmix_pstat_parse_netstats(&op->nets, &op->netstats, iptr, sz);
         pmix_pstat_parse_dkstats(&op->disks, &op->dkstats, iptr, sz);
-        // start collecting response
-        PMIX_CONSTRUCT(&cb, pmix_cb_t);
-        cb.cbdata = PMIx_Info_list_start();
-        op->cb = &cb;
-        // start with hostname
-        rc = PMIx_Info_list_add(cb.cbdata, PMIX_HOSTNAME, pmix_globals.hostname, PMIX_STRING);
-        if (PMIX_SUCCESS != rc) {
-            PMIx_Info_list_release(cb.cbdata);
-            op->cb = NULL;
-            PMIX_DESTRUCT(&cb);
-            PMIX_RELEASE(op);
-            return rc;
-        }
-        // add our nodeID
-        rc = PMIx_Info_list_add(cb.cbdata, PMIX_NODEID, &pmix_globals.nodeid, PMIX_UINT32);
-        if (PMIX_SUCCESS != rc) {
-            PMIx_Info_list_release(cb.cbdata);
-            op->cb = NULL;
-            PMIX_DESTRUCT(&cb);
-            PMIX_RELEASE(op);
-            return rc;
-        }
-        // collect the stats
-        update(0, 0, (void*)op);
-        /* update() reports a collection failure through the caddy - the
-         * list it filled is ours, so tear it down here rather than
-         * handing the caller a half-built answer under a success */
-        if (PMIX_SUCCESS != cb.status) {
-            rc = cb.status;
-            PMIx_Info_list_release(cb.cbdata);
-            PMIX_DESTRUCT(&cb);
-            op->cb = NULL;
-            PMIX_RELEASE(op);
-            return rc;
-        }
-        // add this to the final answer
-        rc = PMIx_Info_list_convert(cb.cbdata, &darray);
-        if (PMIX_SUCCESS != rc) {
-            PMIX_DATA_ARRAY_DESTRUCT(&darray);
-            PMIx_Info_list_release(cb.cbdata);
-            op->cb = NULL;
-            PMIX_DESTRUCT(&cb);
-            PMIX_RELEASE(op);
-            return rc;
-        }
-        PMIx_Info_list_release(cb.cbdata);
-        PMIX_DESTRUCT(&cb);
-        op->cb = NULL;
-        // if the array has only two items in it, then those are the hostname
-        // and nodeID we provided and not any data - this is equivalent to
-        // "empty" as no data was found
-        if (3 > darray.size) {
-            PMIX_DATA_ARRAY_DESTRUCT(&darray);
-        } else {
-            PMIX_INFO_CREATE(xfer, 1);
-            PMIX_INFO_LOAD(xfer, PMIX_NODE_RESOURCE_USAGE, &darray, PMIX_DATA_ARRAY);
-            PMIX_DATA_ARRAY_DESTRUCT(&darray);
-            *results = xfer;
-            *nresults = 1;
-        }
-
-        // if we were given a rate, then setup the event to generate
-        // the requested updates
-        if (0 < op->rate) {
-            pmix_list_append(&pmix_pstat_base.ops, &op->super);
-            PMIX_PSTAT_OP_START(op, op->rate, update);
-        } else {
-            // otherwise, this was a one-time request, so we are done with the op
-            PMIX_RELEASE(op);
-        }
-        return PMIX_SUCCESS;
+        op->node = true;
+        return pmix_pstat_base_start(op, collect, directives, ndirs, cbfunc, cbdata);
     }
 
     if (PMIx_Check_key(monitor->key, PMIX_MONITOR_DISK_RESOURCE_USAGE)) {
@@ -1068,50 +862,7 @@ static pmix_status_t query(pmix_proc_t *requestor,
         }
         // assemble any provided disk IDs and/or stat specifications
         pmix_pstat_parse_dkstats(&op->disks, &op->dkstats, iptr, sz);
-        // collect the stats
-        PMIX_CONSTRUCT(&cb, pmix_cb_t);
-        cb.cbdata = PMIx_Info_list_start();
-        op->cb = &cb;
-        update(0, 0, (void*)op);
-        /* update() reports a collection failure through the caddy - the
-         * list it filled is ours, so tear it down here rather than
-         * handing the caller a half-built answer under a success */
-        if (PMIX_SUCCESS != cb.status) {
-            rc = cb.status;
-            PMIx_Info_list_release(cb.cbdata);
-            PMIX_DESTRUCT(&cb);
-            op->cb = NULL;
-            PMIX_RELEASE(op);
-            return rc;
-        }
-        // convert to info array
-        rc = PMIx_Info_list_convert(cb.cbdata, &darray);
-        PMIx_Info_list_release(cb.cbdata);
-        PMIX_DESTRUCT(&cb);
-        op->cb = NULL;
-        if (PMIX_SUCCESS == rc) {
-            *results = (pmix_info_t*)darray.array;
-            *nresults = darray.size;
-        } else if (PMIX_ERR_EMPTY == rc) {
-            // nothing found is not an error - and a monitor given a
-            // rate still runs, reporting what each sample finds
-            PMIX_DATA_ARRAY_DESTRUCT(&darray);
-        } else {
-            PMIX_DATA_ARRAY_DESTRUCT(&darray);
-            PMIX_RELEASE(op);
-            return rc;
-        }
-
-        // if we were given a rate, then setup the event to generate
-        // the requested updates
-        if (0 < op->rate) {
-            pmix_list_append(&pmix_pstat_base.ops, &op->super);
-            PMIX_PSTAT_OP_START(op, op->rate, update);
-        } else {
-            // otherwise, this was a one-time request, so we are done with the op
-            PMIX_RELEASE(op);
-        }
-        return PMIX_SUCCESS;
+        return pmix_pstat_base_start(op, collect, directives, ndirs, cbfunc, cbdata);
     }
 
     if (PMIx_Check_key(monitor->key, PMIX_MONITOR_NET_RESOURCE_USAGE)) {
@@ -1124,50 +875,7 @@ static pmix_status_t query(pmix_proc_t *requestor,
         }
         // assemble any provided network IDs and/or stat specifications
         pmix_pstat_parse_netstats(&op->nets, &op->netstats, iptr, sz);
-        // collect the stats
-        PMIX_CONSTRUCT(&cb, pmix_cb_t);
-        cb.cbdata = PMIx_Info_list_start();
-        op->cb = &cb;
-        update(0, 0, (void*)op);
-        /* update() reports a collection failure through the caddy - the
-         * list it filled is ours, so tear it down here rather than
-         * handing the caller a half-built answer under a success */
-        if (PMIX_SUCCESS != cb.status) {
-            rc = cb.status;
-            PMIx_Info_list_release(cb.cbdata);
-            PMIX_DESTRUCT(&cb);
-            op->cb = NULL;
-            PMIX_RELEASE(op);
-            return rc;
-        }
-        // convert to info array
-        rc = PMIx_Info_list_convert(cb.cbdata, &darray);
-        PMIx_Info_list_release(cb.cbdata);
-        PMIX_DESTRUCT(&cb);
-        op->cb = NULL;
-        if (PMIX_SUCCESS == rc) {
-            *results = (pmix_info_t*)darray.array;
-            *nresults = darray.size;
-        } else if (PMIX_ERR_EMPTY == rc) {
-            // nothing found is not an error - and a monitor given a
-            // rate still runs, reporting what each sample finds
-            PMIX_DATA_ARRAY_DESTRUCT(&darray);
-        } else {
-            PMIX_DATA_ARRAY_DESTRUCT(&darray);
-            PMIX_RELEASE(op);
-            return rc;
-        }
-
-        // if we were given a rate, then setup the event to generate
-        // the requested updates
-        if (0 < op->rate) {
-            pmix_list_append(&pmix_pstat_base.ops, &op->super);
-            PMIX_PSTAT_OP_START(op, op->rate, update);
-        } else {
-            // otherwise, this was a one-time request, so we are done with the op
-            PMIX_RELEASE(op);
-        }
-        return PMIX_SUCCESS;
+        return pmix_pstat_base_start(op, collect, directives, ndirs, cbfunc, cbdata);
     }
 
     // the monitor key matched none of the statistics we collect - say so

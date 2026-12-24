@@ -193,6 +193,8 @@ static void op_timer_lifetime(void)
         return;
     }
 
+    (void) pmix_progress_thread_start(NULL);
+
     rc = pmix_mca_base_framework_open(&pmix_pstat_base_framework, PMIX_MCA_BASE_OPEN_DEFAULT);
     report("op timer: the framework opens", PMIX_SUCCESS == rc);
     if (PMIX_SUCCESS != rc) {
@@ -252,7 +254,7 @@ int main(int argc, char **argv)
     /* keep the caller's own MCA parameter files out of the results, as
      * the mca/ suite does */
     setenv("PMIX_MCA_mca_base_param_files", "none", 1);
-    /* the whole point of this program - take the dedicated-thread branch */
+    /* this no longer selects anything, and must still be accepted */
     setenv("PMIX_MCA_pstat_base_use_separate_thread", "1", 1);
 
     /* The library does this in pmix_rte_init(), before it creates any
@@ -270,8 +272,12 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    /* the timers of repeating monitors are on the library's own base */
+    pmix_globals.evbase = pmix_progress_thread_init(NULL);
     cycle("first cycle");
     cycle("second cycle");
+    (void) pmix_progress_thread_stop(NULL);
+    pmix_globals.evbase = NULL;
     op_targets();
     op_timer_lifetime();
 

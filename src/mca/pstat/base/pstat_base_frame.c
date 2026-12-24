@@ -27,9 +27,11 @@
 #include "src/include/pmix_globals.h"
 #include "src/mca/base/pmix_base.h"
 #include "src/mca/mca.h"
+#include "src/common/pmix_user_worker.h"
+#include "src/include/pmix_globals.h"
+#include "src/mca/base/pmix_mca_base_component_repository.h"
 #include "src/mca/pstat/base/base.h"
 #include "src/mca/pstat/pstat.h"
-#include "src/runtime/pmix_progress_threads.h"
 #include "src/util/pmix_output.h"
 
 /*
@@ -44,7 +46,7 @@ static pmix_status_t pmix_pstat_base_unsupported_init(void);
 static pmix_status_t pmix_pstat_base_unsupported_query(pmix_proc_t *requestor,
                                                        const pmix_info_t *monitor, pmix_status_t error,
                                                        const pmix_info_t directives[], size_t ndirs,
-                                                       pmix_info_t **results, size_t *nresults);
+                                                       pmix_pstat_base_cbfunc_t cbfunc, void *cbdata);
 static pmix_status_t pmix_pstat_base_unsupported_finalize(void);
 
 /*
@@ -59,7 +61,9 @@ pmix_pstat_base_module_t pmix_pstat = {
 pmix_pstat_base_t pmix_pstat_base = {
     .evbase = NULL,
     .ops = PMIX_LIST_STATIC_INIT(pmix_pstat_base.ops),
-    .max_per_peer = 16
+    .max_per_peer = 16,
+    .users = PMIX_LIST_STATIC_INIT(pmix_pstat_base.users),
+    .max_procs = PMIX_COUNT_LIMIT
 };
 
 static bool use_separate_thread = false;
@@ -68,7 +72,8 @@ static int pmix_pstat_register(pmix_mca_base_register_flag_t flags)
 {
     (void) flags;
     (void) pmix_mca_base_var_register("pmix", "pstat", "base", "use_separate_thread",
-                                      "Use a separate thread for monitoring local procs resource usage",
+                                      "Has no effect: resource usage is always sampled on "
+                                      "threads other than the library's own",
                                       PMIX_MCA_BASE_VAR_TYPE_BOOL,
                                       &use_separate_thread);
     (void) pmix_mca_base_var_register("pmix", "pstat", "base", "max_monitors_per_peer",
@@ -80,42 +85,19 @@ static int pmix_pstat_register(pmix_mca_base_register_flag_t flags)
     return PMIX_SUCCESS;
 }
 
-/* Use default register/open/close functions */
 static int pmix_pstat_base_close(void)
 {
-    /* Quiesce the sampling thread before touching the ops, but keep its
-     * event base alive across the teardown. Both halves matter:
-     *
-     * - every live op carries a timer armed on this base, and
-     *   pmix_event_del does not wait for a callback that is already
-     *   running - so destructing the ops while the thread still runs can
-     *   free an op out from under the update() executing on it. Pausing
-     *   joins the thread, so nothing is in flight once it returns.
-     * - the base cannot be freed yet either, because opdes deletes each
-     *   op's timer and pmix_event_del reads the base out of the event.
-     *
-     * That is why this is a pause here and a stop further down, rather
-     * than one call. In the default configuration there is no separate
-     * thread to pause: evbase is the library's shared base, which
-     * PMIx_server_finalize has already stopped before it closes any
-     * framework. */
-    if (use_separate_thread && NULL != pmix_pstat_base.evbase) {
-        (void) pmix_progress_thread_pause("PSTAT");
-    }
-
+    /* The progress thread has stopped, so no timer fires and no sample
+     * completes. One that pmix_user_worker_finalize() gave up on may still
+     * be running: it has a reference to its op, and what it runs is code of
+     * the component, so the component has to stay loaded */
+    pmix_mca_base_component_repository_keep = pmix_user_worker_left();
+    pmix_pstat_base_stop();
     PMIX_LIST_DESTRUCT(&pmix_pstat_base.ops);
+    PMIX_LIST_DESTRUCT(&pmix_pstat_base.users);
     /* let the selected module finalize */
     if (NULL != pmix_pstat.finalize) {
         pmix_pstat.finalize();
-    }
-
-    /* Now the base can go. Do NOT free it here as well: this drops the
-     * last reference to the "PSTAT" tracker, and the tracker's destructor
-     * is what calls pmix_event_base_free. Freeing it again here was a
-     * double free - compare pmix_psensor_base_close, which stops its own
-     * thread the same way and correctly leaves the base alone. */
-    if (use_separate_thread && NULL != pmix_pstat_base.evbase) {
-        (void) pmix_progress_thread_stop("PSTAT");
     }
     pmix_pstat_base.evbase = NULL;
 
@@ -138,42 +120,19 @@ static int pmix_pstat_base_open(pmix_mca_base_open_flag_t flags)
 {
     int rc;
 
-    if (use_separate_thread) {
-        /* create an event base and progress thread for us */
-        pmix_pstat_base.evbase = pmix_progress_thread_init("PSTAT");
-        if (NULL == pmix_pstat_base.evbase) {
-            return PMIX_ERROR;
-        }
-        /* and start it. init() builds the base and the thread object but
-         * leaves the engine parked - pmix_init.c starts the library's own
-         * thread in a separate step for the same reason. Without this the
-         * base exists and ops arm their timers on it quite happily, and
-         * nothing ever runs them: the whole point of the parameter, which
-         * is to sample off the main thread, silently does not happen. */
-        rc = pmix_progress_thread_start("PSTAT");
-        if (PMIX_SUCCESS != rc) {
-            (void) pmix_progress_thread_stop("PSTAT");
-            pmix_pstat_base.evbase = NULL;
-            return rc;
-        }
-
-    } else {
-        pmix_pstat_base.evbase = pmix_globals.evbase;
-    }
+    /* the timers of repeating monitors; what they start is done on the
+     * thread of the monitor's user */
+    pmix_pstat_base.evbase = pmix_globals.evbase;
     PMIX_CONSTRUCT(&pmix_pstat_base.ops, pmix_list_t);
+    PMIX_CONSTRUCT(&pmix_pstat_base.users, pmix_list_t);
 
     /* Open up all available components */
     rc = pmix_mca_base_framework_components_open(&pmix_pstat_base_framework, flags);
     if (PMIX_SUCCESS != rc) {
-        /* Undo our own setup. When a framework's open fails, the base
-         * never sets the OPEN flag, and so never calls the framework's
-         * close function - leaving the progress thread, its event base
-         * and the ops list to leak. No component has run yet, so there
-         * are no ops to race with here. */
+        /* When a framework's open fails, the base never sets the OPEN
+         * flag, and so never calls the framework's close function */
         PMIX_LIST_DESTRUCT(&pmix_pstat_base.ops);
-        if (use_separate_thread) {
-            (void) pmix_progress_thread_stop("PSTAT");
-        }
+        PMIX_LIST_DESTRUCT(&pmix_pstat_base.users);
         pmix_pstat_base.evbase = NULL;
     }
     return rc;
@@ -191,9 +150,9 @@ static pmix_status_t pmix_pstat_base_unsupported_init(void)
 static pmix_status_t pmix_pstat_base_unsupported_query(pmix_proc_t *requestor,
                                                        const pmix_info_t *monitor, pmix_status_t error,
                                                        const pmix_info_t directives[], size_t ndirs,
-                                                       pmix_info_t **results, size_t *nresults)
+                                                       pmix_pstat_base_cbfunc_t cbfunc, void *cbdata)
 {
-    PMIX_HIDE_UNUSED_PARAMS(requestor, monitor, error, directives, ndirs, results, nresults);
+    PMIX_HIDE_UNUSED_PARAMS(requestor, monitor, error, directives, ndirs, cbfunc, cbdata);
 
     return PMIX_ERR_NOT_SUPPORTED;
 }
@@ -214,6 +173,14 @@ static void opcon(pmix_pstat_op_t *p)
      * than live - but nothing enforces that. ev is the one member left
      * alone: libevent arms it, and it is only ever touched under the
      * active flag, which starts false. */
+    p->ended = false;
+    p->sampling = false;
+    p->uid = (uid_t) -1;
+    p->collect = NULL;
+    p->hostname = NULL;
+    p->nodeid = UINT32_MAX;
+    p->procs = false;
+    p->node = false;
     PMIX_PROC_CONSTRUCT(&p->requestor);
     p->eventcode = PMIX_SUCCESS;
     p->id = NULL;
@@ -229,7 +196,6 @@ static void opcon(pmix_pstat_op_t *p)
     PMIX_NDSTATS_INIT(&p->ndstats);
     PMIX_NETSTATS_INIT(&p->netstats);
     PMIX_DKSTATS_INIT(&p->dkstats);
-    p->cb = NULL;
 }
 static void opdes(pmix_pstat_op_t *p)
 {
@@ -239,6 +205,7 @@ static void opdes(pmix_pstat_op_t *p)
     if (NULL != p->id) {
         free(p->id);
     }
+    free(p->hostname);
     PMIX_LIST_DESTRUCT(&p->targets);
     if (NULL != p->disks) {
         PMIx_Argv_free(p->disks);
@@ -261,3 +228,43 @@ static void tgtcon(pmix_pstat_target_t *p)
 PMIX_CLASS_INSTANCE(pmix_pstat_target_t,
                     pmix_list_item_t,
                     tgtcon, NULL);
+
+static void smcon(pmix_pstat_sample_t *p)
+{
+    p->op = NULL;
+    p->repeat = false;
+    p->directives = NULL;
+    p->ndirs = 0;
+    p->cbfunc = NULL;
+    p->cbdata = NULL;
+    p->taken = false;
+    p->status = PMIX_SUCCESS;
+    p->results = NULL;
+    p->nresults = 0;
+}
+static void smdes(pmix_pstat_sample_t *p)
+{
+    if (NULL != p->results) {
+        PMIX_INFO_FREE(p->results, p->nresults);
+    }
+    if (NULL != p->op) {
+        PMIX_RELEASE(p->op);
+    }
+}
+PMIX_CLASS_INSTANCE(pmix_pstat_sample_t,
+                    pmix_list_item_t,
+                    smcon, smdes);
+
+static void uscon(pmix_pstat_user_t *p)
+{
+    p->uid = (uid_t) -1;
+    p->running = NULL;
+    PMIX_CONSTRUCT(&p->waiting, pmix_list_t);
+}
+static void usdes(pmix_pstat_user_t *p)
+{
+    PMIX_LIST_DESTRUCT(&p->waiting);
+}
+PMIX_CLASS_INSTANCE(pmix_pstat_user_t,
+                    pmix_list_item_t,
+                    uscon, usdes);

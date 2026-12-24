@@ -63,6 +63,10 @@ typedef struct {
     /* most periodic monitors one requester may hold - see
      * pmix_pstat_base_may_add() */
     int max_per_peer;
+    /* pmix_pstat_user_t: who has a sample under way, or waiting */
+    pmix_list_t users;
+    /* most processes one sample reports. PMIX_COUNT_LIMIT, except in a test */
+    size_t max_procs;
 } pmix_pstat_base_t;
 
 PMIX_EXPORT extern pmix_pstat_base_t pmix_pstat_base;
@@ -166,8 +170,28 @@ typedef struct {
 } pmix_pstat_target_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_pstat_target_t);
 
-typedef struct {
+typedef struct pmix_pstat_op_t pmix_pstat_op_t;
+
+/* A component's collector: add what the op asks for to answer, a list made
+ * by PMIx_Info_list_start(). It runs on a thread of the requester's user,
+ * so it may take as long as it likes, and may read the op's description of
+ * the request and nothing else of the library's - not pmix_globals, not
+ * the op's timer or lists it is on. PMIX_ERR_PARTIAL_SUCCESS: what is in
+ * the list is good, but the limit was reached */
+typedef pmix_status_t (*pmix_pstat_base_collect_fn_t)(pmix_pstat_op_t *op, void *answer);
+
+struct pmix_pstat_op_t {
     pmix_list_item_t super;
+    /* ---- for the progress thread only */
+    bool ended;         // cancelled, or its requester left
+    bool sampling;      // a sample is waiting or under way
+    /* ---- fixed before the first sample, and only read after that */
+    uid_t uid;          // on whose thread it is sampled
+    pmix_pstat_base_collect_fn_t collect;
+    char *hostname;     // ours
+    uint32_t nodeid;
+    bool procs;         // it samples processes: targets come from the directives
+    bool node;          // it answers PMIX_MONITOR_NODE_RESOURCE_USAGE
     pmix_proc_t requestor;
     char *id;
     pmix_event_t ev;
@@ -182,34 +206,60 @@ typedef struct {
     pmix_dkstats_t dkstats;
     pmix_netstats_t netstats;
     pmix_ndstats_t ndstats;
-    pmix_cb_t *cb;
-} pmix_pstat_op_t;
+};
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_pstat_op_t);
+
+/* One sample to be taken of an op */
+typedef struct {
+    pmix_list_item_t super;
+    pmix_pstat_op_t *op;     // a reference
+    bool repeat;             // a timer's, reported in an event
+    /* the first one, which answers the request */
+    const pmix_info_t *directives;
+    size_t ndirs;
+    pmix_pstat_base_cbfunc_t cbfunc;
+    void *cbdata;
+    /* what came of it */
+    bool taken;
+    pmix_status_t status;
+    pmix_info_t *results;
+    size_t nresults;
+} pmix_pstat_sample_t;
+PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_pstat_sample_t);
+
+/* One user's samples. They are taken one at a time, in order */
+typedef struct {
+    pmix_list_item_t super;
+    uid_t uid;
+    pmix_pstat_sample_t *running; // the one with the user's thread, retained
+    pmix_list_t waiting;     // pmix_pstat_sample_t
+} pmix_pstat_user_t;
+PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_pstat_user_t);
+
+/* Take the first sample of an op, answer the request with it, and repeat it
+ * if the op has a rate. The return is that of the module's query function.
+ * Takes over the op in every case. */
+PMIX_EXPORT pmix_status_t pmix_pstat_base_start(pmix_pstat_op_t *op,
+                                                pmix_pstat_base_collect_fn_t collect,
+                                                const pmix_info_t directives[], size_t ndirs,
+                                                pmix_pstat_base_cbfunc_t cbfunc, void *cbdata);
+
+/* End a repeating op: take it off pmix_pstat_base.ops and drop that
+ * reference. A sample under way is let finish, and is not reported */
+PMIX_EXPORT void pmix_pstat_base_end(pmix_pstat_op_t *op);
+
+/* The framework is closing: end every op, and answer the requests still
+ * waiting for their turn with PMIX_ERR_NOT_AVAILABLE */
+PMIX_EXPORT void pmix_pstat_base_stop(void);
 
 // p - pmix_pstat_op_t*
 // s - time in seconds
 // cb - callback function that will execute the collection
-/* The timer is PERSISTENT, and that is a correctness requirement rather
- * than a convenience. A repeating timer can be built either way - the
- * sampler re-arming a one-shot on its way out, or libevent re-arming a
- * persistent one - and the two are not equivalent to the thread that
- * wants to tear the op down.
- *
- * opdes() ends an op with pmix_event_del(). Called from a thread that is
- * not the event base's own - which is exactly what a PMIX_MONITOR_CANCEL
- * is when pstat_base_use_separate_thread is set - that waits for a
- * callback already running on the event before it returns, so the op is
- * safe to free afterwards. It waits, but it only removes the event once,
- * up front. With a one-shot timer the sampler's re-arm runs *after* that
- * removal and outside the base's lock, so event_del returned to a freshly
- * armed timer and the op was freed with a live timer pointing at it.
- * With EV_PERSIST the re-arm is event_persist_closure()'s, made while it
- * still holds the base lock and before the callback is entered, so a
- * concurrent event_del either takes the lock first and removes the
- * pending timeout, or takes it afterwards and removes the re-armed one.
- * Every interleaving returns disarmed.
- *
- * So: do not re-arm from a sampler, and do not "simplify" this back to
+/* The timer is PERSISTENT: libevent re-arms it, before the callback is
+ * entered, and a pmix_event_del() from whatever thread waits for a callback
+ * under way and leaves the timer disarmed. A callback that re-armed a
+ * one-shot timer on its way out could do so after that pmix_event_del() had
+ * removed it. So do not re-arm from a callback, and do not turn this into
  * pmix_event_evtimer_set(), which asks for flags 0. */
 #define PMIX_PSTAT_OP_START(p, s, cb)                                           \
     do {                                                                        \
@@ -251,13 +301,13 @@ PMIX_EXPORT pmix_status_t pmix_pstat_base_pid_owner(pid_t pid, uid_t *owner);
 /* A component's sampler for one process: add its statistics to answer.
  * PMIX_ERR_NOT_FOUND means the process is gone, or is not the one the
  * target means - skipped, not an error */
-typedef pmix_status_t (*pmix_pstat_base_sample_fn_t)(void *answer,
-                                                     const pmix_pstat_target_t *tgt,
-                                                     pid_t pid, pmix_procstats_t *pst);
+typedef pmix_status_t (*pmix_pstat_base_sample_fn_t)(void *answer, pmix_pstat_op_t *op,
+                                                     const pmix_pstat_target_t *tgt, pid_t pid);
 
 /* Sample every process an op covers, with the component's sampler. A
  * target of every process of a uid is looked up afresh each time, as
- * processes come and go */
+ * processes come and go. At pmix_pstat_base.max_procs processes it stops
+ * and returns PMIX_ERR_PARTIAL_SUCCESS */
 PMIX_EXPORT pmix_status_t pmix_pstat_base_sample_targets(void *answer, pmix_pstat_op_t *op,
                                                          pmix_pstat_base_sample_fn_t fn);
 

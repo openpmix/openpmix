@@ -14,7 +14,7 @@
 it samples resource-utilization statistics from a Linux node by reading
 the kernel's `/proc` filesystem. Read the framework
 [`AGENTS.md`](../AGENTS.md) first — this file only covers what is specific
-to `plinux`. The op object, the `op->cb` synchronous-vs-timer duality, the
+to `plinux`. The op object, where samples are taken, the
 four spec structs, and the parse helpers are all framework concepts
 described there.
 
@@ -24,7 +24,7 @@ described there.
 |------|----------|
 | `pstat_plinux.h` | Declares the component and module symbols. |
 | `pstat_plinux_component.c` | Component struct + `pstat_plinux_component_query`. |
-| `pstat_plinux_module.c` | The module: `query`, the periodic `update`, the four `*_stat` readers, and the `/proc` text-parsing helpers. |
+| `pstat_plinux_module.c` | The module: `query`, `collect`, the four `*_stat` readers, and the `/proc` text-parsing helpers. |
 | `configure.m4` | Gates the build to Linux-with-`/proc`. |
 
 ## Component (`pstat_plinux_component.c`)
@@ -81,23 +81,17 @@ framework guide. Its shape:
      target's, and reads `stat`, `status` and `smaps` relative to that
      descriptor, so a process that exits and a pid that is reused both
      fail the read rather than reaching another process;
-   - runs `update()` synchronously via a stack `op->cb` to produce the
-     immediate `*results`;
-   - if a rate was given, appends the op to `pmix_pstat_base.ops` and arms
-     the timer with `PMIX_PSTAT_OP_START(op, op->rate, update)`; otherwise
-     `PMIX_RELEASE`s the one-shot op.
+   - hands the op to `pmix_pstat_base_start()`, which has `collect()` run on
+     the requester's thread.
 
 The **node** block is the interesting one: `PMIX_MONITOR_NODE_RESOURCE_USAGE`
 parses node, net, *and* disk specs from the same array, so a single node
 request can nest network and disk sub-arrays inside the returned
-`PMIX_NODE_RESOURCE_USAGE` data array. It also filters "empty" answers:
-if the collected array holds only the two items the block itself seeded
-(hostname + nodeID), it treats that as "no data found" and returns success
-with no results.
+`PMIX_NODE_RESOURCE_USAGE` data array. The base seeds such an answer with the
+hostname and nodeID (`op->node`), and returns success with no results if
+nothing was added to them.
 
-`PMIX_ERR_EMPTY` from the info-list conversion is mapped to
-`PMIX_SUCCESS` in the proc/disk/net blocks — an empty sample is not an
-error. In all four blocks an empty first sample still arms a monitor
+An empty sample is not an error. An empty first sample still arms a monitor
 given a rate: the request answers with no results, and each later tick
 reports whatever it finds.
 
@@ -113,24 +107,18 @@ type and a `NULL` string before it is `strdup`ed. The framework guide's
 "Check a value's declared type before reading it" note is the same rule
 applied one level down.
 
-After each synchronous `update()` call, `query` checks `cb.status`
-before touching the list — see "Who owns the answer list" in the
-framework guide. Collection failures arrive that way rather than as a
-return value, because `update()`'s signature is libevent's.
+### `collect` — the collection engine
 
-### `update` — the collection engine
-
-`update()` is both the synchronous collector (called directly by `query`
-with `op->cb` set) and the periodic timer handler (fired by libevent with
-`op->cb == NULL`). See the framework guide for the full duality; the
-Linux specifics:
+`collect()` runs on the thread of the requester's user, for the first sample
+and for each later one alike. See the framework guide for what it may touch;
+the Linux specifics:
 
 - It uses a zeroed spec struct + `memcmp` to decide whether each category
   was requested before doing any file I/O.
 - A reader that returns `PMIX_ERR_NOT_FOUND` is reporting an absence, not
   a failure — no `/proc/diskstats` on this kernel, no `/proc/net/dev`
   inside this container, a client that exited between being selected and
-  being sampled. `update()` skips that category (or, for a process, that
+  being sampled. `collect()` skips that category (or, for a process, that
   peer) and keeps the rest of the sample. Only a genuine error abandons
   it.
 - The node path collects node stats into a sub-list and, when net/disk
@@ -142,16 +130,9 @@ Linux specifics:
   That add **copies**, so every one of them destructs its array
   afterwards; skipping it leaks a full sample per proc/disk/interface on
   every tick.
-- On the timer path it wraps the result as an event: it adds
-  `PMIX_EVENT_NON_DEFAULT` and a `PMIX_EVENT_CUSTOM_RANGE` targeting
-  `op->requestor`, converts the list, and calls `PMIx_Notify_event` with
-  `PMIX_RANGE_CUSTOM`; a `pmix_cb_t` carries the info and is released by
-  the `evrelease` completion callback. `PMIx_Notify_event` can refuse the
-  request outright — it returns `PMIX_ERR_INIT`,
-  `PMIX_ERR_NOT_AVAILABLE` (the progress thread has stopped, which is
-  exactly what a monitor still ticking during finalize sees) or
-  `PMIX_ERR_NOMEM` *without* ever invoking the callback — so a failed
-  notify has to release the caddy itself.
+- `smaps` is read only for `PMIX_PROC_PSS`: the kernel walks the process's
+  page tables to produce it. Only the lines whose key is exactly `Pss` count;
+  `Pss_Anon`, `Pss_Dirty` and the like are parts of the same number.
 
 ### The four `/proc` readers
 
@@ -222,10 +203,8 @@ standalone commit — do not paper over them):
   `strcmp(dptr, "MemTotal")`) against the colon-stripped key produced by
   `local_stripper`. This depends on that stripping being exact; changes to
   the helpers can silently drop fields.
-- **Static line buffer.** `input` (and thus `local_getline` /
-  `local_stripper`) is a single shared static buffer, so the readers are
-  **not** reentrant. That is fine today because everything runs on one
-  progress thread, but do not call these from a second thread.
+- **No static buffers.** Samples for several users run at once, so
+  `local_getline` reads into the caller's buffer.
 - **The parsers scan for an alphanumeric, so every loop needs its own
   terminator.** `local_getline` skipping leading whitespace,
   `local_stripper` walking back from the colon and forward to the value,
