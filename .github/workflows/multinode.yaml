@@ -1,4 +1,4 @@
-# Build PMIx from the pull request, PRRTE master against it, and Open MPI main
+# Build PMIx from the pull request, PRRTE v5.0 against it, and Open MPI v6.0.x
 # against both, then run tests across the ten container "nodes" of
 # contrib/dockerswarm. Each node has its own prted, so its own PMIx server.
 # Everything here can be run by hand: see contrib/dockerswarm/README.md.
@@ -6,7 +6,7 @@ name: Multi-node
 
 on:
   pull_request:
-    branches: [master]
+    branches: [v7.0]
     paths-ignore:
       - 'docs/**'
       - '**.md'
@@ -31,6 +31,8 @@ jobs:
     timeout-minutes: 60
     env:
       PYTHON_BINDINGS: 'no'
+      # the PRRTE this release series ships with; build.sh reads it
+      PRRTE_REF: v5.0
       OMPI_SRC: ${{ github.workspace }}/ompi
     steps:
     - name: Install dependencies
@@ -49,7 +51,7 @@ jobs:
       with:
         submodules: recursive
         repository: open-mpi/ompi
-        ref: main
+        ref: v6.0.x
         path: ompi
 
     # three steps that do not depend on each other
@@ -58,7 +60,7 @@ jobs:
         mkdir -p logs
         (cd pmix && ./autogen.pl) > logs/autogen-pmix.log 2>&1 & pmix=$!
         (cd ompi && ./autogen.pl) > logs/autogen-ompi.log 2>&1 & ompi=$!
-        docker build -t pmix-swarm:latest pmix/contrib/dockerswarm > logs/image.log 2>&1 & image=$!
+        docker build -t pmix-swarm:latest --build-arg PRRTE_REF="$PRRTE_REF" pmix/contrib/dockerswarm > logs/image.log 2>&1 & image=$!
         rc=0
         wait $pmix  || { rc=1; tail -50 logs/autogen-pmix.log; }
         wait $ompi  || { rc=1; tail -50 logs/autogen-ompi.log; }
