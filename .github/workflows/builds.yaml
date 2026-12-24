@@ -275,6 +275,109 @@ jobs:
         # fail this step too, so gh run view --log-failed shows it
         exit 1
 
+  static:
+    # A static libpmix, and a program linked with -static against it.
+    #
+    # This is the only place the flags pmixcc and pmix.pc carry for a
+    # static link are used. A library that is missing from them, or that
+    # comes ahead of one that uses it, does no harm to any other build
+    # here: a shared library finds what it needs by itself.
+    #
+    # hwloc is built here because no distribution package will do: the
+    # one Ubuntu ships needs libudev, which has no static library. It is
+    # built with libxml2 so that -lm is needed by two libraries of which
+    # one follows the other, which is what makes the order matter.
+    runs-on: ubuntu-latest
+    env:
+      HWLOC_VERSION: 2.12.2
+      LIBXML2_VERSION: 2.13.8
+    steps:
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends libevent-dev zlib1g-dev
+    - name: Build hwloc and libxml2 with static libraries
+      run: |
+        deps=$RUNNER_TEMP/deps
+        cd $RUNNER_TEMP
+        curl -fsSL --retry 3 https://download.gnome.org/sources/libxml2/${LIBXML2_VERSION%.*}/libxml2-${LIBXML2_VERSION}.tar.xz | tar xJ
+        cd libxml2-${LIBXML2_VERSION}
+        ./configure --prefix=$deps --enable-static --without-python --without-lzma --without-iconv
+        make -j
+        make install
+
+        cd $RUNNER_TEMP
+        curl -fsSL --retry 3 https://download.open-mpi.org/release/hwloc/v${HWLOC_VERSION%.*}/hwloc-${HWLOC_VERSION}.tar.bz2 | tar xj
+        cd hwloc-${HWLOC_VERSION}
+        PKG_CONFIG_PATH=$deps/lib/pkgconfig ./configure --prefix=$deps \
+            --enable-static --disable-libudev --disable-io
+        make -j
+        make install
+    - name: Git clone OpenPMIx
+      uses: actions/checkout@v6
+      with:
+            submodules: recursive
+    - name: Build a static OpenPMIx
+      run: |
+        deps=$RUNNER_TEMP/deps
+        export LD_LIBRARY_PATH=$deps/lib
+        export PKG_CONFIG_PATH=$deps/lib/pkgconfig
+
+        ./autogen.pl
+        ./configure --prefix=$RUNNER_TEMP/install --enable-devel-check \
+            --enable-static --disable-shared --with-hwloc=$deps
+        make -j
+        make install
+    - name: Link and run a static program
+      run: |
+        cd $RUNNER_TEMP
+        export LD_LIBRARY_PATH=$PWD/deps/lib
+        export PKG_CONFIG_PATH=$PWD/install/lib/pkgconfig:$PWD/deps/lib/pkgconfig
+
+        # starting a server takes in hwloc, libevent and the components
+        cat > static.c <<'EOF_C'
+        #include <stdio.h>
+        #include <pmix.h>
+        #include <pmix_server.h>
+
+        static pmix_server_module_t module;
+
+        int main(void)
+        {
+            pmix_status_t rc;
+
+            rc = PMIx_server_init(&module, NULL, 0);
+            printf("PMIx_server_init: %s\n", PMIx_Error_string(rc));
+            if (PMIX_SUCCESS != rc) {
+                return 1;
+            }
+            rc = PMIx_server_finalize();
+            printf("PMIx_server_finalize: %s\n", PMIx_Error_string(rc));
+            return (PMIX_SUCCESS == rc) ? 0 : 1;
+        }
+        EOF_C
+
+        grep -E "^(linker_flags|libs)" install/share/pmix/pmixcc-wrapper-data.txt
+
+        # the static libpmix with shared libraries under it, then all
+        # static, each by way of pmixcc and of pkg-config
+        install/bin/pmixcc -Wall static.c -o shared-pmixcc
+        gcc -Wall static.c -o shared-pkgconfig $(pkg-config --cflags --libs pmix)
+        install/bin/pmixcc -Wall -static static.c -o static-pmixcc
+        gcc -Wall -static static.c -o static-pkgconfig $(pkg-config --static --cflags --libs pmix)
+
+        # confirm the last two are what they claim to be
+        for f in static-pmixcc static-pkgconfig; do
+            if readelf -l $f | grep -q INTERP; then
+                echo "$f is not a static program"
+                exit 1
+            fi
+        done
+        for f in shared-pmixcc shared-pkgconfig static-pmixcc static-pkgconfig; do
+            echo "== $f"
+            ./$f
+        done
+
   munge:
     # The psec/munge component is built only when --with-munge is given,
     # and no other leg gives it - so without this one it is compiled and
