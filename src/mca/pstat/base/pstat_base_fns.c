@@ -24,6 +24,8 @@
 #include "pmix_config.h"
 
 #include "pmix_common.h"
+#include "src/class/pmix_hash_table.h"
+#include "src/common/pmix_user_worker.h"
 #include "src/include/pmix_globals.h"
 #include "src/mca/pstat/base/base.h"
 #include "src/mca/gds/base/base.h"
@@ -444,12 +446,16 @@ pmix_status_t pmix_pstat_base_sample_targets(void *answer, pmix_pstat_op_t *op,
 {
     pmix_pstat_target_t *tgt;
     pid_t *pids;
-    size_t npids, m;
+    size_t npids, m, nprocs = 0, limit = pmix_pstat_base.max_procs;
     pmix_status_t rc;
 
     PMIX_LIST_FOREACH (tgt, &op->targets, pmix_pstat_target_t) {
         if (-1 != tgt->pid) {
-            rc = fn(answer, tgt, tgt->pid, &op->pstats);
+            if (nprocs >= limit) {
+                return PMIX_ERR_PARTIAL_SUCCESS;
+            }
+            rc = fn(answer, op, tgt, tgt->pid);
+            nprocs += (PMIX_SUCCESS == rc) ? 1 : 0;
             /* PMIX_ERR_NOT_FOUND: the process is gone, or is no longer the
              * one meant. That is ordinary, and the rest still have data to
              * report, so skip it rather than abandoning the whole sample */
@@ -463,7 +469,12 @@ pmix_status_t pmix_pstat_base_sample_targets(void *answer, pmix_pstat_op_t *op,
             return rc;
         }
         for (m = 0; m < npids; m++) {
-            rc = fn(answer, tgt, pids[m], &op->pstats);
+            if (nprocs >= limit) {
+                free(pids);
+                return PMIX_ERR_PARTIAL_SUCCESS;
+            }
+            rc = fn(answer, op, tgt, pids[m]);
+            nprocs += (PMIX_SUCCESS == rc) ? 1 : 0;
             if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
                 free(pids);
                 return rc;
@@ -511,44 +522,48 @@ static bool recorded_pid(const pmix_proc_t *name, pid_t *pid)
     return found;
 }
 
-/* a pid is sampled once; so is "every process of" one owner */
-static bool have_target(pmix_list_t *targets, pid_t pid, uid_t owner)
-{
-    pmix_pstat_target_t *t;
+/* The targets being put together, and an index of those there: a pid is
+ * sampled once, and so is "every process of" one owner */
+typedef struct {
+    pmix_list_t *list;
+    pmix_hash_table_t index;
+} target_set_t;
 
-    PMIX_LIST_FOREACH (t, targets, pmix_pstat_target_t) {
-        if (t->pid == pid && (-1 != pid || t->owner == owner)) {
-            return true;
-        }
-    }
-    return false;
+/* no pid is negative but the -1, whose key is the owner's */
+static uint64_t target_key(pid_t pid, uid_t owner)
+{
+    return (-1 == pid) ? (UINT64_C(1) << 32 | (uint32_t) owner) : (uint32_t) pid;
 }
 
-static pmix_status_t add_target(pmix_list_t *targets, const pmix_proc_t *name, pid_t pid,
+static pmix_status_t add_target(target_set_t *targets, const pmix_proc_t *name, pid_t pid,
                                 uid_t owner)
 {
     pmix_pstat_target_t *t;
+    uint64_t key;
+    void *ptr;
 
-    if (have_target(targets, pid, owner)) {
+    key = target_key(pid, owner);
+    if (PMIX_SUCCESS == pmix_hash_table_get_value_uint64(&targets->index, key, &ptr)) {
         return PMIX_SUCCESS;
     }
     t = PMIX_NEW(pmix_pstat_target_t);
     if (NULL == t) {
         return PMIX_ERR_NOMEM;
     }
+    (void) pmix_hash_table_set_value_uint64(&targets->index, key, t);
     if (NULL != name) {
         t->named = true;
         PMIX_LOAD_PROCID(&t->name, name->nspace, name->rank);
     }
     t->pid = pid;
     t->owner = owner;
-    pmix_list_append(targets, &t->super);
+    pmix_list_append(targets->list, &t->super);
     return PMIX_SUCCESS;
 }
 
 /* one PMIx process of this node, at the pid its host recorded - skipped
  * if there is none */
-static pmix_status_t add_named(pmix_list_t *targets, pmix_namespace_t *nptr,
+static pmix_status_t add_named(target_set_t *targets, pmix_namespace_t *nptr,
                                pmix_rank_info_t *info)
 {
     pmix_proc_t name;
@@ -564,7 +579,7 @@ static pmix_status_t add_named(pmix_list_t *targets, pmix_namespace_t *nptr,
 }
 
 /* every local process of this job that its host recorded a pid for */
-static pmix_status_t add_job(pmix_list_t *targets, pmix_namespace_t *nptr)
+static pmix_status_t add_job(target_set_t *targets, pmix_namespace_t *nptr)
 {
     pmix_rank_info_t *info;
     pmix_status_t rc;
@@ -592,9 +607,8 @@ static pmix_namespace_t *find_nspace(const char *nspace)
     return NULL;
 }
 
-pmix_status_t pmix_pstat_base_targets(const pmix_proc_t *requestor,
-                                      const pmix_info_t directives[], size_t ndirs,
-                                      pmix_list_t *targets)
+static pmix_status_t get_targets(const pmix_proc_t *requestor, const pmix_info_t directives[],
+                                 size_t ndirs, target_set_t *targets)
 {
     pmix_peer_t *rpeer;
     pmix_namespace_t *nptr;
@@ -707,6 +721,25 @@ pmix_status_t pmix_pstat_base_targets(const pmix_proc_t *requestor,
     return PMIX_SUCCESS;
 }
 
+pmix_status_t pmix_pstat_base_targets(const pmix_proc_t *requestor,
+                                      const pmix_info_t directives[], size_t ndirs,
+                                      pmix_list_t *targets)
+{
+    target_set_t set;
+    pmix_pstat_target_t *t;
+    pmix_status_t rc;
+
+    set.list = targets;
+    PMIX_CONSTRUCT(&set.index, pmix_hash_table_t);
+    pmix_hash_table_init(&set.index, 256);
+    PMIX_LIST_FOREACH (t, targets, pmix_pstat_target_t) {
+        (void) pmix_hash_table_set_value_uint64(&set.index, target_key(t->pid, t->owner), t);
+    }
+    rc = get_targets(requestor, directives, ndirs, &set);
+    PMIX_DESTRUCT(&set.index);
+    return rc;
+}
+
 pmix_status_t pmix_pstat_base_may_add(const pmix_proc_t *requestor)
 {
     pmix_pstat_op_t *op;
@@ -734,10 +767,14 @@ pmix_status_t pmix_pstat_base_may_add(const pmix_proc_t *requestor)
     return PMIX_SUCCESS;
 }
 
+static void deliver(pmix_pstat_sample_t *s);
+
 void pmix_pstat_base_peer_lost(struct pmix_peer_t *p)
 {
     pmix_peer_t *peer = (pmix_peer_t *) p;
     pmix_pstat_op_t *op, *opnext;
+    pmix_pstat_user_t *user;
+    pmix_pstat_sample_t *s, *snext;
     pmix_peer_t *pr;
     int n;
 
@@ -762,8 +799,389 @@ void pmix_pstat_base_peer_lost(struct pmix_peer_t *p)
          * empty name as a wildcard */
         if (0 == strncmp(op->requestor.nspace, peer->info->pname.nspace, PMIX_MAX_NSLEN) &&
             op->requestor.rank == peer->info->pname.rank) {
-            pmix_list_remove_item(&pmix_pstat_base.ops, &op->super);
-            PMIX_RELEASE(op); /* opdes stops the timer */
+            pmix_pstat_base_end(op);
         }
     }
+    /* and so do the requests still waiting for their turn */
+    PMIX_LIST_FOREACH (user, &pmix_pstat_base.users, pmix_pstat_user_t) {
+        PMIX_LIST_FOREACH_SAFE (s, snext, &user->waiting, pmix_pstat_sample_t) {
+            if (!s->repeat &&
+                0 == strncmp(s->op->requestor.nspace, peer->info->pname.nspace, PMIX_MAX_NSLEN) &&
+                s->op->requestor.rank == peer->info->pname.rank) {
+                pmix_list_remove_item(&user->waiting, &s->super);
+                s->status = PMIX_ERR_LOST_CONNECTION;
+                deliver(s);
+            }
+        }
+    }
+}
+
+/* ---- taking samples ----
+ *
+ * The progress thread decides what is sampled and for whom, and delivers
+ * what was found. Reading it is work for a thread of the user who asked
+ * (src/common/pmix_user_worker.h): a process list can be long, and the
+ * kernel can be slow to give a process's memory map.
+ *
+ * A user has one sample under way at a time. The rest wait here, not with
+ * the thread, so that the processes a request covers are looked up when its
+ * turn comes: a waiting request takes little memory whatever it covers. */
+
+static void next_sample(pmix_pstat_user_t *user);
+
+/* on the user's thread */
+static void take_sample(void *arg)
+{
+    pmix_pstat_sample_t *s = (pmix_pstat_sample_t *) arg;
+    pmix_pstat_op_t *op = s->op;
+    pmix_data_array_t darray;
+    pmix_status_t rc = PMIX_SUCCESS;
+    bool partial = false;
+    void *answer;
+
+    s->taken = true;
+    answer = PMIx_Info_list_start();
+    if (s->repeat) {
+        /* Avoid the default event, and target the notification solely to
+         * the requestor. Without both the sample would go to every
+         * handler in the job */
+        rc = PMIx_Info_list_add(answer, PMIX_EVENT_NON_DEFAULT, NULL, PMIX_BOOL);
+        if (PMIX_SUCCESS == rc) {
+            rc = PMIx_Info_list_add(answer, PMIX_EVENT_CUSTOM_RANGE, &op->requestor, PMIX_PROC);
+        }
+    } else if (op->node) {
+        rc = PMIx_Info_list_add(answer, PMIX_HOSTNAME, op->hostname, PMIX_STRING);
+        if (PMIX_SUCCESS == rc) {
+            rc = PMIx_Info_list_add(answer, PMIX_NODEID, &op->nodeid, PMIX_UINT32);
+        }
+    }
+    if (PMIX_SUCCESS == rc) {
+        rc = op->collect(op, answer);
+        if (PMIX_ERR_PARTIAL_SUCCESS == rc) {
+            partial = true;
+            rc = PMIX_SUCCESS;
+        }
+    }
+    if (PMIX_SUCCESS != rc) {
+        PMIx_Info_list_release(answer);
+        s->status = rc;
+        return;
+    }
+    rc = PMIx_Info_list_convert(answer, &darray);
+    PMIx_Info_list_release(answer);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_DATA_ARRAY_DESTRUCT(&darray);
+        /* finding nothing is not an error */
+        s->status = (PMIX_ERR_EMPTY == rc) ? PMIX_SUCCESS : rc;
+        return;
+    }
+    if (!s->repeat && op->node) {
+        /* with two items those are the hostname and nodeID from above, and
+         * nothing was found */
+        if (2 < darray.size) {
+            PMIX_INFO_CREATE(s->results, 1);
+            if (NULL != s->results) {
+                PMIX_INFO_LOAD(s->results, PMIX_NODE_RESOURCE_USAGE, &darray, PMIX_DATA_ARRAY);
+                s->nresults = 1;
+            }
+        }
+        PMIX_DATA_ARRAY_DESTRUCT(&darray);
+    } else {
+        s->results = (pmix_info_t *) darray.array;
+        s->nresults = darray.size;
+    }
+    s->status = partial ? PMIX_ERR_PARTIAL_SUCCESS : PMIX_SUCCESS;
+}
+
+static void notified(pmix_status_t status, void *cbdata)
+{
+    pmix_pstat_sample_t *s = (pmix_pstat_sample_t *) cbdata;
+    PMIX_HIDE_UNUSED_PARAMS(status);
+
+    PMIX_RELEASE(s);
+}
+
+static void submit(pmix_pstat_op_t *op, pmix_pstat_sample_t *s, pmix_pstat_user_t *user);
+
+static pmix_pstat_user_t *find_user(uid_t uid, bool create)
+{
+    pmix_pstat_user_t *user;
+
+    PMIX_LIST_FOREACH (user, &pmix_pstat_base.users, pmix_pstat_user_t) {
+        if (uid == user->uid) {
+            return user;
+        }
+    }
+    if (!create) {
+        return NULL;
+    }
+    user = PMIX_NEW(pmix_pstat_user_t);
+    if (NULL != user) {
+        user->uid = uid;
+        pmix_list_append(&pmix_pstat_base.users, &user->super);
+    }
+    return user;
+}
+
+/* an op's timer: take another sample, unless the last is not over yet */
+static void tick(int sd, short args, void *cbdata)
+{
+    pmix_pstat_op_t *op = (pmix_pstat_op_t *) cbdata;
+    pmix_pstat_sample_t *s;
+    pmix_pstat_user_t *user;
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    if (op->sampling || op->ended) {
+        return;
+    }
+    user = find_user(op->uid, true);
+    s = (NULL == user) ? NULL : PMIX_NEW(pmix_pstat_sample_t);
+    if (NULL == s) {
+        return;
+    }
+    s->repeat = true;
+    submit(op, s, user);
+}
+
+/* Report a sample, and give up the caller's hold on it */
+static void deliver(pmix_pstat_sample_t *s)
+{
+    pmix_pstat_op_t *op = s->op;
+    pmix_info_t *results;
+    size_t nresults;
+    pmix_status_t rc;
+
+    op->sampling = false;
+    if (s->repeat) {
+        if (op->ended || pmix_atomic_check_bool(&pmix_globals.progress_thread_stopped)) {
+            /* nobody wants it any more */
+        } else if (PMIX_SUCCESS != s->status && PMIX_ERR_PARTIAL_SUCCESS != s->status) {
+            PMIX_ERROR_LOG(s->status);
+        } else if (NULL != s->results) {
+            rc = PMIx_Notify_event(op->eventcode, &pmix_globals.myid, PMIX_RANGE_CUSTOM,
+                                   s->results, s->nresults, notified, s);
+            if (PMIX_SUCCESS == rc) {
+                return;
+            }
+            PMIX_ERROR_LOG(rc);
+        }
+        PMIX_RELEASE(s);
+        return;
+    }
+
+    if (0 < op->rate && !op->ended) {
+        if (PMIX_SUCCESS == s->status || PMIX_ERR_PARTIAL_SUCCESS == s->status) {
+            PMIX_PSTAT_OP_START(op, op->rate, tick);
+        } else {
+            pmix_pstat_base_end(op);
+        }
+    }
+    results = s->results;
+    nresults = s->nresults;
+    s->results = NULL;
+    s->nresults = 0;
+    s->cbfunc(s->status, results, nresults, s->cbdata);
+    PMIX_RELEASE(s);
+}
+
+/* This sample is not with the user's thread any more */
+static pmix_pstat_user_t *not_running(pmix_pstat_sample_t *s)
+{
+    pmix_pstat_user_t *user = find_user(s->op->uid, false);
+
+    if (NULL != user && s == user->running) {
+        user->running = NULL;
+        PMIX_RELEASE(s);
+    }
+    return user;
+}
+
+/* the user's thread is done with a sample */
+static void sample_taken(void *arg)
+{
+    pmix_pstat_sample_t *s = (pmix_pstat_sample_t *) arg;
+    pmix_pstat_user_t *user = not_running(s);
+
+    PMIX_RETAIN(s);
+    deliver(s);
+    /* in a shutdown nothing more is started - see pmix_pstat_base_stop() */
+    if (NULL != user && !pmix_atomic_check_bool(&pmix_globals.progress_thread_stopped)) {
+        next_sample(user);
+    }
+}
+
+static void drop_sample(void *arg)
+{
+    pmix_pstat_sample_t *s = (pmix_pstat_sample_t *) arg;
+
+    if (!s->taken) {
+        /* The library is shutting down, and it never had its turn. One
+         * that did is answered by pmix_pstat_base_stop() if it is not over:
+         * this is then its own thread */
+        (void) not_running(s);
+        PMIX_RETAIN(s);
+        s->status = PMIX_ERR_NOT_AVAILABLE;
+        deliver(s);
+    }
+    PMIX_RELEASE(s);
+}
+
+/* Give a user's thread the next sample waiting, if it has none now. A user
+ * with nothing left is forgotten, so do not touch "user" after this */
+static void next_sample(pmix_pstat_user_t *user)
+{
+    pmix_pstat_sample_t *s;
+    pmix_pstat_op_t *op;
+    pmix_status_t rc;
+
+    while (NULL == user->running) {
+        s = (pmix_pstat_sample_t *) pmix_list_remove_first(&user->waiting);
+        if (NULL == s) {
+            pmix_list_remove_item(&pmix_pstat_base.users, &user->super);
+            PMIX_RELEASE(user);
+            return;
+        }
+        op = s->op;
+        rc = PMIX_SUCCESS;
+        if (s->repeat && op->ended) {
+            op->sampling = false;
+            PMIX_RELEASE(s);
+            continue;
+        }
+        if (!s->repeat && op->procs) {
+            /* which processes, and which of them the requester may see */
+            rc = pmix_pstat_base_targets(&op->requestor, s->directives, s->ndirs, &op->targets);
+        }
+        if (PMIX_SUCCESS == rc) {
+            /* deliver() may be reached before this returns to us only on
+             * the progress thread, which is where we are */
+            PMIX_RETAIN(s);
+            user->running = s;
+            rc = pmix_user_worker_submit(user->uid, PMIX_USER_WORKER_SAMPLES, take_sample,
+                                         sample_taken, drop_sample, s);
+            if (PMIX_SUCCESS == rc) {
+                return;
+            }
+            user->running = NULL;
+            PMIX_RELEASE(s);
+        }
+        s->status = rc;
+        deliver(s);
+    }
+}
+
+/* on the progress thread, to start what was asked for once its caller has
+ * returned */
+static void start_user(int sd, short args, void *cbdata)
+{
+    pmix_shift_caddy_t *cd = (pmix_shift_caddy_t *) cbdata;
+    pmix_pstat_user_t *user;
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    user = find_user((uid_t) cd->sessionid, false);
+    if (NULL != user) {
+        next_sample(user);
+    }
+    PMIX_RELEASE(cd);
+}
+
+static void submit(pmix_pstat_op_t *op, pmix_pstat_sample_t *s, pmix_pstat_user_t *user)
+{
+    pmix_shift_caddy_t *cd;
+
+    PMIX_RETAIN(op);
+    s->op = op;
+    op->sampling = true;
+    pmix_list_append(&user->waiting, &s->super);
+    if (NULL == user->running) {
+        cd = PMIX_NEW(pmix_shift_caddy_t);
+        cd->sessionid = (uint32_t) op->uid; /* the one uint32_t it has */
+        PMIX_THREADSHIFT(cd, start_user);
+    }
+}
+
+pmix_status_t pmix_pstat_base_start(pmix_pstat_op_t *op, pmix_pstat_base_collect_fn_t collect,
+                                    const pmix_info_t directives[], size_t ndirs,
+                                    pmix_pstat_base_cbfunc_t cbfunc, void *cbdata)
+{
+    pmix_pstat_sample_t *s;
+    pmix_pstat_user_t *user;
+    pmix_peer_t *peer;
+    bool host;
+    gid_t gid;
+
+    op->collect = collect;
+    if (NULL != pmix_globals.hostname) {
+        op->hostname = strdup(pmix_globals.hostname);
+    }
+    op->nodeid = pmix_globals.nodeid;
+    /* A requester that cannot be told is refused where that matters, when
+     * the processes it may see are looked up. The rest is on our own
+     * thread */
+    if (PMIX_SUCCESS != pmix_server_access_requester(&op->requestor, directives, ndirs, &peer,
+                                                     &host, &op->uid, &gid)) {
+        op->uid = geteuid();
+    }
+    user = find_user(op->uid, true);
+    s = (NULL == user) ? NULL : PMIX_NEW(pmix_pstat_sample_t);
+    if (NULL == s) {
+        PMIX_RELEASE(op);
+        return PMIX_ERR_NOMEM;
+    }
+    if (PMIX_COUNT_LIMIT <= pmix_list_get_size(&user->waiting)) {
+        PMIX_RELEASE(s);
+        PMIX_RELEASE(op);
+        return PMIX_ERR_OUT_OF_RESOURCE;
+    }
+    s->directives = directives;
+    s->ndirs = ndirs;
+    s->cbfunc = cbfunc;
+    s->cbdata = cbdata;
+    submit(op, s, user);
+    if (0 < op->rate) {
+        /* from here on it can be cancelled, and ends with its requester */
+        pmix_list_append(&pmix_pstat_base.ops, &op->super);
+    } else {
+        /* the sample has the one reference that is needed */
+        PMIX_RELEASE(op);
+    }
+    return PMIX_SUCCESS;
+}
+
+void pmix_pstat_base_stop(void)
+{
+    pmix_pstat_sample_t *s;
+    pmix_pstat_user_t *user;
+
+    while (0 < pmix_list_get_size(&pmix_pstat_base.ops)) {
+        pmix_pstat_base_end((pmix_pstat_op_t *) pmix_list_get_first(&pmix_pstat_base.ops));
+    }
+    while (NULL != (user = (pmix_pstat_user_t *) pmix_list_remove_first(&pmix_pstat_base.users))) {
+        s = user->running;
+        if (NULL != s) {
+            /* pmix_user_worker_finalize() gave up on it. What the thread
+             * finds is dropped, and it does not touch these */
+            if (!s->repeat) {
+                s->cbfunc(PMIX_ERR_NOT_AVAILABLE, NULL, 0, s->cbdata);
+            }
+            user->running = NULL;
+            PMIX_RELEASE(s);
+        }
+        while (NULL != (s = (pmix_pstat_sample_t *) pmix_list_remove_first(&user->waiting))) {
+            s->status = PMIX_ERR_NOT_AVAILABLE;
+            deliver(s);
+        }
+        PMIX_RELEASE(user);
+    }
+}
+
+void pmix_pstat_base_end(pmix_pstat_op_t *op)
+{
+    op->ended = true;
+    if (op->active) {
+        pmix_event_del(&op->ev);
+        op->active = false;
+    }
+    pmix_list_remove_item(&pmix_pstat_base.ops, &op->super);
+    PMIX_RELEASE(op);
 }

@@ -771,8 +771,11 @@ static void server_teardown(void)
     pmix_output_verbose(2, pmix_server_globals.base_output,
                         "pmix:server finalize complete");
 
-    /* finalize the class/object system */
-    pmix_class_finalize();
+    /* finalize the class/object system, unless a user's thread is still
+     * held by work with objects of its own to release */
+    if (!pmix_user_worker_left()) {
+        pmix_class_finalize();
+    }
 }
 
 /* Store one of init's own keys in the local datastore, on the progress

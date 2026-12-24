@@ -181,7 +181,8 @@ Action-specific directives (placed in the ``directives`` array) include:
   on its server - 16 by default, set by the ``pstat_base_max_monitors_per_peer``
   MCA parameter - and one beyond the limit fails with
   ``PMIX_ERR_OUT_OF_RESOURCE``. A repeating request stops counting against the
-  limit when it is cancelled or the process disconnects.
+  limit when it is cancelled or the process disconnects. A report is skipped
+  if the server has not finished collecting the one before it.
 * ``PMIX_MONITOR_TARGET_PROCS`` (pmix_data_array_t*) |mdash| array of process IDs
   identifying the processes to be monitored. A rank of
   ``PMIX_RANK_WILDCARD`` includes every process of that namespace. Each
@@ -438,6 +439,9 @@ was accepted for processing; the final status and any data are delivered to
 ``cbfunc``.
 
 * ``PMIX_SUCCESS`` |mdash| the request was processed successfully.
+* ``PMIX_ERR_PARTIAL_SUCCESS`` |mdash| the request covers more processes than one
+  answer holds, which is 65536 on each node. The results are those that were
+  collected.
 * ``PMIX_ERR_BAD_PARAM`` |mdash| an invalid argument was supplied |mdash| for
   example, a ``NULL`` ``monitor``, or a server attempting to use
   ``PMIX_SEND_HEARTBEAT``.
@@ -447,7 +451,8 @@ was accepted for processing; the final status and any data are delivered to
   instead. See `WHICH PROCESSES ARE MONITORED`_ and :doc:`/hosts/access-control`.
 * ``PMIX_ERR_OUT_OF_RESOURCE`` |mdash| the caller already holds the most
   liveness monitors it may (see `LIVENESS MONITORS`_), or the most repeating
-  resource-usage requests (see ``PMIX_MONITOR_RESOURCE_RATE``).
+  resource-usage requests (see ``PMIX_MONITOR_RESOURCE_RATE``), or 65536
+  resource-usage requests of the caller's user are waiting on the server.
 * ``PMIX_ERR_NOT_SUPPORTED`` |mdash| the request involves other nodes but the host
   environment provides no monitoring support.
 * ``PMIX_ERR_UNREACH`` |mdash| the caller is not a server and its local PMIx server

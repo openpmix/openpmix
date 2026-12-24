@@ -34,7 +34,11 @@ BEGIN_C_DECLS
  *
  *  - it touches no library state: no lists, objects or globals of ours,
  *    only what "arg" holds;
- *  - "arg" is plain allocated memory, not a PMIx object. */
+ *  - "arg" is plain allocated memory, not a PMIx object;
+ *  - it is code of libpmix, not of a component.
+ *
+ * Resource usage is the exception to the last two, and what it takes is
+ * done where the library is torn down - see pmix_user_worker_left(). */
 
 typedef enum {
     PMIX_USER_WORKER_FILES = 0,   /* output files and cleanup */
@@ -86,6 +90,11 @@ PMIX_EXPORT void pmix_user_worker_flush(uid_t uid, pmix_user_worker_kind_t kind,
  * is let go. Called with the progress thread stopped; more work may be
  * submitted afterwards. */
 PMIX_EXPORT void pmix_user_worker_finalize(void);
+
+/* Is a thread still held by work that pmix_user_worker_finalize() gave up
+ * on? What that work uses must then stay: the component it is code of, and
+ * the classes of its objects */
+PMIX_EXPORT bool pmix_user_worker_left(void);
 
 /* TESTING ONLY. How many threads there are now, or with "busy" how many
  * pieces of work are not over */

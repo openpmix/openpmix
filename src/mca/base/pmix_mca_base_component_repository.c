@@ -47,6 +47,8 @@
 #include "src/util/pmix_basename.h"
 #include "src/util/pmix_show_help.h"
 
+bool pmix_mca_base_component_repository_keep = false;
+
 #if PMIX_HAVE_PDL_SUPPORT
 
 /*
@@ -370,7 +372,9 @@ pmix_mca_base_component_repository_release_internal(pmix_mca_base_component_repo
 
     /* Close the component (and potentially unload it from memory */
     if (ri->ri_dlhandle) {
-        pmix_pdl_close(ri->ri_dlhandle);
+        if (!pmix_mca_base_component_repository_keep) {
+            pmix_pdl_close(ri->ri_dlhandle);
+        }
         ri->ri_dlhandle = NULL;
     }
 }

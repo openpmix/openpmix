@@ -282,6 +282,19 @@ pmix_status_t pmix_user_worker_submit(uid_t uid, pmix_user_worker_kind_t kind,
     return PMIX_SUCCESS;
 }
 
+bool pmix_user_worker_left(void)
+{
+    worker_t *w;
+    bool left = false;
+
+    pthread_mutex_lock(&lock);
+    for (w = workers; NULL != w; w = w->next) {
+        left = left || (NULL != w->running && w->running->abandoned);
+    }
+    pthread_mutex_unlock(&lock);
+    return left;
+}
+
 int pmix_user_worker_count(bool busy_only)
 {
     worker_t *w;

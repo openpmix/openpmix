@@ -2119,8 +2119,11 @@ PMIX_EXPORT pmix_status_t PMIx_tool_finalize(void)
      * pointer would otherwise be left naming freed memory */
     pmix_client_globals.myserver = NULL;
 
-    /* finalize the class/object system */
-    pmix_class_finalize();
+    /* finalize the class/object system, unless a user's thread is still
+     * held by work with objects of its own to release */
+    if (!pmix_user_worker_left()) {
+        pmix_class_finalize();
+    }
 
     /* the library is fully down either way; "ret" only reports whether we
      * managed to tell our server about it */

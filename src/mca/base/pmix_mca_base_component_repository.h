@@ -122,6 +122,10 @@ PMIX_EXPORT int
 pmix_mca_base_component_repository_open(pmix_mca_base_framework_t *framework,
                                         pmix_mca_base_component_repository_item_t *ri);
 
+/* Leave components loaded when they are released: something may still be
+ * running code of one - see pmix_user_worker_left() */
+PMIX_EXPORT extern bool pmix_mca_base_component_repository_keep;
+
 /**
  * @brief Reduce the reference count of a component and dlclose it if necessary
  */

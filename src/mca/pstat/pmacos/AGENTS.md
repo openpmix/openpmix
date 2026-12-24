@@ -5,10 +5,10 @@ for macOS (Darwin): it samples resource-utilization statistics from a Mac
 using the native mach, libproc, sysctl, and IOKit interfaces — there is no
 `/proc` to read. Read the framework [`AGENTS.md`](../AGENTS.md) first —
 this file only covers what is specific to `pmacos`. The op object, the
-`op->cb` synchronous-vs-timer duality, the four spec structs, and the
+rules for where samples are taken, the four spec structs, and the
 parse helpers are all framework concepts described there. `pmacos` is the
 Darwin analog of [`plinux`](../plinux/AGENTS.md); the two never coexist (a
-given host builds exactly one of them), and its `query`/`update`/cancel
+given host builds exactly one of them), and its `query`/`collect`/cancel
 control flow is deliberately identical to `plinux`'s so only the four
 category readers differ.
 
@@ -18,7 +18,7 @@ category readers differ.
 |------|----------|
 | `pstat_pmacos.h` | Declares the component and module symbols. |
 | `pstat_pmacos_component.c` | Component struct + `pstat_pmacos_component_query`. |
-| `pstat_pmacos_module.c` | The module: `query`, the periodic `update`, and the four macOS `*_stat` readers. |
+| `pstat_pmacos_module.c` | The module: `query`, `collect`, and the four macOS `*_stat` readers. |
 | `configure.m4` | Gates the build to Apple/Darwin and links IOKit + CoreFoundation. |
 
 ## Component (`pstat_pmacos_component.c`)
@@ -43,9 +43,9 @@ run-time `#ifdef`.
 ## Module (`pstat_pmacos_module.c`)
 
 `init`/`finalize` are no-ops. `query`, `monitor_fields` and the periodic
-`update` are copied verbatim from `plinux` — they implement the framework
-contract (request dispatch, target resolution, the synchronous
-`op->cb` pass, the periodic timer/event path, and `PMIX_MONITOR_CANCEL`)
+`collect` are copied verbatim from `plinux` — they implement the framework
+contract (request dispatch, handing the op to `pmix_pstat_base_start()`,
+and `PMIX_MONITOR_CANCEL`)
 with no platform-specific content. All the macOS specifics live in the
 four readers, each of which appends one or more `PMIX_*_RESOURCE_USAGE`
 data arrays tagged with a `*_SAMPLE_TIME`, exactly like `plinux`.
@@ -57,7 +57,7 @@ platforms different behavior for the same request. That has happened:
 `plinux` came to destruct the array a failed `PMIx_Info_list_convert()`
 leaves behind, and this copy leaked it on every such path until the three
 were compared. The rules they encode — type-checking the monitor
-value, who owns the answer list on the synchronous path, why a reader's
+value, who owns the answer list, why a reader's
 `PMIX_ERR_NOT_FOUND` is skipped rather than fatal, why every
 `PMIx_Info_list_convert()` result is destructed after it is added, and
 why a refused `PMIx_Notify_event` releases its own caddy — are written up
@@ -73,7 +73,7 @@ drifted.
   that serves as the existence check: libproc stops answering for a pid
   the instant the process exits, and a periodic monitor samples processes
   that come and go, so a short read there returns `PMIX_ERR_NOT_FOUND`
-  and `update()` skips that target. The same record's `pbi_uid` must be
+  and `collect()` skips that target. The same record's `pbi_uid` must be
   the target's owner, and the start time is compared again once the
   sample is taken, since libproc has no handle that pins a process. This
   is the Darwin equivalent of

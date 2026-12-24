@@ -159,19 +159,19 @@ The path from the public call to the framework is:
    comparing the requested procs/nodes/pids against
    ``pmix_server_globals.clients`` and the local hostname/nodeid:
 
-   * purely local — call ``pmix_pstat.query(...)`` and return its results
-     directly;
+   * purely local — call ``pmix_pstat.query(...)`` and return the results
+     when they arrive;
    * purely remote — call ``pmix_host_server.monitor(...)`` (the host RM);
      if the host provides no monitor entry point, return
      ``PMIX_ERR_NOT_SUPPORTED``;
-   * both — call ``pmix_pstat.query`` for the local contribution, then
-     pass the request up to the host and *combine* the local results with
+   * both — call ``pmix_pstat.query`` for the local contribution and, once
+     that has arrived, pass the request up to the host and *combine* the local results with
      whatever the host returns (see ``hostcb`` / ``hostprocess``).
 
 #. **Into ``pstat``.** ``pmix_pstat.query`` is the selected component's
-   ``query`` function — the boundary into the framework. It is synchronous
-   and already on the progress thread, so it may read shared server state
-   directly.
+   ``query`` function — the boundary into the framework. It runs on the
+   progress thread, works out what was asked for, and returns; the results
+   come to a callback later.
 
 The framework itself is opened and a component selected during **server**
 startup, in ``pmix_server_init`` (``src/server/pmix_server.c``), right
@@ -220,8 +220,8 @@ Selection (``pstat_base_select.c``) is a textbook
 cache its module in the global ``pmix_pstat``, and call its ``init``.
 
 
-The request object and its two collection modes
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The request object and how it is sampled
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Each request becomes a ``pmix_pstat_op_t`` (defined in
 ``src/mca/pstat/base/base.h``) that records the target processes, the
@@ -233,24 +233,27 @@ monitor — a libevent timer and interval.
 A component's ``query`` fills the op (using the base parse helpers
 ``pmix_pstat_parse_procstats`` / ``_ndstats`` / ``_netstats`` /
 ``_dkstats`` to translate the requested-field array into the bool
-structs), builds the target processes with ``pmix_pstat_base_targets()``
-(see below), and then drives a single collection
-function, ``update()``, which runs in one of two modes distinguished by
-whether ``op->cb`` is set:
+structs) and hands it, with the component's ``collect`` function, to
+``pmix_pstat_base_start()``. From there the framework's base does the work:
 
-* **Synchronous (``op->cb != NULL``).** ``query`` points ``op->cb`` at a
-  stack callback object holding an info-list builder, calls ``update()``
-  directly, and converts the accumulated list into the ``*results`` array
-  returned to the caller. This produces the immediate answer for a
-  one-shot request — and the *first* sample of a periodic one.
+#. The sample waits for its turn. Each user has one sample under way at a
+   time, on a thread of its own, so requests of one user do not hold up the
+   server or the requests of others.
 
-* **Periodic (``op->cb == NULL``).** When a rate was given, ``query``
-  appends the op to ``pmix_pstat_base.ops`` and arms the timer
-  (``PMIX_PSTAT_OP_START``). Each time the timer fires, the *same*
-  ``update()`` runs with ``op->cb == NULL``: it builds a fresh result,
-  and instead of returning it, delivers it asynchronously with
-  ``PMIx_Notify_event(op->eventcode, ...)`` targeted at the requestor,
-  then re-arms the timer.
+#. When its turn comes, the progress thread looks up the target processes
+   with ``pmix_pstat_base_targets()`` (see below), and the user's thread
+   then runs ``collect``, which reads the statistics.
+
+#. Back on the progress thread, the results go to the caller. If a rate was
+   given, the timer is started (``PMIX_PSTAT_OP_START``).
+
+#. Each time the timer fires, another sample is taken in the same way and
+   delivered with ``PMIx_Notify_event(op->eventcode, ...)`` targeted at the
+   requestor. If the last sample is not finished by then, that turn is
+   skipped.
+
+One sample covers at most 65536 processes. A request that covers more is
+answered with those, and with a status of ``PMIX_ERR_PARTIAL_SUCCESS``.
 
 Which processes are sampled, and for whom
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -278,15 +281,12 @@ process reported about itself is used.
 
 A periodic monitor ends when the process that asked for it disconnects.
 
-A one-shot op is released immediately after the synchronous pass; a
-periodic op lives on ``pmix_pstat_base.ops`` until a
-``PMIX_MONITOR_CANCEL`` naming its ``PMIX_MONITOR_ID`` removes and
-releases it (which also deletes the timer).
+A one-shot op is released once its results have been delivered; a periodic
+op lives on ``pmix_pstat_base.ops`` until a ``PMIX_MONITOR_CANCEL`` naming
+its ``PMIX_MONITOR_ID`` ends it.
 
-By default the periodic timer runs on the library's main progress thread.
-Setting the framework MCA parameter ``pstat_base_use_separate_thread``
-moves sampling onto a dedicated ``"PSTAT"`` progress thread so it cannot
-perturb the main thread.
+The framework MCA parameter ``pstat_base_use_separate_thread`` is still
+accepted and has no effect.
 
 
 Where the numbers come from
@@ -303,7 +303,8 @@ The ``plinux`` component reads the kernel's ``/proc`` filesystem:
    * - per-process
      - ``/proc/<pid>/stat`` (cmd, state, CPU time via ``HZ``, priority,
        thread count, processor), ``/proc/<pid>/status``
-       (VmPeak/VmSize/VmRSS), ``/proc/<pid>/smaps`` (summed Pss)
+       (VmPeak/VmSize/VmRSS), ``/proc/<pid>/smaps`` (summed Pss, read only if
+       ``PMIX_PROC_PSS`` is wanted)
    * - node
      - ``/proc/loadavg`` (load averages), ``/proc/meminfo`` (memory/swap)
    * - disk
@@ -354,14 +355,13 @@ during development::
 Threading
 ---------
 
-Everything in ``pstat`` runs on a PMIx progress thread. ``query`` is
-reached only through the thread-shift performed by the monitor API, so a
-component may touch ``pmix_server_globals.clients`` and other shared
-server state directly. Periodic ``update()`` calls fire from the same
-event base (the main progress thread, or the dedicated ``"PSTAT"`` thread
-if ``pstat_base_use_separate_thread`` is set). Result arrays are assembled
-with the ``PMIx_Info_list_*`` builder helpers, and periodic samples are
-delivered with the standard ``PMIx_Notify_event`` mechanism.
+``query``, the timers and the delivery of results run on the library's
+progress thread. ``query`` is reached only through the thread-shift performed
+by the monitor API. A component's ``collect`` function runs on the thread of
+the requester's user, and so uses only the request it was given and no other
+state of the library. Result arrays are assembled with the
+``PMIx_Info_list_*`` builder helpers, and periodic samples are delivered with
+the standard ``PMIx_Notify_event`` mechanism.
 
 
 Summary
@@ -376,8 +376,8 @@ Summary
   ``pmacos`` the native interfaces on macOS, and ``pfreebsd`` the
   ``sysctl`` records on FreeBSD; ``test`` returns canned values
   everywhere else; an *unsupported* stub covers "no component."
-* A ``pmix_pstat_op_t`` drives both one-shot collection (synchronous,
-  results returned) and periodic monitoring (timer-driven, results pushed
-  as events), distinguished by the ``op->cb`` field.
+* A ``pmix_pstat_op_t`` drives both one-shot collection (results returned)
+  and periodic monitoring (timer-driven, results pushed as events). Either
+  way the statistics are read on a thread of the requester's user.
 * Results are returned as ``PMIX_*_RESOURCE_USAGE`` data arrays, uniform
   across components and nodes.
