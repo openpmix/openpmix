@@ -1076,6 +1076,133 @@ static void test_null_key(void)
     pmix_host_server.direct_modex = NULL;
 }
 
+/* a requester with an identity of its own, so that what is counted for it
+ * is not counted for this server */
+static pmix_peer_t *requester(pmix_rank_t rank)
+{
+    pmix_peer_t *peer = PMIX_NEW(pmix_peer_t);
+
+    PMIX_RETAIN(pmix_globals.mypeer->nptr);
+    peer->nptr = pmix_globals.mypeer->nptr;
+    memcpy(&peer->proc_type, &pmix_globals.mypeer->proc_type, sizeof(pmix_proc_type_t));
+    peer->info = PMIX_NEW(pmix_rank_info_t);
+    peer->info->pname.nspace = strdup(pmix_globals.mypeer->info->pname.nspace);
+    peer->info->pname.rank = rank;
+    peer->info->uid = pmix_globals.mypeer->info->uid;
+    peer->info->gid = pmix_globals.mypeer->info->gid;
+    return peer;
+}
+
+static void nothing(int sd, short args, void *cbdata)
+{
+    landrun_t *l = (landrun_t *) cbdata;
+
+    (void) sd;
+    (void) args;
+    PMIX_WAKEUP_THREAD(&l->lock);
+}
+
+/* what the progress thread is doing now is over */
+static void progress_barrier(void)
+{
+    landrun_t l;
+
+    memset(&l, 0, sizeof(l));
+    PMIX_CONSTRUCT_LOCK(&l.lock);
+    PMIX_THREADSHIFT(&l, nothing);
+    PMIX_WAIT_THREAD(&l.lock);
+    PMIX_DESTRUCT_LOCK(&l.lock);
+}
+
+/* a get that is to time out after a second, and has */
+static bool timed_out_get(pmix_peer_t *peer, bool with_host)
+{
+    pmix_dmdx_local_t *lcd;
+    pmix_info_t tmo;
+    pmix_status_t rc;
+    int n, secs = 1;
+
+    PMIX_INFO_LOAD(&tmo, PMIX_TIMEOUT, &secs, PMIX_INT);
+    rc = do_get_as(peer, GETUT_NSPACE, 1, "getut.never", &tmo, 1);
+    PMIX_INFO_DESTRUCT(&tmo);
+    if (PMIX_SUCCESS != rc || cb_fired || nothing_parked()) {
+        return false;
+    }
+    if (with_host) {
+        /* as when the job's registration showed the target to be elsewhere */
+        lcd = (pmix_dmdx_local_t *) pmix_list_get_last(&pmix_server_globals.local_reqs);
+        lcd->requested = true;
+    }
+    for (n = 0; n < 1000 && !cb_fired; n++) {
+        usleep(10000);
+    }
+    /* the rest of what the timer does follows the callback */
+    progress_barrier();
+    return cb_fired && PMIX_ERR_TIMEOUT == cb_status;
+}
+
+/* What waits for a requester goes with it, and there is a limit to it */
+static void test_waiting(void)
+{
+    pmix_peer_t *p1 = requester(11), *p2 = requester(12);
+    pmix_dmdx_local_t *lcd;
+    pmix_status_t rc;
+    int n;
+
+    rc = do_get_as(p1, GETUT_NSPACE, 1, "getut.never", NULL, 0);
+    report("waiting: a get that has to wait is counted for its requester",
+           PMIX_SUCCESS == rc && !cb_fired && 1 == p1->info->ngets);
+    pmix_server_purge_events(p2, NULL, PMIX_ERR_LOST_CONNECTION);
+    report("waiting: another process leaving does not end it",
+           !cb_fired && 1 == parked_requesters());
+    pmix_server_purge_events(p1, NULL, PMIX_ERR_LOST_CONNECTION);
+    report("waiting: the requester leaving does",
+           cb_fired && 0 == p1->info->ngets && nothing_parked());
+
+    report("waiting: a get times out", timed_out_get(p1, false));
+    report("waiting: and leaves nothing behind", nothing_parked() && 0 == p1->info->ngets);
+
+    report("waiting: a get the host has times out", timed_out_get(p1, true));
+    report("waiting: its record stays, and stays counted",
+           !nothing_parked() && 0 == parked_requesters() && 1 == p1->info->ngets);
+    rc = do_get_as(p1, GETUT_NSPACE, 1, "getut.never", NULL, 0);
+    report("waiting: asking again joins that record",
+           PMIX_SUCCESS == rc && 1 == pmix_list_get_size(&pmix_server_globals.local_reqs) &&
+           1 == parked_requesters() && 1 == p1->info->ngets);
+    pmix_server_purge_events(p1, NULL, PMIX_ERR_LOST_CONNECTION);
+    report("waiting: the requester leaving ends that too",
+           nothing_parked() && 0 == p1->info->ngets);
+    report("waiting: a second one the host has times out", timed_out_get(p1, true));
+    pmix_server_purge_events(p1, NULL, PMIX_ERR_LOST_CONNECTION);
+    report("waiting: the requester leaving ends a record with no request",
+           nothing_parked() && 0 == p1->info->ngets);
+
+    report("waiting: a third one the host has times out", timed_out_get(p1, true));
+    lcd = (pmix_dmdx_local_t *) pmix_list_get_last(&pmix_server_globals.local_reqs);
+    /* as the host does until it answers */
+    PMIX_RETAIN(lcd);
+    pmix_server_fail_local_reqs(lcd, PMIX_ERR_LOST_CONNECTION);
+    report("waiting: it is not counted once its target has left",
+           nothing_parked() && 0 == p1->info->ngets && NULL == lcd->holder);
+    PMIX_RELEASE(lcd);
+
+    pmix_server_globals.count_limit = 3;
+    for (n = 0, rc = PMIX_SUCCESS; PMIX_SUCCESS == rc && n < 10; n++) {
+        rc = do_get_as(p1, GETUT_NSPACE, 1, "getut.never", NULL, 0);
+    }
+    report("waiting: a process has a limit, and is told when it is there",
+           4 == n && PMIX_ERR_OUT_OF_RESOURCE == rc && 3 == parked_requesters());
+    report("waiting: another process has its own",
+           PMIX_SUCCESS == do_get_as(p2, GETUT_NSPACE, 1, "getut.never", NULL, 0));
+    pmix_server_globals.count_limit = PMIX_COUNT_LIMIT;
+    pmix_server_purge_events(p1, NULL, PMIX_ERR_LOST_CONNECTION);
+    pmix_server_purge_events(p2, NULL, PMIX_ERR_LOST_CONNECTION);
+    report("waiting: nothing is left of either", nothing_parked());
+
+    PMIX_RELEASE(p1);
+    PMIX_RELEASE(p2);
+}
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
@@ -1322,6 +1449,8 @@ int main(int argc, char **argv)
     test_departures();
 
     test_null_key();
+
+    test_waiting();
 
     /* --- a request still parked when the server finalizes ----------- */
     /* Same target as the IMMEDIATE case above, but willing to wait: rank 0

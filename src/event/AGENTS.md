@@ -452,7 +452,11 @@ Do not confuse them:
   may hold at most `pmix_max_events_per_source` entries - a quarter of
   `pmix_max_events` by default - and an event from a source at that
   limit replaces the source's own oldest entry, whether or not the
-  cache is full. Entries are checked out (and
+  cache is full. Their memory is limited too (`make_room()`): 16 MB in
+  all, and in a server a quarter of that for the events raised by any one
+  user, whatever jobs they came from. An event larger than that is
+  delivered but not cached, and so is one whose size cannot be told
+  (`event_size()`). Entries are checked out (and
   released) when all custom targets have been notified, on eviction,
   when the self-started tool that generated them leaves (`from_tool`,
   below), and - outside a server only - when replayed to a new local

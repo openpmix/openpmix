@@ -118,6 +118,11 @@ typedef struct {
     uid_t uid;
     gid_t gid;
     pmix_nspace_t reqns;
+    /* The host still owes an answer, but nobody waits for it: the last
+     * requester's time ran out. It stays in that process's ngets - this is
+     * that process, retained - until the answer comes, the process goes, or
+     * another request joins */
+    pmix_rank_info_t *holder;
 } pmix_dmdx_local_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_dmdx_local_t);
 
@@ -126,6 +131,8 @@ typedef struct {
     pmix_event_t ev;
     bool event_active;
     pmix_dmdx_local_t *lcd;
+    /* the requester, retained: this is in its rank's ngets */
+    pmix_peer_t *peer;
     char *key;
     /* the PMIX_DATA_SCOPE this requester gave, or PMIX_SCOPE_UNDEF. A
      * parked request is answered with it - not with the scope of the data
@@ -160,13 +167,19 @@ typedef struct {
 } pmix_regevents_info_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_regevents_info_t);
 
-typedef struct {
+/* output held for a tool or client that has yet to ask for it. Releasing
+ * one takes it out of its job's account - see pmix_server_iof.c */
+typedef struct pmix_iof_cache_t {
     pmix_list_item_t super;
     pmix_proc_t source;
     pmix_iof_channel_t channel;
     pmix_byte_object_t *bo;
     pmix_info_t *info;
     size_t ninfo;
+    size_t size;                    // the memory it holds
+    struct pmix_iof_job_t *job;     // the account it is in, or NULL
+    struct pmix_iof_cache_t *older; // the same job's, before and after it
+    struct pmix_iof_cache_t *newer;
 } pmix_iof_cache_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_iof_cache_t);
 
@@ -205,6 +218,9 @@ typedef struct {
     pmix_list_t psets;  // list of known psets and memberships
     pmix_list_t sessions; // pmix_server_session_t: the sessions the host registered
     size_t max_iof_cache; // max number of IOF messages to cache
+    size_t max_iof_cache_bytes; // memory they may hold, a quarter of it for any one job [0 = no limit]
+    int iof_ended_hold;         // seconds the output of a job that ended is kept
+    size_t count_limit;         // PMIX_COUNT_LIMIT, except in a test
     size_t max_event_regs_per_peer; // event registration entries one peer may hold [0 = no limit]
     size_t max_iof_reqs_per_peer;   // IOF pull requests one peer may hold [0 = no limit]
     size_t max_invites_per_peer;    // unresolved invitations one peer may lead [0 = no limit]
@@ -314,6 +330,17 @@ PMIX_EXPORT pmix_status_t pmix_pending_resolve(pmix_namespace_t *nptr, pmix_rank
  * its own reference on the tracker and owns the server caddy of the client
  * waiting behind it, so a caller that simply releases the tracker leaks
  * both and leaves those clients waiting forever. */
+/* Answer and drop the gets a departed peer - or every connection of proc,
+ * which can name a whole namespace - was waiting on */
+PMIX_EXPORT void pmix_server_drop_gets(pmix_peer_t *peer, const pmix_proc_t *proc,
+                                       pmix_status_t status);
+
+/* The two halves of the account of cached output: take an entry that is
+ * being released out of it, and note that a job has ended, so that what is
+ * left of its output goes after pmix_server_globals.iof_ended_hold */
+PMIX_EXPORT void pmix_server_iof_uncache(pmix_iof_cache_t *iof);
+PMIX_EXPORT void pmix_server_iof_job_ended(const char *nspace);
+
 PMIX_EXPORT void pmix_server_fail_local_reqs(pmix_dmdx_local_t *lcd,
                                              pmix_status_t status);
 
@@ -1078,6 +1105,13 @@ PMIX_EXPORT extern pmix_server_module_t pmix_host_server;
 PMIX_EXPORT void pmix_server_set_host_module(const pmix_server_module_t *module,
                                              size_t modsize);
 PMIX_EXPORT extern pmix_server_globals_t pmix_server_globals;
+
+/* Has this process as many of something as it may? "held" is one of the
+ * counts in its pmix_rank_info_t */
+static inline bool pmix_server_at_limit(size_t held)
+{
+    return pmix_server_globals.count_limit <= held;
+}
 
 static inline pmix_peer_t* pmix_get_peer_object(const pmix_proc_t *proc)
 {

@@ -22,6 +22,8 @@
 
 #include "src/include/pmix_config.h"
 
+#include <pthread.h>
+
 #include "pmix_common.h"
 #include "src/include/pmix_socket_errno.h"
 #include "src/include/pmix_stdint.h"
@@ -128,9 +130,14 @@ static void cfcon(pmix_cleanup_file_t *p)
     p->path = NULL;
     p->uid = (uid_t) -1;
     p->gid = (gid_t) -1;
+    p->holder = NULL;
 }
 static void cfdes(pmix_cleanup_file_t *p)
 {
+    if (NULL != p->holder) {
+        --p->holder->ncleanups;
+        PMIX_RELEASE(p->holder);
+    }
     if (NULL != p->path) {
         free(p->path);
     }
@@ -145,9 +152,14 @@ static void cdcon(pmix_cleanup_dir_t *p)
     p->leave_topdir = false;
     p->uid = (uid_t) -1;
     p->gid = (gid_t) -1;
+    p->holder = NULL;
 }
 static void cddes(pmix_cleanup_dir_t *p)
 {
+    if (NULL != p->holder) {
+        --p->holder->ncleanups;
+        PMIX_RELEASE(p->holder);
+    }
     if (NULL != p->path) {
         free(p->path);
     }
@@ -421,6 +433,9 @@ static void info_con(pmix_rank_info_t *info)
     info->modex_dropped = false;
     PMIX_CONSTRUCT(&info->modex_marks, pmix_list_t);
     info->grow_epoch = 0;
+    info->ngets = 0;
+    info->ncleanups = 0;
+    info->ngroups = 0;
 }
 static void info_des(pmix_rank_info_t *info)
 {
@@ -870,17 +885,9 @@ PMIX_EXPORT PMIX_CLASS_INSTANCE(pmix_query_caddy_t,
 static void ncon(pmix_notify_caddy_t *p)
 {
     p->proxy = false;
+    p->size = 0;
+    p->order = 0;
     PMIX_CONSTRUCT_LOCK(&p->lock);
-#if defined(__linux__) && PMIX_HAVE_CLOCK_GETTIME
-    struct timespec tp;
-    (void) clock_gettime(CLOCK_MONOTONIC, &tp);
-    p->ts = tp.tv_sec;
-#else
-    /* Fall back to gettimeofday() if we have nothing else */
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    p->ts = tv.tv_sec;
-#endif
     p->room = -1;
     p->status = PMIX_SUCCESS;
     memset(p->source.nspace, 0, PMIX_MAX_NSLEN + 1);
@@ -952,9 +959,14 @@ static void grcon(pmix_group_t *p)
     p->members = NULL;
     p->nmbrs = 0;
     p->notterm = false;
+    p->holder = NULL;
 }
 static void grdes(pmix_group_t *p)
 {
+    if (NULL != p->holder) {
+        --p->holder->ngroups;
+        PMIX_RELEASE(p->holder);
+    }
     if (NULL != p->grpid) {
         free(p->grpid);
         p->grpid = NULL;
@@ -990,6 +1002,7 @@ typedef struct {
     size_t ndirs;
     const char **ignores; /* sorted */
     size_t nignores;
+    size_t nheld;         /* how many paths epilog_hold() has for it */
     char *strings;        /* what all of the above point into */
     pmix_user_gate_t *gate; /* progress thread only */
 } epilog_walk_t;
@@ -1102,10 +1115,82 @@ static void epilog_done(void *arg)
     pmix_user_gate_drop(((epilog_walk_t *) arg)->gate);
 }
 
+/* The paths each user's walks hold, for those that have any. An entry is
+ * off its process's count once its walk has been handed out, and a walk can
+ * be held up for as long as the file system it is on. The last reference to
+ * a walk can go on its own thread, hence the lock. */
+typedef struct epilog_held_t {
+    struct epilog_held_t *next;
+    uid_t uid;
+    size_t npaths;
+} epilog_held_t;
+static epilog_held_t *epilog_held = NULL;
+static pthread_mutex_t epilog_held_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static bool epilog_hold(uid_t uid, size_t npaths)
+{
+    epilog_held_t *h;
+
+    pthread_mutex_lock(&epilog_held_lock);
+    for (h = epilog_held; NULL != h && uid != h->uid; h = h->next) {
+        continue;
+    }
+    if (NULL == h) {
+        h = (epilog_held_t *) calloc(1, sizeof(epilog_held_t));
+        if (NULL != h) {
+            h->uid = uid;
+            h->next = epilog_held;
+            epilog_held = h;
+        }
+    }
+    if (NULL != h) {
+        h->npaths += npaths;
+    }
+    pthread_mutex_unlock(&epilog_held_lock);
+    return (NULL != h);
+}
+
+static void epilog_let_go(uid_t uid, size_t npaths)
+{
+    epilog_held_t *h, **p;
+
+    pthread_mutex_lock(&epilog_held_lock);
+    for (p = &epilog_held; NULL != (h = *p); p = &h->next) {
+        if (uid == h->uid) {
+            h->npaths -= npaths;
+            if (0 == h->npaths) {
+                *p = h->next;
+                free(h);
+            }
+            break;
+        }
+    }
+    pthread_mutex_unlock(&epilog_held_lock);
+}
+
+size_t pmix_epilog_under_way(uid_t uid)
+{
+    epilog_held_t *h;
+    size_t npaths = 0;
+
+    pthread_mutex_lock(&epilog_held_lock);
+    for (h = epilog_held; NULL != h; h = h->next) {
+        if (uid == h->uid) {
+            npaths = h->npaths;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&epilog_held_lock);
+    return npaths;
+}
+
 static void epilog_release(void *arg)
 {
     epilog_walk_t *w = (epilog_walk_t *) arg;
 
+    if (0 < w->nheld) {
+        epilog_let_go(w->uid, w->nheld);
+    }
     free(w->gids);
     free(w->files);
     free(w->dirs);
@@ -1190,6 +1275,12 @@ static void epilog_run_as(pmix_epilog_t *epi, uid_t uid, gid_t gid, pmix_user_ga
         }
     }
     qsort(w->ignores, w->nignores, sizeof(char *), path_cmp);
+    if (!epilog_hold(uid, w->nfiles + w->ndirs + w->nignores)) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        epilog_release(w);
+        return;
+    }
+    w->nheld = w->nfiles + w->ndirs + w->nignores;
 
     w->gate = gate;
     pmix_user_gate_hold(gate);

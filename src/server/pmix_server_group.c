@@ -1110,6 +1110,9 @@ reply:
              * participants are told the construct failed: answered as a
              * success, they would name a group whose record is another's */
             scd->status = PMIX_ERR_EXISTS;
+        } else if (PMIX_ERR_OUT_OF_RESOURCE == rc) {
+            /* a participant is in as many groups as it may be */
+            scd->status = rc;
         } else if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
         }
@@ -2020,9 +2023,10 @@ static void invite_broadcast(pmix_server_invite_t *inv)
     /* record it for our clients before they hear of it - see
      * pmix_server_grpmbr.c */
     rc = pmix_server_grp_record(inv->grpid, members, nmembers, inv->ctxid, false, true);
-    if (PMIX_ERR_EXISTS == rc) {
+    if (PMIX_ERR_EXISTS == rc || PMIX_ERR_OUT_OF_RESOURCE == rc) {
         /* a group formed under this ID while the invitation was out, and
-         * holds it here: the record said so. Abort for everyone who joined
+         * holds it here: the record said so. Or a member is in as many
+         * groups as it may be. Abort for everyone who joined
          * rather than announce a second group under the one ID - info[0]
          * already ranges them */
         while (1 < ninfo) {
@@ -2995,7 +2999,8 @@ pmix_status_t pmix_server_group(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
         return PMIX_ERR_NOT_SUPPORTED;
     }
 
-    if (PMIX_SERVER_MAX_GROUP_CALLS <= peer_group_calls(peer)) {
+    if (PMIX_SERVER_MAX_GROUP_CALLS <= peer_group_calls(peer) ||
+        (PMIX_GROUP_CONSTRUCT == op && pmix_server_at_limit(peer->info->ngroups))) {
         return PMIX_ERR_OUT_OF_RESOURCE;
     }
 

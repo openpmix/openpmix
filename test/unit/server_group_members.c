@@ -855,6 +855,36 @@ static void test_join(pmix_peer_t *a0, pmix_peer_t *a1, pmix_peer_t *a2, pmix_pe
     drain(b0);
 }
 
+/* a process may be in only so many groups */
+static void test_group_limit(pmix_peer_t *a0)
+{
+    pmix_proc_t mbrs[2];
+    size_t before = a0->info->ngroups;
+    pmix_status_t rc1, rc2, rc3;
+
+    PMIX_LOAD_PROCID(&mbrs[0], "grpmbr-elsewhere", 0);
+    PMIX_LOAD_PROCID(&mbrs[1], NS_A, 0);
+    pmix_server_globals.count_limit = before + 2;
+    rc1 = pmix_server_grp_record("lim-0", mbrs, 2, SIZE_MAX, false, false);
+    rc2 = pmix_server_grp_record("lim-1", mbrs, 2, SIZE_MAX, false, false);
+    rc3 = pmix_server_grp_record("lim-2", mbrs, 2, SIZE_MAX, false, false);
+    report("groups within the limit are held, and counted for a member here",
+           PMIX_SUCCESS == rc1 && PMIX_SUCCESS == rc2 && before + 2 == a0->info->ngroups);
+    report("a group past it is not",
+           PMIX_ERR_OUT_OF_RESOURCE == rc3 && NULL == pmix_server_grp_find("lim-2"));
+    report("a group already held is not counted again",
+           PMIX_SUCCESS == pmix_server_grp_record("lim-0", mbrs, 2, 5, false, false) &&
+           before + 2 == a0->info->ngroups);
+    report("a construct by that member is refused",
+           PMIX_ERR_OUT_OF_RESOURCE == do_group(a0, PMIX_GROUP_CONSTRUCT, "lim-3", &mbrs[1], 1) &&
+           !host_called);
+    pmix_server_grp_drop("lim-0");
+    report("a group that is gone is not counted", before + 1 == a0->info->ngroups);
+    pmix_server_grp_remove_member("lim-1", &mbrs[1]);
+    report("nor one its last member here has left", before == a0->info->ngroups);
+    pmix_server_globals.count_limit = PMIX_COUNT_LIMIT;
+}
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
@@ -893,6 +923,7 @@ int main(int argc, char **argv)
     test_host_events();
     test_participants(a1);
     test_collectives(a1);
+    test_group_limit(a0);
 
     a2 = make_client(NS_A, 2);
     a3 = make_client(NS_A, 3);

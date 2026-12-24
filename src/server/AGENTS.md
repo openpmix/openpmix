@@ -410,6 +410,21 @@ all count by walking the store, and all default to 1024, with 0 meaning
 no limit. Covered by `test/unit/server_events.c`,
 `test/unit/iof_pull_approval.c` and `test/unit/server_invite.c`.
 
+**So is whatever else a process can have the server hold.** The gets
+waiting for it, the paths it registered for cleanup (ignores included) and
+its groups are each kept to `pmix_server_globals.count_limit`, and so are
+the affected procs one event registration names. That is
+`PMIX_COUNT_LIMIT`, 65536: no application comes near it, so it is not a
+parameter, and only a test lowers it. The counts are `ngets`, `ncleanups`
+and `ngroups` in the rank's `pmix_rank_info_t`. What is counted retains that
+object and is taken off the count by its destructor, so no path that
+releases one can forget to. A path is counted once for each process or job
+it is registered with. It leaves the count when its removal is handed out,
+which can take as long as the file system it is on, so the paths being
+removed for the requester's user (`pmix_epilog_under_way()`) are added when
+a cleanup request is checked. A group is counted for the first of its
+members connected here (`group_holder()`).
+
 **An invitation goes with its leader.** `pmix_server_purge_events` -
 a peer that finalizes or loses its connection, or a proc the host
 deregisters - calls `pmix_server_grp_leader_departed`, which aborts every
@@ -2250,6 +2265,16 @@ locals are known) and `pmix_pending_resolve` (drains trackers when data
 lands or on commit). `get_timeout` fails a single waiting requester with
 `PMIX_ERR_TIMEOUT`.
 
+**A get goes with its requester.** `pmix_server_purge_events` calls
+`pmix_server_drop_gets()`, which answers every request of the peer or job
+that is leaving - the callback is also what releases its caddy - and takes a
+tracker nobody waits on any longer off `local_reqs`. A request that times
+out does the same, with one exception: a tracker the host has been asked
+about (`requested`) stays until the host answers or that requester leaves,
+so that asking again joins it instead of asking the host again. It stays
+counted for that process, through `holder`. Covered by `test_waiting` in
+`test/unit/server_get.c`.
+
 **`PMIX_LOAD_BUFFER` consumes the pointer it is handed**, NULLing the
 source and zeroing its length — that is what distinguishes it from
 `PMIX_LOAD_BUFFER_NON_DESTRUCT`. `_process_dmdx_reply` walks the returned
@@ -2990,7 +3015,8 @@ the defect, and the ordering case in that test fails when it does.
 ## IOF forwarding
 
 Standard-I/O forwarding is buffered through `pmix_server_globals.iof`
-(cache of `pmix_iof_cache_t`) with a `max_iof_cache` bound and an
+(cache of `pmix_iof_cache_t`) with bounds on its entries (`max_iof_cache`)
+and its memory (`max_iof_cache_bytes`), and an
 `iof_residuals` list for partial (pre-newline) bytes. `PMIx_server_IOF_deliver`
 is the public push; `pmix_server_iofreg` / `iofdereg` / `iofstdin` are
 the client-driven pull/registration commands. Note `pmix_server_process_iof`
@@ -3265,6 +3291,18 @@ list was empty, the eviction found nothing to remove, and the append ran
 anyway — after which the two were never equal again. Zero now means what
 it says (the bytes are dropped), and the test is `>=` so a bound of one
 behaves too.
+
+**Any one job may hold a quarter of the cache's memory.** `cache_output()`
+drops the job's own oldest output to stay within that, and the oldest of all
+to stay within the whole. What each job holds is in a `pmix_iof_job_t`,
+which exists while the job has output in the cache. The destructor of an
+entry takes it out of that account (`pmix_server_iof_uncache()`), so an
+entry is removed by taking it off the list and releasing it, as ever. Once
+the host deregisters the job, `pmix_server_iof_job_ended()` starts a timer,
+and what nobody asked for in `iof_ended_hold` seconds (120) goes. An account
+made after that, for output that came late, gets its timer when it is made.
+A new job of the same name has an account of its own. Covered by
+`test/unit/iof_pull_approval.c`.
 
 **The cache copy is the one place in this file where an unchecked
 allocation is not covered by the "the unpack screens a NULL destination"

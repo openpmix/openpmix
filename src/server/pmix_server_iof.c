@@ -253,6 +253,236 @@ static pmix_status_t deliver_targeted(const pmix_proc_t *source, pmix_iof_channe
     return ret;
 }
 
+/* ------------------------------------------------------------------ */
+/* output nobody has asked for yet                                     */
+/* ------------------------------------------------------------------ */
+
+/* The output held for one job. There is one of these while any is held, and
+ * its entries are linked oldest first. pmix_server_globals.iof holds every
+ * job's entries in the order they came */
+typedef struct pmix_iof_job_t {
+    struct pmix_iof_job_t *next;
+    pmix_nspace_t nspace;
+    size_t bytes;
+    pmix_iof_cache_t *oldest;
+    pmix_iof_cache_t *newest;
+    bool ended;             // the host deregistered it, and "ev" is running
+    pmix_event_t ev;
+} pmix_iof_job_t;
+
+static pmix_iof_job_t *iof_jobs = NULL;
+static size_t iof_bytes = 0;
+
+/* the destructor of an entry comes here, so whatever releases one - it was
+ * delivered, it was dropped, the server is finalizing - keeps the account */
+void pmix_server_iof_uncache(pmix_iof_cache_t *iof)
+{
+    pmix_iof_job_t *job = iof->job, **prev;
+
+    if (NULL == job) {
+        return;
+    }
+    if (NULL == iof->older) {
+        job->oldest = iof->newer;
+    } else {
+        iof->older->newer = iof->newer;
+    }
+    if (NULL == iof->newer) {
+        job->newest = iof->older;
+    } else {
+        iof->newer->older = iof->older;
+    }
+    job->bytes -= iof->size;
+    iof_bytes -= iof->size;
+    iof->job = NULL;
+    if (NULL != job->oldest) {
+        return;
+    }
+    if (job->ended) {
+        pmix_event_del(&job->ev);
+    }
+    for (prev = &iof_jobs; NULL != *prev; prev = &(*prev)->next) {
+        if (*prev == job) {
+            *prev = job->next;
+            break;
+        }
+    }
+    free(job);
+}
+
+static void drop_cached(pmix_iof_cache_t *iof)
+{
+    pmix_list_remove_item(&pmix_server_globals.iof, &iof->super);
+    PMIX_RELEASE(iof);
+}
+
+static bool job_registered(const char *nspace)
+{
+    pmix_namespace_t *ns;
+
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (0 == strncmp(ns->nspace, nspace, PMIX_MAX_NSLEN)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The account for output of this job. One that has ended still takes what
+ * comes late - but not for a new job the host has given the same name */
+static pmix_iof_job_t *find_job(const char *nspace)
+{
+    pmix_iof_job_t *job;
+
+    for (job = iof_jobs; NULL != job; job = job->next) {
+        if (0 == strncmp(job->nspace, nspace, PMIX_MAX_NSLEN) &&
+            !(job->ended && job_registered(nspace))) {
+            return job;
+        }
+    }
+    return NULL;
+}
+
+static void ended_job_timeout(int sd, short args, void *cbdata)
+{
+    pmix_iof_job_t *job = (pmix_iof_job_t *) cbdata;
+    pmix_iof_cache_t *iof, *newer;
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    /* the account goes with its last entry */
+    for (iof = job->oldest; NULL != iof; iof = newer) {
+        newer = iof->newer;
+        drop_cached(iof);
+    }
+}
+
+static void job_has_ended(pmix_iof_job_t *job)
+{
+    struct timeval tv = {pmix_server_globals.iof_ended_hold, 0};
+
+    job->ended = true;
+    pmix_event_evtimer_set(pmix_globals.evbase, &job->ev, ended_job_timeout, job);
+    pmix_event_evtimer_add(&job->ev, &tv);
+}
+
+void pmix_server_iof_job_ended(const char *nspace)
+{
+    pmix_iof_job_t *job;
+
+    for (job = iof_jobs; NULL != job; job = job->next) {
+        if (!job->ended && 0 == strncmp(job->nspace, nspace, PMIX_MAX_NSLEN)) {
+            job_has_ended(job);
+            return;
+        }
+    }
+}
+
+/* Hold output until someone asks for it. Both bounds are kept by dropping
+ * the oldest: a job's own, for its share of the memory, and anyone's, for
+ * the whole of it and for the number of entries. Output that would not fit
+ * by itself is not held */
+static pmix_status_t cache_output(const pmix_proc_t *source, pmix_iof_channel_t channel,
+                                  const pmix_byte_object_t *bo, const pmix_info_t info[],
+                                  size_t ninfo)
+{
+    const size_t limit = pmix_server_globals.max_iof_cache_bytes;
+    pmix_iof_cache_t *iof;
+    pmix_iof_job_t *job;
+    size_t n, sz, size;
+
+    /* a bound of zero entries means "do not cache" */
+    if (0 == pmix_server_globals.max_iof_cache) {
+        return PMIX_SUCCESS;
+    }
+    size = sizeof(pmix_iof_cache_t) + sizeof(pmix_byte_object_t) + bo->size +
+           ninfo * sizeof(pmix_info_t);
+    for (n = 0; n < ninfo; n++) {
+        if (PMIX_SUCCESS == PMIx_Info_get_size(&info[n], &sz)) {
+            size += sz;
+        }
+    }
+    if (0 < limit) {
+        if (limit / 4 < size) {
+            return PMIX_SUCCESS;
+        }
+        /* the account goes when its last entry does, so look again */
+        while (NULL != (job = find_job(source->nspace)) && limit / 4 - size < job->bytes) {
+            drop_cached(job->oldest);
+        }
+    }
+    while (pmix_server_globals.max_iof_cache <= pmix_list_get_size(&pmix_server_globals.iof) ||
+           (0 < limit && limit - size < iof_bytes)) {
+        drop_cached((pmix_iof_cache_t *) pmix_list_get_first(&pmix_server_globals.iof));
+    }
+
+    /* Nothing downstream of these allocations would screen a NULL. Dropping
+     * the bytes is the honest answer to being out of memory: they were
+     * headed for a cache nobody has yet asked to read */
+    iof = PMIX_NEW(pmix_iof_cache_t);
+    if (NULL == iof) {
+        goto nomem;
+    }
+    memcpy(&iof->source, source, sizeof(pmix_proc_t));
+    iof->channel = channel;
+    PMIX_BYTE_OBJECT_CREATE(iof->bo, 1);
+    if (NULL == iof->bo) {
+        goto nomem;
+    }
+    if (0 < bo->size) {
+        iof->bo->bytes = (char *) malloc(bo->size);
+        if (NULL == iof->bo->bytes) {
+            goto nomem;
+        }
+        memcpy(iof->bo->bytes, bo->bytes, bo->size);
+        iof->bo->size = bo->size;
+    }
+    if (0 < ninfo) {
+        PMIX_INFO_CREATE(iof->info, ninfo);
+        if (NULL == iof->info) {
+            goto nomem;
+        }
+        iof->ninfo = ninfo;
+        for (n = 0; n < ninfo; n++) {
+            PMIX_INFO_XFER(&iof->info[n], &info[n]);
+        }
+    }
+
+    job = find_job(source->nspace);
+    if (NULL == job) {
+        job = (pmix_iof_job_t *) calloc(1, sizeof(pmix_iof_job_t));
+        if (NULL == job) {
+            goto nomem;
+        }
+        PMIX_LOAD_NSPACE(job->nspace, source->nspace);
+        job->next = iof_jobs;
+        iof_jobs = job;
+        if (pmix_server_nspace_has_ended(job->nspace)) {
+            /* none of it was held when the host deregistered the job */
+            job_has_ended(job);
+        }
+    }
+    iof->job = job;
+    iof->size = size;
+    iof->older = job->newest;
+    if (NULL == job->newest) {
+        job->oldest = iof;
+    } else {
+        job->newest->newer = iof;
+    }
+    job->newest = iof;
+    job->bytes += size;
+    iof_bytes += size;
+    pmix_list_append(&pmix_server_globals.iof, &iof->super);
+    return PMIX_SUCCESS;
+
+nomem:
+    if (NULL != iof) {
+        PMIX_RELEASE(iof);
+    }
+    PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+    return PMIX_ERR_NOMEM;
+}
+
 pmix_status_t pmix_server_iof_deliver_local(const pmix_proc_t *source,
                                             pmix_iof_channel_t channel,
                                             const pmix_byte_object_t *bo,
@@ -261,7 +491,6 @@ pmix_status_t pmix_server_iof_deliver_local(const pmix_proc_t *source,
     pmix_iof_req_t *req;
     bool found = false;
     bool outputlocal;
-    pmix_iof_cache_t *iof;
     const pmix_iof_flags_t *named;
     int i;
     size_t n;
@@ -316,8 +545,7 @@ pmix_status_t pmix_server_iof_deliver_local(const pmix_proc_t *source,
             rc = pmix_iof_write_output(source, channel, bo);
         }
         if (0 > rc) {
-            ret = rc;
-            goto done;
+            return rc;
         }
     }
 
@@ -366,73 +594,12 @@ pmix_status_t pmix_server_iof_deliver_local(const pmix_proc_t *source,
         pmix_output_verbose(2, pmix_server_globals.iof_output,
                             "PMIx:SERVER caching IOF %d",
                             (int)bo->size);
-        /* a bound of zero means "do not cache", and the test below has to
-         * be >= rather than == to honor it: with == the list is 0 and the
-         * bound is 0, so the eviction finds nothing to remove and the
-         * append runs anyway - after which the two are never equal again
-         * and the "cache nothing" setting cached without limit */
-        if (0 == pmix_server_globals.max_iof_cache) {
-            goto done;
+        rc = cache_output(source, channel, bo, info, ninfo);
+        if (PMIX_SUCCESS != rc) {
+            ret = rc;
         }
-        while (pmix_server_globals.max_iof_cache <= pmix_list_get_size(&pmix_server_globals.iof)) {
-            /* remove the oldest cached message */
-            iof = (pmix_iof_cache_t *) pmix_list_remove_first(&pmix_server_globals.iof);
-            if (NULL == iof) {
-                break;
-            }
-            PMIX_RELEASE(iof);
-        }
-        /* add this output to our cache so it is cached until someone
-         * registers to receive it. Nothing downstream of these
-         * allocations would screen a NULL - what follows each one is a
-         * memcpy or an info transfer, not an unpack - so an out-of-memory
-         * condition here used to take the progress thread down. Dropping
-         * the bytes is the honest answer: they were headed for a cache
-         * nobody has yet asked to read */
-        iof = PMIX_NEW(pmix_iof_cache_t);
-        if (NULL == iof) {
-            ret = PMIX_ERR_NOMEM;
-            PMIX_ERROR_LOG(ret);
-            goto done;
-        }
-        memcpy(&iof->source, source, sizeof(pmix_proc_t));
-        iof->channel = channel;
-        /* copy the data */
-        PMIX_BYTE_OBJECT_CREATE(iof->bo, 1);
-        if (NULL == iof->bo) {
-            PMIX_RELEASE(iof);
-            ret = PMIX_ERR_NOMEM;
-            PMIX_ERROR_LOG(ret);
-            goto done;
-        }
-        if (0 < bo->size) {
-            iof->bo->bytes = (char *) malloc(bo->size);
-            if (NULL == iof->bo->bytes) {
-                PMIX_RELEASE(iof);
-                ret = PMIX_ERR_NOMEM;
-                PMIX_ERROR_LOG(ret);
-                goto done;
-            }
-            memcpy(iof->bo->bytes, bo->bytes, bo->size);
-            iof->bo->size = bo->size;
-        }
-        if (0 < ninfo) {
-            PMIX_INFO_CREATE(iof->info, ninfo);
-            if (NULL == iof->info) {
-                PMIX_RELEASE(iof);
-                ret = PMIX_ERR_NOMEM;
-                PMIX_ERROR_LOG(ret);
-                goto done;
-            }
-            iof->ninfo = ninfo;
-            for (n = 0; n < iof->ninfo; n++) {
-                PMIX_INFO_XFER(&iof->info[n], &info[n]);
-            }
-        }
-        pmix_list_append(&pmix_server_globals.iof, &iof->super);
     }
 
-done:
     return ret;
 }
 
