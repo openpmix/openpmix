@@ -7,7 +7,7 @@
 # Copyright (c) 2017      Intel, Inc.  All rights reserved.
 # Copyright (c) 2022      Amazon.com, Inc. or its affiliates.
 #                         All Rights reserved.
-# Copyright (c) 2023      Nanook Consulting.  All rights reserved.
+# Copyright (c) 2023-2026 Nanook Consulting.  All rights reserved.
 # $COPYRIGHT$
 #
 # Additional copyrights may follow
@@ -65,6 +65,14 @@ AC_DEFUN([MCA_pmix_pdl_pdlopen_CONFIG],[
 
     AS_IF([test "$pmix_pdl_pdlopen_happy" = "yes"],
           [pmix_pdl_pdlopen_ADD_LIBS=$pmix_pdl_pdlopen_LIBS
+           # The wrapper flags of a static component are looked up as
+           # pdl_pdlopen_<flag>, while OAC_CHECK_PACKAGE was given a
+           # prefix of pmix_pdl_pdlopen, so hand them over by name
+           pdl_pdlopen_WRAPPER_EXTRA_LDFLAGS=$pmix_pdl_pdlopen_LDFLAGS
+           pdl_pdlopen_WRAPPER_EXTRA_STATIC_LDFLAGS=$pmix_pdl_pdlopen_STATIC_LDFLAGS
+           pdl_pdlopen_WRAPPER_EXTRA_LIBS=$pmix_pdl_pdlopen_LIBS
+           pdl_pdlopen_WRAPPER_EXTRA_STATIC_LIBS=$pmix_pdl_pdlopen_STATIC_LIBS
+           pdl_pdlopen_WRAPPER_EXTRA_PC_MODULES=$pmix_pdl_pdlopen_PC_MODULES
            $1],
           [$2])
 

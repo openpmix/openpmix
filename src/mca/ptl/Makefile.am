@@ -21,8 +21,6 @@
 # $HEADER$
 #
 
-AM_CPPFLAGS = $(LTDLINCL)
-
 # main library setup
 noinst_LTLIBRARIES = libmca_ptl.la
 libmca_ptl_la_SOURCES =

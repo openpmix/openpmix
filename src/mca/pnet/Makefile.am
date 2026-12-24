@@ -21,8 +21,6 @@
 # $HEADER$
 #
 
-AM_CPPFLAGS = $(LTDLINCL)
-
 # main library setup
 noinst_LTLIBRARIES = libmca_pnet.la
 libmca_pnet_la_SOURCES =
