@@ -110,7 +110,9 @@ its `simple[]` list), `pmix_bfrops_base_tma_value_xfer()`,
 `pmix_bfrops_base_value_cmp()` and `cmp_darray()`, `print_val()` and
 `pmix_bfrops_base_print_darray()`, `PMIx_Value_get_size()` and
 `get_darray_size()`, and - if it is a number - `plain_integer_type()` in
-`bfrop_base_get_number.c`. `test_named_values_keep_their_contents` in
+`bfrop_base_get_number.c`. Limits on what is kept in memory rely on those
+sizes, so a type whose elements point at something has to count what they
+point at (`test_sizes_count_what_elements_hold`). `test_named_values_keep_their_contents` in
 `test/unit/bfrops_darray.c` checks each of those with non-zero contents.
 
 That sweep loads **empty** elements, so it cannot see a defect that

@@ -1712,6 +1712,40 @@ bool pmix_bfrop_decompress_charge(size_t bytes)
     return true;
 }
 
+static size_t string_size(const char *str)
+{
+    return (NULL == str) ? 0 : strlen(str) + 1;
+}
+
+static size_t argv_size(char **argv)
+{
+    size_t n, sz = 0;
+
+    for (n = 0; NULL != argv && NULL != argv[n]; n++) {
+        sz += sizeof(char *) + string_size(argv[n]);
+    }
+    return sz;
+}
+
+static pmix_status_t infos_size(const pmix_info_t *info, size_t ninfo, size_t *sz)
+{
+    pmix_status_t rc;
+    size_t n, sz2;
+
+    *sz = 0;
+    for (n = 0; NULL != info && n < ninfo; n++) {
+        rc = PMIx_Info_get_size(&info[n], &sz2);
+        if (PMIX_UNDEF == info[n].value.type) {
+            /* a key and nothing else */
+            sz2 = sizeof(pmix_info_t);
+        } else if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+        *sz += sz2;
+    }
+    return PMIX_SUCCESS;
+}
+
 static pmix_status_t get_darray_size(pmix_data_array_t *array,
                                      size_t *sz)
 {
@@ -1730,12 +1764,35 @@ static pmix_status_t get_darray_size(pmix_data_array_t *array,
     pmix_endpoint_t *endpt;
     pmix_regattr_t *rg;
     pmix_data_buffer_t *db;
-    pmix_info_t *iptr;
     pmix_node_pid_t *ndpd;
+    pmix_value_t *val;
+    pmix_app_t *app;
+    pmix_query_t *qry;
+    pmix_kval_t *kv;
+    pmix_buffer_t *buf;
+    pmix_pdata_t *pd;
 
+    *sz = 0;
+    if (0 == array->size) {
+        return PMIX_SUCCESS;
+    }
     switch (array->type) {
         case PMIX_UNDEF:
             rc = PMIX_ERR_UNKNOWN_DATA_TYPE;
+            break;
+        case PMIX_COMMAND:
+            *sz = array->size * sizeof(pmix_cmd_t);
+            break;
+        case PMIX_PDATA:
+            pd = (pmix_pdata_t*)array->array;
+            for (n=0; n < array->size; n++) {
+                rc = PMIx_Value_get_size(&pd[n].value, &sz2);
+                if (PMIX_SUCCESS != rc && PMIX_UNDEF != pd[n].value.type) {
+                    return rc;
+                }
+                *sz += sizeof(pmix_pdata_t) + sz2;
+            }
+            rc = PMIX_SUCCESS;
             break;
         case PMIX_BOOL:
         case PMIX_BYTE:
@@ -1804,14 +1861,65 @@ static pmix_status_t get_darray_size(pmix_data_array_t *array,
             *sz = array->size * sizeof(pmix_proc_t);
             break;
         case PMIX_INFO:
-            iptr = (pmix_info_t*)array->array;
+            return infos_size((pmix_info_t*)array->array, array->size, sz);
+        case PMIX_VALUE:
+            val = (pmix_value_t*)array->array;
             for (n=0; n < array->size; n++) {
-                rc = PMIx_Info_get_size(&iptr[n], &sz2);
-                if (PMIX_SUCCESS == rc) {
-                    *sz += sz2;
-                } else {
+                rc = PMIx_Value_get_size(&val[n], &sz2);
+                /* a value of no type has its own size and nothing else */
+                if (PMIX_SUCCESS != rc && PMIX_UNDEF != val[n].type) {
                     return rc;
                 }
+                *sz += sz2;
+            }
+            rc = PMIX_SUCCESS;
+            break;
+        case PMIX_APP:
+            *sz = array->size * sizeof(pmix_app_t);
+            app = (pmix_app_t*)array->array;
+            for (n=0; n < array->size; n++) {
+                *sz += string_size(app[n].cmd) + string_size(app[n].cwd);
+                *sz += argv_size(app[n].argv) + argv_size(app[n].env);
+                rc = infos_size(app[n].info, app[n].ninfo, &sz2);
+                if (PMIX_SUCCESS != rc) {
+                    return rc;
+                }
+                *sz += sz2;
+            }
+            break;
+        case PMIX_QUERY:
+            *sz = array->size * sizeof(pmix_query_t);
+            qry = (pmix_query_t*)array->array;
+            for (n=0; n < array->size; n++) {
+                *sz += argv_size(qry[n].keys);
+                rc = infos_size(qry[n].qualifiers, qry[n].nqual, &sz2);
+                if (PMIX_SUCCESS != rc) {
+                    return rc;
+                }
+                *sz += sz2;
+            }
+            break;
+        case PMIX_KVAL:
+            *sz = array->size * sizeof(pmix_kval_t);
+            kv = (pmix_kval_t*)array->array;
+            for (n=0; n < array->size; n++) {
+                *sz += string_size(kv[n].key);
+                if (NULL == kv[n].value) {
+                    continue;
+                }
+                rc = PMIx_Value_get_size(kv[n].value, &sz2);
+                if (PMIX_SUCCESS != rc && PMIX_UNDEF != kv[n].value->type) {
+                    return rc;
+                }
+                *sz += sz2;
+            }
+            rc = PMIX_SUCCESS;
+            break;
+        case PMIX_BUFFER:
+            *sz = array->size * sizeof(pmix_buffer_t);
+            buf = (pmix_buffer_t*)array->array;
+            for (n=0; n < array->size; n++) {
+                *sz += buf[n].bytes_used;
             }
             break;
         case PMIX_BYTE_OBJECT:
@@ -2081,8 +2189,8 @@ pmix_status_t PMIx_Value_get_size(const pmix_value_t *v,
     }
     /* an object that is not there occupies nothing; see
      * pmix_bfrops_base_value_is_null_object() */
+    *sz = 0;
     if (pmix_bfrops_base_value_is_null_object(v)) {
-        *sz = 0;
         return PMIX_SUCCESS;
     }
 

@@ -326,6 +326,9 @@ typedef struct {
      * never acted on. Unused on an ignore */
     uid_t uid;
     gid_t gid;
+    /* the process whose request it is, retained: it is in that process's
+     * ncleanups until it is released. NULL for a path still being read */
+    struct pmix_rank_info_t *holder;
 } pmix_cleanup_file_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_cleanup_file_t);
 
@@ -343,6 +346,7 @@ typedef struct {
     /* who asked - as for pmix_cleanup_file_t */
     uid_t uid;
     gid_t gid;
+    struct pmix_rank_info_t *holder;
 } pmix_cleanup_dir_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_cleanup_dir_t);
 
@@ -741,6 +745,12 @@ typedef struct pmix_rank_info_t {
      * or 0 for a rank the namespace's first registration counted. A
      * collective counted before that does not count it. */
     uint32_t grow_epoch;
+    /* A server's: what it holds because this process asked, each kept to
+     * pmix_server_globals.count_limit. Whatever is counted retains this
+     * object, and is taken off the count by its destructor */
+    size_t ngets;       // gets waiting for data
+    size_t ncleanups;   // paths registered for cleanup, ignores included
+    size_t ngroups;     // groups, each counted for the first of its members here
 } pmix_rank_info_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_rank_info_t);
 
@@ -960,6 +970,9 @@ typedef struct {
      * collectives, so we remember here whether PMIX_GROUP_NOTIFY_TERMINATION was
      * requested and re-attach it to the destruct request. */
     bool notterm;
+    /* A server's: the process it is counted for (its ngroups), retained,
+     * or NULL */
+    pmix_rank_info_t *holder;
 } pmix_group_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_group_t);
 
@@ -1256,9 +1269,6 @@ typedef struct {
     pmix_object_t super;
     pmix_event_t ev;
     pmix_lock_t lock;
-    /* timestamp receipt of the notification so we
-     * can evict the oldest one if we get overwhelmed */
-    time_t ts;
     /* what room of the hotel they are in */
     int room;
     pmix_status_t status;
@@ -1324,6 +1334,10 @@ typedef struct {
      * drop_tool_events() in
      * src/server/pmix_server_registration.c */
     bool from_tool;
+    /* set as it goes into the cache: the memory it holds, and its place in
+     * the order they were put there */
+    size_t size;
+    uint64_t order;
 } pmix_notify_caddy_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_notify_caddy_t);
 
@@ -1544,6 +1558,9 @@ typedef struct {
  * is held until that is over - see src/common/pmix_user_worker.h */
 struct pmix_user_gate_t;
 PMIX_EXPORT void pmix_execute_epilog(pmix_epilog_t *ep, struct pmix_user_gate_t *gate);
+/* how many paths pmix_execute_epilog() has given this user's thread that
+ * are not dealt with yet */
+PMIX_EXPORT size_t pmix_epilog_under_way(uid_t uid);
 
 PMIX_EXPORT pmix_status_t pmix_notify_event_cache(pmix_notify_caddy_t *cd);
 

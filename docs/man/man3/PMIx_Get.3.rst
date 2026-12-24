@@ -506,6 +506,8 @@ final status and value are delivered to ``cbfunc``.
   ``NULL`` storage location.
 * ``PMIX_ERR_NOT_SUPPORTED`` |mdash| the implementation cannot satisfy a requested
   directive (e.g., ``PMIX_GET_STATIC_VALUES``).
+* ``PMIX_ERR_OUT_OF_RESOURCE`` |mdash| the caller already has as many requests
+  waiting for data as the server allows one process (65536).
 * ``PMIX_ERR_NOT_AVAILABLE`` |mdash| the operation cannot be serviced because the
   library's progress engine has been stopped.
 * ``PMIX_ERR_INIT`` |mdash| the PMIx library has not been initialized.

@@ -1483,6 +1483,9 @@ void pmix_server_purge_events(pmix_peer_t *peer, pmix_proc_t *proc,
     /* and abort any group invitation it leads */
     pmix_server_grp_leader_departed(peer, proc);
 
+    /* the gets it was waiting on, or its last timed-out ones */
+    pmix_server_drop_gets(peer, proc, status);
+
     /* see if this proc is involved in any direct modex requests */
     PMIX_LIST_FOREACH_SAFE (dlcd, dnxt, &pmix_server_globals.local_reqs, pmix_dmdx_local_t) {
         if ((NULL != peer && NULL != peer->info &&
@@ -2073,6 +2076,11 @@ static pmix_status_t release_nspace(pmix_proc_t *proc, pmix_user_gate_t *gate)
     /* remove any event registrations, IOF registrations, and
      * cached notifications targeting procs from this nspace */
     pmix_server_purge_events(NULL, proc, PMIX_ERR_NOT_FOUND);
+
+    /* output nobody has asked for goes too, but not at once: a tool may
+     * ask just after a short job ends. The events the job raised leave the
+     * cache by age as it is */
+    pmix_server_iof_job_ended(proc->nspace);
 
     /* find the nspace object. Compare exactly, as every other lookup in
      * this file does: PMIX_CHECK_NSPACE answers true whenever *either*

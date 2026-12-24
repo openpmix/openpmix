@@ -1400,6 +1400,90 @@ static void test_string_lists_report_a_failed_copy(void)
     report("a lone regattr reports a list it could not copy", ok && 0 == fa_live);
 }
 
+/* The size of an array is that of its elements and of what they hold, for
+ * every type that holds something. Arrays of these had no size at all */
+static int measures(pmix_data_type_t type, void *array, size_t least)
+{
+    pmix_data_array_t da;
+    pmix_value_t val;
+    size_t sz = 12345;
+    pmix_status_t rc;
+
+    memset(&da, 0, sizeof(da));
+    da.type = type;
+    da.size = 1;
+    da.array = array;
+    val.type = PMIX_DATA_ARRAY;
+    val.data.darray = &da;
+    rc = PMIx_Value_get_size(&val, &sz);
+    if (PMIX_SUCCESS != rc || sz < least || sz > least + 4096) {
+        fprintf(stdout, "    %s: %s, %zu for an element of %zu\n", PMIx_Data_type_string(type),
+                PMIx_Error_string(rc), sz, least);
+        return 0;
+    }
+    da.size = 0;
+    da.array = NULL;
+    rc = PMIx_Value_get_size(&val, &sz);
+    if (PMIX_SUCCESS != rc || sz > 4096) {
+        fprintf(stdout, "    %s: %s, %zu for no elements\n", PMIx_Data_type_string(type),
+                PMIx_Error_string(rc), sz);
+        return 0;
+    }
+    return 1;
+}
+
+static void test_sizes_count_what_elements_hold(void)
+{
+    const size_t big = 100000;
+    char *text = (char *) malloc(big), *argv[2] = {text, NULL};
+    pmix_value_t val;
+    pmix_info_t info[2];
+    pmix_app_t app;
+    pmix_query_t qry;
+    pmix_kval_t kv;
+    pmix_pdata_t pd;
+    pmix_buffer_t buf;
+    pmix_cmd_t cmd = 0;
+    int ok = 1;
+
+    memset(text, 'x', big - 1);
+    text[big - 1] = '\0';
+    PMIX_VALUE_LOAD(&val, text, PMIX_STRING);
+    PMIX_INFO_LOAD(&info[0], "bfut.big", text, PMIX_STRING);
+    PMIX_INFO_CONSTRUCT(&info[1]);
+
+    ok &= measures(PMIX_VALUE, &val, big);
+    ok &= measures(PMIX_INFO, info, big);
+    PMIX_APP_CONSTRUCT(&app);
+    app.cmd = text;
+    app.argv = argv;
+    app.env = argv;
+    app.info = info;
+    app.ninfo = 2;
+    ok &= measures(PMIX_APP, &app, 4 * big);
+    PMIX_QUERY_CONSTRUCT(&qry);
+    qry.keys = argv;
+    qry.qualifiers = info;
+    qry.nqual = 2;
+    ok &= measures(PMIX_QUERY, &qry, 2 * big);
+    PMIX_CONSTRUCT(&kv, pmix_kval_t);
+    kv.key = (char *) "bfut.big";
+    kv.value = &val;
+    ok &= measures(PMIX_KVAL, &kv, big);
+    PMIX_PDATA_CONSTRUCT(&pd);
+    pd.value = val;
+    ok &= measures(PMIX_PDATA, &pd, big);
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    buf.bytes_used = big;
+    ok &= measures(PMIX_BUFFER, &buf, big);
+    ok &= measures(PMIX_COMMAND, &cmd, sizeof(cmd));
+
+    PMIX_INFO_DESTRUCT(&info[0]);
+    PMIX_VALUE_DESTRUCT(&val);
+    free(text);
+    report("the size of an array counts what its elements hold", ok);
+}
+
 int main(int argc, char **argv)
 {
     pmix_status_t rc;
@@ -1432,6 +1516,7 @@ int main(int argc, char **argv)
     test_regattr_type_survives_pack();
     test_array_comparison();
     test_string_lists_report_a_failed_copy();
+    test_sizes_count_what_elements_hold();
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
 

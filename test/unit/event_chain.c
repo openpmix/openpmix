@@ -2584,7 +2584,8 @@ typedef struct {
     int own;
 } evut_share_t;
 
-static pmix_status_t share_add(const char *nspace, time_t ts)
+/* one event more in the cache. The rank of its source says which it is */
+static pmix_status_t share_add(const char *nspace, pmix_rank_t which)
 {
     pmix_notify_caddy_t *cd;
     pmix_status_t rc;
@@ -2594,9 +2595,8 @@ static pmix_status_t share_add(const char *nspace, time_t ts)
         return PMIX_ERR_NOMEM;
     }
     cd->status = EVUT_CODE_SHARE;
-    PMIX_LOAD_PROCID(&cd->source, nspace, 0);
+    PMIX_LOAD_PROCID(&cd->source, nspace, which);
     cd->range = PMIX_RANGE_LOCAL;
-    cd->ts = ts;
     rc = pmix_notify_event_cache(cd);
     if (PMIX_SUCCESS != rc) {
         PMIX_RELEASE(cd);
@@ -2608,7 +2608,6 @@ static void do_share(int sd, short args, void *cbdata)
 {
     evut_share_t *r = (evut_share_t *) cbdata;
     pmix_notify_caddy_t *ncd;
-    time_t base = 1000;
     int j, n;
 
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
@@ -2620,18 +2619,18 @@ static void do_share(int sd, short args, void *cbdata)
     r->loud_oldest = -1;
 
     /* one entry from a quiet source, older than everything after it */
-    if (PMIX_SUCCESS != (r->rc = share_add("evut-quiet", base))) {
+    if (PMIX_SUCCESS != (r->rc = share_add("evut-quiet", 0))) {
         goto done;
     }
-    /* a stream from one other source, each newer than the last */
+    /* a stream from one other source */
     for (n = 1; n <= r->nloud; n++) {
-        if (PMIX_SUCCESS != (r->rc = share_add("evut-loud", base + n))) {
+        if (PMIX_SUCCESS != (r->rc = share_add("evut-loud", n))) {
             goto done;
         }
     }
     /* entries sourced by this server */
     for (n = 1; n <= EVUT_SHARE_OWN; n++) {
-        if (PMIX_SUCCESS != (r->rc = share_add(pmix_globals.myid.nspace, base + n))) {
+        if (PMIX_SUCCESS != (r->rc = share_add(pmix_globals.myid.nspace, n))) {
             goto done;
         }
     }
@@ -2645,7 +2644,7 @@ static void do_share(int sd, short args, void *cbdata)
             ++r->quiet;
         } else if (0 == strcmp(ncd->source.nspace, "evut-loud")) {
             ++r->loud;
-            n = (int) (ncd->ts - base);
+            n = (int) ncd->source.rank;
             if (0 > r->loud_oldest || n < r->loud_oldest) {
                 r->loud_oldest = n;
             }
@@ -2685,6 +2684,158 @@ static void test_source_share(void)
     report("source share: another source's older entry stays cached", 1 == r.quiet);
     report("source share: entries this server sourced are not limited",
            EVUT_SHARE_OWN == r.own);
+}
+
+/* ------------------------------------------------------------------ */
+/* The memory cached events hold is limited, and so is one user's part */
+/* ------------------------------------------------------------------ */
+
+#define EVUT_MB (1024 * 1024)
+
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    int bad;            // entries that were not cached and should have been
+    int early;          // the first user's one entry, after the second's many
+    int many;           // entries the second user is left with
+    int many_oldest;
+    pmix_status_t toobig;
+    pmix_status_t toobig_values;
+    int after_toobig;   // the second user's again
+    int own;            // this server's, after more than the cache takes
+    int own_oldest;
+    int others;         // what is left of the users' then
+} evut_bytes_t;
+
+/* cache an event of this size, raised by this user in a job of its own */
+static pmix_status_t bytes_add(const char *nspace, uint32_t uid, pmix_rank_t which, size_t size)
+{
+    pmix_notify_caddy_t *cd = PMIX_NEW(pmix_notify_caddy_t);
+    pmix_byte_object_t bo;
+    pmix_status_t rc;
+
+    bo.bytes = (char *) calloc(1, size);
+    bo.size = size;
+    cd->status = EVUT_CODE_SHARE;
+    PMIX_LOAD_PROCID(&cd->source, nspace, which);
+    cd->range = PMIX_RANGE_LOCAL;
+    PMIX_INFO_CREATE(cd->info, 2);
+    cd->ninfo = 2;
+    PMIX_INFO_LOAD(&cd->info[0], PMIX_USERID, &uid, PMIX_UINT32);
+    PMIX_INFO_LOAD(&cd->info[1], "evut.bytes", &bo, PMIX_BYTE_OBJECT);
+    free(bo.bytes);
+    rc = pmix_notify_event_cache(cd);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_RELEASE(cd);
+    }
+    return rc;
+}
+
+/* the same, but in a value inside an array of values */
+static pmix_status_t values_add(const char *nspace, uint32_t uid, size_t size)
+{
+    pmix_notify_caddy_t *cd = PMIX_NEW(pmix_notify_caddy_t);
+    pmix_data_array_t *da = PMIx_Data_array_create(1, PMIX_VALUE);
+    pmix_value_t *val = (pmix_value_t *) da->array;
+    pmix_status_t rc;
+
+    val->type = PMIX_BYTE_OBJECT;
+    val->data.bo.bytes = (char *) calloc(1, size);
+    val->data.bo.size = size;
+    cd->status = EVUT_CODE_SHARE;
+    PMIX_LOAD_PROCID(&cd->source, nspace, 0);
+    cd->range = PMIX_RANGE_LOCAL;
+    PMIX_INFO_CREATE(cd->info, 2);
+    cd->ninfo = 2;
+    PMIX_INFO_LOAD(&cd->info[0], PMIX_USERID, &uid, PMIX_UINT32);
+    PMIX_LOAD_KEY(cd->info[1].key, "evut.values");
+    cd->info[1].value.type = PMIX_DATA_ARRAY;
+    cd->info[1].value.data.darray = da;
+    rc = pmix_notify_event_cache(cd);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_RELEASE(cd);
+    }
+    return rc;
+}
+
+/* how many this source holds, and the oldest */
+static int bytes_held(const char *prefix, int *oldest)
+{
+    pmix_notify_caddy_t *ncd;
+    int j, count = 0;
+
+    *oldest = INT_MAX;
+    for (j = 0; j < pmix_globals.max_events; j++) {
+        pmix_hotel_knock(&pmix_globals.notifications, j, (void **) &ncd);
+        if (NULL != ncd && EVUT_CODE_SHARE == ncd->status &&
+            0 == strncmp(ncd->source.nspace, prefix, strlen(prefix))) {
+            ++count;
+            if ((int) ncd->source.rank < *oldest) {
+                *oldest = (int) ncd->source.rank;
+            }
+        }
+    }
+    return count;
+}
+
+static void do_bytes(int sd, short args, void *cbdata)
+{
+    evut_bytes_t *r = (evut_bytes_t *) cbdata;
+    pmix_notify_caddy_t *ncd;
+    char nspace[32];
+    int n, x;
+
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    r->bad += (PMIX_SUCCESS != bytes_add("evut-early", 70001, 0, EVUT_MB));
+    /* one user, a different job each time */
+    for (n = 0; n < 10; n++) {
+        snprintf(nspace, sizeof(nspace), "evut-many-%d", n);
+        r->bad += (PMIX_SUCCESS != bytes_add(nspace, 70002, n, EVUT_MB));
+    }
+    r->early = bytes_held("evut-early", &x);
+    r->many = bytes_held("evut-many-", &r->many_oldest);
+    r->toobig = bytes_add("evut-many-0", 70002, 99, 5 * EVUT_MB);
+    r->toobig_values = values_add("evut-many-0", 70002, 5 * EVUT_MB);
+    r->after_toobig = bytes_held("evut-many-", &x);
+
+    for (n = 0; n < 20; n++) {
+        r->bad += (PMIX_SUCCESS != bytes_add(pmix_globals.myid.nspace, geteuid(), n, EVUT_MB));
+    }
+    r->own = bytes_held(pmix_globals.myid.nspace, &r->own_oldest);
+    r->others = bytes_held("evut-", &x);
+
+    for (n = 0; n < pmix_globals.max_events; n++) {
+        pmix_hotel_knock(&pmix_globals.notifications, n, (void **) &ncd);
+        if (NULL != ncd && EVUT_CODE_SHARE == ncd->status) {
+            pmix_hotel_checkout(&pmix_globals.notifications, n);
+            PMIX_RELEASE(ncd);
+        }
+    }
+    PMIX_WAKEUP_THREAD(&r->lock);
+}
+
+static void test_cache_bytes(void)
+{
+    evut_bytes_t r;
+
+    memset(&r, 0, sizeof(r));
+    PMIX_CONSTRUCT_LOCK(&r.lock);
+    PMIX_THREADSHIFT(&r, do_bytes);
+    PMIX_WAIT_THREAD(&r.lock);
+    PMIX_DESTRUCT_LOCK(&r.lock);
+
+    report("cache bytes: every event that fits is cached", 0 == r.bad);
+    report("cache bytes: one user's jobs together hold no more than its part", 3 == r.many);
+    report("cache bytes: that user's newest events are the ones kept", 7 == r.many_oldest);
+    report("cache bytes: another user's older event stays cached", 1 == r.early);
+    report("cache bytes: an event larger than that is not cached",
+           PMIX_ERR_OUT_OF_RESOURCE == r.toobig);
+    report("cache bytes: nor one that is large in an array of values",
+           PMIX_ERR_OUT_OF_RESOURCE == r.toobig_values);
+    report("cache bytes: and pushes nothing out", 3 == r.after_toobig);
+    report("cache bytes: all of them hold no more than the limit", 15 == r.own);
+    report("cache bytes: the oldest of all go first", 5 == r.own_oldest && 0 == r.others);
 }
 
 int main(int argc, char **argv)
@@ -2755,6 +2906,9 @@ int main(int argc, char **argv)
 
     /* each source namespace holds at most its share of the cache */
     test_source_share();
+
+    /* and their memory is limited */
+    test_cache_bytes();
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
 

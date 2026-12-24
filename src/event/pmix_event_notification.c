@@ -210,80 +210,115 @@ static int source_share(void)
     return share;
 }
 
-/* If the source of this event already holds its share of the cache, take
- * that source's oldest entry out to make room for this one */
-static void enforce_source_share(pmix_notify_caddy_t *cd)
-{
-    pmix_notify_caddy_t *pk;
-    int j, held = 0, idx = -1;
-    time_t etime = 0;
+/* The memory the cached events may hold, and how much of it, in a server,
+ * those raised by any one user may */
+#define EVENT_CACHE_BYTES (16 * 1024 * 1024)
+#define EVENT_USER_BYTES  (EVENT_CACHE_BYTES / 4)
 
-    if (!counts_against_share(cd)) {
-        return;
-    }
-    for (j = 0; j < pmix_globals.max_events; j++) {
-        pmix_hotel_knock(&pmix_globals.notifications, j, (void **) &pk);
-        if (NULL == pk ||
-            0 != strncmp(pk->source.nspace, cd->source.nspace, PMIX_MAX_NSLEN)) {
-            continue;
+static size_t event_size(const pmix_notify_caddy_t *cd)
+{
+    size_t n, sz, size;
+    pmix_status_t rc;
+
+    size = sizeof(*cd) + cd->ninfo * sizeof(pmix_info_t) +
+           (cd->ntargets + cd->naffected) * sizeof(pmix_proc_t) +
+           cd->raiser_ngids * sizeof(gid_t);
+    for (n = 0; n < cd->ninfo; n++) {
+        rc = PMIx_Info_get_size(&cd->info[n], &sz);
+        if (PMIX_SUCCESS == rc) {
+            size += sz;
+        } else if (PMIX_UNDEF != cd->info[n].value.type) {
+            /* something in it cannot be measured, so it is not cached */
+            return SIZE_MAX;
         }
-        ++held;
-        if (0 > idx || difftime(pk->ts, etime) < 0) {
-            etime = pk->ts;
-            idx = j;
+    }
+    return size;
+}
+
+/* the user a server's event counts against, if any */
+static bool event_user(const pmix_notify_caddy_t *cd, uid_t *uid)
+{
+    bool found = false;
+    gid_t gid;
+
+    return counts_against_share(cd) &&
+           PMIX_SUCCESS == pmix_server_event_raiser(cd->info, cd->ninfo, &found, uid, &gid) &&
+           found;
+}
+
+static void evict(pmix_notify_caddy_t *cd)
+{
+    pmix_hotel_checkout(&pmix_globals.notifications, cd->room);
+    PMIX_RELEASE(cd);
+}
+
+/* Make room for this event by taking out the oldest: of those from its own
+ * source or its own user while they hold their share, and otherwise of them
+ * all. False if it is too large to be held at all */
+static bool make_room(pmix_notify_caddy_t *cd)
+{
+    pmix_notify_caddy_t *pk, *oldest, *src_oldest, *user_oldest;
+    size_t bytes, user_bytes;
+    uid_t uid = 0, pkuid;
+    bool shared, user;
+    int j, held, count;
+
+    shared = counts_against_share(cd);
+    user = event_user(cd, &uid);
+    cd->size = event_size(cd);
+    if ((user ? EVENT_USER_BYTES : EVENT_CACHE_BYTES) < cd->size) {
+        return false;
+    }
+    do {
+        oldest = src_oldest = user_oldest = NULL;
+        bytes = user_bytes = cd->size;
+        held = count = 0;
+        for (j = 0; j < pmix_globals.max_events; j++) {
+            pmix_hotel_knock(&pmix_globals.notifications, j, (void **) &pk);
+            if (NULL == pk) {
+                continue;
+            }
+            ++count;
+            bytes += pk->size;
+            if (NULL == oldest || pk->order < oldest->order) {
+                oldest = pk;
+            }
+            if (shared && 0 == strncmp(pk->source.nspace, cd->source.nspace, PMIX_MAX_NSLEN)) {
+                ++held;
+                if (NULL == src_oldest || pk->order < src_oldest->order) {
+                    src_oldest = pk;
+                }
+            }
+            if (user && event_user(pk, &pkuid) && pkuid == uid) {
+                user_bytes += pk->size;
+                if (NULL == user_oldest || pk->order < user_oldest->order) {
+                    user_oldest = pk;
+                }
+            }
         }
-    }
-    if (held >= source_share() && 0 <= idx) {
-        pmix_hotel_checkout_and_return_occupant(&pmix_globals.notifications, idx,
-                                                (void **) &pk);
-        PMIX_RELEASE(pk);
-    }
+        if (NULL != src_oldest && held >= source_share()) {
+            oldest = src_oldest;
+        } else if (NULL != user_oldest && EVENT_USER_BYTES < user_bytes) {
+            oldest = user_oldest;
+        } else if (EVENT_CACHE_BYTES >= bytes && count < pmix_globals.max_events) {
+            oldest = NULL;
+        }
+        if (NULL != oldest) {
+            evict(oldest);
+        }
+    } while (NULL != oldest);
+    return true;
 }
 
 pmix_status_t pmix_notify_event_cache(pmix_notify_caddy_t *cd)
 {
-    pmix_status_t rc;
-    int j;
-    pmix_notify_caddy_t *pk;
-    int idx;
-    time_t etime;
+    static uint64_t order = 0;
 
-    enforce_source_share(cd);
-
-    /* add to our cache */
-    rc = pmix_hotel_checkin(&pmix_globals.notifications, cd, &cd->room);
-    /* if there wasn't room, then search for the longest tenured
-     * occupant and evict them */
-    if (PMIX_SUCCESS != rc) {
-        etime = 0;
-        idx = -1;
-        for (j = 0; j < pmix_globals.max_events; j++) {
-            pmix_hotel_knock(&pmix_globals.notifications, j, (void **) &pk);
-            if (NULL == pk) {
-                /* hey, there is room! */
-                pmix_hotel_checkin_with_res(&pmix_globals.notifications, cd, &cd->room);
-                return PMIX_SUCCESS;
-            }
-            /* check the age */
-            if (0 == j) {
-                etime = pk->ts;
-                idx = j;
-            } else {
-                if (difftime(pk->ts, etime) < 0) {
-                    etime = pk->ts;
-                    idx = j;
-                }
-            }
-        }
-        if (0 <= idx) {
-            /* we found the oldest occupant - evict it */
-            pmix_hotel_checkout_and_return_occupant(&pmix_globals.notifications, idx,
-                                                    (void **) &pk);
-            PMIX_RELEASE(pk);
-            rc = pmix_hotel_checkin(&pmix_globals.notifications, cd, &cd->room);
-        }
+    if (!make_room(cd)) {
+        return PMIX_ERR_OUT_OF_RESOURCE;
     }
-    return rc;
+    cd->order = ++order;
+    return pmix_hotel_checkin(&pmix_globals.notifications, cd, &cd->room);
 }
 
 /* Completion of a chain built from an event our server forwarded to us -
@@ -543,12 +578,14 @@ pmix_status_t pmix_notify_server_of_event(pmix_status_t status, const pmix_proc_
                 memcpy(cd->affected, chain->affected, cd->naffected * sizeof(pmix_proc_t));
             }
             rc = pmix_notify_event_cache(cd);
-            if (PMIX_SUCCESS != rc) {
-                PMIX_ERROR_LOG(rc);
+            if (PMIX_SUCCESS == rc) {
+                chain->cached = true;
+            } else {
+                /* larger than the cache takes. It is delivered all the
+                 * same, to the handlers there are now */
                 PMIX_RELEASE(cd);
-                goto cleanup;
+                rc = PMIX_SUCCESS;
             }
-            chain->cached = true;
         }
     }
 
@@ -1508,12 +1545,11 @@ static void _notify_client_event(int sd, short args, void *cbdata)
              * still held, and PMIX_RELEASE clears the pointer only when it
              * drops the last one.
              *
-             * Nothing reaches here today: the cache fails only for a hotel
-             * with no rooms, and pmix_hotel_init refuses that, so a
-             * max_events of zero fails PMIx_Init rather than running. The
-             * two sibling cache sites - in pmix_notify_server_of_event and
-             * in the tool's _notify_complete - both release on this arm,
-             * and this is the one that had also taken a reference. */
+             * This is an event larger than the cache takes from any one
+             * user, or at all. The two sibling cache sites - in
+             * pmix_notify_server_of_event and in the tool's
+             * _notify_complete - both release on this arm, and this is the
+             * one that had also taken a reference. */
             PMIX_RELEASE(cd);
             cached = false;
         }

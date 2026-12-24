@@ -292,6 +292,7 @@ static void dmrqcon(pmix_dmdx_request_t *p)
     memset(&p->ev, 0, sizeof(pmix_event_t));
     p->event_active = false;
     p->lcd = NULL;
+    p->peer = NULL;
     p->key = NULL;
     p->scope = PMIX_SCOPE_UNDEF;
     /* three sites in the get path ask "NULL != req->cbfunc" before
@@ -319,6 +320,10 @@ static void dmrqdes(pmix_dmdx_request_t *p)
     if (NULL != p->lcd) {
         PMIX_RELEASE(p->lcd);
     }
+    if (NULL != p->peer) {
+        --p->peer->info->ngets;
+        PMIX_RELEASE(p->peer);
+    }
     if (NULL != p->key) {
         free(p->key);
     }
@@ -337,9 +342,14 @@ static void lmcon(pmix_dmdx_local_t *p)
     p->uid = (uid_t) -1;
     p->gid = (gid_t) -1;
     memset(p->reqns, 0, sizeof(pmix_nspace_t));
+    p->holder = NULL;
 }
 static void lmdes(pmix_dmdx_local_t *p)
 {
+    if (NULL != p->holder) {
+        --p->holder->ngets;
+        PMIX_RELEASE(p->holder);
+    }
     if (NULL != p->info) {
         PMIX_INFO_FREE(p->info, p->ninfo);
     }
@@ -389,9 +399,14 @@ static void iocon(pmix_iof_cache_t *p)
     p->bo = NULL;
     p->info = NULL;
     p->ninfo = 0;
+    p->size = 0;
+    p->job = NULL;
+    p->older = NULL;
+    p->newer = NULL;
 }
 static void iodes(pmix_iof_cache_t *p)
 {
+    pmix_server_iof_uncache(p);
     PMIX_BYTE_OBJECT_FREE(p->bo, 1); // macro protects against NULL
     if (NULL != p->info) {
         PMIX_INFO_FREE(p->info, p->ninfo);

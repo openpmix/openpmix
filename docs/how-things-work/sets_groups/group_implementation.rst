@@ -323,7 +323,8 @@ One connection may have at most 1024 group calls waiting to be answered, on
 this server or at the host (``PMIX_SERVER_MAX_GROUP_CALLS`` in
 ``src/server/pmix_server_group.c``). A further call is refused with
 ``PMIX_ERR_OUT_OF_RESOURCE``. The limit is fixed: it is far above what an
-application has under way at once.
+application has under way at once. A server also holds at most 65536 groups
+for one process, and refuses the next in the same way.
 
 
 Who may be named in a group
