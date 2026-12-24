@@ -74,10 +74,11 @@ static void op_stub(pmix_status_t status, void *cbdata)
 /* A host that ACCEPTS the connect, which is the only way to reach the
  * state where the host owns a tracker that is still on the collectives
  * list: a host that refuses - or an absent entry point - has the handler
- * tear the tracker down before it returns. Records the cbdata, which is
- * the tracker itself, so the test can resolve it afterwards. */
+ * tear the tracker down before it returns. Records the callback and its
+ * cbdata, so the test can resolve the tracker afterwards. */
 static int connect_calls = 0;
 static void *connect_cbdata = NULL;
+static pmix_op_cbfunc_t connect_answer = NULL;
 /* whether the last up-call was handed a PMIX_USERID or PMIX_GRPID */
 static bool upcall_has_id = false;
 /* how many PMIX_LOCAL_COLLECTIVE_STATUS entries it was handed */
@@ -122,10 +123,10 @@ static pmix_status_t stub_connect(const pmix_proc_t procs[], size_t nprocs,
 {
     (void) procs;
     (void) nprocs;
-    (void) cbfunc;
 
     ++connect_calls;
     connect_cbdata = cbdata;
+    connect_answer = cbfunc;
     upcall_has_id = has_id(info, ninfo);
     upcall_nstatus = count_key(info, ninfo, PMIX_LOCAL_COLLECTIVE_STATUS);
     upcall_nother = count_key(info, ninfo, OTHER_KEY);
@@ -986,7 +987,7 @@ int main(int argc, char **argv)
 
         /* resolve it once, which is all the host was ever asked for */
         if (NULL != connect_cbdata) {
-            pmix_server_cnct_cbfunc(PMIX_SUCCESS, connect_cbdata);
+            connect_answer(PMIX_SUCCESS, connect_cbdata);
             progress_barrier();
         }
     }
@@ -1016,7 +1017,7 @@ int main(int argc, char **argv)
         report("nor its PMIX_LOCAL_COLLECTIVE_STATUS, only the server's",
                1 == upcall_nstatus);
         if (NULL != connect_cbdata) {
-            pmix_server_cnct_cbfunc(PMIX_SUCCESS, connect_cbdata);
+            connect_answer(PMIX_SUCCESS, connect_cbdata);
             progress_barrier();
         }
 

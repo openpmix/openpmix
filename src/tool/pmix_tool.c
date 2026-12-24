@@ -548,14 +548,15 @@ PMIX_EXPORT int PMIx_tool_init(pmix_proc_t *proc, pmix_info_t info[], size_t nin
 
     // check if an init has been called
     if (pmix_atomic_test_and_set(&pmix_globals.init_called)) {
-        // track the ref count
-        pmix_atomic_fetch_add(&tool_init_cntr, 1);
         // did the prior call get far enough? We might be in a tight
         // race between multiple calls to PMIx_tool_init - bad programming
         // technique, but all we can do is try to protect against it
         if (!pmix_atomic_check_bool(&pmix_globals.initialized)) {
             return PMIX_ERR_INIT;
         }
+        // track the ref count - only now, as a caller that is given an
+        // error owes no finalize
+        pmix_atomic_fetch_add(&tool_init_cntr, 1);
        // return our proc name if they requested it
         if (NULL != proc) {
             PMIX_LOAD_PROCID(proc, pmix_globals.myid.nspace, pmix_globals.myid.rank);
@@ -1862,10 +1863,6 @@ PMIX_EXPORT pmix_status_t PMIx_tool_finalize(void)
         return PMIX_ERR_WOULD_BLOCK;
     }
     pmix_atomic_unset_bool(&pmix_globals.initialized);
-    /* reset the one-time-init latch so a subsequent PMIx_tool_init in this
-     * process starts a fresh library instance rather than short-circuiting
-     * on the still-set flag and returning PMIX_ERR_INIT */
-    pmix_atomic_clear(&pmix_globals.init_called);
     pmix_globals.mypeer->finalized = true;
 
     pmix_output_verbose(2, pmix_globals.debug_output,
@@ -1994,6 +1991,8 @@ PMIX_EXPORT pmix_status_t PMIx_tool_finalize(void)
         keepalive_fd = -1;
     }
 
+    /* a host's answer has nobody to go to from here on */
+    pmix_host_requests_close();
     /* wait here until all active events have been processed */
     PMIx_Progress_thread_stop(NULL, 0);
 
@@ -2132,6 +2131,11 @@ PMIX_EXPORT pmix_status_t PMIx_tool_finalize(void)
     if (!pmix_user_worker_left()) {
         pmix_class_finalize();
     }
+
+    /* a later PMIx_tool_init in this process starts afresh. Last, as at
+     * the end of a failed init: until then, an init on another thread is
+     * refused rather than run beside the teardown */
+    pmix_atomic_clear(&pmix_globals.init_called);
 
     /* the library is fully down either way; "ret" only reports whether we
      * managed to tell our server about it */

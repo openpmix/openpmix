@@ -511,9 +511,7 @@ PMIX_EXPORT pmix_status_t PMIx_Resolve_peers(const char *nodename, const pmix_ns
             query.qualifiers = iptr;
             query.nqual = 2;
             PMIX_CONSTRUCT(&cb, pmix_cb_t);
-            rc = pmix_host_server.query(&pmix_globals.myid,
-                                        &query, 1,
-                                        respeer, (void*)&cb);
+            PMIX_HOST_UPCALL(rc, info, query, respeer, &cb, &pmix_globals.myid, &query, 1);
             if (PMIX_SUCCESS == rc) {
                 // wait for the response
                 PMIX_WAIT_THREAD(&cb.lock);
@@ -909,9 +907,7 @@ PMIX_EXPORT pmix_status_t PMIx_Resolve_nodes(const pmix_nspace_t nspace, char **
             query.qualifiers = &info;
             query.nqual = 1;
             PMIX_CONSTRUCT(&cb, pmix_cb_t);
-            rc = pmix_host_server.query(&pmix_globals.myid,
-                                        &query, 1,
-                                        resnode, (void*)&cb);
+            PMIX_HOST_UPCALL(rc, info, query, resnode, &cb, &pmix_globals.myid, &query, 1);
             if (PMIX_SUCCESS == rc) {
                 // wait for the response
                 PMIX_WAIT_THREAD(&cb.lock);

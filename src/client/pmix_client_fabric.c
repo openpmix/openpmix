@@ -55,6 +55,7 @@
 #include "src/util/pmix_argv.h"
 #include "src/util/pmix_error.h"
 #include "src/runtime/pmix_progress_threads.h"
+#include "src/server/pmix_server_ops.h"
 #include "src/util/pmix_output.h"
 #include "src/util/pmix_environ.h"
 
@@ -506,8 +507,8 @@ PMIX_EXPORT pmix_status_t PMIx_Fabric_update_nb(pmix_fabric_t *fabric, pmix_op_c
         }
         cb->ninfo = 1;
         PMIX_INFO_LOAD(&cb->info[0], PMIX_FABRIC_INDEX, &fabric->index, PMIX_SIZE);
-        rc = pmix_host_server.fabric(&pmix_globals.myid, PMIX_FABRIC_UPDATE_INFO, cb->info, 1, fcb,
-                                     (void *) cb);
+        PMIX_HOST_UPCALL(rc, info, fabric, fcb, cb, &pmix_globals.myid,
+                         PMIX_FABRIC_UPDATE_INFO, cb->info, 1);
         if (PMIX_UNLIKELY(PMIX_SUCCESS != rc) && NULL != cbfunc) {
             PMIX_RELEASE(cb);
         }

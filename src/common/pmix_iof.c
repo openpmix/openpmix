@@ -776,9 +776,8 @@ static void exec_push(int sd, short args, void *cbdata)
         if (NULL == pmix_host_server.push_stdin) {
             rc = PMIX_ERR_NOT_SUPPORTED;
         } else {
-            rc = pmix_host_server.push_stdin(&pmix_globals.myid, cb->procs, cb->nprocs,
-                                             cb->directives, cb->ndirs, cb->bo,
-                                             mysrvrcbfunc, cb);
+            PMIX_HOST_UPCALL(rc, op, push_stdin, mysrvrcbfunc, cb, &pmix_globals.myid,
+                             cb->procs, cb->nprocs, cb->directives, cb->ndirs, cb->bo);
         }
         if (PMIX_SUCCESS != rc) {
             if (NULL != cb->cbfunc.opfn) {
@@ -4297,8 +4296,8 @@ void pmix_iof_read_local_handler(int sd, short args, void *cbdata)
          * targets' stdin in turn. Dropping it leaves every target waiting on
          * an EOF that never arrives
          */
-        rc = pmix_host_server.push_stdin(&pmix_globals.myid, rev->targets, rev->ntargets,
-                                         rev->directives, rev->ndirs, boptr, opcbfn, (void*)cd);
+        PMIX_HOST_UPCALL(rc, op, push_stdin, opcbfn, cd, &pmix_globals.myid, rev->targets,
+                         rev->ntargets, rev->directives, rev->ndirs, boptr);
         if (0 == bo.size) {
             /* our stdin fd has closed - there is nothing left to read, so
              * do not reactivate the event

@@ -1422,4 +1422,74 @@ PMIX_EXPORT void pmix_server_grpmbr_finalize(void);
  * See the note on the definition. */
 PMIX_EXPORT bool pmix_server_job_update_is_elsewhere(const pmix_info_t *entry);
 
+/**** WHAT THE HOST IS ASKED ****/
+
+/* The host answers a request by calling the function it was given with the
+ * cbdata it was given - on any thread, at any time, and so perhaps after
+ * this server was finalized, or finalized and initialized again. What it is
+ * given as cbdata is therefore not an object of ours. It is the number of a
+ * record of the request, which holds our callback and its cbdata.
+ *
+ * The answer takes the record. An answer that finds none does nothing but
+ * give back the data that came with it: the server was finalized, the host
+ * had answered already, or it had returned an error from the request.
+ *
+ * PMIX_HOST_UPCALL makes a request:
+ *
+ *   PMIX_HOST_UPCALL(rc, op, publish, opcbfunc, cd, &proc, cd->info, cd->ninfo);
+ *
+ * calls pmix_host_server.publish(&proc, cd->info, cd->ninfo, ...), whose
+ * answer goes to opcbfunc(status, cd), and puts what the host returned in
+ * rc - PMIX_ERR_NOMEM, with the host not called, if there is no memory for
+ * the record. The second argument says which kind of callback it is. Use it for
+ * every up-call that has a callback. */
+#define PMIX_HOST_UPCALL(_rc, _kind, _fn, _cbfunc, _cbdata, ...)                          \
+    do {                                                                                  \
+        void *_hostreq = pmix_host_request_##_kind(_cbfunc, _cbdata);                     \
+        (_rc) = (NULL == _hostreq)                                                        \
+                    ? PMIX_ERR_NOMEM                                                      \
+                    : pmix_host_requested(_hostreq,                                       \
+                                          pmix_host_server._fn(__VA_ARGS__,               \
+                                                               pmix_host_answer_##_kind,  \
+                                                               _hostreq));                \
+    } while (0)
+
+/* the cbdata to give the host, or NULL if there is no memory for it */
+PMIX_EXPORT void *pmix_host_request_op(pmix_op_cbfunc_t cbfunc, void *cbdata);
+PMIX_EXPORT void *pmix_host_request_info(pmix_info_cbfunc_t cbfunc, void *cbdata);
+PMIX_EXPORT void *pmix_host_request_modex(pmix_modex_cbfunc_t cbfunc, void *cbdata);
+PMIX_EXPORT void *pmix_host_request_lookup(pmix_lookup_cbfunc_t cbfunc, void *cbdata);
+PMIX_EXPORT void *pmix_host_request_spawn(pmix_spawn_cbfunc_t cbfunc, void *cbdata);
+PMIX_EXPORT void *pmix_host_request_cred(pmix_credential_cbfunc_t cbfunc, void *cbdata);
+PMIX_EXPORT void *pmix_host_request_valid(pmix_validation_cbfunc_t cbfunc, void *cbdata);
+
+/* the callbacks to give it */
+PMIX_EXPORT void pmix_host_answer_op(pmix_status_t status, void *cbdata);
+PMIX_EXPORT void pmix_host_answer_info(pmix_status_t status, pmix_info_t *info, size_t ninfo,
+                                       void *cbdata, pmix_release_cbfunc_t release_fn,
+                                       void *release_cbdata);
+PMIX_EXPORT void pmix_host_answer_modex(pmix_status_t status, const char *data, size_t ndata,
+                                        void *cbdata, pmix_release_cbfunc_t release_fn,
+                                        void *release_cbdata);
+PMIX_EXPORT void pmix_host_answer_lookup(pmix_status_t status, pmix_pdata_t data[],
+                                         size_t ndata, void *cbdata);
+PMIX_EXPORT void pmix_host_answer_spawn(pmix_status_t status, pmix_nspace_t nspace,
+                                        void *cbdata);
+PMIX_EXPORT void pmix_host_answer_cred(pmix_status_t status, pmix_byte_object_t *credential,
+                                       pmix_info_t info[], size_t ninfo, void *cbdata);
+PMIX_EXPORT void pmix_host_answer_valid(pmix_status_t status, pmix_info_t info[],
+                                        size_t ninfo, void *cbdata);
+
+/* what the host returned from the request: anything but PMIX_SUCCESS means
+ * that it will not answer, and the record goes */
+PMIX_EXPORT pmix_status_t pmix_host_requested(void *req, pmix_status_t rc);
+
+/* Requests are recorded from an init until pmix_host_requests_close(),
+ * which drops the records there are and waits for the answers that are
+ * being delivered on other threads. An answer after that finds nothing, so
+ * no event is posted for one. Call it while the progress thread still runs,
+ * so that what those answers posted is acted on. */
+PMIX_EXPORT void pmix_host_requests_open(void);
+PMIX_EXPORT void pmix_host_requests_close(void);
+
 #endif // PMIX_SERVER_OPS_H

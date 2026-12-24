@@ -180,6 +180,7 @@ PMIX_EXPORT pmix_status_t PMIx_Log_nb(const pmix_info_t data[], size_t ndata,
     pmix_shift_caddy_t *cd;
     pmix_cb_t *cb;
     size_t n;
+    void *hostreq;
 
     pmix_output_verbose(2, pmix_plog_base_framework.framework_output,
                         "pmix:log non-blocking");
@@ -313,8 +314,8 @@ senderr:
         cb->cbdata = cbdata;
         cb->proc = source;
         if (NULL != pmix_host_server.log2) {
-            rc = pmix_host_server.log2(cb->proc, data, ndata,
-                                       directives, ndirs, localcbfn, (void *) cb);
+            PMIX_HOST_UPCALL(rc, op, log2, localcbfn, cb, cb->proc, data, ndata, directives,
+                             ndirs);
             if (PMIX_SUCCESS != rc) {
                 PMIX_PROC_FREE(source, 1);
                 cb->proc = NULL;
@@ -323,8 +324,15 @@ senderr:
             }
 
         } else if (NULL != pmix_host_server.log) {
+            hostreq = pmix_host_request_op(localcbfn, cb);
+            if (NULL == hostreq) {
+                PMIX_PROC_FREE(source, 1);
+                cb->proc = NULL;
+                PMIX_RELEASE(cb);
+                return PMIX_ERR_NOMEM;
+            }
             pmix_host_server.log(cb->proc, data, ndata, directives, ndirs,
-                                 localcbfn, (void *) cb);
+                                 pmix_host_answer_op, hostreq);
         } else if (pmix_log_host_only) {
             // caller explicitly requested host-only handling; never fall local
             PMIX_PROC_FREE(source, 1);

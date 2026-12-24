@@ -2951,8 +2951,8 @@ pmix_status_t pmix_server_fence(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
              * pmix_server_set_participants() */
             PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
         }
-        rc = pmix_host_server.fence_nb(trk->pcs, trk->npcs, trk->info, trk->ninfo, data, sz,
-                                       trk->modexcbfunc, trk);
+        PMIX_HOST_UPCALL(rc, modex, fence_nb, trk->modexcbfunc, trk, trk->pcs, trk->npcs,
+                         trk->info, trk->ninfo, data, sz);
         if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
             /* clear the caddy from this tracker so it can be
              * released upon return - the switchyard will send an
@@ -3657,9 +3657,8 @@ void pmix_server_trk_proc_lost(const pmix_proc_t *proc)
                          * pmix_server_set_participants() */
                         PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
                     }
-                    rc = pmix_host_server.fence_nb(trk->pcs, trk->npcs, trk->info,
-                                                   trk->ninfo, data, sz,
-                                                   trk->modexcbfunc, trk);
+                    PMIX_HOST_UPCALL(rc, modex, fence_nb, trk->modexcbfunc, trk, trk->pcs,
+                                     trk->npcs, trk->info, trk->ninfo, data, sz);
                     if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
                         pmix_server_fail_collective(trk, rc);
                     } else if (PMIX_OPERATION_SUCCEEDED == rc) {
@@ -3678,8 +3677,8 @@ void pmix_server_trk_proc_lost(const pmix_proc_t *proc)
                          * pmix_server_set_participants() */
                         PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
                     }
-                    rc = pmix_host_server.connect(trk->pcs, trk->npcs, trk->info,
-                                                  trk->ninfo, trk->op_cbfunc, trk);
+                    PMIX_HOST_UPCALL(rc, op, connect, trk->op_cbfunc, trk, trk->pcs, trk->npcs,
+                                     trk->info, trk->ninfo);
                     if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
                         pmix_server_fail_collective(trk, rc);
                     } else if (PMIX_OPERATION_SUCCEEDED == rc) {
@@ -3698,8 +3697,8 @@ void pmix_server_trk_proc_lost(const pmix_proc_t *proc)
                          * pmix_server_set_participants() */
                         PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
                     }
-                    rc = pmix_host_server.disconnect(trk->pcs, trk->npcs, trk->info,
-                                                     trk->ninfo, trk->op_cbfunc, trk);
+                    PMIX_HOST_UPCALL(rc, op, disconnect, trk->op_cbfunc, trk, trk->pcs,
+                                     trk->npcs, trk->info, trk->ninfo);
                     if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
                         pmix_server_fail_collective(trk, rc);
                     } else if (PMIX_OPERATION_SUCCEEDED == rc) {

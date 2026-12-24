@@ -279,8 +279,8 @@ static void local_results(pmix_status_t status, pmix_info_t *results, size_t nre
         cb2->infocopy = true;
         cb2->info = results;
         cb2->ninfo = nresults;
-        cb2->status = pmix_host_server.monitor(cb->proc, cb->info, error, cb->directives,
-                                               cb->ndirs, hostcb, cb2);
+        PMIX_HOST_UPCALL(cb2->status, info, monitor, hostcb, cb2, cb->proc, cb->info, error,
+                         cb->directives, cb->ndirs);
         if (PMIX_SUCCESS == cb2->status) {
             return;
         }
@@ -503,9 +503,8 @@ void pmix_monitor_processing(int sd, short args, void *cbdata)
         // for host-level support
         pmix_output_verbose(2, pmix_globals.debug_output,
                             "pmix:monitor handed to RM");
-        cb->status = pmix_host_server.monitor(cb->proc, cb->info, error,
-                                              cb->directives, cb->ndirs, hostcb,
-                                              cb);
+        PMIX_HOST_UPCALL(cb->status, info, monitor, hostcb, cb, cb->proc, cb->info, error,
+                         cb->directives, cb->ndirs);
         if (PMIX_SUCCESS != cb->status) {
             if (NULL != cb->proc) {
                 PMIX_PROC_FREE(cb->proc, 1);

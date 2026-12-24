@@ -380,6 +380,8 @@ static pmix_status_t register_singleton(char *name)
 // local functions for connection support
 pmix_status_t pmix_server_initialize(void)
 {
+    pmix_host_requests_open();
+
     /* setup the server-specific globals */
     PMIX_CONSTRUCT(&pmix_server_globals.clients, pmix_pointer_array_t);
     pmix_pointer_array_init(&pmix_server_globals.clients, 1, INT_MAX, 1);
@@ -560,6 +562,9 @@ static void flush_peer_sends(void)
     pmix_event_active(&f.ev, EV_WRITE, 1);
     PMIX_WAIT_THREAD(&f.lock);
     PMIX_DESTRUCT_LOCK(&f.lock);
+    /* the host has had its time to answer. What it did answer is acted on
+     * before the thread stops */
+    pmix_host_requests_close();
 }
 
 /* Give back everything an init built.
@@ -595,6 +600,8 @@ static void server_teardown(void)
      * been processed */
     PMIx_Progress_thread_stop(NULL, 0);
     pmix_progress_thread_set_flush(NULL);
+    /* with no thread of ours to stop, there was no flush */
+    pmix_host_requests_close();
 
     /* flush any residual IOF into their respective channels */
     pmix_iof_flush_residuals();
@@ -1735,13 +1742,15 @@ PMIX_EXPORT pmix_status_t PMIx_server_finalize(void)
 
     // mark we are no longer initialized
     pmix_atomic_unset_bool(&pmix_globals.initialized);
-    pmix_atomic_clear(&pmix_globals.init_called);
 
     pmix_output_verbose(2, pmix_server_globals.base_output,
                         "pmix:server finalize called");
 
     server_teardown();
 
+    /* last, as at the end of a failed init: until then, an init on another
+     * thread is refused rather than run beside the teardown */
+    pmix_atomic_clear(&pmix_globals.init_called);
     return PMIX_SUCCESS;
 }
 
