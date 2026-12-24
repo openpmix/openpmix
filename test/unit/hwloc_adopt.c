@@ -32,6 +32,11 @@
  * tell adoption from discovery. The segment has to be mapped at the same
  * address in both processes, which takes pmix_vmem_find_hole(), and that
  * scans /proc/self/maps: where there is none those cases are skipped.
+ *
+ * A server can also give the topology as XML (PMIX_HWLOC_XML_V2), which a
+ * client takes only if pmix_hwloc_xml_ok() passes it. Those cases give a
+ * topology with more packages than the machine has, just inside and just
+ * past the limit on nesting.
  */
 
 #include "src/include/pmix_config.h"
@@ -57,6 +62,7 @@
 #include <unistd.h>
 
 #define ADOPT_NSPACE "hwloc-adopt"
+#define XML_PACKAGES 37
 
 /* a client's exit status when the topology it holds is the segment's */
 #define ADOPT_ADOPTED 3
@@ -89,9 +95,9 @@ static void regcbfunc(pmix_status_t status, void *cbdata)
 }
 
 /* a job of one process whose data names "file", at "addr" and "size",
- * as the topology segment */
+ * as the topology segment - or, given "xml", holds that and no segment */
 static pmix_status_t register_job(const char *nspace, const char *file, size_t addr,
-                                  size_t size)
+                                  size_t size, const char *xml)
 {
     pmix_info_t info[6];
     pmix_nspace_t ns;
@@ -99,24 +105,28 @@ static pmix_status_t register_job(const char *nspace, const char *file, size_t a
     pmix_status_t rc;
     char *noderegex = NULL, *ppnregex = NULL;
     uint32_t jsize = 1;
-    int n;
+    int n, ninfo = 3;
 
     PMIx_generate_regex(pmix_globals.hostname, &noderegex);
     PMIx_generate_ppn("0", &ppnregex);
 
     PMIX_INFO_LOAD(&info[0], PMIX_NODE_MAP, noderegex, PMIX_REGEX);
     PMIX_INFO_LOAD(&info[1], PMIX_PROC_MAP, ppnregex, PMIX_REGEX);
-    PMIX_INFO_LOAD(&info[2], PMIX_HWLOC_SHMEM_FILE, file, PMIX_STRING);
-    PMIX_INFO_LOAD(&info[3], PMIX_HWLOC_SHMEM_ADDR, &addr, PMIX_SIZE);
-    PMIX_INFO_LOAD(&info[4], PMIX_HWLOC_SHMEM_SIZE, &size, PMIX_SIZE);
-    PMIX_INFO_LOAD(&info[5], PMIX_JOB_SIZE, &jsize, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[2], PMIX_JOB_SIZE, &jsize, PMIX_UINT32);
+    if (NULL != xml) {
+        PMIX_INFO_LOAD(&info[ninfo++], PMIX_HWLOC_XML_V2, xml, PMIX_STRING);
+    } else {
+        PMIX_INFO_LOAD(&info[ninfo++], PMIX_HWLOC_SHMEM_FILE, file, PMIX_STRING);
+        PMIX_INFO_LOAD(&info[ninfo++], PMIX_HWLOC_SHMEM_ADDR, &addr, PMIX_SIZE);
+        PMIX_INFO_LOAD(&info[ninfo++], PMIX_HWLOC_SHMEM_SIZE, &size, PMIX_SIZE);
+    }
 
     PMIX_LOAD_NSPACE(ns, nspace);
-    rc = PMIx_server_register_nspace(ns, 1, info, 6, NULL, NULL);
+    rc = PMIx_server_register_nspace(ns, 1, info, ninfo, NULL, NULL);
     if (PMIX_OPERATION_SUCCEEDED == rc) {
         rc = PMIX_SUCCESS;
     }
-    for (n = 0; n < 6; n++) {
+    for (n = 0; n < ninfo; n++) {
         PMIX_INFO_DESTRUCT(&info[n]);
     }
     free(noderegex);
@@ -140,7 +150,8 @@ static pmix_status_t register_job(const char *nspace, const char *file, size_t a
     return PMIX_SUCCESS;
 }
 
-/* With a range, say whether the topology this client holds is the one in
+/* With "xml", say whether the topology this client holds is the one
+ * make_xml() wrote. With a range, say whether it is the one in
  * [addr, addr + size): an adopted topology's objects are the segment's
  * own, where one the client discovered or read from XML is in its heap */
 static int run_client(const char *addrstr, const char *sizestr)
@@ -154,7 +165,14 @@ static int run_client(const char *addrstr, const char *sizestr)
     if (PMIX_SUCCESS != PMIx_Init(&me, NULL, 0)) {
         return 1;
     }
-    if (NULL != addrstr && NULL != sizestr) {
+    if (NULL != addrstr && 0 == strcmp(addrstr, "xml")) {
+        if (PMIX_SUCCESS != PMIx_Load_topology(&topo) || NULL == topo.topology) {
+            ret = 2;
+        } else if (XML_PACKAGES == hwloc_get_nbobjs_by_type((hwloc_topology_t) topo.topology,
+                                                            HWLOC_OBJ_PACKAGE)) {
+            ret = ADOPT_ADOPTED;
+        }
+    } else if (NULL != addrstr && NULL != sizestr) {
         if (PMIX_SUCCESS != PMIx_Load_topology(&topo) || NULL == topo.topology) {
             ret = 2;
         } else {
@@ -226,7 +244,7 @@ static void check(const char *self, const char *name, const char *nspace, const 
     pmix_proc_t p0;
     int got;
 
-    if (PMIX_SUCCESS != register_job(nspace, file, 0x10000000, 1 << 20)) {
+    if (PMIX_SUCCESS != register_job(nspace, file, 0x10000000, 1 << 20, NULL)) {
         report(name, 0, "could not register the job");
         return;
     }
@@ -249,7 +267,7 @@ static void check_segment(const char *self, const char *name, const char *nspace
     pmix_proc_t p0;
     int got;
 
-    if (PMIX_SUCCESS != register_job(nspace, file, addr, size)) {
+    if (PMIX_SUCCESS != register_job(nspace, file, addr, size, NULL)) {
         report(name, 0, "could not register the job");
         return;
     }
@@ -262,6 +280,65 @@ static void check_segment(const char *self, const char *name, const char *nspace
         report(name, want, "the client adopted the segment");
     } else if (0 == got) {
         report(name, !want, "the client did not adopt the segment");
+    } else {
+        report(name, 0, "the client did not initialize or load its topology");
+    }
+    PMIX_LOAD_PROCID(&p0, nspace, 0);
+    PMIx_server_deregister_client(&p0, NULL, NULL);
+}
+
+/* the XML of a topology of XML_PACKAGES packages, more than any machine
+ * this runs on has, whose machine holds "n" nested Misc objects */
+static char *make_xml(int n)
+{
+    hwloc_topology_t topo;
+    hwloc_obj_t obj;
+    char spec[64], *buf = NULL, *xml = NULL;
+    int len;
+
+    if (0 != hwloc_topology_init(&topo)) {
+        return NULL;
+    }
+    snprintf(spec, sizeof(spec), "pack:%d core:1 pu:1", XML_PACKAGES);
+    if (0 == hwloc_topology_set_synthetic(topo, spec) &&
+        0 == hwloc_topology_set_type_filter(topo, HWLOC_OBJ_MISC, HWLOC_TYPE_FILTER_KEEP_ALL) &&
+        0 == hwloc_topology_load(topo)) {
+        for (obj = hwloc_get_root_obj(topo); 0 < n && NULL != obj; n--) {
+            obj = hwloc_topology_insert_misc_object(topo, obj, "m");
+        }
+        if (NULL != obj && 0 == hwloc_topology_export_xmlbuffer(topo, &buf, &len, 0)) {
+            xml = strdup(buf);
+            hwloc_free_xmlbuffer(topo, buf);
+        }
+    }
+    hwloc_topology_destroy(topo);
+    return xml;
+}
+
+/* give a client's job the XML of a topology "n" + 2 levels deep, and
+ * require the client to have taken it or not, as "want" says */
+static void check_xml(const char *self, const char *name, const char *nspace, int n, bool want)
+{
+    char *xml = make_xml(n);
+    pmix_proc_t p0;
+    pmix_status_t rc;
+    int got;
+
+    if (NULL == xml) {
+        report(name, 0, "could not make the topology");
+        return;
+    }
+    rc = register_job(nspace, NULL, 0, 0, xml);
+    free(xml);
+    if (PMIX_SUCCESS != rc) {
+        report(name, 0, "could not register the job");
+        return;
+    }
+    got = connect_client(self, nspace, "xml", "0");
+    if (ADOPT_ADOPTED == got) {
+        report(name, want, "the client took the XML");
+    } else if (0 == got) {
+        report(name, !want, "the client did not take the XML");
     } else {
         report(name, 0, "the client did not initialize or load its topology");
     }
@@ -326,6 +403,10 @@ int main(int argc, char **argv)
     FILE *fp;
 
     setvbuf(stdout, NULL, _IONBF, 0);
+    /* have hwloc read XML with its own reader, here and in the clients.
+     * libxml2 can have a nesting limit of its own, and the deep case is to
+     * show the client's check, whichever reader hwloc was built with */
+    setenv("HWLOC_LIBXML_IMPORT", "0", 1);
 
     /* re-executed as our own client */
     if (1 < argc && 0 == strcmp(argv[1], "client")) {
@@ -366,6 +447,10 @@ int main(int argc, char **argv)
     check(argv[0], "a symlink named as the segment is passed over", ADOPT_NSPACE "-link", slink);
     check(argv[0], "a file shorter than the segment is passed over", ADOPT_NSPACE "-short",
           shortfile);
+
+    check_xml(argv[0], "a topology's XML is taken", ADOPT_NSPACE "-xml", 0, true);
+    check_xml(argv[0], "XML 256 levels deep is taken", ADOPT_NSPACE "-xml256", 254, true);
+    check_xml(argv[0], "XML 257 levels deep is passed over", ADOPT_NSPACE "-xml257", 255, false);
 
     if (!have_segment) {
         fprintf(stdout, "  SKIP: segment cases (%s)\n", why);

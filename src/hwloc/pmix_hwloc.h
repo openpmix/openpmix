@@ -75,6 +75,21 @@ PMIX_EXPORT bool pmix_hwloc_cpulist_ok(const char *list);
  * a list pmix_hwloc_cpulist_ok() refuses */
 PMIX_EXPORT size_t pmix_hwloc_cpulist_size(const char *list);
 
+/* The deepest nesting of elements, and the most objects in a distances
+ * section, accepted in a topology another process exported. The index of a
+ * PU or a NUMA node is held to pmix_hwloc_max_cpu_index, as in a cpuset
+ * list. */
+#define PMIX_HWLOC_XML_MAX_DEPTH 256
+#define PMIX_HWLOC_XML_MAX_OBJS  65535
+
+/* True if a topology's XML can be given to hwloc: it is within the
+ * limits above, and holds nothing hwloc does not write that would have its
+ * readers see other elements than this check does. len counts the
+ * terminating NUL. Every topology that comes from another process is to
+ * pass here before hwloc_topology_set_xmlbuffer(). It does not say that
+ * the XML is a topology: hwloc does, when it loads it. */
+PMIX_EXPORT bool pmix_hwloc_xml_ok(const char *xml, size_t len);
+
 /* Get locality string */
 PMIX_EXPORT pmix_status_t pmix_hwloc_generate_locality_string(const pmix_cpuset_t *cpuset, char **loc);
 

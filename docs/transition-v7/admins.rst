@@ -375,7 +375,9 @@ New and changed parameters
        ``bfrops_base_max_unpack_expansion`` are deprecated.
    * - ``pmix_hwloc_max_cpu_index``
      - 65535
-     - Largest processor index accepted in a cpuset. A cpuset may also name no more processors in all than
+     - Largest processor index accepted in a cpuset, and largest index of
+       a processor or NUMA node in a topology received from another
+       process. A cpuset may also name no more processors in all than
        there are indices up to it. The default was 1048575 in v5.0.12.
    * - ``plog_base_max_suppressed``
      - 1024
