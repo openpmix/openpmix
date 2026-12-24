@@ -557,9 +557,63 @@ static void test_key_type_mixing_is_refused(void)
     PMIX_DESTRUCT(&ht);
 }
 
+/* Two tables given the same string keys do not place them alike, and each
+ * finds all of its own, also after growing and after a removal */
+#define NSEEDED 200
+static void test_seeded(void)
+{
+    static char keys[NSEEDED][16];
+    pmix_hash_table_t ht[2];
+    const void *order[2][NSEEDED];
+    void *key;
+    size_t ksize, n, t, found[2] = {0, 0}, left = 0;
+    void *value, *node;
+    int rc;
+
+    for (t = 0; t < 2; t++) {
+        PMIX_CONSTRUCT(&ht[t], pmix_hash_table_t);
+        pmix_hash_table_init(&ht[t], 4);
+        for (n = 0; n < NSEEDED; n++) {
+            snprintf(keys[n], sizeof(keys[n]), "key.%lu", (unsigned long) n);
+            pmix_hash_table_set_value_ptr(&ht[t], keys[n], strlen(keys[n]), keys[n]);
+        }
+        n = 0;
+        node = NULL;
+        rc = pmix_hash_table_get_first_key_ptr(&ht[t], &key, &ksize, &value, &node);
+        while (PMIX_SUCCESS == rc && n < NSEEDED) {
+            order[t][n++] = value;
+            rc = pmix_hash_table_get_next_key_ptr(&ht[t], &key, &ksize, &value, node, &node);
+        }
+        for (n = 0; n < NSEEDED; n++) {
+            if (PMIX_SUCCESS == pmix_hash_table_get_value_ptr(&ht[t], keys[n], strlen(keys[n]),
+                                                              &value) &&
+                value == (void *) keys[n]) {
+                ++found[t];
+            }
+        }
+    }
+    report("seeded: each table finds every key", NSEEDED == found[0] && NSEEDED == found[1]);
+    report("seeded: the two do not place them alike", 0 != memcmp(order[0], order[1],
+                                                                  sizeof(order[0])));
+    for (n = 0; n < NSEEDED; n += 2) {
+        pmix_hash_table_remove_value_ptr(&ht[0], keys[n], strlen(keys[n]));
+    }
+    for (n = 0; n < NSEEDED; n++) {
+        if (PMIX_SUCCESS == pmix_hash_table_get_value_ptr(&ht[0], keys[n], strlen(keys[n]),
+                                                          &value)) {
+            left += (n % 2) ? 1 : NSEEDED;
+        }
+    }
+    report("seeded: and the rest are found once half are removed", NSEEDED / 2 == left);
+    PMIX_DESTRUCT(&ht[0]);
+    PMIX_DESTRUCT(&ht[1]);
+}
+
 int main(int argc, char **argv)
 {
     PMIX_HIDE_UNUSED_PARAMS(argc, argv);
+
+    test_seeded();
 
     fprintf(stdout, "\n=== pmix_hash_table_t unit tests ===\n\n");
 

@@ -497,6 +497,14 @@ Two more things about this class that will surprise you:
   key types silently leaves a ptr-keyed table with no `elt_destructor` -
   every copied key leaks - and rehashes its elements by the low bytes of
   a key pointer. `test/unit/class/class_tma_shared` pins both points.
+- **Each table hashes its string keys from a random number of its own**
+  (`ht_seed`, drawn when the table is initialized), so which keys share a
+  slot differs from one table to the next, and so does the order in which
+  they are walked: never depend on that order. The number is a member of
+  the table, so a process that maps a table in a segment uses the one it
+  was built with. The seed goes into the mix at every byte: under a hash
+  that is linear in its seed, two keys that collide do so under every
+  seed. Integer keys are their own hash.
 - **The ptr family validates its key.** A NULL key walks straight into
   `pmix_hash_hash_key_ptr()` and is dereferenced; a zero `key_size`
   makes every key compare equal to every other (`memcmp` of 0 bytes is
