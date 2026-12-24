@@ -435,6 +435,32 @@ static void test_destruct_of_static_init_object(void)
     report("PMIX_DESTRUCT of a never-constructed static pmix_object_t survives", true);
 }
 
+/* A pmix_cb_t owns the device distances it carries. PMIx_Compute_distances_nb
+ * lends them to its callback, whose release function only releases the caddy,
+ * so they are freed with it or not at all. It is the leak check CI runs on
+ * this directory that fails here if they are not: nothing else can tell */
+static void test_cb_frees_distances(void)
+{
+    pmix_cb_t *cb = PMIX_NEW(pmix_cb_t);
+
+    if (NULL == cb) {
+        report("pmix_cb_t with distances: alloc failed", 0);
+        return;
+    }
+    cb->dist = PMIx_Device_distance_create(2);
+    if (NULL == cb->dist) {
+        report("pmix_cb_t with distances: alloc failed", 0);
+        PMIX_RELEASE(cb);
+        return;
+    }
+    cb->nvals = 2;
+    cb->dist[0].uuid = strdup("fab://one");
+    cb->dist[0].osname = strdup("one");
+    cb->dist[1].uuid = strdup("fab://two");
+    PMIX_RELEASE(cb);
+    report("pmix_cb_t released with the distances it carries", NULL == cb);
+}
+
 int main(int argc, char **argv)
 {
     PMIX_HIDE_UNUSED_PARAMS(argc, argv);
@@ -459,6 +485,7 @@ int main(int argc, char **argv)
     test_static_init();
     test_obj_update_returns_new_value();
     test_destruct_of_static_init_object();
+    test_cb_frees_distances();
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
     return (nfail > 0) ? 1 : 0;
