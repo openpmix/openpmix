@@ -37,6 +37,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -72,7 +73,7 @@ static char *topo_file = NULL;
 static char *testcpuset = NULL;
 static int pmix_hwloc_output = -1;
 static int pmix_hwloc_verbose = 0;
-static unsigned long max_cpu_index = 1048575;
+static unsigned long max_cpu_index = 65535;
 
 static size_t shmemsize = 0;
 static size_t shmemaddr;
@@ -158,7 +159,8 @@ pmix_status_t pmix_hwloc_register(void)
                                       &testcpuset);
 
     (void) pmix_mca_base_var_register("pmix", "pmix", "hwloc", "max_cpu_index",
-                                      "Largest processor index accepted in a cpuset list (default: 1048575)",
+                                      "Largest processor index accepted in a cpuset list, and one less "
+                                      "than the most processors a list may name in all (default: 65535)",
                                       PMIX_MCA_BASE_VAR_TYPE_UNSIGNED_LONG,
                                       &max_cpu_index);
 
@@ -1082,19 +1084,27 @@ pmix_status_t pmix_hwloc_generate_cpuset_string(const pmix_cpuset_t *cpuset,
     return PMIX_SUCCESS;
 }
 
+/* Walk the numbers of a list, checking each. Refused are an
+ * index past max_cpu_index, and a list that names more processors in all
+ * than there are indices up to it. hwloc names each processor once, so
+ * only a list that repeats itself can do that - and hwloc sets a range's
+ * bits again each time it is repeated. */
 bool pmix_hwloc_cpulist_ok(const char *list)
 {
     const char *p = list;
     char *next;
-    unsigned long val;
+    unsigned long val, first = 0;
+    unsigned long left; // how many more the list may name
+    bool range = false;
 
     if (NULL == list) {
         return false;
     }
+    left = (ULONG_MAX == max_cpu_index) ? ULONG_MAX : max_cpu_index + 1;
     /* walk the numbers the way hwloc_bitmap_list_sscanf does: skip empty
      * ranges, read a number in any base strtoul accepts, then step over
-     * the one character that follows it. A "N-" range is open-ended and
-     * costs nothing, so only the numbers themselves are bounded */
+     * the one character that follows it. A "N-" range is open-ended, can
+     * only end the list and costs nothing, so its N counts as one */
     while ('\0' != *p) {
         while (',' == *p || ' ' == *p) {
             ++p;
@@ -1110,6 +1120,23 @@ bool pmix_hwloc_cpulist_ok(const char *list)
         }
         if (ERANGE == errno || val > max_cpu_index) {
             return false;
+        }
+        if (!range && '-' == *next && '\0' != next[1]) {
+            /* the range is counted at its end */
+            range = true;
+            first = val;
+        } else {
+            if (!range) {
+                first = val;
+            }
+            range = false;
+            /* hwloc takes a range that runs backwards for an empty one */
+            if (val >= first) {
+                if (val - first >= left) {
+                    return false;
+                }
+                left -= val - first + 1;
+            }
         }
         if ('\0' == *next) {
             break;
