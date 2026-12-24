@@ -66,6 +66,13 @@ typedef pmix_status_t (*pmix_pmdl_base_module_harvest_envars_fn_t)(pmix_namespac
  * during harvest_envars */
 typedef void (*pmix_pmdl_base_module_parse_file_envars_fn_t)(pmix_list_t *ilist);
 
+/* Start reading what harvest_envars will want of the user's own files, given
+ * the same info - see pmix_pmdl_base_fetch_user_file(), which holds the
+ * gate until it has been read */
+struct pmix_user_gate_t;
+typedef void (*pmix_pmdl_base_module_prefetch_fn_t)(const pmix_info_t info[], size_t ninfo,
+                                                    struct pmix_user_gate_t *gate);
+
 /**
  * Setup any programming model specific support for the given nspace
  */
@@ -113,6 +120,7 @@ typedef struct {
     pmix_pmdl_base_module_setup_client_fn_t         setup_client;
     pmix_pmdl_base_module_setup_fork_fn_t           setup_fork;
     pmix_pmdl_base_module_dregister_nspace_fn_t     deregister_nspace;
+    pmix_pmdl_base_module_prefetch_fn_t             prefetch;
 } pmix_pmdl_module_t;
 
 /* define a public API */
@@ -134,6 +142,7 @@ typedef struct {
     pmix_pmdl_base_module_setup_client_fn_t         setup_client;
     pmix_pmdl_base_API_setup_fork_fn_t              setup_fork;
     pmix_pmdl_base_API_dregister_nspace_fn_t        deregister_nspace;
+    pmix_pmdl_base_module_prefetch_fn_t             prefetch;
 } pmix_pmdl_API_module_t;
 
 /* declare the global APIs */

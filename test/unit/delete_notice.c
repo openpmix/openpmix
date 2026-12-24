@@ -432,7 +432,7 @@ static void delete_big(void *arg)
     key[BIGLEN] = '\0';
     pmix_server_deleted_begin();
     for (int k = 0; k < NBIG; k++) {
-        snprintf(key, 16, "dn.big.%06d", k);
+        snprintf(key, sizeof(key), "dn.big.%06d", k);
         key[13] = 'k'; // keep the full length
         pmix_server_notify_deleted(&proc, PMIX_DEL_LOCAL, key, a1.peer);
     }

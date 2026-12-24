@@ -500,13 +500,9 @@ typedef struct {
     /* A server's: we may not write this job's output files - see
      * pmix_iof_setup() - and have said so */
     bool files_refused;
-    /* we could not open one of this job's output files as its owner,
-     * and have said so - see output_not_opened() in pmix_iof.c */
-    bool files_unopened;
-    /* opening one of this job's output files as its owner took longer
-     * than runas_timeout, so none of the rest is tried - each would
-     * hold the progress thread that long again. See output_as_owner() */
-    bool files_stalled;
+    /* what this job's output files have in common, made with the first of
+     * them - see pmix_iof_writer.h */
+    struct pmix_iof_jobfiles_t *jobfiles;
     pmix_access_t access; // who may access this namespace - see pmix_access_t
     /* access.gid has been given: by the host (PMIX_GRPID), by the first
      * client registered, by a tool's connection, or by this server for
@@ -830,6 +826,10 @@ typedef struct pmix_peer_t {
                              // from the moment the request arrives, before
                              // the host has answered it and `finalized` is set
     bool closed;             // its connection was open and has closed
+    bool deregistered;       // the host took its rank back
+    /* its finalize is waiting for its cleanup: see finalize_client() in
+     * src/server/pmix_server_switchyard.c */
+    struct pmix_user_gate_t *fin_gate;
     bool stdin_producer;     // peer has pushed stdin to us, and is therefore
                              // somebody IOF flow control has to reach when the
                              // host tells us to stop taking stdin
@@ -1534,7 +1534,10 @@ typedef struct {
 } pmix_globals_t;
 
 /* provide access to a function to cleanup epilogs */
-PMIX_EXPORT void pmix_execute_epilog(pmix_epilog_t *ep);
+/* Start what the epilog asks for, and empty it. "gate", which may be NULL,
+ * is held until that is over - see src/common/pmix_user_worker.h */
+struct pmix_user_gate_t;
+PMIX_EXPORT void pmix_execute_epilog(pmix_epilog_t *ep, struct pmix_user_gate_t *gate);
 
 PMIX_EXPORT pmix_status_t pmix_notify_event_cache(pmix_notify_caddy_t *cd);
 

@@ -10,9 +10,8 @@
  * become that user - waits for the child for at most
  * pmix_util_runas_timeout seconds.
  *
- * A root server does two things this way for a job's owner: it opens the
- * job's output files and it runs the job's cleanup, both on the server's
- * progress thread. These cases cover a child that never finishes and one
+ * A root server opens a job's output files this way for the job's owner.
+ * These cases cover a child that never finishes and one
  * that is stopped, which the parent used to wait for in waitpid() with
  * no bound.
  *
@@ -44,6 +43,9 @@
  *                                         ignore is ignored, and our own
  *                                         handler and mask are untouched
  *
+ *   several helpers at once            -> each one's end is noticed when
+ *                                         it comes, whatever else runs
+ *
  * and as root:
  *
  *   a user with more groups than
@@ -67,6 +69,7 @@
  *                                         the ECHILD as success
  *   ... one that succeeds              -> 0
  *   a helper that opens a file         -> the descriptor
+ *   pmix_util_run_as_unbounded()       -> may take longer than the timeout
  */
 
 #include "src/include/pmix_config.h"
@@ -76,6 +79,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -126,7 +130,19 @@ typedef struct {
     int what;
 } helper_t;
 
-enum { H_HANG, H_STOP, H_FAIL, H_OK, H_OPEN, H_GROUPS, H_ROOTFILE, H_OURGROUPS, H_HANDLERS };
+enum {
+    H_HANG,
+    H_STOP,
+    H_FAIL,
+    H_OK,
+    H_OPEN,
+    H_GROUPS,
+    H_ROOTFILE,
+    H_OURGROUPS,
+    H_HANDLERS,
+    H_DIE,
+    H_SLOW
+};
 
 /* for H_OURGROUPS: ours, read before the helper runs */
 static gid_t our_groups[1024];
@@ -217,6 +233,12 @@ static int helper(void *arg)
         return has_groups();
     case H_HANDLERS:
         return handlers_default();
+    case H_DIE:
+        /* without a word: the parent learns of it from the socket's end */
+        _exit(3);
+    case H_SLOW:
+        usleep((TIMEOUT * 1000 + 500) * 1000);
+        return 0;
     case H_OURGROUPS: {
         gid_t mine[1024];
         int n = getgroups(1024, mine);
@@ -293,6 +315,30 @@ static int gone(pid_t pid)
         usleep(20000);
     }
     return 0;
+}
+
+/* a helper that fails is not one that ran out of time, whatever errno was
+ * left by something else */
+static int refuses(void *arg)
+{
+    (void) arg;
+    return -1;
+}
+
+static int failed_not_late(void)
+{
+    int rc;
+
+    pmix_util_runas_timeout = TIMEOUT;
+    errno = ETIMEDOUT;
+    rc = pmix_util_run_as_child(geteuid(), getegid(), NULL, 0, true, refuses, NULL);
+    if (-1 != rc || ETIMEDOUT == errno) {
+        return 1;
+    }
+    /* as ourselves it is run in place */
+    errno = ETIMEDOUT;
+    rc = pmix_util_run_as(geteuid(), getegid(), NULL, 0, true, refuses, NULL);
+    return (-1 == rc && ETIMEDOUT != errno) ? 0 : 1;
 }
 
 static int stalled_as(int what, int want_fd, int self)
@@ -389,6 +435,72 @@ static int self_hang_nofd(void)
 static int self_hang_fd(void)
 {
     return stalled_as(H_HANG, 1, 1);
+}
+
+/* Several threads have a helper at the same time. One that dies must be
+ * noticed at once, although others that were started meanwhile, and could
+ * have inherited its socket, go on running */
+#define NTHREADS 4
+#define NDIE 60
+
+static void *hang_main(void *arg)
+{
+    helper_t h = {-1, H_HANG};
+    int n;
+    (void) arg;
+
+    for (n = 0; n < 2; n++) {
+        (void) pmix_util_run_as_child(geteuid(), getegid(), NULL, 0, 0, helper, &h);
+    }
+    return NULL;
+}
+
+static void *die_main(void *arg)
+{
+    double *most = (double *) arg, t0, took;
+    helper_t h = {-1, H_DIE};
+    int n;
+
+    for (n = 0; n < NDIE; n++) {
+        t0 = now_s();
+        (void) pmix_util_run_as_child(geteuid(), getegid(), NULL, 0, 0, helper, &h);
+        took = now_s() - t0;
+        *most = (*most < took) ? took : *most;
+    }
+    return NULL;
+}
+
+static int self_many(void)
+{
+    pthread_t die[NTHREADS], hang[NTHREADS];
+    double most[NTHREADS] = {0.0};
+    int n, rc = 0;
+
+    pmix_util_runas_timeout = TIMEOUT;
+    for (n = 0; n < NTHREADS; n++) {
+        if (0 != pthread_create(&die[n], NULL, die_main, &most[n]) ||
+            0 != pthread_create(&hang[n], NULL, hang_main, NULL)) {
+            return 1;
+        }
+    }
+    for (n = 0; n < NTHREADS; n++) {
+        pthread_join(die[n], NULL);
+        pthread_join(hang[n], NULL);
+        if (most[n] > 0.8 * TIMEOUT) {
+            fprintf(stdout, "        (one was noticed after %.2fs)\n", most[n]);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+/* pmix_util_run_as_unbounded() is not held to the timeout */
+static int other_unbounded(void)
+{
+    helper_t h = {-1, H_SLOW};
+
+    pmix_util_runas_timeout = TIMEOUT;
+    return (0 == pmix_util_run_as_unbounded(OTHER_UID, OTHER_GID, NULL, 0, helper, &h)) ? 0 : 1;
 }
 
 static int self_opens(void)
@@ -637,6 +749,8 @@ int main(int argc, char **argv)
     run_case("...whose descriptor comes back", self_opens);
     run_case("...and which has our groups", self_groups);
     run_case("...and in which our signal handlers are not set", self_handlers);
+    run_case("...and whose end is noticed while others run", self_many);
+    run_case("a helper that fails did not run out of time", failed_not_late);
     if (0 != geteuid()) {
         fprintf(stdout, "  SKIP: not running as root, so this process cannot become another user\n");
         fprintf(stdout, "runas_bound: %d passed, %d failed\n", npass, nfail);
@@ -650,6 +764,7 @@ int main(int argc, char **argv)
     run_case("a helper that fails is a failure when SIGCHLD is ignored", fail_ignored);
     run_case("a helper that succeeds is a success when SIGCHLD is ignored", ok_ignored);
     run_case("a helper's descriptor comes back", opens);
+    run_case("a helper run without a limit may outlast the timeout", other_unbounded);
     run_case("a user with more groups than setgroups() takes is still served", many_groups);
 #if TEST_CAPS
     run_case("a helper keeps no capability its server held across setuid()", caps_kept);

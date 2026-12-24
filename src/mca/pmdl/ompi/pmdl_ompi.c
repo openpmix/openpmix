@@ -54,6 +54,7 @@
 
 static pmix_status_t ompi_init(void);
 static void ompi_finalize(void);
+static void prefetch(const pmix_info_t info[], size_t ninfo, struct pmix_user_gate_t *gate);
 static pmix_status_t harvest_envars(pmix_namespace_t *nptr,
                                     const pmix_info_t info[], size_t ninfo,
                                     pmix_list_t *ilist, char ***priors);
@@ -68,6 +69,7 @@ pmix_pmdl_module_t pmix_pmdl_ompi_module = {
     .init = ompi_init,
     .finalize = ompi_finalize,
     .harvest_envars = harvest_envars,
+    .prefetch = prefetch,
     .parse_file_envars = parse_file_envars,
     .setup_nspace = setup_nspace,
     .setup_nspace_kv = setup_nspace_kv,
@@ -243,12 +245,6 @@ static pmix_status_t add_prefixed_envar(pmix_list_t *ilist, const char *prefix,
     return rc;
 }
 
-#if defined(O_CLOEXEC)
-#    define PMIX_PMDL_OMPI_O_CLOEXEC O_CLOEXEC
-#else
-#    define PMIX_PMDL_OMPI_O_CLOEXEC 0
-#endif
-
 /* Read a param file, or skip it. It is opened once and checked through
  * that descriptor - it must be a regular file and, when "owner" is not
  * (uid_t) -1, belong to that user - and the same descriptor is parsed, so
@@ -256,85 +252,18 @@ static pmix_status_t add_prefixed_envar(pmix_list_t *ilist, const char *prefix,
  * is what must pass. A file that is absent or does not pass contributes
  * nothing, and neither does one larger than max_param_file_size - judged
  * on what is read, since the file can grow after the fstat. */
-/* O_NONBLOCK so that a FIFO at the name cannot hold up the open,
- * O_NOCTTY so that a terminal at the name does not become our
- * controlling terminal, and O_CLOEXEC so that a child forked while
- * it is open does not inherit it. A symlink is followed: param files
- * are commonly linked into place. Where there is no such file, or it may
- * not be read, the answer is the null device: we looked, and -1 is left to
- * mean that we could not */
-static int open_param_file(void *arg)
-{
-    int fd;
-
-    fd = open((const char *) arg, O_RDONLY | O_NONBLOCK | O_NOCTTY | PMIX_PMDL_OMPI_O_CLOEXEC);
-    if (0 > fd) {
-        fd = open("/dev/null", O_RDONLY | PMIX_PMDL_OMPI_O_CLOEXEC);
-    }
-    return fd;
-}
-
-/* Read a param file and add what it sets to ilist. A user's own file -
- * owner is not -1 - is opened as that user, with the given group, so the
- * path to it is followed with that user's permissions, and it must belong
- * to them. *looked says whether the open could be tried at all: becoming
- * the user can fail, or take too long */
-static pmix_status_t process_param_file(char *file, uid_t owner, gid_t group,
-                                        pmix_list_t *ilist, bool *looked)
+/* Add what a param file sets, read from fp, to ilist */
+static pmix_status_t parse_params(FILE *fp, char *file, pmix_list_t *ilist)
 {
     pmix_list_t params;
     pmix_mca_base_var_file_value_t *fv;
     pmix_status_t rc;
     const char *prefix;
-    struct stat buf;
-    FILE *fp;
-    gid_t *gids = NULL;
-    size_t ngids = 0;
-    int fd;
-
-    if (NULL == file) {
-        /* every caller builds the name with pmix_os_path(), which
-         * answers NULL when the assembled path exceeds PMIX_PATH_MAX or
-         * memory ran out. There is no file to read, and the name must
-         * not reach fopen() */
-        return PMIX_ERR_OUT_OF_RESOURCE;
-    }
-
-    if ((uid_t) -1 == owner) {
-        fd = open_param_file(file);
-    } else {
-        /* the groups the host registered for the user, else the one */
-        rc = pmix_server_user_groups(owner, group, &gids, &ngids);
-        if (PMIX_SUCCESS != rc) {
-            return rc;
-        }
-        fd = pmix_util_run_as(owner, group, gids, ngids, true, open_param_file, file);
-        free(gids);
-    }
-    *looked = (0 <= fd);
-    if (0 > fd) {
-        return PMIX_SUCCESS;
-    }
-    if (0 != fstat(fd, &buf) || !S_ISREG(buf.st_mode) ||
-        ((uid_t) -1 != owner && buf.st_uid != owner) ||
-        (0 < pmix_mca_pmdl_ompi_component.max_param_file_size &&
-         (uintmax_t) buf.st_size > (uintmax_t) pmix_mca_pmdl_ompi_component.max_param_file_size)) {
-        pmix_output_verbose(2, pmix_pmdl_base_framework.framework_output,
-                            "pmdl:ompi: skipping param file %s", file);
-        close(fd);
-        return PMIX_SUCCESS;
-    }
-    fp = fdopen(fd, "r");
-    if (NULL == fp) {
-        close(fd);
-        return PMIX_SUCCESS;
-    }
 
     PMIX_CONSTRUCT(&params, pmix_list_t);
     rc = pmix_mca_base_parse_paramfile_stream(fp, file,
                                               pmix_mca_pmdl_ompi_component.max_param_file_size,
                                               &params);
-    fclose(fp);
     if (PMIX_SUCCESS != rc) {
         /* all of it or none of it */
         PMIX_LIST_DESTRUCT(&params);
@@ -366,6 +295,94 @@ static pmix_status_t process_param_file(char *file, uid_t owner, gid_t group,
     }
     PMIX_LIST_DESTRUCT(&params);
     return PMIX_SUCCESS;
+}
+
+/* The user's own file, as prefetch() had it read. Returns as
+ * pmix_pmdl_base_take_user_file() does */
+static pmix_status_t prefetched_params(char *file, uid_t owner, pmix_list_t *ilist)
+{
+    pmix_status_t rc;
+    char *data;
+    size_t len;
+    FILE *fp;
+
+    rc = pmix_pmdl_base_take_user_file(owner, file, &data, &len);
+    if (PMIX_SUCCESS == rc && 0 < len) {
+        fp = fmemopen(data, len, "r");
+        if (NULL == fp) {
+            rc = PMIX_ERR_OUT_OF_RESOURCE;
+        } else {
+            rc = parse_params(fp, file, ilist);
+            fclose(fp);
+        }
+    }
+    free(data);
+    return rc;
+}
+
+/* Read a param file and add what it sets to ilist. A user's own file -
+ * owner is not -1 - is opened as that user, with the given group, so the
+ * path to it is followed with that user's permissions, and it must belong
+ * to them. *looked says whether the open could be tried at all: becoming
+ * the user can fail, or take too long */
+static pmix_status_t process_param_file(char *file, uid_t owner, gid_t group,
+                                        pmix_list_t *ilist, bool *looked)
+{
+    pmix_status_t rc;
+    struct stat buf;
+    FILE *fp;
+    gid_t *gids = NULL;
+    size_t ngids = 0;
+    int fd;
+
+    if (NULL == file) {
+        /* every caller builds the name with pmix_os_path(), which
+         * answers NULL when the assembled path exceeds PMIX_PATH_MAX or
+         * memory ran out. There is no file to read, and the name must
+         * not reach fopen() */
+        return PMIX_ERR_OUT_OF_RESOURCE;
+    }
+
+    if ((uid_t) -1 == owner) {
+        fd = pmix_pmdl_base_open_file(file);
+    } else {
+        rc = prefetched_params(file, owner, ilist);
+        if (PMIX_ERR_NOT_FOUND != rc) {
+            *looked = (PMIX_ERR_NOT_AVAILABLE != rc);
+            return *looked ? rc : PMIX_SUCCESS;
+        }
+        /* Nobody had it read: this is not a server setting up an
+         * application, but a process harvesting for itself */
+        /* the groups the host registered for the user, else the one */
+        rc = pmix_server_user_groups(owner, group, &gids, &ngids);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+        fd = pmix_util_run_as(owner, group, gids, ngids, true, pmix_pmdl_base_open_file, file);
+        free(gids);
+    }
+    *looked = (0 <= fd);
+    if (0 > fd) {
+        return PMIX_SUCCESS;
+    }
+    if (0 != fstat(fd, &buf) || !S_ISREG(buf.st_mode) ||
+        ((uid_t) -1 != owner && buf.st_uid != owner) ||
+        (0 < pmix_mca_pmdl_ompi_component.max_param_file_size &&
+         (uintmax_t) buf.st_size > (uintmax_t) pmix_mca_pmdl_ompi_component.max_param_file_size)) {
+        pmix_output_verbose(2, pmix_pmdl_base_framework.framework_output,
+                            "pmdl:ompi: skipping param file %s", file);
+        close(fd);
+        return PMIX_SUCCESS;
+    }
+    fp = fdopen(fd, "r");
+    if (NULL == fp) {
+        close(fd);
+        return PMIX_SUCCESS;
+    }
+
+    rc = parse_params(fp, file, ilist);
+    fclose(fp);
+    return rc;
 }
 
 static pmdl_cache_t *find_cache(uint32_t uid)
@@ -542,6 +559,51 @@ static gid_t user_group(uint32_t uid, const pmix_info_t info[], size_t ninfo)
     return (NULL == pw) ? (gid_t) -1 : pw->pw_gid;
 }
 
+/* The user whose file is wanted: the one named, else ourselves */
+static pmix_status_t which_user(const pmix_info_t info[], size_t ninfo, uint32_t *uid)
+{
+    size_t n;
+
+    for (n = 0; n < ninfo; n++) {
+        if (PMIX_CHECK_KEY(&info[n], PMIX_USERID)) {
+            return PMIx_Value_get_number(&info[n].value, uid, PMIX_UINT32);
+        }
+    }
+    *uid = geteuid();
+    return PMIX_SUCCESS;
+}
+
+static void prefetch(const pmix_info_t info[], size_t ninfo, struct pmix_user_gate_t *gate)
+{
+    const char *home;
+    uint32_t uid;
+    char *file;
+    size_t n;
+
+    if (!checkus(info, ninfo)) {
+        return;
+    }
+    for (n = 0; n < ninfo; n++) {
+        if (PMIX_CHECK_KEY(&info[n], PMIX_SETUP_APP_ENVARS)) {
+            break;
+        }
+    }
+    if (n == ninfo || PMIX_SUCCESS != which_user(info, ninfo, &uid) ||
+        NULL != find_cache(uid)) {
+        return;
+    }
+    home = pmix_home_directory(uid);
+    if (NULL == home) {
+        return;
+    }
+    file = pmix_os_path(false, home, ".openmpi", "mca-params.conf", NULL);
+    if (NULL != file) {
+        pmix_pmdl_base_fetch_user_file(uid, user_group(uid, info, ninfo), file,
+                                       pmix_mca_pmdl_ompi_component.max_param_file_size, gate);
+        free(file);
+    }
+}
+
 static pmix_status_t harvest_envars(pmix_namespace_t *nptr,
                                     const pmix_info_t info[], size_t ninfo,
                                     pmix_list_t *ilist, char ***priors)
@@ -602,17 +664,9 @@ harvest:
 
     /* determine which user we are servicing - the user's default MCA
      * param file is resolved from their home directory */
-    for (n = 0; n < ninfo; n++) {
-        if (PMIX_CHECK_KEY(&info[n], PMIX_USERID)) {
-            rc = PMIx_Value_get_number(&info[n].value, &uid, PMIX_UINT32);
-            if (PMIX_SUCCESS != rc) {
-                return rc;
-            }
-            break;
-        }
-    }
-    if (UINT32_MAX == uid) {
-        uid = geteuid();
+    rc = which_user(info, ninfo, &uid);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
     }
 
     /* the param files and local envars are invariant for the life of

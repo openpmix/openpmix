@@ -562,9 +562,6 @@ static void stdin_resume_cancel(void);
 void pmix_iof_finalize(void)
 {
     stdin_resume_cancel();
-    /* the writer thread, if a file for another user ever needed one. The
-     * sinks feeding it were closed already, so this lets it finish */
-    pmix_iof_writer_finalize();
     if (NULL != stdinev_global) {
         PMIX_RELEASE(stdinev_global);
         stdinev_global = NULL;
@@ -1118,7 +1115,6 @@ typedef struct {
     gid_t group;     /* a group the access list names, else the owner's */
     bool listed;     /* the group is one the access list names */
     mode_t dmode;    /* for the directories the owner creates */
-    bool *stalled;   /* the job's files_stalled */
 } pmix_iof_perms_t;
 
 static void output_perms(pmix_namespace_t *nptr, pmix_iof_perms_t *op)
@@ -1136,13 +1132,13 @@ static void output_perms(pmix_namespace_t *nptr, pmix_iof_perms_t *op)
     /* the owner creates the directories, so they can be the owner's alone
      * - entered by a group the owner allowed, too */
     op->dmode = op->listed ? (S_IRWXU | S_IRGRP | S_IXGRP) : S_IRWXU;
-    op->stalled = &nptr->files_stalled;
 }
 
 /* Where an output file goes. Everything about it is done as the job's
- * owner - see open_output() */
+ * owner - see open_output(). Handed to another thread, so it is one block
+ * of memory with the strings in it - see output_as_owner() */
 typedef struct {
-    const pmix_iof_perms_t *op;
+    pmix_iof_perms_t op;
     const char *prefix; /* the caller's own directory, created as one path; NULL for none */
     const char *root;   /* what the rest is opened under */
     const char *subdir; /* levels PMIx composed under root, made one at a time; NULL for none */
@@ -1165,8 +1161,8 @@ static bool output_file_ok(int fd, uid_t owner)
 /* Create the directories and open the file - run AS THE JOB'S OWNER, in
  * a child (pmix_util_run_as_child): one that has dropped to the owner, or
  * one that simply is us when we are the owner - a child either way, so
- * that a path on a filesystem that does not answer holds us for no longer
- * than runas_timeout whoever the job is. So the kernel applies the owner's
+ * that a path on a filesystem that does not answer holds the owner's
+ * thread for no longer than runas_timeout whoever the job is. So the kernel applies the owner's
  * own permissions to every path the owner named: a privileged server
  * neither creates nor writes anything there the owner could not, nor
  * changes the owner or mode of anything.
@@ -1178,7 +1174,7 @@ static bool output_file_ok(int fd, uid_t owner)
 static int open_output(void *arg)
 {
     pmix_iof_output_t *out = (pmix_iof_output_t *) arg;
-    const pmix_iof_perms_t *op = out->op;
+    const pmix_iof_perms_t *op = &out->op;
     mode_t mode = S_IRUSR | S_IWUSR;
     int rc, fd;
 
@@ -1214,75 +1210,109 @@ static int open_output(void *arg)
     return fd;
 }
 
-/* Is a file opened for this job one this server writes from the writer
- * thread (pmix_iof_writer.h) rather than its progress thread? That is
- * any file opened for an owner other than the server's own user - one a
- * server running as root opens in a child that has become the owner. A
- * server that is the owner writes its own user's files as it always
- * has. */
-static bool relayed(const pmix_iof_perms_t *op)
+/* An output file could not be created or opened as the job's owner -
+ * a directory the owner cannot write, say. The output meant for it is
+ * not written there. Say so once per job, naming the first such file;
+ * every one is still noted at verbose level. The notice is delivered as
+ * one about that job, so a notice for another job is not counted as a
+ * duplicate of it.
+ *
+ * The file's sink stays, as a placeholder: the next chunk for the stream
+ * finds it rather than nothing, which would have it open the file again.
+ * Every attempt is a fork, and write_output() is asked once per chunk. */
+static void output_not_opened(pmix_iof_file_t *file, const char *nspace, const char *path,
+                              uid_t owner, bool first)
 {
-    return geteuid() != op->owner || getegid() != op->owner_gid;
-}
+    pmix_namespace_t *ns;
+    pmix_iof_sink_t *sink;
+    char *msg;
 
-/* Open an output file as the job's owner, with the groups the host gave
- * for it. The descriptor that comes back is checked again here before it
- * is used, and nothing on it is changed. Returns it, or -1 */
-static int output_as_owner(pmix_iof_output_t *out)
-{
-    const pmix_iof_perms_t *op = out->op;
-    gid_t *gids = NULL;
-    size_t ngids = 0;
-    int fd, err;
-
-    if (*op->stalled) {
-        /* an earlier file of this job timed out; the rest are not
-         * tried */
-        return -1;
-    }
-    if (geteuid() != op->owner || getegid() != op->owner_gid) {
-        if (PMIX_SUCCESS != pmix_server_user_groups(op->owner, op->owner_gid, &gids, &ngids)) {
-            return -1;
+    pmix_output_verbose(2, pmix_server_globals.iof_output,
+                        "IOF: output file %s of job %s could not be opened as uid %lu, or is "
+                        "not a regular file of theirs with one name - not written",
+                        path, nspace, (unsigned long) owner);
+    if (NULL != file) {
+        PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+            PMIX_LIST_FOREACH (sink, &ns->sinks, pmix_iof_sink_t) {
+                if (file == sink->wev.file) {
+                    sink->unopened = true;
+                }
+            }
         }
     }
-    fd = pmix_util_run_as_child(op->owner, op->owner_gid, gids, ngids, true, open_output, out);
-    err = errno;
-    free(gids);
-    if (0 > fd && ETIMEDOUT == err) {
-        /* The owner's helper did not answer in time. The job's other
-         * files are on the same paths, so do not wait on them again */
-        *op->stalled = true;
-        pmix_output_verbose(2, pmix_server_globals.iof_output,
-                            "IOF: opening output file %s/%s as uid %lu took longer than "
-                            "%d seconds - not written, and no other file of this job "
-                            "will be tried", out->root, out->file,
-                            (unsigned long) op->owner, pmix_util_runas_timeout);
-        return -1;
+    if (!first) {
+        return;
     }
-    if (0 > fd) {
-        pmix_output_verbose(2, pmix_server_globals.iof_output,
-                            "IOF: output file %s/%s could not be opened as uid %lu - "
-                            "not written", out->root, out->file, (unsigned long) op->owner);
-        return -1;
+    msg = pmix_show_help_string("help-pmix-server.txt", "iof-file-not-opened", true,
+                                nspace, path, (unsigned long) owner);
+    if (NULL != msg) {
+        pmix_show_help_norender(nspace, "help-pmix-server.txt", "iof-file-not-opened", msg);
+        free(msg);
     }
-    if (relayed(op)) {
-        /* Even the check below is an fstat() of a file on the owner's
-         * filesystem, so it is the writer thread's to make, before it
-         * writes anything. We write only to the pipe it gives back */
-        char what[PMIX_PATH_MAX];
+}
 
-        snprintf(what, sizeof(what), "%s/%s", out->root, out->file);
-        return pmix_iof_writer_relay(fd, op->owner, what);
+/* Have an output file opened as the job's owner, with the groups the host
+ * gave for it, on the owner's thread. "path" is the whole name of the
+ * file, for what is said of it. Returns the file, or NULL if no attempt
+ * could be made - a failure of our own. That the file could not be opened
+ * is learned later, by output_not_opened() */
+static pmix_iof_file_t *output_as_owner(pmix_namespace_t *nptr, const pmix_iof_perms_t *op,
+                                        const char *prefix, const char *root,
+                                        const char *subdir, const char *name, const char *path)
+{
+    const char *from[4] = {prefix, root, subdir, name};
+    const char *to[4] = {NULL, NULL, NULL, NULL};
+    pmix_iof_output_t *out;
+    pmix_iof_file_t *file;
+    gid_t *gids = NULL;
+    size_t ngids = 0, len = sizeof(*out);
+    char *at;
+    int n;
+
+    if (NULL == nptr->jobfiles) {
+        nptr->jobfiles = pmix_iof_jobfiles_new(nptr->nspace);
+        if (NULL == nptr->jobfiles) {
+            PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+            return NULL;
+        }
     }
-    if (!output_file_ok(fd, op->owner)) {
-        pmix_output_verbose(2, pmix_server_globals.iof_output,
-                            "IOF: output file %s/%s is not a regular file of uid %lu with "
-                            "one name - not written", out->root, out->file,
-                            (unsigned long) op->owner);
-        close(fd);
-        return -1;
+    for (n = 0; n < 4; n++) {
+        len += (NULL == from[n]) ? 0 : strlen(from[n]) + 1;
     }
-    return fd;
+    out = (pmix_iof_output_t *) malloc(len);
+    if (NULL == out) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        return NULL;
+    }
+    at = (char *) (out + 1);
+    for (n = 0; n < 4; n++) {
+        if (NULL != from[n]) {
+            len = strlen(from[n]) + 1;
+            memcpy(at, from[n], len);
+            to[n] = at;
+            at += len;
+        }
+    }
+    out->op = *op;
+    out->prefix = to[0];
+    out->root = to[1];
+    out->subdir = to[2];
+    out->file = to[3];
+    if (geteuid() != op->owner || getegid() != op->owner_gid) {
+        if (PMIX_SUCCESS != pmix_server_user_groups(op->owner, op->owner_gid, &gids, &ngids)) {
+            PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+            free(out);
+            return NULL;
+        }
+    }
+    file = pmix_iof_writer_open(op->owner, op->owner_gid, gids, ngids, open_output, out, path,
+                                nptr->jobfiles, output_not_opened);
+    free(gids);
+    if (NULL == file) {
+        PMIX_ERROR_LOG(PMIX_ERR_OUT_OF_RESOURCE);
+        free(out);
+    }
+    return file;
 }
 
 /* Create the directories a composed output name needs, then open it.
@@ -1295,14 +1325,14 @@ static int output_as_owner(pmix_iof_output_t *out)
  * the prefix ends, and pmix_os_dirpath_create_under() for why the rest
  * cannot be handed to the kernel as one string. All of it is done as the
  * job's owner. */
-static int open_composed_output(const char *pattern, const char *name, const pmix_iof_perms_t *op)
+static pmix_iof_file_t *open_composed_output(pmix_namespace_t *nptr, const char *name,
+                                             const pmix_iof_perms_t *op)
 {
-    ssize_t head = pattern_literal_head(pattern);
-    pmix_iof_output_t out;
+    ssize_t head = pattern_literal_head(nptr->iof_flags.file);
+    pmix_iof_file_t *file;
     char *root, *subdir = NULL;
     const char *sep;
     const char *tail;
-    int fd;
 
     if (0 > head) {
         root = strdup(".");
@@ -1320,7 +1350,7 @@ static int open_composed_output(const char *pattern, const char *name, const pmi
     }
     if (NULL == root) {
         PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
-        return -1;
+        return NULL;
     }
     /* any directory levels inside the composed part */
     sep = strrchr(tail, '/');
@@ -1329,41 +1359,37 @@ static int open_composed_output(const char *pattern, const char *name, const pmi
         if (NULL == subdir) {
             PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
             free(root);
-            return -1;
+            return NULL;
         }
     }
-    out.op = op;
     /* The caller's own prefix has to exist before anything can be walked
      * under it, and nothing else will create it */
-    out.prefix = (0 < head) ? root : NULL;
-    out.root = root;
-    out.subdir = subdir;
-    out.file = tail;
-    fd = output_as_owner(&out);
+    file = output_as_owner(nptr, op, (0 < head) ? root : NULL, root, subdir, tail, name);
     free(subdir);
     free(root);
-    return fd;
+    return file;
 }
 
 /* The file a job's output goes to under PMIX_IOF_OUTPUT_TO_DIRECTORY -
  * <directory>/<nspace>/rank.N/<file> - opened as the job's owner */
-static int open_directory_output(const char *directory, const char *outdir, const char *outfile,
-                                 const pmix_iof_perms_t *op)
+static pmix_iof_file_t *open_directory_output(pmix_namespace_t *nptr, const char *outdir,
+                                              const char *outfile, const pmix_iof_perms_t *op)
 {
-    pmix_iof_output_t out;
+    const char *directory = nptr->iof_flags.directory;
+    pmix_iof_file_t *file;
+    char *path;
 
-    out.op = op;
+    pmix_asprintf(&path, "%s/%s", directory, outfile);
     /* The caller's own directory is created as one path - it is theirs to
      * name, and naming one that does not exist yet is the ordinary case -
      * and only the namespace and rank levels below it are walked a
      * component at a time. An existing directory is fine: the job may
      * legitimately be writing into one that is already there (a rerun,
      * or another rank that got here first) */
-    out.prefix = directory;
-    out.root = directory;
-    out.subdir = outdir;
-    out.file = outfile;
-    return output_as_owner(&out);
+    file = output_as_owner(nptr, op, directory, directory, outdir, outfile,
+                           (NULL == path) ? outfile : path);
+    free(path);
+    return file;
 }
 
 /* How wide the zero-padded rank field has to be for a job of this size.
@@ -1390,83 +1416,29 @@ int pmix_iof_rank_digits(pmix_rank_t nprocs)
     return numdigs;
 }
 
-/* An output file could not be created or opened as the job's owner -
- * a directory the owner cannot write, say. The output meant for it is
- * not written there. Say so once per job, naming the first such file;
- * every one is still noted at verbose level. The notice is delivered as
- * one about that job, so a notice for another job is not counted as a
- * duplicate of it. */
-static void output_not_opened(pmix_namespace_t *nptr, const char *path,
-                              const pmix_iof_perms_t *op)
+/* Open the output sink of one rank's stream: a file under the job's
+ * directory, or one named for its file. Returns NULL for a failure of our
+ * own. */
+static pmix_iof_write_event_t *pmix_iof_setup(pmix_namespace_t *nptr, pmix_rank_t rank,
+                                              pmix_iof_channel_t stream)
 {
-    char *msg;
-
-    pmix_output_verbose(2, pmix_server_globals.iof_output,
-                        "IOF: output file %s of job %s could not be opened - not written",
-                        path, nptr->nspace);
-    if (nptr->files_unopened) {
-        return;
-    }
-    nptr->files_unopened = true;
-    msg = pmix_show_help_string("help-pmix-server.txt", "iof-file-not-opened", true,
-                                nptr->nspace, path, (unsigned long) op->owner);
-    if (NULL != msg) {
-        pmix_show_help_norender(nptr->nspace, "help-pmix-server.txt", "iof-file-not-opened",
-                                msg);
-        free(msg);
-    }
-}
-
-/* This rank's stream has no file: it could not be opened as the job's
- * owner. Leave a placeholder where its sink would be, so that the next
- * chunk for the stream finds that rather than nothing - which would have
- * it open the file again. On a privileged server every attempt is a fork,
- * and write_output() is asked once per chunk, so a job whose files cannot
- * be opened cost a fork per chunk of its output, for its whole life.
- * Without the placeholder, failing to allocate one only means the next
- * chunk tries again. */
-static void note_unopened(pmix_namespace_t *nptr, const pmix_proc_t *src,
-                          pmix_iof_channel_t tag)
-{
+    bool out = (0 != (PMIX_FWD_STDOUT_CHANNEL & stream) || nptr->iof_flags.merge);
+    pmix_iof_file_t *file;
+    pmix_iof_channel_t tag;
+    char *outdir, *outfile = NULL;
     pmix_iof_sink_t *snk;
-
-    snk = PMIX_NEW(pmix_iof_sink_t);
-    if (NULL == snk) {
-        return;
-    }
-    PMIX_LOAD_PROCID(&snk->name, src->nspace, src->rank);
-    snk->tag = tag;
-    snk->unopened = true;
-    pmix_list_append(&nptr->sinks, &snk->super);
-}
-
-/* Open the output sink of one rank's stream. Returns NULL if there is
- * none, and then sets *unopened when that is because the file could not
- * be opened - which output_not_opened() has reported - rather than a
- * failure of our own. */
-static pmix_iof_write_event_t* pmix_iof_setup(pmix_namespace_t *nptr,
-                                              pmix_rank_t rank,
-                                              pmix_iof_channel_t stream,
-                                              bool *unopened)
-{
-    int rc;
-    char *outdir, *outfile, *path;
-    int numdigs, fdout;
-    pmix_iof_sink_t *snk;
-    pmix_proc_t src;
     pmix_iof_perms_t op;
-
-    *unopened = false;
+    pmix_proc_t src;
+    pmix_status_t rc;
+    int numdigs;
 
     pmix_output_verbose(5, pmix_server_globals.iof_output,
                         "IOF SETUP %s %u",
                         nptr->nspace, rank);
     PMIX_LOAD_PROCID(&src, nptr->nspace, rank);
     output_perms(nptr, &op);
-
     numdigs = pmix_iof_rank_digits(nptr->nprocs);
 
-    /* see if we are to output to a directory */
     if (NULL != nptr->iof_flags.directory) {
         /* Construct the part of the directory PMIx composes itself, kept
          * separate from the part the caller handed us. iof_flags.directory
@@ -1480,201 +1452,72 @@ static pmix_iof_write_event_t* pmix_iof_setup(pmix_namespace_t *nptr,
             PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
             return NULL;
         }
-        if (PMIX_FWD_STDOUT_CHANNEL & stream ||
-            nptr->iof_flags.merge) {
-            /* setup the stdout sink */
-            pmix_asprintf(&outfile, "%s/stdout", outdir);
-            if (NULL == outfile) {
-                PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
-                free(outdir);
-                return NULL;
-            }
-            fdout = open_directory_output(nptr->iof_flags.directory, outdir, outfile, &op);
-            if (0 > fdout) {
-                /* couldn't be opened as the owner */
-                pmix_asprintf(&path, "%s/%s", nptr->iof_flags.directory, outfile);
-                output_not_opened(nptr, (NULL == path) ? outfile : path, &op);
-                free(path);
-                free(outfile);
-                free(outdir);
-                note_unopened(nptr, &src,
-                              nptr->iof_flags.merge ? PMIX_FWD_ALL_CHANNELS : PMIX_FWD_STDOUT_CHANNEL);
-                *unopened = true;
-                return NULL;
-            }
-            free(outfile);
-            /* define a sink to that file descriptor */
-            snk = PMIX_NEW(pmix_iof_sink_t);
-            if (NULL == snk) {
-                PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
-                close(fdout);
-                free(outdir);
-                return NULL;
-            }
-            if (nptr->iof_flags.merge) {
-                PMIX_IOF_SINK_DEFINE(snk, &src, fdout,
-                                     PMIX_FWD_ALL_CHANNELS, pmix_iof_write_handler);
-            } else {
-                PMIX_IOF_SINK_DEFINE(snk, &src, fdout,
-                                     PMIX_FWD_STDOUT_CHANNEL, pmix_iof_write_handler);
-            }
-            snk->wev.relayed = relayed(&op);
-            pmix_list_append(&nptr->sinks, &snk->super);
+        pmix_asprintf(&outfile, "%s/%s", outdir, out ? "stdout" : "stderr");
+        if (NULL == outfile) {
+            PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
             free(outdir);
-            return &snk->wev;
-        } else {
-            /* setup the stderr sink */
-            pmix_asprintf(&outfile, "%s/stderr", outdir);
-            if (NULL == outfile) {
-                PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
-                free(outdir);
-                return NULL;
-            }
-            fdout = open_directory_output(nptr->iof_flags.directory, outdir, outfile, &op);
-            if (0 > fdout) {
-                /* couldn't be opened as the owner */
-                pmix_asprintf(&path, "%s/%s", nptr->iof_flags.directory, outfile);
-                output_not_opened(nptr, (NULL == path) ? outfile : path, &op);
-                free(path);
-                free(outfile);
-                free(outdir);
-                note_unopened(nptr, &src,
-                              PMIX_FWD_STDERR_CHANNEL | PMIX_FWD_STDDIAG_CHANNEL);
-                *unopened = true;
-                return NULL;
-            }
-            free(outfile);
-            /* define a sink to that file descriptor. It is tagged with
-             * stddiag as well as stderr because that is where stddiag is
-             * written (see pmix_iof_write_output): a sink that claims only
-             * stderr is never matched by the stddiag lookup, so every
-             * stddiag chunk would build another sink - re-opening this same
-             * file O_TRUNC and discarding what is already in it */
-            snk = PMIX_NEW(pmix_iof_sink_t);
-            if (NULL == snk) {
-                PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
-                close(fdout);
-                free(outdir);
-                return NULL;
-            }
-            PMIX_IOF_SINK_DEFINE(snk, &src, fdout,
-                                 PMIX_FWD_STDERR_CHANNEL | PMIX_FWD_STDDIAG_CHANNEL,
-                                 pmix_iof_write_handler);
-            snk->wev.relayed = relayed(&op);
-            pmix_list_append(&nptr->sinks, &snk->super);
-            free(outdir);
-            return &snk->wev;
+            return NULL;
         }
+        file = open_directory_output(nptr, outdir, outfile, &op);
+        free(outdir);
+    } else if (NULL != nptr->iof_flags.file) {
+        if (nptr->iof_flags.pattern) {
+            /* the name is the caller's to compose - expand its
+             * conversions and annotate it with nothing but the stream */
+            rc = pmix_iof_expand_pattern(nptr->iof_flags.file, nptr->nspace, rank, numdigs,
+                                         out ? ".out" : ".err", &outfile);
+            if (PMIX_SUCCESS != rc) {
+                PMIX_ERROR_LOG(rc);
+                return NULL;
+            }
+        } else {
+            pmix_asprintf(&outfile, "%s.%s.%0*u.%s", nptr->iof_flags.file,
+                          nptr->nspace, numdigs, rank, out ? "out" : "err");
+        }
+        /* pmix_asprintf leaves the pointer NULL when it fails, and
+         * everything below this point takes the name apart */
+        if (NULL == outfile) {
+            PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+            return NULL;
+        }
+        /* The directories come from the FINAL name, not from the one
+         * we were handed: a pattern may put conversions in the
+         * directory part ("%h/rank-%R"), and creating the raw name's
+         * dirname would create a directory literally called "%h" and
+         * then fail to open the file in the one the pattern actually
+         * named. Those expanded levels are composed here rather than
+         * given to us, so they are built a component at a time. */
+        file = open_composed_output(nptr, outfile, &op);
+    } else {
+        return NULL;
+    }
+    free(outfile);
+    if (NULL == file) {
+        return NULL;
     }
 
-    /* see if we are to output to a file */
-    if (NULL != nptr->iof_flags.file) {
-        if (PMIX_FWD_STDOUT_CHANNEL & stream ||
-            nptr->iof_flags.merge) {
-            /* setup the stdout sink */
-            if (nptr->iof_flags.pattern) {
-                /* the name is the caller's to compose - expand its
-                 * conversions and annotate it with nothing but the stream */
-                rc = pmix_iof_expand_pattern(nptr->iof_flags.file, nptr->nspace,
-                                             rank, numdigs, ".out", &outfile);
-                if (PMIX_SUCCESS != rc) {
-                    PMIX_ERROR_LOG(rc);
-                    return NULL;
-                }
-            } else {
-                /* setup the file */
-                pmix_asprintf(&outfile, "%s.%s.%0*u.out", nptr->iof_flags.file,
-                              nptr->nspace, numdigs, rank);
-            }
-            /* pmix_asprintf leaves the pointer NULL when it fails, and
-             * everything below this point takes the name apart */
-            if (NULL == outfile) {
-                PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
-                return NULL;
-            }
-            /* The directories come from the FINAL name, not from the one
-             * we were handed: a pattern may put conversions in the
-             * directory part ("%h/rank-%R"), and creating the raw name's
-             * dirname would create a directory literally called "%h" and
-             * then fail to open the file in the one the pattern actually
-             * named. Those expanded levels are composed here rather than
-             * given to us, so they are built a component at a time. */
-            fdout = open_composed_output(nptr->iof_flags.file, outfile, &op);
-            if (0 > fdout) {
-                /* couldn't be opened as the owner */
-                output_not_opened(nptr, outfile, &op);
-                free(outfile);
-                note_unopened(nptr, &src,
-                              nptr->iof_flags.merge ? PMIX_FWD_ALL_CHANNELS : PMIX_FWD_STDOUT_CHANNEL);
-                *unopened = true;
-                return NULL;
-            }
-            free(outfile);
-            /* define a sink to that file descriptor */
-            snk = PMIX_NEW(pmix_iof_sink_t);
-            if (NULL == snk) {
-                PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
-                close(fdout);
-                return NULL;
-            }
-            if (nptr->iof_flags.merge) {
-                PMIX_IOF_SINK_DEFINE(snk, &src, fdout,
-                                     PMIX_FWD_ALL_CHANNELS, pmix_iof_write_handler);
-            } else {
-                PMIX_IOF_SINK_DEFINE(snk, &src, fdout,
-                                     PMIX_FWD_STDOUT_CHANNEL, pmix_iof_write_handler);
-            }
-            snk->wev.relayed = relayed(&op);
-            pmix_list_append(&nptr->sinks, &snk->super);
-            return &snk->wev;
-        } else {
-            /* setup the stderr sink */
-            if (nptr->iof_flags.pattern) {
-                rc = pmix_iof_expand_pattern(nptr->iof_flags.file, nptr->nspace,
-                                             rank, numdigs, ".err", &outfile);
-                if (PMIX_SUCCESS != rc) {
-                    PMIX_ERROR_LOG(rc);
-                    return NULL;
-                }
-            } else {
-                /* setup the file */
-                pmix_asprintf(&outfile, "%s.%s.%0*u.err", nptr->iof_flags.file,
-                              nptr->nspace, numdigs, rank);
-            }
-            if (NULL == outfile) {
-                PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
-                return NULL;
-            }
-            /* see the note on the stdout sink above */
-            fdout = open_composed_output(nptr->iof_flags.file, outfile, &op);
-            if (0 > fdout) {
-                /* couldn't be opened as the owner */
-                output_not_opened(nptr, outfile, &op);
-                free(outfile);
-                note_unopened(nptr, &src,
-                              PMIX_FWD_STDERR_CHANNEL | PMIX_FWD_STDDIAG_CHANNEL);
-                *unopened = true;
-                return NULL;
-            }
-            free(outfile);
-            /* see the note on the directory sink above for why stddiag is
-             * tagged here too */
-            snk = PMIX_NEW(pmix_iof_sink_t);
-            if (NULL == snk) {
-                PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
-                close(fdout);
-                return NULL;
-            }
-            PMIX_IOF_SINK_DEFINE(snk, &src, fdout,
-                                 PMIX_FWD_STDERR_CHANNEL | PMIX_FWD_STDDIAG_CHANNEL,
-                                 pmix_iof_write_handler);
-            snk->wev.relayed = relayed(&op);
-            pmix_list_append(&nptr->sinks, &snk->super);
-            return &snk->wev;
-        }
+    /* A stderr sink is tagged with stddiag as well because that is where
+     * stddiag is written (see pmix_iof_write_output): a sink that claims
+     * only stderr is never matched by the stddiag lookup, so every stddiag
+     * chunk would build another sink - opening this same file again and
+     * discarding what is already in it */
+    if (nptr->iof_flags.merge) {
+        tag = PMIX_FWD_ALL_CHANNELS;
+    } else if (out) {
+        tag = PMIX_FWD_STDOUT_CHANNEL;
+    } else {
+        tag = PMIX_FWD_STDERR_CHANNEL | PMIX_FWD_STDDIAG_CHANNEL;
     }
-
-    return NULL;
+    snk = PMIX_NEW(pmix_iof_sink_t);
+    if (NULL == snk) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        pmix_iof_writer_close(file);
+        return NULL;
+    }
+    PMIX_IOF_SINK_DEFINE(snk, &src, -1, tag, pmix_iof_write_handler);
+    snk->wev.file = file;
+    pmix_list_append(&nptr->sinks, &snk->super);
+    return &snk->wev;
 }
 
 void pmix_iof_init_flags(pmix_iof_flags_t *flags)
@@ -2451,43 +2294,21 @@ process:
     /* Nothing writes to a channel whose descriptor has been closed, or
      * was never opened, so output for one is not queued; any copies to
      * our own stdout and stderr below are still made */
-    if (0 > channel->fd) {
+    if (0 > channel->fd && NULL == channel->file) {
         keep = false;
-    } else if (0 == output->numbytes && 2 < channel->fd) {
-        /* The end of one channel. A descriptor that carries stdout and
-         * stderr together is closed when both have ended, so the marker
-         * is passed on to the write handler only then */
+    } else if (0 == output->numbytes && (2 < channel->fd || NULL != channel->file)) {
+        /* The end of one channel. A descriptor or file that carries stdout
+         * and stderr together is closed when both have ended, so the
+         * marker is passed on only then */
         channel->ended |= stream & (PMIX_FWD_STDOUT_CHANNEL | PMIX_FWD_STDERR_CHANNEL);
         if (0 != (channel->carries & ~channel->ended &
                   (PMIX_FWD_STDOUT_CHANNEL | PMIX_FWD_STDERR_CHANNEL))) {
             keep = false;
         }
     }
-    /* A file opened for another user is written by the writer thread
-     * through a pipe, and a file that does not answer leaves the pipe
-     * full and this list growing for as long as the job writes. Past the
-     * cap the output is dropped instead - said once, here - while the
-     * end-of-stream marker always goes through */
-    if (!keep) {
-        /* not queued - see above */
-    } else if (channel->relayed && 0 < output->numbytes &&
-        pmix_iof_writer_backlog <= pmix_list_get_size(&channel->outputs)) {
-        keep = false;
-        if (!channel->dropped) {
-            channel->dropped = true;
-            pmix_show_help("help-pmix-server.txt", "iof-file-backlog", true,
-                           name->nspace, (unsigned long) name->rank,
-                           (unsigned long) pmix_iof_writer_backlog);
-        }
-    } else {
-        /* add this data to the write list for this fd */
-        pmix_list_append(&channel->outputs, &output->super);
-    }
-
     /* The copies are a convenience - the caller asked to see the output on
-     * its own terminal as well as in the file. The primary write is already
-     * queued above, so a copy we cannot make is dropped rather than allowed
-     * to fail the write that matters. */
+     * its own terminal as well as in the file. A copy we cannot make is
+     * dropped rather than allowed to fail the write that matters, below. */
     if (copystdout) {
         copy = PMIX_NEW(pmix_iof_write_output_t);
         if (NULL != copy) {
@@ -2528,6 +2349,28 @@ process:
         PMIX_RELEASE(output);
         return PMIX_SUCCESS;
     }
+
+    if (NULL != channel->file) {
+        /* its owner's thread writes it */
+        if (0 == output->numbytes) {
+            pmix_iof_writer_close(channel->file);
+            channel->file = NULL;
+        } else {
+            if (!pmix_iof_writer_put(channel->file, output->data, output->numbytes) &&
+                !channel->dropped) {
+                channel->dropped = true;
+                pmix_show_help("help-pmix-server.txt", "iof-file-backlog", true,
+                               name->nspace, (unsigned long) name->rank,
+                               (unsigned long) pmix_iof_writer_limit(channel->file));
+            }
+            output->data = NULL;
+        }
+        PMIX_RELEASE(output);
+        return PMIX_SUCCESS;
+    }
+
+    /* add this data to the write list for this fd */
+    pmix_list_append(&channel->outputs, &output->super);
 
     /* is the write event issued? */
     if (!channel->pending) {
@@ -3399,7 +3242,7 @@ static pmix_status_t write_output(const pmix_proc_t *name,
                     if (sink->name.rank == name->rank &&
                         ((stream & sink->tag) || nptr->iof_flags.merge)) {
                         if (sink->unopened) {
-                            /* tried already - see note_unopened() */
+                            /* tried already - see output_not_opened() */
                             unopened = true;
                         } else {
                             channel = &sink->wev;
@@ -3409,8 +3252,8 @@ static pmix_status_t write_output(const pmix_proc_t *name,
                 }
                 if (NULL == channel && !unopened) {
                     /* need to set this one up */
-                    channel = pmix_iof_setup(nptr, name->rank, stream, &unopened);
-                    if (NULL == channel && !unopened) {
+                    channel = pmix_iof_setup(nptr, name->rank, stream);
+                    if (NULL == channel) {
                         return PMIX_ERR_IOF_FAILURE;
                     }
                 }
@@ -3434,7 +3277,7 @@ static pmix_status_t write_output(const pmix_proc_t *name,
                     if (sink->name.rank == name->rank &&
                         ((stream & sink->tag) || nptr->iof_flags.merge)) {
                         if (sink->unopened) {
-                            /* tried already - see note_unopened() */
+                            /* tried already - see output_not_opened() */
                             unopened = true;
                         } else {
                             channel = &sink->wev;
@@ -3444,8 +3287,8 @@ static pmix_status_t write_output(const pmix_proc_t *name,
                 }
                 if (NULL == channel && !unopened) {
                     /* need to set this one up */
-                    channel = pmix_iof_setup(nptr, name->rank, stream, &unopened);
-                    if (NULL == channel && !unopened) {
+                    channel = pmix_iof_setup(nptr, name->rank, stream);
+                    if (NULL == channel) {
                         return PMIX_ERR_IOF_FAILURE;
                     }
                 }
@@ -3666,13 +3509,18 @@ static void flush_sink_residuals(pmix_iof_sink_t *sink)
     }
 }
 
+void pmix_iof_close_nspace_sinks(pmix_namespace_t *nptr)
+{
+    PMIX_LIST_DESTRUCT(&nptr->sinks);
+    PMIX_CONSTRUCT(&nptr->sinks, pmix_list_t);
+}
+
 void pmix_iof_close_sinks(void)
 {
     pmix_namespace_t *ns;
 
     PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
-        PMIX_LIST_DESTRUCT(&ns->sinks);
-        PMIX_CONSTRUCT(&ns->sinks, pmix_list_t);
+        pmix_iof_close_nspace_sinks(ns);
     }
 }
 
@@ -4645,7 +4493,7 @@ static void iof_write_event_construct(pmix_iof_write_event_t *wev)
     PMIX_CONSTRUCT(&wev->outputs, pmix_list_t);
     wev->tv.tv_sec = 0;
     wev->tv.tv_usec = 0;
-    wev->relayed = false;
+    wev->file = NULL;
     wev->dropped = false;
     wev->carries = PMIX_FWD_NO_CHANNELS;
     wev->ended = PMIX_FWD_NO_CHANNELS;
@@ -4660,6 +4508,11 @@ static void iof_write_event_destruct(pmix_iof_write_event_t *wev)
                              "%s iof: closing fd %d for write event",
                              PMIX_NAME_PRINT(&pmix_globals.myid), wev->fd);
         close(wev->fd);
+    }
+    if (NULL != wev->file) {
+        /* what it has been given is still written */
+        pmix_iof_writer_close(wev->file);
+        wev->file = NULL;
     }
     PMIX_LIST_DESTRUCT(&wev->outputs);
 }

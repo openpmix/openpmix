@@ -60,6 +60,8 @@
 #include "src/class/pmix_hash_table.h"
 #include "src/class/pmix_list.h"
 #include "src/common/pmix_iof.h"
+#include "src/common/pmix_iof_writer.h"
+#include "src/common/pmix_user_worker.h"
 #include "src/mca/bfrops/bfrops_types.h"
 #include "src/mca/bfrops/base/bfrop_base_tma.h"
 #include "src/threads/pmix_threads.h"
@@ -71,8 +73,6 @@
 const char* PMIX_PROXY_VERSION = PMIX_PROXY_VERSION_STRING;
 const char* PMIX_PROXY_BUGREPORT = PMIX_PROXY_BUGREPORT_STRING;
 
-static void dirpath_destroy_at(int fd, const char *path, pmix_cleanup_dir_t *cd,
-                               pmix_epilog_t *epi);
 
 static void nsenvcon(pmix_nspace_env_cache_t *p)
 {
@@ -191,8 +191,7 @@ static void nscon(pmix_namespace_t *p)
     p->fwd_told = false;
     p->writer_told = false;
     p->files_refused = false;
-    p->files_unopened = false;
-    p->files_stalled = false;
+    p->jobfiles = NULL;
     /* no owner until the host names one or registers a client; until
      * then the server's own identity stands in (see pmix_access_t) */
     p->access.registered = false;
@@ -220,7 +219,7 @@ static void nsdes(pmix_namespace_t *p)
     PMIX_LIST_DESTRUCT(&p->departed);
     PMIX_LIST_DESTRUCT(&p->room);
     /* perform any epilog */
-    pmix_execute_epilog(&p->epilog);
+    pmix_execute_epilog(&p->epilog, NULL);
     /* cleanup the epilog */
     PMIX_LIST_DESTRUCT(&p->epilog.cleanup_dirs);
     PMIX_LIST_DESTRUCT(&p->epilog.cleanup_files);
@@ -238,6 +237,7 @@ static void nsdes(pmix_namespace_t *p)
         PMIx_Info_free(p->fwd_dirs, p->nfwd_dirs);
     }
     PMIX_LIST_DESTRUCT(&p->sinks);
+    pmix_iof_jobfiles_release(p->jobfiles);
     if (NULL != p->access.uids) {
         free(p->access.uids);
     }
@@ -482,6 +482,8 @@ static void pcon(pmix_peer_t *p)
     p->tcp_owner = (uid_t) -1;
     p->finalized = false;
     p->finalize_counted = false;
+    p->deregistered = false;
+    p->fin_gate = NULL;
     p->closed = false;
     p->stdin_producer = false;
     p->upstream = false;
@@ -554,7 +556,7 @@ static void pdes(pmix_peer_t *p)
         PMIX_RELEASE(p->recv_msg);
     }
     /* perform any epilog */
-    pmix_execute_epilog(&p->epilog);
+    pmix_execute_epilog(&p->epilog, NULL);
     /* cleanup the epilog */
     PMIX_LIST_DESTRUCT(&p->epilog.cleanup_dirs);
     PMIX_LIST_DESTRUCT(&p->epilog.cleanup_files);
@@ -967,96 +969,109 @@ PMIX_CLASS_INSTANCE(pmix_group_t,
                     pmix_list_item_t,
                     grcon, grdes);
 
-/* Is this path one the client asked us to leave alone? dirpath_destroy
- * asks the same question of the directory it is descending and of every
- * file inside it; the cleanup_files loop below did not ask it at all,
- * so an ignore naming a path already registered for cleanup was
- * recorded and then had no effect - the epilog went on unlinking a file
- * the client had asked it to keep. pmix_server_job_ctrl refuses the
- * reverse order with PMIX_ERR_CONFLICTING_CLEANUP_DIRECTIVES, which is
- * what says the two lists are meant to be exclusive; an ignore arriving
- * second is the one way a path can reach both, and it is the ignore
- * that has to win. */
-static bool epilog_ignored(pmix_epilog_t *epi, const char *path)
-{
-    pmix_cleanup_file_t *cf;
+/* What one identity asked to have removed, for that user's thread. It can
+ * outlive the epilog it was made from, and us, so it holds copies and no
+ * objects */
+typedef struct {
+    const char *path;
+    bool recurse;
+    bool empty;
+    bool leave_topdir;
+} epilog_dir_t;
 
-    PMIX_LIST_FOREACH (cf, &epi->ignores, pmix_cleanup_file_t) {
-        if (0 == strcmp(cf->path, path)) {
-            return true;
-        }
-    }
-    return false;
+typedef struct {
+    uid_t uid;
+    gid_t gid;
+    gid_t *gids;
+    size_t ngids;
+    const char **files;
+    size_t nfiles;
+    epilog_dir_t *dirs;
+    size_t ndirs;
+    const char **ignores; /* sorted */
+    size_t nignores;
+    char *strings;        /* what all of the above point into */
+    pmix_user_gate_t *gate; /* progress thread only */
+} epilog_walk_t;
+
+static void dirpath_destroy_at(int fd, const char *path, const epilog_dir_t *cd,
+                               const epilog_walk_t *w);
+
+static int path_cmp(const void *a, const void *b)
+{
+    return strcmp(*(const char *const *) a, *(const char *const *) b);
+}
+
+/* Is this path one we were told to leave alone? Asked of every path about
+ * to be removed, registered files included: a client that names a file to
+ * keep means it whichever list the file also reached. pmix_server_job_ctrl
+ * refuses the reverse order with PMIX_ERR_CONFLICTING_CLEANUP_DIRECTIVES,
+ * which is what says the two lists are meant to be exclusive; an ignore
+ * arriving second is the one way a path can reach both, and it is the
+ * ignore that has to win. */
+static bool epilog_ignored(const epilog_walk_t *w, const char *path)
+{
+    return 0 < w->nignores &&
+           NULL != bsearch(&path, w->ignores, w->nignores, sizeof(char *), path_cmp);
 }
 
 /* The removals one identity asked for. Runs either directly or inside a
  * forked child that has dropped to that identity - see
  * pmix_execute_epilog below - so it must touch nothing but the
- * filesystem: no event base, nothing the parent would have to see, and
- * no change to the lists, which the caller drains once every identity's
- * walk is over so that a second call finds nothing to do. In the child
- * it keeps to the rules in src/util/pmix_runas.h. */
-static void epilog_walk(pmix_epilog_t *epi, uid_t uid, gid_t gid)
+ * filesystem. In the child it keeps to the rules in
+ * src/util/pmix_runas.h. */
+static int epilog_walk(void *arg)
 {
-    pmix_cleanup_file_t *cf;
-    pmix_cleanup_dir_t *cd;
-    int rc, fd;
+    const epilog_walk_t *w = (const epilog_walk_t *) arg;
+    size_t n;
+    int fd;
 
-    /* Every entry on these two lists carries exactly one path.
-     * pmix_server_job_ctrl is the only thing in the tree that builds
-     * one, and it expands the comma-delimited value the client sent
-     * before anything is compared against it - which is what makes the
-     * ignore test here, and the top-directory test in dirpath_destroy,
-     * whole-path comparisons that can actually match. Do not re-split
-     * here: a second expansion point is how those comparisons came to be
-     * made against a string no constructed path ever equals. */
+    /* Every entry carries exactly one path. pmix_server_job_ctrl is the
+     * only thing in the tree that builds one, and it expands the
+     * comma-delimited value the client sent before anything is compared
+     * against it - which is what makes the ignore test here a whole-path
+     * comparison that can actually match. Do not re-split here: a second
+     * expansion point is how those comparisons came to be made against a
+     * string no constructed path ever equals. */
 
     /* start with any specified files */
-    PMIX_LIST_FOREACH (cf, &epi->cleanup_files, pmix_cleanup_file_t) {
-        if (uid != cf->uid || gid != cf->gid) {
-            continue;
-        }
-        if (!epilog_ignored(epi, cf->path)) {
-            rc = unlink(cf->path);
-            if (0 > rc) {
-                pmix_output_verbose(10, pmix_globals.debug_output, "File %s failed to unlink: %s",
-                                    cf->path, PMIX_RUNAS_STRERROR(errno));
-            }
+    for (n = 0; n < w->nfiles; n++) {
+        if (!epilog_ignored(w, w->files[n]) && 0 > unlink(w->files[n])) {
+            pmix_output_verbose(10, pmix_globals.debug_output, "File %s failed to unlink: %s",
+                                w->files[n], PMIX_RUNAS_STRERROR(errno));
         }
     }
 
     /* now cleanup the directories. Each is opened without following a
      * symlink at its final component, and walked through descriptors -
      * see dirpath_destroy_at */
-    PMIX_LIST_FOREACH (cd, &epi->cleanup_dirs, pmix_cleanup_dir_t) {
-        if (uid != cd->uid || gid != cd->gid) {
+    for (n = 0; n < w->ndirs; n++) {
+        if (epilog_ignored(w, w->dirs[n].path)) {
             continue;
         }
-        if (NULL == cd->path || epilog_ignored(epi, cd->path)) {
-            continue;
-        }
-        fd = open(cd->path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        fd = open(w->dirs[n].path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         if (0 > fd) {
             continue;
         }
-        dirpath_destroy_at(fd, cd->path, cd, epi);
+        dirpath_destroy_at(fd, w->dirs[n].path, &w->dirs[n], w);
         /* rmdir removes only an empty directory, and never follows a
          * symlink at the final component */
-        if (!cd->leave_topdir) {
-            (void) rmdir(cd->path);
+        if (!w->dirs[n].leave_topdir) {
+            (void) rmdir(w->dirs[n].path);
         }
     }
+    return 0;
 }
 
 static void epilog_drain(pmix_epilog_t *epi)
 {
     pmix_list_item_t *item;
 
-    /* the walk is done, so take the lists down - every caller of
-     * pmix_execute_epilog either destructs the epilog immediately
-     * afterwards or may reach it again through a later teardown, and the
-     * second visit must find nothing rather than removing the same paths
-     * a second time */
+    /* the walks have been handed out, so take the lists down - every
+     * caller of pmix_execute_epilog either destructs the epilog
+     * immediately afterwards or may reach it again through a later
+     * teardown, and the second visit must find nothing rather than
+     * removing the same paths a second time */
     while (NULL != (item = pmix_list_remove_first(&epi->cleanup_files))) {
         PMIX_RELEASE(item);
     }
@@ -1065,95 +1080,125 @@ static void epilog_drain(pmix_epilog_t *epi)
     }
 }
 
-/* Remove what each peer asked us to remove, as that peer.
- *
- * The paths come off the wire, and every entry records the authenticated
- * uid and gid of the peer whose request put it there
- * (pmix_server_job_ctrl). The entries on one epilog can come from several
- * peers - a job's epilog takes requests from anyone permitted to act on
- * the job - so each identity gets a walk of its own, over its own entries
- * only. An entry with no recorded identity is never acted on: the epilog
- * used to carry one identity for everything on it, defaulting to the
- * server's own, so a request on a job no client had connected from ran
- * as the server - as root, on a root server.
- *
- * Doing the walk under the client's own identity hands the decision to
- * the kernel, which is the only thing that gets symlinks, "..", and every
- * other traversal right without a check of our own racing the filesystem.
- * There are two ways to get there and we take the cheap one when it
- * applies:
- *
- *   - We are already that user. The ordinary case: a per-user PMIx server
- *     has the client's identity to begin with, and the kernel is already
- *     applying exactly the check we want. Walk in place. This compares
- *     our own process credentials rather than anything on disk, so there
- *     is no time-of-check window to lose - only another thread calling
- *     seteuid() could invalidate it, and nothing in this library does.
- *
- *   - We are not, so fork and drop in the child. Only a privileged server
- *     can drop to somebody else, and that is exactly the server this
- *     matters for. An unprivileged server whose identity does not match
- *     fails the drop, which is the right answer: it could not have
- *     removed those paths anyway - the kernel would refuse the unlink -
- *     so the child exits having done nothing.
- *
- * A child rather than seteuid() on the spot because credentials are
- * per-process: glibc implements the POSIX semantics with a broadcast to
- * every thread, so dropping here would run the whole server as the client
- * for the duration of the walk. The epilog runs at job termination and
- * never on a hot path, so a fork per privileged cleanup is affordable and
- * the window simply does not exist.
- */
-typedef struct {
-    pmix_epilog_t *epi;
-    uid_t uid;
-    gid_t gid;
-} epilog_walk_t;
-
-static int epilog_walk_fn(void *arg)
+static void epilog_work(void *arg)
 {
     epilog_walk_t *w = (epilog_walk_t *) arg;
 
-    epilog_walk(w->epi, w->uid, w->gid);
-    return 0;
-}
-
-/* One identity's walk: in place when we already are that identity, else
- * in a child that drops to it - with the groups the host registered for
- * that user, else its one group. Taking the user's own groups, rather
- * than none, lets the walk remove what the user reaches through a
- * supplementary group, and no more: the groups are read from the server's
- * record here, before the fork, as NSS is not safe in the child */
-static void epilog_run_as(pmix_epilog_t *epi, uid_t uid, gid_t gid)
-{
-    epilog_walk_t w;
-    gid_t *gids = NULL;
-    size_t ngids = 0;
-
-    if ((uid_t) -1 == uid || (gid_t) -1 == gid) {
-        /* nobody vouched for these entries - see above */
-        return;
-    }
-    w.epi = epi;
-    w.uid = uid;
-    w.gid = gid;
-    if (geteuid() == uid && getegid() == gid) {
-        epilog_walk(epi, uid, gid);
-        return;
-    }
-    if (PMIX_SUCCESS != pmix_server_user_groups(uid, gid, &gids, &ngids)) {
-        return;
-    }
-    if (0 != pmix_util_run_as(uid, gid, gids, ngids, false, epilog_walk_fn, &w)) {
+    /* no limit on how long: this thread has nothing to do but this user's
+     * work, and whoever waits for the cleanup waits on a gate */
+    if (0 != pmix_util_run_as_unbounded(w->uid, w->gid, w->gids, w->ngids, epilog_walk, w)) {
         /* the child could not become the requester and so removed
          * nothing. That is the correct outcome, but it is also the one
          * that looks exactly like a cleanup that quietly did not happen,
          * so say so */
         pmix_output_verbose(10, pmix_globals.debug_output,
                             "epilog: could not assume uid %lu gid %lu - nothing removed",
-                            (unsigned long) uid, (unsigned long) gid);
+                            (unsigned long) w->uid, (unsigned long) w->gid);
     }
-    free(gids);
+}
+
+static void epilog_done(void *arg)
+{
+    pmix_user_gate_drop(((epilog_walk_t *) arg)->gate);
+}
+
+static void epilog_release(void *arg)
+{
+    epilog_walk_t *w = (epilog_walk_t *) arg;
+
+    free(w->gids);
+    free(w->files);
+    free(w->dirs);
+    free(w->ignores);
+    free(w->strings);
+    free(w);
+}
+
+static const char *add_string(char **at, const char *str)
+{
+    size_t len = strlen(str) + 1;
+    char *start = *at;
+
+    memcpy(start, str, len);
+    *at += len;
+    return start;
+}
+
+/* Gather what this identity asked for, and hand it to the user's thread */
+static void epilog_run_as(pmix_epilog_t *epi, uid_t uid, gid_t gid, pmix_user_gate_t *gate)
+{
+    epilog_walk_t *w;
+    pmix_cleanup_file_t *cf;
+    pmix_cleanup_dir_t *cd;
+    size_t len = 1;
+    char *at;
+
+    if ((uid_t) -1 == uid || (gid_t) -1 == gid) {
+        /* nobody vouched for these entries - see below */
+        return;
+    }
+    w = (epilog_walk_t *) calloc(1, sizeof(epilog_walk_t));
+    if (NULL == w) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        return;
+    }
+    w->uid = uid;
+    w->gid = gid;
+    PMIX_LIST_FOREACH (cf, &epi->cleanup_files, pmix_cleanup_file_t) {
+        len += (NULL == cf->path) ? 0 : strlen(cf->path) + 1;
+    }
+    PMIX_LIST_FOREACH (cd, &epi->cleanup_dirs, pmix_cleanup_dir_t) {
+        len += (NULL == cd->path) ? 0 : strlen(cd->path) + 1;
+    }
+    PMIX_LIST_FOREACH (cf, &epi->ignores, pmix_cleanup_file_t) {
+        len += (NULL == cf->path) ? 0 : strlen(cf->path) + 1;
+    }
+    w->strings = (char *) malloc(len);
+    w->files = (const char **) calloc(1 + pmix_list_get_size(&epi->cleanup_files),
+                                      sizeof(char *));
+    w->dirs = (epilog_dir_t *) calloc(1 + pmix_list_get_size(&epi->cleanup_dirs),
+                                      sizeof(epilog_dir_t));
+    w->ignores = (const char **) calloc(1 + pmix_list_get_size(&epi->ignores), sizeof(char *));
+    /* the groups the host registered for the user, else its one group.
+     * Taking the user's own groups, rather than none, lets the walk
+     * remove what the user reaches through a supplementary group, and no
+     * more */
+    if (NULL == w->strings || NULL == w->files || NULL == w->dirs || NULL == w->ignores ||
+        PMIX_SUCCESS != pmix_server_user_groups(uid, gid, &w->gids, &w->ngids)) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        epilog_release(w);
+        return;
+    }
+    at = w->strings;
+    PMIX_LIST_FOREACH (cf, &epi->cleanup_files, pmix_cleanup_file_t) {
+        if (uid == cf->uid && gid == cf->gid && NULL != cf->path) {
+            w->files[w->nfiles++] = add_string(&at, cf->path);
+        }
+    }
+    PMIX_LIST_FOREACH (cd, &epi->cleanup_dirs, pmix_cleanup_dir_t) {
+        if (uid == cd->uid && gid == cd->gid && NULL != cd->path) {
+            w->dirs[w->ndirs].path = add_string(&at, cd->path);
+            w->dirs[w->ndirs].recurse = cd->recurse;
+            w->dirs[w->ndirs].empty = cd->empty;
+            w->dirs[w->ndirs].leave_topdir = cd->leave_topdir;
+            ++w->ndirs;
+        }
+    }
+    PMIX_LIST_FOREACH (cf, &epi->ignores, pmix_cleanup_file_t) {
+        if (NULL != cf->path) {
+            w->ignores[w->nignores++] = add_string(&at, cf->path);
+        }
+    }
+    qsort(w->ignores, w->nignores, sizeof(char *), path_cmp);
+
+    w->gate = gate;
+    pmix_user_gate_hold(gate);
+    if (PMIX_SUCCESS != pmix_user_worker_submit(uid, PMIX_USER_WORKER_FILES, epilog_work,
+                                                epilog_done, epilog_release, w)) {
+        PMIX_ERROR_LOG(PMIX_ERR_OUT_OF_RESOURCE);
+        pmix_user_gate_drop(gate);
+        epilog_release(w);
+    }
 }
 
 /* Has an entry ahead of `stop` on the epilog's lists - files first, then
@@ -1183,7 +1228,51 @@ static bool epilog_identity_seen(pmix_epilog_t *epi, pmix_list_item_t *stop, uid
     return false;
 }
 
-void pmix_execute_epilog(pmix_epilog_t *epi)
+/* Remove what each peer asked us to remove, as that peer.
+ *
+ * The paths come off the wire, and every entry records the authenticated
+ * uid and gid of the peer whose request put it there
+ * (pmix_server_job_ctrl). The entries on one epilog can come from several
+ * peers - a job's epilog takes requests from anyone permitted to act on
+ * the job - so each identity gets a walk of its own, over its own entries
+ * only. An entry with no recorded identity is never acted on: the epilog
+ * used to carry one identity for everything on it, defaulting to the
+ * server's own, so a request on a job no client had connected from ran
+ * as the server - as root, on a root server.
+ *
+ * Each walk is done on the thread of the user it is for
+ * (pmix_user_worker.h), and this returns without waiting for any. A caller
+ * that has something to do afterwards passes a gate, which is held until
+ * they are over.
+ *
+ * Doing the walk under the client's own identity hands the decision to
+ * the kernel, which is the only thing that gets symlinks, "..", and every
+ * other traversal right without a check of our own racing the filesystem.
+ * There are two ways to get there and pmix_util_run_as() takes the cheap
+ * one when it applies:
+ *
+ *   - We are already that user. The ordinary case: a per-user PMIx server
+ *     has the client's identity to begin with, and the kernel is already
+ *     applying exactly the check we want. Walk in place. This compares
+ *     our own process credentials rather than anything on disk, so there
+ *     is no time-of-check window to lose - only another thread calling
+ *     seteuid() could invalidate it, and nothing in this library does.
+ *
+ *   - We are not, so fork and drop in the child. Only a privileged server
+ *     can drop to somebody else, and that is exactly the server this
+ *     matters for. An unprivileged server whose identity does not match
+ *     fails the drop, which is the right answer: it could not have
+ *     removed those paths anyway - the kernel would refuse the unlink -
+ *     so the child exits having done nothing.
+ *
+ * A child rather than seteuid() on the spot because credentials are
+ * per-process: glibc implements the POSIX semantics with a broadcast to
+ * every thread, so dropping here would run the whole server as the client
+ * for the duration of the walk. The epilog runs at job termination and
+ * never on a hot path, so a fork per privileged cleanup is affordable and
+ * the window simply does not exist.
+ */
+void pmix_execute_epilog(pmix_epilog_t *epi, struct pmix_user_gate_t *gate)
 {
     pmix_cleanup_file_t *cf;
     pmix_cleanup_dir_t *cd;
@@ -1198,12 +1287,12 @@ void pmix_execute_epilog(pmix_epilog_t *epi)
      * identities first appear */
     PMIX_LIST_FOREACH (cf, &epi->cleanup_files, pmix_cleanup_file_t) {
         if (!epilog_identity_seen(epi, &cf->super, cf->uid, cf->gid)) {
-            epilog_run_as(epi, cf->uid, cf->gid);
+            epilog_run_as(epi, cf->uid, cf->gid, gate);
         }
     }
     PMIX_LIST_FOREACH (cd, &epi->cleanup_dirs, pmix_cleanup_dir_t) {
         if (!epilog_identity_seen(epi, &cd->super, cd->uid, cd->gid)) {
-            epilog_run_as(epi, cd->uid, cd->gid);
+            epilog_run_as(epi, cd->uid, cd->gid, gate);
         }
     }
 
@@ -1216,8 +1305,8 @@ void pmix_execute_epilog(pmix_epilog_t *epi)
  * so a symlink is removed as a link rather than followed, and an entry
  * swapped between being classified and being acted on is left alone.
  * path is used only to compare against the ignore list. */
-static void dirpath_destroy_at(int fd, const char *path, pmix_cleanup_dir_t *cd,
-                               pmix_epilog_t *epi)
+static void dirpath_destroy_at(int fd, const char *path, const epilog_dir_t *cd,
+                               const epilog_walk_t *w)
 {
     DIR *dp;
     struct dirent *ep;
@@ -1252,7 +1341,7 @@ static void dirpath_destroy_at(int fd, const char *path, pmix_cleanup_dir_t *cd,
              * be ignored, so leave it */
             continue;
         }
-        if (epilog_ignored(epi, filenm)) {
+        if (epilog_ignored(w, filenm)) {
             free(filenm);
             continue;
         }
@@ -1305,7 +1394,7 @@ static void dirpath_destroy_at(int fd, const char *path, pmix_cleanup_dir_t *cd,
             if (0 == fstat(childfd, &childbuf) &&
                 childbuf.st_dev == buf.st_dev &&
                 childbuf.st_ino == buf.st_ino) {
-                dirpath_destroy_at(childfd, filenm, cd, epi);
+                dirpath_destroy_at(childfd, filenm, cd, w);
                 /* removes it only if it is now empty */
                 (void) unlinkat(dirfd(dp), ep->d_name, AT_REMOVEDIR);
             } else {

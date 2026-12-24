@@ -316,6 +316,7 @@ test/unit/query_abi_pre_init
 test/unit/fork_modes
 test/unit/finalize_paths
 test/unit/client_cycle
+test/unit/tool_cleanup
 test/unit/tool_cycle
 test/unit/event_chain
 test/unit/hwloc_datatype
@@ -354,6 +355,7 @@ test/unit/psensor_scope
 test/unit/server_dmodex_access
 test/unit/iof_pull_approval
 test/unit/iof_file_perms
+test/unit/user_work
 test/unit/component_dirs
 test/unit/runas_bound
 test/unit/iof_finalize_sinks

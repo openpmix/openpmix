@@ -399,7 +399,10 @@ When a connection ends
   ``PMIX_ERR_LOST_CONNECTION`` naming the process. It goes only to the
   event handlers the host registered in its own process with
   :ref:`PMIx_Register_event_handler(3) <man3-PMIx_Register_event_handler>`,
-  not to clients or tools.
+  not to clients or tools. For a client that registered paths for
+  cleanup, it comes after they have been removed, or once that has taken
+  longer than the ``runas_timeout`` MCA parameter, so that a process
+  started in its place does not find them.
 * **A process the host accepted that never became connected** raises
   the same event (see `What the host is expected to check`_). It is not
   raised when another connection has the process's name by then, since

@@ -95,6 +95,13 @@ blocking mode, selected by the ``cbfunc`` argument:
 Because the function returns ``void``, callers that need to know the outcome
 must supply a ``cbfunc`` and inspect the status delivered to it.
 
+The deregistration is complete once the cleanup the client registered
+(``PMIX_REGISTER_CLEANUP`` and related) has been done as well. It involves paths
+the user chose, which may not respond, so the library waits for it no longer
+than the ``runas_timeout`` MCA parameter (10 seconds by default; 0 waits without
+limit). After that the call completes with the same status, and the cleanup goes
+on in the background. Other requests are served in the meantime.
+
 
 CALLBACK FUNCTION
 -----------------

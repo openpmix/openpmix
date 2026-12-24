@@ -85,14 +85,16 @@ typedef struct {
     struct timeval tv;
     int fd;
     pmix_list_t outputs;
-    /* fd is a pipe the writer thread copies to a file opened for another
-     * user - see pmix_iof_writer.h. What queues here is then capped */
-    bool relayed;
-    /* ...and output has been dropped at the cap, which has been said */
+    /* An output file, which is written by its owner's thread and not
+     * through fd, which is then -1 - see pmix_iof_writer.h. Nothing is
+     * queued here for it */
+    struct pmix_iof_file_t *file;
+    /* ...and output for it has been dropped because too much was waiting,
+     * which has been said */
     bool dropped;
-    /* the channels that write to fd, and those of them whose end has
-     * been delivered. fd is closed once every one of stdout and stderr
-     * that it carries has ended */
+    /* the channels that write here, and those of them whose end has
+     * been delivered. The fd, or file, is closed once every one of stdout
+     * and stderr that it carries has ended */
     pmix_iof_channel_t carries;
     pmix_iof_channel_t ended;
 } pmix_iof_write_event_t;
@@ -110,7 +112,7 @@ PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_iof_write_event_t);
     .tv = {0, 0},                           \
     .fd = 0,                                \
     .outputs = PMIX_LIST_STATIC_INIT((w).outputs), \
-    .relayed = false,                       \
+    .file = NULL,                           \
     .dropped = false,                       \
     .carries = PMIX_FWD_NO_CHANNELS,        \
     .ended = PMIX_FWD_NO_CHANNELS           \
@@ -127,7 +129,7 @@ typedef struct {
     /* A placeholder: this rank's stream was to go to a file that could
      * not be opened as the job's owner. It has no descriptor and is never
      * armed; it exists so the next chunk for the stream finds it and
-     * does not try to open the file again - see note_unopened() */
+     * does not try to open the file again - see output_not_opened() */
     bool unopened;
 } pmix_iof_sink_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_iof_sink_t);
@@ -367,6 +369,8 @@ PMIX_EXPORT void pmix_iof_static_dump_output(pmix_iof_sink_t *sink);
  * pmix_server_globals.iof_residuals, which the sinks flush into - the
  * namespaces themselves are released only afterwards. */
 PMIX_EXPORT void pmix_iof_close_sinks(void);
+/* ...and those of one namespace */
+PMIX_EXPORT void pmix_iof_close_nspace_sinks(pmix_namespace_t *nptr);
 PMIX_EXPORT void pmix_iof_write_handler(int fd, short event, void *cbdata);
 PMIX_EXPORT bool pmix_iof_stdin_check(int fd);
 PMIX_EXPORT void pmix_iof_read_local_handler(int unusedfd, short event, void *cbdata);

@@ -84,6 +84,7 @@
 #include "src/common/pmix_iof_writer.h"
 #include "src/util/pmix_runas.h"
 #include "scratch_base.h"
+#include "user_work.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -174,7 +175,7 @@ static void deliver(const char *name)
     bo.size = 6;
     (void) PMIx_server_IOF_deliver(&src, PMIX_FWD_STDOUT_CHANNEL, &bo, NULL, 0, NULL, NULL);
     progress_barrier();
-    usleep(200000);
+    pmix_test_user_work_wait();
     progress_barrier();
 }
 
@@ -318,7 +319,7 @@ static void test_other_owner(void)
                mode_is(file, 0600) && owned_by(file, OTHER_UID, (gid_t) -1));
         report("another user's job: as root, its directories are the owner's alone",
                mode_is(rankdir, 0700) && owned_by(rankdir, OTHER_UID, (gid_t) -1));
-        /* written by the writer thread, not the progress thread */
+        /* written by the owner's thread, not the progress thread */
         report("another user's job: as root, its output reaches the file", holds(file, "hello\n"));
     } else {
         report("another user's job: a server that cannot become the owner writes nothing",
@@ -526,7 +527,7 @@ static void test_writer(void)
 
 /* a line of output from rank 0 of the job on the given channel, and
  * time for it to be written */
-static void deliver_on(const char *name, pmix_iof_channel_t channel, const char *text)
+static void hand_over(const char *name, pmix_iof_channel_t channel, const char *text)
 {
     pmix_byte_object_t bo;
     pmix_proc_t src;
@@ -536,7 +537,13 @@ static void deliver_on(const char *name, pmix_iof_channel_t channel, const char 
     bo.size = strlen(text);
     (void) PMIx_server_IOF_deliver(&src, channel, &bo, NULL, 0, NULL, NULL);
     progress_barrier();
-    usleep(200000);
+}
+
+/* ...and wait for what the owner's thread does with it */
+static void deliver_on(const char *name, pmix_iof_channel_t channel, const char *text)
+{
+    hand_over(name, channel, text);
+    pmix_test_user_work_wait();
     progress_barrier();
 }
 
@@ -813,7 +820,8 @@ static double now_s(void)
 
 /* A root server opens another user's output files in a child that has
  * become that user, and waits for that child for at most
- * runas_timeout.
+ * runas_timeout, on a thread of that user's: the progress thread, and any
+ * other user's files, do not wait for it.
  *
  * pmix_util_runas_test_stall makes every such child wait for ever once it
  * has become the user. The first of the job's files then has to be given
@@ -823,7 +831,7 @@ static double now_s(void)
 static void test_stalled(void)
 {
     char dir[1024], file[1100];
-    double t0, first, second;
+    double t0, handed, both;
     int saved = pmix_util_runas_timeout;
 
     if (0 != geteuid()) {
@@ -844,33 +852,33 @@ static void test_stalled(void)
     pmix_util_runas_test_stall = true;
 
     t0 = now_s();
-    deliver_on("perms-stall", PMIX_FWD_STDOUT_CHANNEL, "out\n");
-    first = now_s() - t0;
-    t0 = now_s();
-    deliver_on("perms-stall", PMIX_FWD_STDERR_CHANNEL, "err\n");
-    second = now_s() - t0;
+    hand_over("perms-stall", PMIX_FWD_STDOUT_CHANNEL, "out\n");
+    hand_over("perms-stall", PMIX_FWD_STDERR_CHANNEL, "err\n");
+    handed = now_s() - t0;
+    pmix_test_user_work_wait();
+    both = now_s() - t0;
 
     pmix_util_runas_test_stall = false;
     pmix_util_runas_timeout = saved;
 
     snprintf(file, sizeof(file), "%s/perms-stall/rank.0/stdout", dir);
     report("a stalled open of a job's file is abandoned at the timeout",
-           1.0 <= first && first < 4.0 && !exists(file));
+           1.0 <= both && !exists(file));
     snprintf(file, sizeof(file), "%s/perms-stall/rank.0/stderr", dir);
     report("...and the job's next file is not waited on again",
-           second < 0.9 && !exists(file));
-    if (!(second < 0.9)) {
-        fprintf(stdout, "        (first %.2fs, second %.2fs)\n", first, second);
+           both < 1.9 && !exists(file));
+    report("...while the progress thread waits for neither", handed < 0.5);
+    if (!(both < 1.9) || !(handed < 0.5)) {
+        fprintf(stdout, "        (handed over %.2fs, over %.2fs)\n", handed, both);
     }
 }
 
-/* The same for a server that is the job's owner. It used to open its own
- * user's files in place, so nothing bounded the open; it now opens them
- * in a child as well, which needs no root */
+/* The same for a server that is the job's owner: its own user's files are
+ * opened in a child as well, which needs no root */
 static void test_stalled_self(void)
 {
     char dir[1024], file[1100];
-    double t0, first, second;
+    double t0, handed, both;
     int saved = pmix_util_runas_timeout;
 
     snprintf(dir, sizeof(dir), "%s/stallself", base);
@@ -887,35 +895,34 @@ static void test_stalled_self(void)
     pmix_util_runas_test_stall = true;
 
     t0 = now_s();
-    deliver_on("perms-stallself", PMIX_FWD_STDOUT_CHANNEL, "out\n");
-    first = now_s() - t0;
-    t0 = now_s();
-    deliver_on("perms-stallself", PMIX_FWD_STDERR_CHANNEL, "err\n");
-    second = now_s() - t0;
+    hand_over("perms-stallself", PMIX_FWD_STDOUT_CHANNEL, "out\n");
+    hand_over("perms-stallself", PMIX_FWD_STDERR_CHANNEL, "err\n");
+    handed = now_s() - t0;
+    pmix_test_user_work_wait();
+    both = now_s() - t0;
 
     pmix_util_runas_test_stall = false;
     pmix_util_runas_timeout = saved;
 
     snprintf(file, sizeof(file), "%s/perms-stallself/rank.0/stdout", dir);
     report("a stalled open of our own job's file is abandoned at the timeout",
-           1.0 <= first && first < 4.0 && !exists(file));
+           1.0 <= both && !exists(file));
     snprintf(file, sizeof(file), "%s/perms-stallself/rank.0/stderr", dir);
-    report("...and its next file is not waited on again", second < 0.9 && !exists(file));
-    if (!(1.0 <= first && first < 4.0) || !(second < 0.9)) {
-        fprintf(stdout, "        (first %.2fs, second %.2fs)\n", first, second);
+    report("...and its next file is not waited on again", both < 1.9 && !exists(file));
+    report("...while the progress thread waits for neither", handed < 0.5);
+    if (!(1.0 <= both && both < 1.9) || !(handed < 0.5)) {
+        fprintf(stdout, "        (handed over %.2fs, over %.2fs)\n", handed, both);
     }
 }
 
-/* A root server writes another user's output files from the writer
- * thread, through a pipe, rather than from the progress thread.
- * pmix_iof_writer_test_stall
- * holds the writer thread as such a file would. The output delivered
- * meanwhile is far more than the pipe and the backlog together hold, so
- * if any of it were written from the progress thread - or queued without
- * bound - this either hangs or holds all of it. */
+/* A user's output files are written on a thread of that user's.
+ * pmix_iof_writer_test_stall holds one user's thread as a file that does not
+ * answer would. The output delivered meanwhile is far more than the backlog
+ * holds, so if any of it were written from the progress thread - or queued
+ * without bound - this either hangs or holds all of it. */
 static void test_writer_stall(void)
 {
-    char dir[1024], file[1100], chunk[4097];
+    char dir[1024], file[1100], ours[1100], chunk[4097];
     pmix_byte_object_t bo;
     pmix_proc_t src;
     struct stat buf;
@@ -937,12 +944,18 @@ static void test_writer_stall(void)
         report("writer stall: fixture", 0);
         return;
     }
-    /* the file is opened, and the writer thread started, by this */
+    snprintf(ours, sizeof(ours), "%s/wstallus", base);
+    if (PMIX_SUCCESS != reg("perms-wstall-us", PMIX_IOF_OUTPUT_TO_DIRECTORY, ours, geteuid(),
+                            getegid(), (gid_t) -1)) {
+        report("writer stall: fixture", 0);
+        return;
+    }
+    /* the file is opened by this */
     deliver_on("perms-wstall", PMIX_FWD_STDOUT_CHANNEL, "first\n");
     snprintf(file, sizeof(file), "%s/perms-wstall/rank.0/stdout", dir);
 
     pmix_iof_writer_backlog = 8;
-    pmix_iof_writer_test_stall = true;
+    pmix_iof_writer_test_stall = OTHER_UID;
     memset(chunk, 'x', sizeof(chunk) - 2);
     chunk[sizeof(chunk) - 2] = '\n';
     chunk[sizeof(chunk) - 1] = '\0';
@@ -958,12 +971,16 @@ static void test_writer_stall(void)
     took = now_s() - t0;
     report("a writer that does not finish leaves the server answering", took < 5.0);
 
-    pmix_iof_writer_test_stall = false;
-    /* let the writer thread and the queued writes catch up */
-    for (n = 0; n < 20; n++) {
-        progress_barrier();
-        usleep(100000);
+    /* the server's own user is not the one held */
+    hand_over("perms-wstall-us", PMIX_FWD_STDOUT_CHANNEL, "ours\n");
+    snprintf(ours, sizeof(ours), "%s/wstallus/perms-wstall-us/rank.0/stdout", base);
+    for (n = 0; n < 200 && !holds(ours, "ours\n"); n++) {
+        usleep(10000);
     }
+    report("...and writing the files of other users", holds(ours, "ours\n"));
+
+    pmix_iof_writer_test_stall = (uid_t) -1;
+    pmix_test_user_work_wait();
     pmix_iof_writer_backlog = saved;
 
     report("...output past the backlog is dropped, not held",

@@ -113,6 +113,20 @@ some info key is `PMIX_SETUP_APP_ENVARS` — otherwise it returns
 - appends anything previously stashed in `myenvars` (see
   `parse_file_envars`).
 
+### `prefetch`
+
+The user's own file is on a path the user chose, so a server does not read
+it from the progress thread. `PMIx_server_setup_application` calls `prefetch`
+first, with the same info, and calls `harvest_envars` once the file has been
+read or `runas_timeout` has passed. `pmix_pmdl_base_fetch_user_file()` does the
+reading on the user's thread (`src/common/pmix_user_worker.h`) and keeps the
+contents, and `process_param_file` takes them with
+`pmix_pmdl_base_take_user_file()`. That code is in the framework base, not
+here, because the thread can outlast this component. A file not read in time
+counts as one that was never looked for - see below - and is there for the
+user's next job once it has been. A process harvesting for itself (a client
+in `PMIx_Spawn`) does not prefetch, and reads the file as described next.
+
 ### `process_param_file` (helper)
 
 Opens the user's own file as that user, through `pmix_util_run_as()`: a

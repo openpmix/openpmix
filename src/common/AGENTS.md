@@ -60,6 +60,8 @@ entry point.
 | `pmix_security.c` | `PMIx_Get_credential[_nb]`, `PMIx_Validate_credential[_nb]` | psec credential handshake; self-serves when not connected. |
 | `pmix_session.c` | `PMIx_Session_control` | Smallest complete threadshift+PTL example. Good template. |
 | `pmix_iof.c/.h` | `PMIx_IOF_pull`/`deregister`/`push`, `PMIx_IOF_channel_string` | I/O forwarding: routes stdout/stderr/stddiag/stdin between procs, servers, and tools. By far the largest file. |
+| `pmix_iof_writer.c/.h` | (internal) `pmix_iof_writer_*` | Opens and writes a job's output files, on the thread of the job's owner. |
+| `pmix_user_worker.c/.h` | (internal) `pmix_user_worker_*`, `pmix_user_gate_*` | The per-user threads, and how something waits for them without blocking. See "One user's work" below. |
 | `pmix_pfexec.c/.h` | (internal) `pmix_pfexec_base_*` | Local fork/exec: when PMIx itself launches processes (singleton, tool spawning children). Collapsed from the former `src/mca/pfexec` framework. |
 | `pmix_idenv.c/.h` | (internal) `pmix_idenv_take`, `pmix_idenv_get` | The variables that say who a client or tool is and how it reaches its server. `PMIx_Init` and `PMIx_tool_init` call `pmix_idenv_take` first: each variable leaves `environ` (the token's value is overwritten in place first) and is kept, with the pid it was kept for. Every library reader of them goes through `pmix_idenv_get`, which answers from the kept copy for that pid, else `getenv` - a server takes nothing out. A forked process's own take drops what its parent kept; a later init of the same process finds them. A new reader of one of these variables must use `pmix_idenv_get`, or it reads nothing after the first init. `pmix_idenv_is_identity` names an entry as one of them: `pmix_pfexec` leaves them out when it passes the process's environment to a child it starts, whatever role the process has, and then sets the child's own. |
 | `pmix_deprecated.c` | `PMIx_{Proc,Disk,Net,Node}_stats_*`; `pmix_value_*`, `pmix_argv_*`, `pmix_info_list_*`, `pmix_setenv` | Symbols kept only so binaries built against earlier releases still load. Two kinds. Deprecated APIs with nothing left behind them, each the least that keeps the symbol - `NULL` from a `*_create`, `PMIX_ERR_NOT_SUPPORTED` from anything returning a status, nothing from a `void` function - declared in `include/pmix_deprecated.h`, which says what replaced each. And the seventeen lowercase functions the macros of v4.0.0 - v4.1.2 call, each a wrapper over its `PMIx_*` equivalent: they are not API, so they are declared in the `.c` file, not a public header, and nine of their names are source-compatibility macros in `pmix_deprecated.h` that the file `#undef`s before defining them. Keep their v4.1.2 signatures. `test/unit/abi_v4_symbols` fails to link if one is lost, and needs a build with symbol visibility on to mean anything (`--disable-visibility` exports everything). A deprecated API that still has an implementation stays where that implementation is. |
@@ -437,12 +439,10 @@ changes nothing on it. So under a root server the kernel judges every
 path the user named as that user; there is no fallback that loosens a
 mode when the file cannot be given away. The child may not finish - a
 path on a filesystem that does not respond, say - so
-`pmix_util_run_as()` waits for it only `runas_timeout` seconds,
-kills it, and answers `-1` with `ETIMEDOUT`. `output_as_owner()` then sets
-the job's `files_stalled` and declines every later file of the job
-without forking: `pmix_iof_setup()` is asked again on each chunk for a
-file that did not open, so without the latch one job would hold the
-progress thread one timeout per chunk. `test_stalled()` in
+`pmix_util_run_as_child()` waits for it only `runas_timeout` seconds,
+kills it, and answers `-1` with `ETIMEDOUT`. The job's
+`pmix_iof_jobfiles_t` is then marked, and every later file of the job is
+declined without forking. `test_stalled()` in
 `test/unit/iof_file_perms.c` covers it through
 `pmix_util_runas_test_stall` - `test_stalled()` as root for another
 user's job, `test_stalled_self()` without root for our own.
@@ -462,33 +462,33 @@ filesystem that does not answer stalls an open made as ourselves exactly
 as surely as one made as the user. `test/unit/runas_bound.c` covers it
 without root.
 
-**A file opened for another user is never touched from the progress
-thread.** A regular file ignores `O_NONBLOCK`, so once the server holds
-a descriptor on the owner's filesystem, even the `fstat()` that
-re-checks it can block. When `relayed()` says the server is not the
-owner, `output_as_owner()` hands the descriptor to
-`pmix_iof_writer_relay()` ([`pmix_iof_writer.c`](pmix_iof_writer.c))
-and the sink writes to the non-blocking end of a pipe instead; one writer
-thread, started by the first such file and by nothing else, makes the
-check and copies the pipe to the file. The sink's `wev.relayed` caps what
-`write_output_line()` queues behind a full pipe at
-`pmix_iof_writer_backlog` chunks; past it the chunk is dropped and
-`iof-file-backlog` is shown once per sink, while the end-of-stream marker
-always goes through. `pmix_iof_finalize()` lets the thread drain and
-stop, waiting `runas_timeout` for it; one held by a file that never
-answers is left running and reused by a later init. A server that is the
-owner writes its files from the progress thread as before. `test_writer_stall()` in
-`test/unit/iof_file_perms.c` holds the thread with
-`pmix_iof_writer_test_stall`.
+**No output file is touched from the progress thread.** A regular file
+ignores `O_NONBLOCK`, so opening one, writing it, and even the `fstat()`
+that checks it can block. All of that is done on the owner's thread:
+`output_as_owner()` hands `open_output()` and its arguments - one block of
+plain memory, since the thread can outlast the job - to
+`pmix_iof_writer_open()` ([`pmix_iof_writer.c`](pmix_iof_writer.c)) and
+gets a `pmix_iof_file_t` back at once. The sink's `wev.file` is that, and
+its `wev.fd` stays -1; `write_output_line()` passes each chunk to
+`pmix_iof_writer_put()` rather than queue it on the sink, and the
+end-of-stream marker, or the sink's destructor, to
+`pmix_iof_writer_close()`. Put never waits: past `pmix_iof_writer_limit()`
+chunks it drops, and `iof-file-backlog` is shown once per sink. The limit is
+`iof_writer_backlog` for another user's file and `iof_output_limit` - by
+default none - for our own user's, whose output was never dropped.
+`test_writer_stall()` in `test/unit/iof_file_perms.c` holds one user's
+files with `pmix_iof_writer_test_stall`.
 
-**A stream whose file did not open is not opened again.**
-`pmix_iof_setup()` is asked for a sink on every chunk that finds none,
-and on a privileged server each attempt is a fork. `note_unopened()`
-leaves a placeholder sink - `unopened`, no descriptor, never armed - so
-the next chunk for that rank and stream finds it and writes only the
-copy to our own stdout. It is per stream, not per job: one rank's file
-failing (another user's file in the way, say) says nothing of the
-rest. `test_unopened_once()` covers it.
+**That a file did not open is learned later**, by `output_not_opened()` on
+the progress thread. The sink stays, marked `unopened`, so the next chunk
+for that rank and stream finds it and writes only the copy to our own
+stdout. A sink that was dropped would have the next chunk open the file
+again, which is a fork per chunk. It is per stream, not per job: one
+rank's file failing (another user's file in the way, say) says nothing of
+the rest. `test_unopened_once()` covers it. A short job can be over before
+its file fails to open, so the callback is handed names, not the namespace,
+and "said once per job" is kept in the `pmix_iof_jobfiles_t` that the job
+and its files share.
 
 `open_output()` runs in a forked
 child of a threaded process: it logs nothing (`pmix_output` and
@@ -501,21 +501,55 @@ output file goes through `output_as_owner()`.
 
 **An output file that cannot be opened as the owner is an expected
 outcome, not an error.** A path the owner cannot write is the usual
-case. `pmix_iof_setup()` hands every such failure to
-`output_not_opened()`, which notes it at verbose level and shows
-`iof-file-not-opened` (`help-pmix-server.txt`) once per job, naming the
-first file (`files_unopened` on the namespace). The notice is delivered
-with `pmix_show_help_norender()` under the job's namespace, so the
-duplicate suppression in `src/util/pmix_show_help.c` counts it per job.
-`pmix_iof_setup()` then reports the failure through its `unopened`
-argument, and `write_output()` writes only the copy to our own stdout
-the job asked for beside its files, as it does for files that are not
-ours, and returns success. Returning an error there made every caller
-that logs one (`release_pending()`, the fork/exec read handler) add a
-`PMIX ERROR` line of its own. Do not put a `PMIX_ERROR_LOG` back on this
-path. A failure of our own (no memory, a bad pattern) still returns
-`PMIX_ERR_IOF_FAILURE`. Covered by `test_unopened()` in
-[`test/unit/iof_file_perms.c`](../../test/unit/iof_file_perms.c).
+case. `output_not_opened()` notes every such failure at verbose level and
+shows `iof-file-not-opened` (`help-pmix-server.txt`) once per job, naming
+the first file. The notice is delivered with `pmix_show_help_norender()`
+under the job's namespace, so the duplicate suppression in
+`src/util/pmix_show_help.c` counts it per job. `write_output()` returns
+success and writes only the copy to our own stdout the job asked for beside
+its files, as it does for files that are not ours. Do not put a
+`PMIX_ERROR_LOG` on this path. A failure of our own (no memory, a bad
+pattern) still returns `PMIX_ERR_IOF_FAILURE`. Covered by `test_unopened()`
+in [`test/unit/iof_file_perms.c`](../../test/unit/iof_file_perms.c).
+
+## One user's work: `pmix_user_worker.c`
+
+Work a server does for one user that may take long goes to a thread of that
+user's: `pmix_user_worker_submit(uid, kind, work, done, release, arg)`.
+There is one thread per user and kind (`PMIX_USER_WORKER_FILES` for output
+files, cleanup and the user's own files). It is started by the first work
+given to it, does what it is given in order, and ends after
+a few idle seconds.
+
+- **`work` runs on that thread and touches no library state.** It can be
+  held by a file system for longer than the library stays initialized, so
+  `arg` is plain memory with copies of what it needs - no PMIx object, no
+  pointer into a namespace or peer - and `work` is a function in `libpmix`,
+  never in a component, which may be unloaded meanwhile.
+- **`done` runs on the progress thread**, and is where library state may be
+  touched. It is not called for work `pmix_user_worker_finalize()` gave up
+  on; `release` always is, on either thread.
+- **Waiting is done with a gate, never by blocking.** Whoever has something
+  to do afterwards - fire a deregistration callback, tell the host that a
+  client finalized - opens a `pmix_user_gate_t` with that as its function,
+  passes it to what starts the work, and closes it. The function runs when
+  all the work is over or `runas_timeout` has passed, and at once if there
+  was none.
+- `pmix_user_worker_flush()` holds a gate until all that a user's thread has
+  been given so far is over, which includes work that is done and whose
+  `done` has yet to run. `release_nspace()` uses it for the job's output
+  files, and both deregistration calls for a cleanup started before them.
+- `pmix_user_gate_let_go()` runs a gate's function early, once there is a
+  reason not to wait. The work goes on, and the function is not run again.
+- `pmix_user_worker_finalize()` waits `runas_timeout` once for everybody. The
+  server and tool teardowns call it after the last cleanup has been handed
+  out and before `show_help` goes, because a file that could not be opened is
+  reported from there.
+
+Covered by [`test/unit/user_work.c`](../../test/unit/user_work.c), which holds
+a user's thread with a piece of work of its own. A test that looks at a
+file right after delivering output, or running an epilog, has to call
+`pmix_test_user_work_wait()` (`test/unit/user_work.h`) first.
 
 **Who writes a job's files: `PMIX_IOF_FILE_WRITER`.** A tool that spawns a
 job adds itself as the writer (`PMIx_Spawn_nb`, tool only, a caller's

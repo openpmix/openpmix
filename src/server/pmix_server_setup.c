@@ -39,6 +39,7 @@
 #    include <unistd.h>
 #endif
 
+#include "src/common/pmix_user_worker.h"
 #include "src/hwloc/pmix_hwloc.h"
 #include "src/mca/bfrops/base/base.h"
 #include "src/mca/gds/base/base.h"
@@ -1101,33 +1102,33 @@ static void _setup_op(pmix_status_t rc, void *cbdata)
     PMIX_RELEASE(fcd);
 }
 
-static void _setup_app(int sd, short args, void *cbdata)
+/* A PMIx_server_setup_application call */
+typedef struct {
+    pmix_setup_caddy_t *cd;
+    /* cd's info with every user and group given by name resolved, or NULL */
+    pmix_info_t *resolved;
+    size_t nresolved;
+    /* what the host gave */
+    pmix_info_t *hostinfo;
+    size_t nhostinfo;
+    pmix_status_t status;
+} setup_app_t;
+
+/* The second half: the user's own files have been read, or have taken longer
+ * than runas_timeout */
+static void setup_app(void *cbdata)
 {
-    pmix_setup_caddy_t *cd = (pmix_setup_caddy_t *) cbdata;
+    setup_app_t *sa = (setup_app_t *) cbdata;
+    pmix_setup_caddy_t *cd = sa->cd;
     pmix_setup_caddy_t *fcd = NULL;
-    pmix_status_t rc;
+    pmix_status_t rc = sa->status;
     pmix_list_t ilist;
     pmix_kval_t *kv;
     size_t n;
-    pmix_info_t *hostinfo, *resolved = NULL;
-    size_t nhostinfo, nresolved = 0;
-
-    PMIX_ACQUIRE_OBJECT(cd);
-    PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
     PMIX_CONSTRUCT(&ilist, pmix_list_t);
-
-    /* a user or group the host gave by name is resolved here, and only the
-     * number is used from here on - see _register_nspace */
-    hostinfo = cd->info;
-    nhostinfo = cd->ninfo;
-    rc = pmix_server_normalize_ids(cd->info, cd->ninfo, &resolved, &nresolved);
     if (PMIX_SUCCESS != rc) {
         goto depart;
-    }
-    if (NULL != resolved) {
-        cd->info = resolved;
-        cd->ninfo = nresolved;
     }
 
     /* pass to the network libraries */
@@ -1194,15 +1195,61 @@ depart:
 
     /* cleanup memory */
     PMIX_LIST_DESTRUCT(&ilist);
-    if (NULL != resolved) {
-        PMIx_Info_free(resolved, nresolved);
-        cd->info = hostinfo;
-        cd->ninfo = nhostinfo;
+    if (NULL != sa->resolved) {
+        PMIx_Info_free(sa->resolved, sa->nresolved);
+        cd->info = sa->hostinfo;
+        cd->ninfo = sa->nhostinfo;
     }
+    free(sa);
     if (NULL != cd->nspace) {
         free(cd->nspace);
     }
     PMIX_RELEASE(cd);
+}
+
+static void _setup_app(int sd, short args, void *cbdata)
+{
+    pmix_setup_caddy_t *cd = (pmix_setup_caddy_t *) cbdata;
+    pmix_user_gate_t *gate = NULL;
+    setup_app_t *sa;
+
+    PMIX_ACQUIRE_OBJECT(cd);
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    sa = (setup_app_t *) calloc(1, sizeof(setup_app_t));
+    if (NULL == sa) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        if (NULL != cd->setupcbfunc) {
+            cd->setupcbfunc(PMIX_ERR_NOMEM, NULL, 0, cd->cbdata, NULL, NULL);
+        }
+        free(cd->nspace);
+        PMIX_RELEASE(cd);
+        return;
+    }
+    sa->cd = cd;
+
+    /* a user or group the host gave by name is resolved here, and only the
+     * number is used from here on - see _register_nspace */
+    sa->hostinfo = cd->info;
+    sa->nhostinfo = cd->ninfo;
+    sa->status = pmix_server_normalize_ids(cd->info, cd->ninfo, &sa->resolved, &sa->nresolved);
+    if (PMIX_SUCCESS == sa->status) {
+        if (NULL != sa->resolved) {
+            cd->info = sa->resolved;
+            cd->ninfo = sa->nresolved;
+        }
+        /* the user's own files are read on a thread of that user's, and
+         * the rest waits for that */
+        gate = pmix_user_gate_open(setup_app, sa);
+        if (NULL != gate) {
+            pmix_pmdl.prefetch(cd->info, cd->ninfo, gate);
+        }
+    }
+    if (NULL == gate) {
+        setup_app(sa);
+    } else {
+        pmix_user_gate_close(gate);
+    }
 }
 
 pmix_status_t PMIx_server_setup_application(const pmix_nspace_t nspace, pmix_info_t info[],

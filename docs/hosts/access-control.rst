@@ -388,20 +388,30 @@ owner could not.
   one running as a service account other than root - writes no output
   files for that owner's jobs, and says so once per job, when the job is
   registered - before any of its processes run.
-* **The owner's child is given a deadline.** It works on paths the owner
-  chose, which may be on a filesystem that does not respond. A server
-  waits for it no longer than the ``runas_timeout`` MCA parameter (10 seconds by
-  default), then kills it and does not write that file. None of the
-  job's other output files is tried after that, since each would cost
-  the same wait. The files themselves are then written by a thread of
-  their own rather than by the one that serves every job on the node,
-  so a file that stops answering later holds only that thread. What is
-  held for such a file meanwhile is limited by the
-  ``iof_writer_backlog`` MCA parameter, and output beyond it is not
-  written to the file. The same deadline bounds the cleanup a job registers
-  (``PMIX_REGISTER_CLEANUP``, ``PMIX_REGISTER_CLEANUP_DIR``), which is
-  done as the requester in the same way. Setting the parameter to 0 waits
-  indefinitely.
+* **Each user's files are handled apart from everyone else's.** The paths
+  are ones the owner chose, and may be on a filesystem that does not
+  respond. So a server opens, writes and cleans up a user's files on a
+  thread for that user alone, started when there is such work and ended
+  when there is none. A path that does not respond holds up that user's
+  files and cleanup. It does not hold up other users, or the thread that
+  serves every job on the node.
+* **Opening a file is given a deadline**, the ``runas_timeout`` MCA
+  parameter (10 seconds by default). A file that has not been opened by
+  then is not written, and none of the job's other output files is tried
+  after that.
+* What is held for a file that is slow to be written is limited by the
+  ``iof_writer_backlog`` MCA parameter, or by ``iof_output_limit`` when the
+  job belongs to the server's own user, and output beyond it is not written
+  to the file.
+* **Cleanup a job registers** (``PMIX_REGISTER_CLEANUP``,
+  ``PMIX_REGISTER_CLEANUP_DIR``) is done as the requester on the
+  requester's thread. ``runas_timeout`` limits how long anything waits for
+  it, not how long it may take: the callback of
+  :ref:`PMIx_server_deregister_nspace(3) <man3-PMIx_server_deregister_nspace>` or
+  :ref:`PMIx_server_deregister_client(3) <man3-PMIx_server_deregister_client>`
+  comes when the cleanup is done, or after that time, and the cleanup goes
+  on. ``PMIx_server_finalize`` waits that time once, for all users together.
+  Setting the parameter to 0 waits indefinitely.
 
 **Shared-memory job data** (``gds/shmem3``). File permissions take no
 part in who may read it.

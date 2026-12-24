@@ -51,6 +51,11 @@ connections, releases all per-client and per-namespace state (executing any
 registered cleanup epilogs), and closes the frameworks opened during
 initialization.
 
+Finishing the jobs' output files and running the cleanup involve paths users
+chose, which may not respond. The call waits for all of it together no longer
+than the ``runas_timeout`` MCA parameter (10 seconds by default; 0 waits without
+limit). Output files that are not finished by then may be incomplete.
+
 A client or tool whose connection the host has been asked about, and has not
 yet answered for, is refused with ``PMIX_ERR_UNREACH``. The host may still give
 its answer after ``PMIx_server_finalize`` returns; no connection results from it.

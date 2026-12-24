@@ -134,14 +134,15 @@ Output for a job's output file is being dropped:
   Rank:           %lu
   Held:           %lu chunks
 
-The PMIx server is running as root, so it writes this job's output
-files from a thread of their own rather than from the thread that
-serves every job on the node. That thread has fallen this far behind
-the job's output - a filesystem that is slow, or that does not respond -
-and output beyond it is not written to the file. Output already held is
-still written if the filesystem recovers.
+A job's output files are written by a thread of the job's owner, not
+by the thread that serves every job on the node. That thread has fallen
+this far behind the job's output - a filesystem that is slow, or that
+does not respond - and output beyond it is not written to the file.
+Output already held is still written if the filesystem recovers.
 
-The amount held is set by the iof_writer_backlog MCA parameter.
+The amount held is set by the iof_writer_backlog MCA parameter for a
+job of another user than the server's own, and by iof_output_limit for
+one of the server's own user.
 #
 [group-id-in-use]
 The PMIx server %s:%u was told that a group formed under an ID one of

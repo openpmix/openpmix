@@ -5,81 +5,159 @@
  * Additional copyrights may follow
  *
  * $HEADER$
- *
- * The thread that writes the output files a privileged server opened for
- * another user - see pmix_iof_writer.h for why there is one.
- *
- * The progress thread hands over a file with pmix_iof_writer_relay() and
- * gets back the write end of a pipe; everything after that is this
- * thread's. It polls every pipe it has been given, and copies what
- * arrives to the matching file with ordinary blocking writes. The first
- * write to a file is preceded by the same check output_as_owner() makes
- * of a file it writes itself - a regular file with one name, owned by the
- * job's owner - because that check is an fstat() of a file on the user's
- * filesystem, and can block like a write. A file that fails it, or whose
- * write fails, is closed and the rest of its pipe read and discarded.
- * The end of a pipe - the progress thread closed the sink - closes the
- * file.
- *
- * One thread for every such file: a file that does not answer holds the
- * others too, but never the progress thread, which only ever sees a
- * non-blocking pipe fill. What it then queues is bounded by
- * pmix_iof_writer_backlog in write_output_line().
- *
- * Nothing here touches library state the progress thread owns. The list
- * of relays is shared with pmix_iof_writer_relay() and guarded by a lock
- * that is never held across a read, a write or a poll.
  */
+
+/* See pmix_iof_writer.h.
+ *
+ * A file has a queue of chunks. Putting one on an idle file submits a
+ * piece of work that writes until the queue is empty, or until it has
+ * written a share, when it goes to the back of the line so that the
+ * user's other files and cleanup get their turn. Closing submits the last
+ * piece of work, which writes whatever is left.
+ *
+ * The queue is guarded by the file's lock, never held across a write. The
+ * descriptor belongs to the user's thread alone. */
 
 #include "src/include/pmix_config.h"
 
 #include <errno.h>
-#include <fcntl.h>
-#include <poll.h>
 #include <pthread.h>
-#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <sys/time.h>
-#include <time.h>
 #include <unistd.h>
 
 #include "src/common/pmix_iof_writer.h"
-#include "src/server/pmix_server_ops.h"
-#include "src/util/pmix_fd.h"
-#include "src/util/pmix_output.h"
+#include "src/include/pmix_globals.h"
 #include "src/util/pmix_runas.h"
 
 size_t pmix_iof_writer_backlog = 16384;
-volatile bool pmix_iof_writer_test_stall = false;
+volatile uid_t pmix_iof_writer_test_stall = (uid_t) -1;
 
-typedef struct {
-    int rd;        /* our end of the pipe */
-    int fd;        /* the file, or -1 once given up on */
-    uid_t owner;
-    bool checked;  /* the file has passed its check */
-    char *what;    /* names it in what we log */
-} relay_t;
+/* bytes written before the user's other work gets a turn, and bytes
+ * gathered into one write */
+#define PMIX_IOF_WRITER_SHARE  (1024 * 1024)
+#define PMIX_IOF_WRITER_GATHER (16 * 1024)
 
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t exited_cond = PTHREAD_COND_INITIALIZER;
-static relay_t *relays = NULL;
-static size_t nrelays = 0, relays_size = 0;
-static int ctl[2] = {-1, -1};   /* wakes the thread */
-static pthread_t thread;
-static bool running = false;    /* a thread exists */
-static bool quitting = false;   /* finish what there is, then stop */
-static bool exited = false;     /* ...and it has */
+struct pmix_iof_jobfiles_t {
+    pthread_mutex_t lock;
+    size_t refs;
+    char *nspace;
+    bool stalled;
+    bool told;                 /* progress thread only */
+};
 
-static void wake(void)
+typedef struct chunk_t {
+    struct chunk_t *next;
+    char *data;
+    size_t len;
+} chunk_t;
+
+struct pmix_iof_file_t {
+    pthread_mutex_t lock;
+    size_t refs;               /* the caller's, and one per piece of work */
+    uid_t uid;
+    gid_t gid;
+    gid_t *gids;
+    size_t ngids;
+    int (*open)(void *arg);
+    void *arg;
+    char *path;
+    pmix_iof_jobfiles_t *job;
+    pmix_iof_file_failed_fn_t failed;
+    chunk_t *head, *tail;
+    size_t held;               /* chunks not done with */
+    bool scheduled;            /* something will come and write them */
+    bool opened;
+    bool broken;               /* write nothing more */
+    bool closed;               /* the caller is through with it */
+    /* the user's thread only */
+    int fd;
+};
+
+pmix_iof_jobfiles_t *pmix_iof_jobfiles_new(const char *nspace)
 {
-    char c = 'w';
-    ssize_t n;
+    pmix_iof_jobfiles_t *job = (pmix_iof_jobfiles_t *) calloc(1, sizeof(*job));
 
-    /* a full pipe already wakes it */
-    n = write(ctl[1], &c, 1);
-    (void) n;
+    if (NULL != job) {
+        job->nspace = strdup(nspace);
+        if (NULL == job->nspace) {
+            free(job);
+            return NULL;
+        }
+        pthread_mutex_init(&job->lock, NULL);
+        job->refs = 1;
+    }
+    return job;
+}
+
+void pmix_iof_jobfiles_release(pmix_iof_jobfiles_t *job)
+{
+    bool last;
+
+    if (NULL == job) {
+        return;
+    }
+    pthread_mutex_lock(&job->lock);
+    last = (0 == --job->refs);
+    pthread_mutex_unlock(&job->lock);
+    if (last) {
+        pthread_mutex_destroy(&job->lock);
+        free(job->nspace);
+        free(job);
+    }
+}
+
+static void retain(pmix_iof_file_t *file)
+{
+    pthread_mutex_lock(&file->lock);
+    ++file->refs;
+    pthread_mutex_unlock(&file->lock);
+}
+
+static void free_chunks(chunk_t *c)
+{
+    chunk_t *next;
+
+    for (; NULL != c; c = next) {
+        next = c->next;
+        free(c->data);
+        free(c);
+    }
+}
+
+static void release(void *arg)
+{
+    pmix_iof_file_t *file = (pmix_iof_file_t *) arg;
+    bool last;
+
+    pthread_mutex_lock(&file->lock);
+    last = (0 == --file->refs);
+    pthread_mutex_unlock(&file->lock);
+    if (!last) {
+        return;
+    }
+    free_chunks(file->head);
+    if (0 <= file->fd) {
+        /* only when the work that closes it was dropped */
+        close(file->fd);
+    }
+    pmix_iof_jobfiles_release(file->job);
+    pthread_mutex_destroy(&file->lock);
+    free(file->gids);
+    free(file->arg);
+    free(file->path);
+    free(file);
+}
+
+/* Write nothing more to this file. The caller holds its lock */
+static void break_locked(pmix_iof_file_t *file)
+{
+    file->broken = true;
+    free_chunks(file->head);
+    file->head = NULL;
+    file->tail = NULL;
+    file->held = 0;
 }
 
 static bool file_ok(int fd, uid_t owner)
@@ -108,277 +186,274 @@ static bool write_all(int fd, const char *buf, size_t len)
     return true;
 }
 
-/* Service relays[idx], whose pipe poll() said is readable. Returns true
- * when the relay is finished and is to be removed */
-static bool service(size_t idx, char *buf, size_t bufsize)
+static void open_work(void *arg)
 {
-    relay_t r;
-    ssize_t n;
+    pmix_iof_file_t *file = (pmix_iof_file_t *) arg;
+    bool stalled = false;
+    int fd = -1;
 
-    pthread_mutex_lock(&lock);
-    r = relays[idx];
-    pthread_mutex_unlock(&lock);
-
-    do {
-        n = read(r.rd, buf, bufsize);
-    } while (0 > n && EINTR == errno);
-    if (0 > n && EAGAIN == errno) {
-        return false;
-    }
-    if (0 >= n) {
-        /* the sink is closed - or the pipe failed, which is the same */
-        close(r.rd);
-        if (0 <= r.fd) {
-            close(r.fd);
+    pthread_mutex_lock(&file->job->lock);
+    stalled = file->job->stalled;
+    pthread_mutex_unlock(&file->job->lock);
+    if (!stalled) {
+        fd = pmix_util_run_as_child(file->uid, file->gid, file->gids, file->ngids, true,
+                                    file->open, file->arg);
+        if (0 > fd && ETIMEDOUT == errno) {
+            /* the job's other files are on the same paths */
+            pthread_mutex_lock(&file->job->lock);
+            file->job->stalled = true;
+            pthread_mutex_unlock(&file->job->lock);
         }
-        free(r.what);
-        return true;
     }
-    if (0 <= r.fd && !r.checked) {
-        if (!file_ok(r.fd, r.owner)) {
-            pmix_output_verbose(2, pmix_server_globals.iof_output,
-                                "IOF: output file %s is not a regular file of uid %lu with "
-                                "one name - not written", r.what, (unsigned long) r.owner);
-            close(r.fd);
-            r.fd = -1;
-        }
-        r.checked = true;
+    if (0 <= fd && !file_ok(fd, file->uid)) {
+        close(fd);
+        fd = -1;
     }
-    if (0 <= r.fd && !write_all(r.fd, buf, (size_t) n)) {
-        pmix_output_verbose(2, pmix_server_globals.iof_output,
-                            "IOF: writing output file %s failed: %s - the rest is not "
-                            "written", r.what, strerror(errno));
-        close(r.fd);
-        r.fd = -1;
+    if (0 <= fd) {
+        file->fd = fd;
     }
-    pthread_mutex_lock(&lock);
-    relays[idx].fd = r.fd;
-    relays[idx].checked = r.checked;
-    pthread_mutex_unlock(&lock);
-    return false;
+    pthread_mutex_lock(&file->lock);
+    if (0 <= fd) {
+        file->opened = true;
+    } else {
+        break_locked(file);
+    }
+    pthread_mutex_unlock(&file->lock);
 }
 
-static void *writer(void *arg)
+static void open_done(void *arg)
 {
-    static char buf[65536];
-    struct pollfd *pfds = NULL, *tmp;
-    size_t npfds, cap = 0, n, m;
-    bool *gone = NULL, *gtmp;
-    char c;
-    int rc;
-    (void) arg;
+    pmix_iof_file_t *file = (pmix_iof_file_t *) arg;
+    bool opened, closed, first;
 
-    for (;;) {
-        pthread_mutex_lock(&lock);
-        if (quitting && 0 == nrelays) {
-            exited = true;
-            pthread_cond_broadcast(&exited_cond);
-            pthread_mutex_unlock(&lock);
-            break;
-        }
-        npfds = nrelays + 1;
-        if (cap < npfds) {
-            tmp = (struct pollfd *) realloc(pfds, npfds * sizeof(struct pollfd));
-            gtmp = (bool *) realloc(gone, npfds * sizeof(bool));
-            if (NULL != tmp) {
-                pfds = tmp;
-            }
-            if (NULL != gtmp) {
-                gone = gtmp;
-            }
-            if (NULL == tmp || NULL == gtmp) {
-                /* try again shortly; the pipes buffer meanwhile */
-                pthread_mutex_unlock(&lock);
-                usleep(10000);
-                continue;
-            }
-            cap = npfds;
-        }
-        pfds[0].fd = ctl[0];
-        pfds[0].events = POLLIN;
-        pfds[0].revents = 0;
-        for (n = 0; n < nrelays; n++) {
-            pfds[n + 1].fd = relays[n].rd;
-            pfds[n + 1].events = POLLIN;
-            pfds[n + 1].revents = 0;
-            gone[n] = false;
-        }
-        pthread_mutex_unlock(&lock);
+    /* "opened" and not the descriptor, which is the other thread's */
+    pthread_mutex_lock(&file->lock);
+    opened = file->opened;
+    closed = file->closed;
+    pthread_mutex_unlock(&file->lock);
+    if (!opened) {
+        first = !file->job->told;
+        file->job->told = true;
+        file->failed(closed ? NULL : file, file->job->nspace, file->path, file->uid, first);
+    }
+}
 
-        rc = poll(pfds, npfds, -1);
-        if (0 > rc) {
-            continue;
-        }
-        if (0 != pfds[0].revents) {
-            while (0 < read(ctl[0], &c, 1)) {
-            }
-        }
-        while (pmix_iof_writer_test_stall) {
+/* Write what is queued, up to about PMIX_IOF_WRITER_SHARE bytes of it.
+ * Chunks are mostly single lines, so they are gathered into one write.
+ * Returns true if there is more */
+static bool write_some(pmix_iof_file_t *file)
+{
+    char buf[PMIX_IOF_WRITER_GATHER];
+    chunk_t *c, *batch;
+    size_t used, n, total = 0;
+    bool ok;
+
+    while (total < PMIX_IOF_WRITER_SHARE) {
+        while (file->uid == pmix_iof_writer_test_stall) {
             usleep(10000);
         }
-        /* relays are only ever appended by others and removed by us, so
-         * the first npfds - 1 are still the ones polled */
-        for (n = 1; n < npfds; n++) {
-            if (0 != pfds[n].revents) {
-                gone[n - 1] = service(n - 1, buf, sizeof(buf));
-            }
+        /* take as many as fit, or one that is bigger than that */
+        pthread_mutex_lock(&file->lock);
+        batch = NULL;
+        used = 0;
+        n = 0;
+        while (NULL != (c = file->head) && (NULL == batch || used + c->len <= sizeof(buf))) {
+            file->head = c->next;
+            c->next = batch;
+            batch = c;
+            used += c->len;
+            ++n;
         }
-        pthread_mutex_lock(&lock);
-        for (n = npfds - 1; 0 < n; n--) {
-            if (gone[n - 1]) {
-                for (m = n - 1; m + 1 < nrelays; m++) {
-                    relays[m] = relays[m + 1];
-                }
-                nrelays--;
-            }
+        if (NULL == file->head) {
+            file->tail = NULL;
         }
-        pthread_mutex_unlock(&lock);
-    }
-    free(pfds);
-    free(gone);
-    return NULL;
-}
-
-/* With the lock held: make sure there is a thread to give a relay to */
-static bool start_locked(void)
-{
-    sigset_t all, old;
-    int fl;
-
-    if (running && exited) {
-        /* left from a finalize it outlasted, and done since */
-        pthread_mutex_unlock(&lock);
-        (void) pthread_join(thread, NULL);
-        pthread_mutex_lock(&lock);
-        running = false;
-    }
-    if (running) {
-        /* alive - including one a finalize stopped waiting for */
-        quitting = false;
-        return true;
-    }
-    if (0 > ctl[0]) {
-        if (0 != pipe(ctl)) {
+        pthread_mutex_unlock(&file->lock);
+        if (NULL == batch) {
             return false;
         }
-        (void) pmix_fd_set_cloexec(ctl[0]);
-        (void) pmix_fd_set_cloexec(ctl[1]);
-        fl = fcntl(ctl[0], F_GETFL);
-        (void) fcntl(ctl[0], F_SETFL, fl | O_NONBLOCK);
-        fl = fcntl(ctl[1], F_GETFL);
-        (void) fcntl(ctl[1], F_SETFL, fl | O_NONBLOCK);
+
+        if (0 > file->fd) {
+            ok = false;
+        } else if (used > sizeof(buf)) {
+            ok = write_all(file->fd, batch->data, batch->len);
+        } else {
+            /* the batch is newest first */
+            size_t at = used;
+
+            for (c = batch; NULL != c; c = c->next) {
+                at -= c->len;
+                memcpy(&buf[at], c->data, c->len);
+            }
+            ok = write_all(file->fd, buf, used);
+        }
+        free_chunks(batch);
+        total += used;
+
+        pthread_mutex_lock(&file->lock);
+        if (!ok) {
+            break_locked(file);
+        } else {
+            file->held -= (n < file->held) ? n : file->held;
+        }
+        pthread_mutex_unlock(&file->lock);
     }
-    quitting = false;
-    exited = false;
-    /* the thread takes no signals - they are the host's */
-    sigfillset(&all);
-    (void) pthread_sigmask(SIG_SETMASK, &all, &old);
-    if (0 != pthread_create(&thread, NULL, writer, NULL)) {
-        (void) pthread_sigmask(SIG_SETMASK, &old, NULL);
-        return false;
-    }
-    (void) pthread_sigmask(SIG_SETMASK, &old, NULL);
-    running = true;
     return true;
 }
 
-int pmix_iof_writer_relay(int fd, uid_t owner, const char *what)
+static void service_work(void *arg)
 {
-    int p[2], fl;
-    relay_t *tmp;
-    char *name;
+    pmix_iof_file_t *file = (pmix_iof_file_t *) arg;
+    bool more;
 
-    if (0 > fd) {
-        return -1;
-    }
-    name = strdup((NULL == what) ? "" : what);
-    if (NULL == name || 0 != pipe(p)) {
-        free(name);
-        close(fd);
-        return -1;
-    }
-    (void) pmix_fd_set_cloexec(p[0]);
-    (void) pmix_fd_set_cloexec(p[1]);
-    /* our end is the one that must never block */
-    fl = fcntl(p[1], F_GETFL);
-    (void) fcntl(p[1], F_SETFL, fl | O_NONBLOCK);
-
-    pthread_mutex_lock(&lock);
-    if (nrelays == relays_size) {
-        tmp = (relay_t *) realloc(relays, (relays_size + 16) * sizeof(relay_t));
-        if (NULL == tmp) {
-            goto fail;
+    for (;;) {
+        if (write_some(file)) {
+            retain(file);
+            if (PMIX_SUCCESS == pmix_user_worker_submit(file->uid, PMIX_USER_WORKER_FILES,
+                                                        service_work, NULL, release, file)) {
+                return;
+            }
+            /* no way to give the others a turn - carry on */
+            release(file);
+            continue;
         }
-        relays = tmp;
-        relays_size += 16;
+        pthread_mutex_lock(&file->lock);
+        more = (NULL != file->head);
+        if (!more) {
+            file->scheduled = false;
+        }
+        pthread_mutex_unlock(&file->lock);
+        if (!more) {
+            return;
+        }
     }
-    if (!start_locked()) {
-        goto fail;
-    }
-    relays[nrelays].rd = p[0];
-    relays[nrelays].fd = fd;
-    relays[nrelays].owner = owner;
-    relays[nrelays].checked = false;
-    relays[nrelays].what = name;
-    nrelays++;
-    pthread_mutex_unlock(&lock);
-    wake();
-    return p[1];
-
-fail:
-    pthread_mutex_unlock(&lock);
-    free(name);
-    close(p[0]);
-    close(p[1]);
-    close(fd);
-    return -1;
 }
 
-void pmix_iof_writer_finalize(void)
+static void close_work(void *arg)
 {
-    struct timeval now;
-    struct timespec deadline;
-    int rc = 0;
+    pmix_iof_file_t *file = (pmix_iof_file_t *) arg;
 
-    pthread_mutex_lock(&lock);
-    if (!running) {
-        pthread_mutex_unlock(&lock);
-        return;
+    while (write_some(file)) {
     }
-    quitting = true;
-    pthread_mutex_unlock(&lock);
-    wake();
+    if (0 <= file->fd) {
+        close(file->fd);
+        file->fd = -1;
+    }
+}
 
-    pthread_mutex_lock(&lock);
-    gettimeofday(&now, NULL);
-    deadline.tv_sec = now.tv_sec + ((0 < pmix_util_runas_timeout) ? pmix_util_runas_timeout : 0);
-    deadline.tv_nsec = (long) now.tv_usec * 1000;
-    while (!exited && ETIMEDOUT != rc) {
-        if (0 < pmix_util_runas_timeout) {
-            rc = pthread_cond_timedwait(&exited_cond, &lock, &deadline);
-        } else {
-            rc = pthread_cond_wait(&exited_cond, &lock);
+pmix_iof_file_t *pmix_iof_writer_open(uid_t uid, gid_t gid, const gid_t *gids, size_t ngids,
+                                      int (*open)(void *arg), void *arg, const char *path,
+                                      pmix_iof_jobfiles_t *job,
+                                      pmix_iof_file_failed_fn_t failed)
+{
+    pmix_iof_file_t *file;
+
+    file = (pmix_iof_file_t *) calloc(1, sizeof(pmix_iof_file_t));
+    if (NULL == file) {
+        return NULL;
+    }
+    pthread_mutex_init(&file->lock, NULL);
+    file->refs = 1;
+    file->fd = -1;
+    file->uid = uid;
+    file->gid = gid;
+    file->open = open;
+    file->failed = failed;
+    file->path = strdup(path);
+    pthread_mutex_lock(&job->lock);
+    ++job->refs;
+    pthread_mutex_unlock(&job->lock);
+    file->job = job;
+    if (0 < ngids) {
+        file->gids = (gid_t *) malloc(ngids * sizeof(gid_t));
+        if (NULL != file->gids) {
+            memcpy(file->gids, gids, ngids * sizeof(gid_t));
+            file->ngids = ngids;
         }
     }
-    if (!exited) {
-        /* held by a file that does not answer. Leave it - and everything
-         * it uses - in place; a later relay reuses it */
-        pthread_mutex_unlock(&lock);
-        return;
+    if (NULL == file->path || (0 < ngids && NULL == file->gids)) {
+        release(file);
+        return NULL;
     }
-    pthread_mutex_unlock(&lock);
-    (void) pthread_join(thread, NULL);
-    pthread_mutex_lock(&lock);
-    running = false;
-    quitting = false;
-    exited = false;
-    close(ctl[0]);
-    close(ctl[1]);
-    ctl[0] = -1;
-    ctl[1] = -1;
-    free(relays);
-    relays = NULL;
-    nrelays = 0;
-    relays_size = 0;
-    pthread_mutex_unlock(&lock);
+    file->arg = arg;
+    retain(file);
+    if (PMIX_SUCCESS != pmix_user_worker_submit(uid, PMIX_USER_WORKER_FILES, open_work,
+                                                open_done, release, file)) {
+        file->arg = NULL;
+        release(file);
+        release(file);
+        return NULL;
+    }
+    return file;
+}
+
+size_t pmix_iof_writer_limit(const pmix_iof_file_t *file)
+{
+    if (geteuid() == file->uid && getegid() == file->gid) {
+        return pmix_globals.output_limit;
+    }
+    return pmix_iof_writer_backlog;
+}
+
+bool pmix_iof_writer_put(pmix_iof_file_t *file, char *data, size_t len)
+{
+    size_t limit = pmix_iof_writer_limit(file);
+    bool submit = false;
+    chunk_t *c;
+
+    pthread_mutex_lock(&file->lock);
+    if (file->broken || 0 == len) {
+        pthread_mutex_unlock(&file->lock);
+        free(data);
+        return true;
+    }
+    if (limit <= file->held) {
+        pthread_mutex_unlock(&file->lock);
+        free(data);
+        return false;
+    }
+    c = (chunk_t *) calloc(1, sizeof(chunk_t));
+    if (NULL == c) {
+        pthread_mutex_unlock(&file->lock);
+        free(data);
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        return true;
+    }
+    c->data = data;
+    c->len = len;
+    if (NULL == file->tail) {
+        file->head = c;
+    } else {
+        file->tail->next = c;
+    }
+    file->tail = c;
+    ++file->held;
+    if (!file->scheduled) {
+        file->scheduled = true;
+        submit = true;
+        ++file->refs;
+    }
+    pthread_mutex_unlock(&file->lock);
+
+    if (submit && PMIX_SUCCESS != pmix_user_worker_submit(file->uid, PMIX_USER_WORKER_FILES,
+                                                          service_work, NULL, release, file)) {
+        /* the next chunk, or the close, tries again */
+        pthread_mutex_lock(&file->lock);
+        file->scheduled = false;
+        pthread_mutex_unlock(&file->lock);
+        release(file);
+    }
+    return true;
+}
+
+void pmix_iof_writer_close(pmix_iof_file_t *file)
+{
+    pthread_mutex_lock(&file->lock);
+    file->closed = true;
+    pthread_mutex_unlock(&file->lock);
+    /* our reference goes to the work */
+    if (PMIX_SUCCESS != pmix_user_worker_submit(file->uid, PMIX_USER_WORKER_FILES, close_work,
+                                                NULL, release, file)) {
+        PMIX_ERROR_LOG(PMIX_ERR_OUT_OF_RESOURCE);
+        release(file);
+    }
 }

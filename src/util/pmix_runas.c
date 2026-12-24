@@ -90,6 +90,11 @@ static size_t groups_max(void)
  * is kept here and asked again on the next call, and at finalize. Callers are not confined to the
  * progress thread - the epilog runs from destructors - hence the lock */
 static pthread_mutex_t unreaped_lock = PTHREAD_MUTEX_INITIALIZER;
+/* Held from making a child's socket pair until our copy of the child's end
+ * is closed. The parent learns that a child is gone from the end of that
+ * socket, so no other child may be forked while we hold a copy for it to
+ * inherit: that one would keep the socket open for as long as it runs */
+static pthread_mutex_t fork_lock = PTHREAD_MUTEX_INITIALIZER;
 static pid_t *unreaped = NULL;
 static size_t nunreaped = 0, unreaped_size = 0;
 
@@ -376,26 +381,32 @@ void pmix_util_runas_finalize(void)
 }
 
 static int run_as(uid_t uid, gid_t gid, const gid_t *gids, size_t ngids, bool want_fd,
-                  bool in_place, int (*fn)(void *arg), void *arg);
+                  bool in_place, int timeout, int (*fn)(void *arg), void *arg);
 
 int pmix_util_run_as(uid_t uid, gid_t gid, const gid_t *gids, size_t ngids, bool want_fd,
                      int (*fn)(void *arg), void *arg)
 {
-    return run_as(uid, gid, gids, ngids, want_fd, true, fn, arg);
+    return run_as(uid, gid, gids, ngids, want_fd, true, pmix_util_runas_timeout, fn, arg);
+}
+
+int pmix_util_run_as_unbounded(uid_t uid, gid_t gid, const gid_t *gids, size_t ngids,
+                               int (*fn)(void *arg), void *arg)
+{
+    return run_as(uid, gid, gids, ngids, false, true, 0, fn, arg);
 }
 
 int pmix_util_run_as_child(uid_t uid, gid_t gid, const gid_t *gids, size_t ngids, bool want_fd,
                            int (*fn)(void *arg), void *arg)
 {
-    return run_as(uid, gid, gids, ngids, want_fd, false, fn, arg);
+    return run_as(uid, gid, gids, ngids, want_fd, false, pmix_util_runas_timeout, fn, arg);
 }
 
 static int run_as(uid_t uid, gid_t gid, const gid_t *gids, size_t ngids, bool want_fd,
-                  bool in_place, int (*fn)(void *arg), void *arg)
+                  bool in_place, int timeout, int (*fn)(void *arg), void *arg)
 {
 #if defined(HAVE_FORK) && defined(HAVE_WAITPID)
     int sv[2] = {-1, -1}, fd, status = 0, ready;
-    pid_t pid, r;
+    pid_t pid, r, parent = getpid();
     struct timespec deadline = {0, 0};
     bool answered = false, timedout = false;
     char byte;
@@ -407,6 +418,8 @@ static int run_as(uid_t uid, gid_t gid, const gid_t *gids, size_t ngids, bool wa
 #endif
     int rc;
 
+    /* only a timeout, or fn itself when run in place, sets ETIMEDOUT */
+    errno = 0;
     if (NULL == fn || (uid_t) -1 == uid || (gid_t) -1 == gid) {
         return -1;
     }
@@ -456,7 +469,9 @@ static int run_as(uid_t uid, gid_t gid, const gid_t *gids, size_t ngids, bool wa
     /* The child always answers over the socket - the descriptor, or a
      * byte saying fn succeeded - so the answer never depends on reaping
      * it, which a host may do before we can */
+    pthread_mutex_lock(&fork_lock);
     if (0 != socketpair(AF_UNIX, SOCK_STREAM | PMIX_SOCK_CLOEXEC, 0, sv)) {
+        pthread_mutex_unlock(&fork_lock);
         free(glist);
         return -1;
     }
@@ -475,6 +490,7 @@ static int run_as(uid_t uid, gid_t gid, const gid_t *gids, size_t ngids, bool wa
     if (0 > pid) {
         close(sv[0]);
         close(sv[1]);
+        pthread_mutex_unlock(&fork_lock);
         free(glist);
         return -1;
     }
@@ -519,10 +535,11 @@ static int run_as(uid_t uid, gid_t gid, const gid_t *gids, size_t ngids, bool wa
         }
 #    endif
     work:
-        while (pmix_util_runas_test_stall) {
+        while (pmix_util_runas_test_stall && parent == getppid()) {
             /* testing only - a helper that never finishes, as one does
              * on a filesystem that never answers */
-            pause();
+            struct timespec nap = {0, 50000000};
+            (void) nanosleep(&nap, NULL);
         }
         fd = fn(arg);
         if (0 > fd) {
@@ -544,13 +561,14 @@ static int run_as(uid_t uid, gid_t gid, const gid_t *gids, size_t ngids, bool wa
         _exit(0);
     }
 
-    /* Parent. Nothing here waits without a deadline - see
-     * sweep_unreaped(). The caller is usually the progress thread */
-    free(glist);
+    /* Parent. Nothing here waits past the timeout, if there is one - see
+     * sweep_unreaped() */
     close(sv[1]);
-    if (0 < pmix_util_runas_timeout) {
+    pthread_mutex_unlock(&fork_lock);
+    free(glist);
+    if (0 < timeout) {
         (void) clock_gettime(CLOCK_MONOTONIC, &deadline);
-        deadline.tv_sec += pmix_util_runas_timeout;
+        deadline.tv_sec += timeout;
     }
     fd = -1;
     ready = wait_readable(sv[0], &deadline);
@@ -609,9 +627,9 @@ static int run_as(uid_t uid, gid_t gid, const gid_t *gids, size_t ngids, bool wa
         if (0 <= fd) {
             close(fd);
         }
-        if (timedout) {
-            errno = ETIMEDOUT;
-        }
+        /* the caller tells the two apart by this. Set it for both: what is
+         * there may be left from an earlier call, or from a wait above */
+        errno = timedout ? ETIMEDOUT : EACCES;
         return -1;
     }
     if (want_fd) {

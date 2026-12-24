@@ -58,10 +58,12 @@ BEGIN_C_DECLS
  * that a child can. A child that blocks all the same is ended by the
  * timeout below.
  *
+ * Several threads may do this at once.
+ *
  * The caller is blocked until the child answers, but never for longer
  * than pmix_util_runas_timeout seconds. The child works on a path the
- * user chose, which may be on a filesystem that does not respond, and
- * the caller is usually the progress thread. A child that has not answered by then is
+ * user chose, which may be on a filesystem that does not respond. A
+ * child that has not answered by then is
  * killed, and the result is -1 with errno ETIMEDOUT. A caller that may
  * be asked again for the same user's work should take that as an answer
  * for all of it, or each request costs the full timeout. The child is
@@ -77,6 +79,12 @@ PMIX_EXPORT int pmix_util_run_as(uid_t uid, gid_t gid, const gid_t *gids, size_t
  * filesystem that does not answer as surely as one opened as the user */
 PMIX_EXPORT int pmix_util_run_as_child(uid_t uid, gid_t gid, const gid_t *gids, size_t ngids,
                                        bool want_fd, int (*fn)(void *arg), void *arg);
+
+/* pmix_util_run_as() without the limit on how long the child may take,
+ * for work that may rightly take long - on a thread that has nothing else
+ * to do (pmix_user_worker.h), never on the progress thread */
+PMIX_EXPORT int pmix_util_run_as_unbounded(uid_t uid, gid_t gid, const gid_t *gids,
+                                           size_t ngids, int (*fn)(void *arg), void *arg);
 
 /* The supplementary groups pmix_util_run_as() gives its child, written
  * to out, which has room for max: gid first, then each of gids that is
@@ -99,9 +107,9 @@ PMIX_EXPORT extern int pmix_util_runas_timeout;
 PMIX_EXPORT void pmix_util_runas_finalize(void);
 
 /* TESTING ONLY. Set, a child pmix_util_run_as() forks never gets as far
- * as fn: once it has become the user it waits for a signal, for ever -
- * which is what a child working on a path that does not answer looks
- * like. test/unit/iof_file_perms.c sets it to reach the timeout through
+ * as fn: once it has become the user it waits for as long as we are
+ * there - which is what a child working on a path that does not answer
+ * looks like. test/unit/iof_file_perms.c sets it to reach the timeout through
  * the code that opens a job's output files. Nothing else may */
 PMIX_EXPORT extern volatile bool pmix_util_runas_test_stall;
 
