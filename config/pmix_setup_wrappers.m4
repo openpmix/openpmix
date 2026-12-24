@@ -67,10 +67,10 @@ AC_DEFUN([PMIX_WRAPPER_FLAGS_ADD], [
 # configure) to the wrapper LDFLAGS and LIBS.  Any arguments in
 # <framework>_<component>_WRAPPER_EXTRA_CPPFLAGS are passed to the
 # wrapper compilers IF AND ONLY IF the framework was a STOP_AT_FIRST
-# framework, the component is a static component, and devel headers
-# are installed.  Note that MCA components are ONLY allowed to
-# (indirectly) influence the wrapper CPPFLAGS, LDFLAGS, and LIBS.
-# That is, a component may not influence CFLAGS.
+# framework and the component is a static component.  Note that MCA
+# components are ONLY allowed to (indirectly) influence the wrapper
+# CPPFLAGS, LDFLAGS, and LIBS.  That is, a component may not influence
+# CFLAGS.
 #
 # Notes:
 #   * Keep user flags separate as 1) they should have no influence
