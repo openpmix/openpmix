@@ -4541,6 +4541,32 @@ misbehave by design).
   zeroing is not a usable default here. **A member no constructor
   assigns is zero, and here zero names a user** — do not read the
   zeroing as a default that spares you writing one.
+
+  **Nothing waits for the walk on the progress thread.** Each walk goes to
+  the thread of its user (`src/common/pmix_user_worker.h`) and is not limited
+  in time. What must come after it is held by a gate, for at most
+  `runas_timeout`: the callbacks of the two deregistration calls, and, when a
+  peer finalizes, telling the host and answering the peer
+  (`finalize_client()` in `pmix_server_switchyard.c`). The peer is answered
+  last because the process may create the same files again once
+  `PMIx_Finalize` returns, and the host is told only then because a host
+  that deregisters the client at once closes the socket the answer goes
+  out on. `peer->deregistered` says the host did so while the walk was
+  running, and it is then not called. If the peer closes its connection
+  meanwhile, the host is told at once (`peer->fin_gate`): there is nobody to
+  answer, and a self-started tool's name is about to be free. A second
+  finalize from a peer whose first is not answered yet is refused.
+
+  A walk may also have been started earlier, when the peer finalized or its
+  connection closed. The two deregistration calls wait for that one too, by
+  flushing the user's thread. The loss of a client is reported after its
+  walk, since a host may start the process again when it hears of it
+  (`lost_connection()` in `src/mca/ptl/base/ptl_base_sendrecv.c`); that of a
+  self-started tool is not held up. `pmix_server_purge_events` does not
+  run the epilog; whoever retires a peer does both. `release_nspace()`
+  closes the job's output files before it runs the job's epilog, so the
+  files are complete before the cleanup and before the callback.
+  `test/unit/user_work.c` covers all of this.
 - **Another peer's entry is a different entry.** Duplicate detection and
   the more-permissive-wins widening match a registered entry only when
   path *and* identity match (`epi_has_file_as`, `epi_find_dir_as`), so

@@ -141,7 +141,9 @@ call. Then, in order: send `PMIX_FINALIZE_CMD` to the server with a
 children (launcher/server only, **before** the progress thread stops
 because killing needs it), delete the keepalive-pipe event and close its
 descriptor (**while its base still exists**), stop the progress thread, dump and destruct the static IOF
-sinks, release the client peer/pending lists, stop listening, release the
+sinks, run the cleanup registered on the jobs it served and wait for the
+users' threads to finish (`pmix_user_worker_finalize()`), release the
+client peer/pending lists, stop listening, release the
 server clients array, close `pnet`/`pmdl`, `PMIX_LIST_DESTRUCT` every
 `pmix_server_globals` list that `pmix_server_initialize` builds, free the
 tmpdir strings, **release `myserver`**, then `pmix_rte_finalize` and

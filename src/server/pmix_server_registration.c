@@ -55,6 +55,7 @@
 #include "pmix_server_ops.h"
 #include "src/client/pmix_client_ops.h"
 #include "src/common/pmix_iof.h"
+#include "src/common/pmix_user_worker.h"
 
 /* Collect one job-level entry an update carried, for the single
  * PMIX_GDS_ADD_JOB_DATA fan-out below.
@@ -195,7 +196,7 @@ static pmix_status_t owner_groups(uid_t owner, const pmix_info_t *info, size_t n
     return PMIX_SUCCESS;
 }
 
-static pmix_status_t release_nspace(pmix_proc_t *proc);
+static pmix_status_t release_nspace(pmix_proc_t *proc, pmix_user_gate_t *gate);
 
 /* Whether a namespace's job data includes PMIX_JOB_SIZE, given at the
  * top level of the array or inside a PMIX_JOB_INFO_ARRAY */
@@ -1044,7 +1045,7 @@ static void _register_nspace(int sd, short args, void *cbdata)
         pmix_output_verbose(2, pmix_server_globals.base_output,
                             "pmix:server _register_nspace %s - taking the name back from "
                             "a self-started tool", cd->proc.nspace);
-        (void) release_nspace(&proc);
+        (void) release_nspace(&proc, NULL);
         nptr = NULL;
     }
     if (NULL == nptr) {
@@ -1554,11 +1555,6 @@ void pmix_server_purge_events(pmix_peer_t *peer, pmix_proc_t *proc,
             }
         }
     }
-
-    if (NULL != peer) {
-        /* ensure we honor any peer-level epilog requests */
-        pmix_execute_epilog(&peer->epilog);
-    }
 }
 
 /* A local rank will never contribute to a collective again: its process
@@ -1799,7 +1795,7 @@ void pmix_server_peer_finalized(pmix_peer_t *peer)
     PMIX_RELEASE(peer);
 }
 
-static void remove_client(pmix_namespace_t *nptr, pmix_proc_t *p)
+static void remove_client(pmix_namespace_t *nptr, pmix_proc_t *p, pmix_user_gate_t *gate)
 {
     pmix_rank_info_t *info, *inext;
     pmix_peer_t *peer;
@@ -1902,13 +1898,19 @@ static void remove_client(pmix_namespace_t *nptr, pmix_proc_t *p)
                 pmix_psensor.stop(peer, NULL);
                 if (purge) {
                     /* its event and IOF registrations, the requests parked
-                     * on its data, and the notifications cached for it -
-                     * and its epilog, which this runs */
+                     * on its data, and the notifications cached for it */
                     pmix_server_purge_events(peer, NULL, PMIX_ERR_LOST_CONNECTION);
-                } else {
-                    /* honor any registered epilogs */
-                    pmix_execute_epilog(&peer->epilog);
                 }
+                /* honor any registered epilogs */
+                pmix_execute_epilog(&peer->epilog, gate);
+                if (NULL != p) {
+                    /* it may have been started when the peer finalized or
+                     * lost its connection. For a whole job, see
+                     * release_nspace() */
+                    pmix_user_worker_flush(info->uid, PMIX_USER_WORKER_FILES, gate);
+                }
+                /* and see finalize_client() in pmix_server_switchyard.c */
+                peer->deregistered = true;
                 if (0 <= peer->sd) {
                     /* end the resource monitors it asked for, and stop
                      * sampling it in anyone else's */
@@ -2024,8 +2026,12 @@ static void remove_client(pmix_namespace_t *nptr, pmix_proc_t *p)
  * are closed - and the namespace object itself. Three things end a
  * namespace: the host deregistering it; the last process of a self-started
  * tool's namespace leaving, which the host need never hear of; and the
- * host registering the name in full while a self-started tool holds it */
-static pmix_status_t release_nspace(pmix_proc_t *proc)
+ * host registering the name in full while a self-started tool holds it.
+ *
+ * What is left for the threads of the job's users to do - finish its output
+ * files, and the cleanup registered for it - is started here, not waited
+ * for. "gate", which may be NULL, is held until it is over */
+static pmix_status_t release_nspace(pmix_proc_t *proc, pmix_user_gate_t *gate)
 {
     pmix_namespace_t *tmp, *nptr;
     pmix_status_t rc;
@@ -2088,15 +2094,27 @@ static pmix_status_t release_nspace(pmix_proc_t *proc)
     }
 
     // ensure all local clients have been deregistered
-    remove_client(nptr, NULL);
+    remove_client(nptr, NULL, gate);
     /* and forget the groups no local process is part of any more. Done
      * here, once per job, rather than as each client goes: a host
      * deregisters every client as it exits, and each sweep walks every
      * group's membership */
     pmix_server_grp_sweep();
 
+    /* Close its output files. Not left to the namespace's destructor: the
+     * object may have other holders, and the files are to have all of the
+     * job's output before the cleanup runs, and before the host is told
+     * that the job is gone */
+    pmix_iof_close_nspace_sinks(nptr);
+
     /* perform any epilog */
-    pmix_execute_epilog(&nptr->epilog);
+    pmix_execute_epilog(&nptr->epilog, gate);
+
+    /* and wait for the files, and for the cleanup of a process that
+     * finalized or was lost earlier */
+    pmix_user_worker_flush((PMIX_OWNER_UNKNOWN != nptr->access.source) ? nptr->access.uid
+                                                                       : geteuid(),
+                           PMIX_USER_WORKER_FILES, gate);
 
     /* remove and release it */
     pmix_list_remove_item(&pmix_globals.nspaces, &nptr->super);
@@ -2145,10 +2163,24 @@ static void nspace_ended(const char *nspace)
     }
 }
 
+/* Everything a deregistration started is over, or has taken longer than
+ * runas_timeout: release the caller, if there is one waiting - a request
+ * that had to be completed asynchronously because it came from the
+ * progress thread carries no callback */
+static void deregistered(void *cbdata)
+{
+    pmix_setup_caddy_t *cd = (pmix_setup_caddy_t *) cbdata;
+
+    if (NULL != cd->opcbfunc) {
+        cd->opcbfunc(cd->status, cd->cbdata);
+    }
+    PMIX_RELEASE(cd);
+}
+
 static void _deregister_nspace(int sd, short args, void *cbdata)
 {
     pmix_setup_caddy_t *cd = (pmix_setup_caddy_t *) cbdata;
-    pmix_status_t rc;
+    pmix_user_gate_t *gate;
 
     PMIX_ACQUIRE_OBJECT(cd);
 
@@ -2158,16 +2190,14 @@ static void _deregister_nspace(int sd, short args, void *cbdata)
 
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
-    rc = release_nspace(&cd->proc);
+    gate = pmix_user_gate_open(deregistered, cd);
+    cd->status = release_nspace(&cd->proc, gate);
     nspace_ended(cd->proc.nspace);
-
-    /* release the caller, if there is one waiting - a request that had to
-     * be completed asynchronously because it came from the progress
-     * thread carries no callback */
-    if (NULL != cd->opcbfunc) {
-        cd->opcbfunc(rc, cd->cbdata);
+    if (NULL == gate) {
+        deregistered(cd);
+    } else {
+        pmix_user_gate_close(gate);
     }
-    PMIX_RELEASE(cd);
 }
 
 bool pmix_server_tool_connected(const pmix_proc_t *proc)
@@ -2268,7 +2298,7 @@ void pmix_server_tool_departed(pmix_peer_t *peer)
         PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
             if (ns == nptr) {
                 PMIX_LOAD_PROCID(&proc, nptr->nspace, PMIX_RANK_WILDCARD);
-                (void) release_nspace(&proc);
+                (void) release_nspace(&proc, NULL);
                 nspace_ended(proc.nspace);
                 break;
             }
@@ -3155,6 +3185,7 @@ static void _deregister_client(int sd, short args, void *cbdata)
 {
     pmix_setup_caddy_t *cd = (pmix_setup_caddy_t *) cbdata;
     pmix_namespace_t *nptr, *tmp;
+    pmix_user_gate_t *gate;
 
     PMIX_ACQUIRE_OBJECT(cd);
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
@@ -3174,21 +3205,17 @@ static void _deregister_client(int sd, short args, void *cbdata)
             break;
         }
     }
-    if (NULL == nptr) {
-        /* nothing to do */
-        goto cleanup;
+    cd->status = PMIX_SUCCESS;
+    gate = (NULL == nptr) ? NULL : pmix_user_gate_open(deregistered, cd);
+    if (NULL != nptr) {
+        /* find and remove this client */
+        remove_client(nptr, &cd->proc, gate);
     }
-
-    /* find and remove this client */
-    remove_client(nptr, &cd->proc);
-
-cleanup:
-    /* release the caller, if there is one waiting - see the matching
-     * comment in _deregister_nspace */
-    if (NULL != cd->opcbfunc) {
-        cd->opcbfunc(PMIX_SUCCESS, cd->cbdata);
+    if (NULL == gate) {
+        deregistered(cd);
+    } else {
+        pmix_user_gate_close(gate);
     }
-    PMIX_RELEASE(cd);
 }
 
 PMIX_EXPORT void PMIx_server_deregister_client(const pmix_proc_t *proc, pmix_op_cbfunc_t cbfunc,

@@ -172,7 +172,10 @@ AND INIT/FINALIZE THE GLOBAL CLASSES."* It is almost entirely
   post-termination cleanup that unlinks files and recursively removes
   directories registered in a `pmix_epilog_t`. This is the one place
   here that does real filesystem work; tread carefully (it calls
-  `unlink`/`rmdir`). A registered directory is opened with `O_NOFOLLOW`
+  `unlink`/`rmdir`). It copies what each requester asked for and hands it to
+  that user's thread (`src/common/pmix_user_worker.h`), so it returns before
+  anything has been removed: a caller with something to do afterwards passes
+  a gate. A registered directory is opened with `O_NOFOLLOW`
   and walked through descriptors (`fstatat(AT_SYMLINK_NOFOLLOW)`,
   `openat(O_NOFOLLOW)` plus a dev/ino re-check, `unlinkat`), the same
   way `pmix_os_dirpath_destroy()` walks: a symlink inside the tree is

@@ -179,6 +179,7 @@
 #include "include/pmix_server.h"
 
 #include "src/class/pmix_list.h"
+#include "src/common/pmix_user_worker.h"
 #include "src/include/pmix_globals.h"
 #include "src/mca/bfrops/bfrops.h"
 #include "src/mca/plog/plog.h"
@@ -186,6 +187,7 @@
 #include "src/mca/ptl/ptl_types.h"
 #include "src/runtime/pmix_rte.h"
 #include "src/server/pmix_server_ops.h"
+#include "user_work.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -987,6 +989,13 @@ static size_t count_epilog_files(void)
         ++n;
     }
     return n;
+}
+
+/* run the epilog, and wait for the threads that do the work of it */
+static void run_epilog(pmix_epilog_t *epi)
+{
+    pmix_execute_epilog(epi, NULL);
+    pmix_test_user_work_wait();
 }
 
 static void drain_epilog_files(void)
@@ -2001,7 +2010,7 @@ int main(int argc, char **argv)
             report("ignore of one of them accepted", PMIX_OPERATION_SUCCEEDED == rc);
             PMIX_INFO_DESTRUCT(&at[0]);
 
-            pmix_execute_epilog(&pmix_globals.mypeer->nptr->epilog);
+            run_epilog(&pmix_globals.mypeer->nptr->epilog);
             report("the epilog removed the file it was asked to remove",
                    0 != access(pgone, F_OK));
             report("the epilog kept the file it was asked to ignore",
@@ -2093,7 +2102,7 @@ int main(int argc, char **argv)
             PMIX_INFO_DESTRUCT(&at[1]);
             PMIX_INFO_DESTRUCT(&at[2]);
 
-            pmix_execute_epilog(&pmix_globals.mypeer->nptr->epilog);
+            run_epilog(&pmix_globals.mypeer->nptr->epilog);
             report("an empty directory at depth was removed", 0 != access(dnestp, F_OK));
             report("the directory that held only empty ones went too",
                    0 != access(demptyp, F_OK));
@@ -2130,7 +2139,7 @@ int main(int argc, char **argv)
             PMIX_INFO_DESTRUCT(&at[0]);
             PMIX_INFO_DESTRUCT(&at[1]);
 
-            pmix_execute_epilog(&pmix_globals.mypeer->nptr->epilog);
+            run_epilog(&pmix_globals.mypeer->nptr->epilog);
             report("recursive cleanup removed the nested file", 0 != access(fkeepp, F_OK));
             report("recursive cleanup removed the directory holding it",
                    0 != access(dfullp, F_OK));
@@ -2173,7 +2182,7 @@ int main(int argc, char **argv)
             PMIX_INFO_DESTRUCT(&at[0]);
             PMIX_INFO_DESTRUCT(&at[1]);
 
-            pmix_execute_epilog(&pmix_globals.mypeer->nptr->epilog);
+            run_epilog(&pmix_globals.mypeer->nptr->epilog);
             report("recursive cleanup does not follow a symlink out of the tree",
                    0 == access(outp, F_OK));
             report("recursive cleanup removes the symlink itself", 0 != lstat(linkp, &sb));
@@ -2189,7 +2198,7 @@ int main(int argc, char **argv)
                 rc = do_job_ctrl(at, 2);
                 PMIX_INFO_DESTRUCT(&at[0]);
                 PMIX_INFO_DESTRUCT(&at[1]);
-                pmix_execute_epilog(&pmix_globals.mypeer->nptr->epilog);
+                run_epilog(&pmix_globals.mypeer->nptr->epilog);
                 report("a registered directory that is a symlink is not followed",
                        PMIX_OPERATION_SUCCEEDED == rc && 0 == access(outp, F_OK));
                 unlink(base);
@@ -2238,7 +2247,7 @@ int main(int argc, char **argv)
             if (NULL != entry) {
                 entry->uid = geteuid() + 1;
             }
-            pmix_execute_epilog(&pmix_globals.mypeer->nptr->epilog);
+            run_epilog(&pmix_globals.mypeer->nptr->epilog);
             report("a cleanup we cannot drop for removes nothing",
                    0 == access(fkeepp, F_OK));
 
@@ -2249,7 +2258,7 @@ int main(int argc, char **argv)
             report("the privilege-case file registered again",
                    PMIX_OPERATION_SUCCEEDED == rc);
             PMIX_INFO_DESTRUCT(&at[0]);
-            pmix_execute_epilog(&pmix_globals.mypeer->nptr->epilog);
+            run_epilog(&pmix_globals.mypeer->nptr->epilog);
             report("a cleanup under our own identity does remove it",
                    0 != access(fkeepp, F_OK));
 
@@ -2343,7 +2352,7 @@ int main(int argc, char **argv)
             orphan = PMIX_NEW(pmix_cleanup_file_t);
             orphan->path = strdup(fpath);
             pmix_list_append(&epi->cleanup_files, &orphan->super);
-            pmix_execute_epilog(epi);
+            run_epilog(epi);
             report("a cleanup entry with no recorded identity removes nothing",
                    0 == access(fpath, F_OK));
             unlink(fpath);

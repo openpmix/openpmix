@@ -1570,7 +1570,8 @@ What the server does:
    believes it already dead, so the connection may fail on its own while
    this runs; the departure is still handled once;
 #. releases the network and GPU resources assigned to the process,
-   stops monitoring it, and runs any epilogs registered for it;
+   stops monitoring it, and starts any epilogs registered for it, which
+   run on a thread of the user who registered them;
 #. sends any reply still queued for it - typically the reply to its
    finalize;
 #. removes the rank's entry. A later connection by that rank is

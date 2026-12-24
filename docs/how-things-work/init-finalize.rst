@@ -358,7 +358,9 @@ init again — deregistration also **removes the registration**:
 
 * Restore any job resources that were charged to the rank (network
   allocations, monitoring/sensors) and honor the peer's epilog, exactly
-  as when a client terminates.
+  as when a client terminates. The epilog is run on a thread of the user
+  who registered it, and the call completes once it is done, or after
+  ``runas_timeout`` seconds if it is not done by then.
 
 * Take the rank out of the job's collectives (``pmix_server_rank_lost``):
   record it as departed in every one in flight that it has not
@@ -395,7 +397,10 @@ entire job is gone. This is the terminal, whole-namespace teardown and
   notifications targeting any of its procs, and finally the namespace
   object itself.
 
-Nothing that names the namespace may remain after this call returns.
+Nothing that names the namespace may remain after this call returns. The
+job's output files are complete and its epilog done by then too, unless
+they take longer than the ``runas_timeout`` MCA parameter; what is left is
+finished in the background.
 
 
 State Ownership Summary

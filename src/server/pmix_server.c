@@ -29,6 +29,7 @@
 
 #include "src/include/pmix_globals.h"
 #include "src/common/pmix_iof.h"
+#include "src/common/pmix_user_worker.h"
 
 #ifdef HAVE_STRING_H
 #    include <string.h>
@@ -633,7 +634,7 @@ static void server_teardown(void)
             /* ensure that we do the specified cleanup - if this is an
              * abnormal termination, then the peer object may not be
              * at zero refcount */
-            pmix_execute_epilog(&peer->epilog);
+            pmix_execute_epilog(&peer->epilog, NULL);
             PMIX_RELEASE(peer);
         }
     }
@@ -648,7 +649,6 @@ static void server_teardown(void)
     }
     PMIX_DESTRUCT(&pmix_server_globals.peer_cache);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.nspaces);
-    pmix_server_access_finalize();
     PMIX_LIST_DESTRUCT(&pmix_server_globals.collectives);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.remote_pnd);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.local_reqs);
@@ -665,8 +665,14 @@ static void server_teardown(void)
         /* ensure that we do the specified cleanup - if this is an
          * abnormal termination, then the nspace object may not be
          * at zero refcount */
-        pmix_execute_epilog(&ns->epilog);
+        pmix_execute_epilog(&ns->epilog, NULL);
     }
+    /* the last use of the groups the host registered for its users */
+    pmix_server_access_finalize();
+    /* All of it was started above, not done: give the users' threads
+     * runas_timeout, in all, to finish. It has to be here, while a file
+     * that could not be opened can still be reported */
+    pmix_user_worker_finalize();
     PMIX_LIST_DESTRUCT(&pmix_server_globals.iof);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.iof_residuals);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.psets);

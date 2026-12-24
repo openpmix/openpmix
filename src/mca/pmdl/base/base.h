@@ -80,6 +80,34 @@ PMIX_EXPORT extern pmix_pmdl_globals_t pmix_pmdl_globals;
 
 PMIX_EXPORT pmix_status_t pmix_pmdl_base_harvest_envars(char *nspace, const pmix_info_t info[],
                                                         size_t ninfo, pmix_list_t *ilist);
+PMIX_EXPORT void pmix_pmdl_base_prefetch(const pmix_info_t info[], size_t ninfo,
+                                         struct pmix_user_gate_t *gate);
+
+/* A user's own file, read as that user on the user's own thread
+ * (src/common/pmix_user_worker.h) and kept until it is taken. It is here,
+ * not in the component that wants it, because the thread may be held by a
+ * file system for longer than a component stays loaded.
+ *
+ * fetch starts the reading, unless that has been done already, and holds
+ * the gate until it is over. The groups are those the host registered for
+ * the user. The file must be a regular one belonging to the user, of no
+ * more than "max" bytes if max is not 0.
+ *
+ * take returns PMIX_ERR_NOT_FOUND if nobody fetched the file;
+ * PMIX_ERR_NOT_AVAILABLE if it has not been read yet, or the user could
+ * not be become to look for it; else PMIX_SUCCESS, with *data the caller's
+ * to free, or NULL if there is no such file or it did not pass. Progress
+ * thread only */
+PMIX_EXPORT void pmix_pmdl_base_fetch_user_file(uid_t uid, gid_t gid, const char *path,
+                                                size_t max, struct pmix_user_gate_t *gate);
+PMIX_EXPORT pmix_status_t pmix_pmdl_base_take_user_file(uid_t uid, const char *path,
+                                                        char **data, size_t *len);
+PMIX_EXPORT void pmix_pmdl_base_drop_user_files(void);
+
+/* The open half of that, for pmix_util_run_as(): arg is the path. Where
+ * there is no such file, or it may not be read, the answer is the null
+ * device: we looked, and -1 is left to mean that we could not */
+PMIX_EXPORT int pmix_pmdl_base_open_file(void *arg);
 PMIX_EXPORT void pmix_pmdl_base_parse_file_envars(pmix_list_t *ilist);
 PMIX_EXPORT bool pmix_pmdl_base_check_prte_param(char *param);
 PMIX_EXPORT bool pmix_pmdl_base_check_pmix_param(char *param);
