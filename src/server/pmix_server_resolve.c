@@ -149,9 +149,7 @@ pmix_status_t pmix_server_resolve_peers(pmix_server_caddy_t *cd,
             return rc;
         }
         PMIX_LOAD_PROCID(&proc, cd->peer->info->pname.nspace, cd->peer->info->pname.rank);
-        rc = pmix_host_server.query(&proc,
-                                    cd->query, 1,
-                                    cbfunc, (void*)cd);
+        PMIX_HOST_UPCALL(rc, info, query, cbfunc, cd, &proc, cd->query, 1);
         if (PMIX_SUCCESS == rc) {
             return PMIX_SUCCESS;
         }
@@ -584,9 +582,7 @@ pmix_status_t pmix_server_resolve_node(pmix_server_caddy_t *cd,
             return rc;
         }
         PMIX_LOAD_PROCID(&proc, cd->peer->info->pname.nspace, cd->peer->info->pname.rank);
-        rc = pmix_host_server.query(&proc,
-                                    cd->query, 1,
-                                    cbfunc, (void*)cd);
+        PMIX_HOST_UPCALL(rc, info, query, cbfunc, cd, &proc, cd->query, 1);
         if (PMIX_SUCCESS == rc) {
             return PMIX_SUCCESS;
         }

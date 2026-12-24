@@ -378,7 +378,7 @@ static void stop_forwarding(pmix_status_t *codes, size_t ncodes)
     pmix_output_verbose(2, pmix_server_globals.event_output,
                         "server deregister events: telling host to stop forwarding %lu code(s)",
                         (unsigned long) ncodes);
-    rc = pmix_host_server.deregister_events(codes, ncodes, deregevopcbfunc, codes);
+    PMIX_HOST_UPCALL(rc, op, deregister_events, deregevopcbfunc, codes, codes, ncodes);
     if (PMIX_SUCCESS != rc) {
         /* the host either completed the operation itself or rejected
          * it - either way, no callback is coming */
@@ -910,9 +910,9 @@ pmix_status_t pmix_server_register_events(pmix_peer_t *peer, pmix_buffer_t *buf,
         /* only the codes needing activation were sorted to the front of
          * the array, so that is all we hand the host - the caddy still
          * carries the full array as the cached-event check needs it */
-        if (PMIX_SUCCESS
-            == (rc = pmix_host_server.register_events(scd->codes, nactive, scd->info,
-                                                      scd->ninfo, regevopcbfunc, scd))) {
+        PMIX_HOST_UPCALL(rc, op, register_events, regevopcbfunc, scd, scd->codes, nactive,
+                         scd->info, scd->ninfo);
+        if (PMIX_SUCCESS == rc) {
             /* the host will call us back when completed */
             pmix_output_verbose(
                 2, pmix_server_globals.event_output,
@@ -1094,9 +1094,8 @@ static void intermed_step(pmix_status_t status, void *cbdata)
 
     /* pass it to our host RM for distribution */
     if (NULL != pmix_host_server.notify_event) {
-        rc = pmix_host_server.notify_event(cd->status, &cd->source, cd->range,
-                                           cd->info, cd->ninfo,
-                                           local_cbfunc, cd);
+        PMIX_HOST_UPCALL(rc, op, notify_event, local_cbfunc, cd, cd->status, &cd->source,
+                         cd->range, cd->info, cd->ninfo);
         if (PMIX_SUCCESS == rc) {
             /* let the callback function respond for us */
             return;

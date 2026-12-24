@@ -307,8 +307,8 @@ static void _allocreq(int sd, short args, void *cbdata)
     pmix_status_t rc;
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
-    rc = pmix_host_server.allocate(&pmix_globals.myid, acd->directive,
-                                   acd->info, acd->ninfo, mycbfunc, acd);
+    PMIX_HOST_UPCALL(rc, info, allocate, mycbfunc, acd, &pmix_globals.myid, acd->directive,
+                     acd->info, acd->ninfo);
     if (PMIX_SUCCESS != rc) {
         // must not be supported - cannot return OPERATION_SUCCEEDED as there
         // is no way to return the results
@@ -564,9 +564,8 @@ static void _rbreq(int sd, short args, void *cbdata)
     pmix_status_t rc;
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
-    rc = pmix_host_server.resource_block(&pmix_globals.myid, cd->directive, cd->block,
-                                         cd->units, cd->nunits, cd->info, cd->ninfo,
-                                         cd->cbfunc, cd->cbdata);
+    PMIX_HOST_UPCALL(rc, op, resource_block, cd->cbfunc, cd->cbdata, &pmix_globals.myid,
+                     cd->directive, cd->block, cd->units, cd->nunits, cd->info, cd->ninfo);
     if (PMIX_SUCCESS == rc) {
         /* the host accepted the request and will invoke the callback
          * itself when it completes - we must not call it as well, or

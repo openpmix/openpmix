@@ -2259,7 +2259,6 @@ PMIX_EXPORT pmix_status_t PMIx_Finalize(const pmix_info_t info[], size_t ninfo)
 
     // mark we are no longer initialized
     pmix_atomic_unset_bool(&pmix_globals.initialized);
-    pmix_atomic_clear(&pmix_globals.init_called);
 
     pmix_output_verbose(2, pmix_client_globals.base_output,
                         "%s:%d pmix:client finalize called",
@@ -2332,6 +2331,9 @@ PMIX_EXPORT pmix_status_t PMIx_Finalize(const pmix_info_t info[], size_t ninfo)
 
 teardown:
     client_teardown();
+    /* last, as at the end of a failed init: until then, an init on another
+     * thread is refused rather than run beside the teardown */
+    pmix_atomic_clear(&pmix_globals.init_called);
 
     /* report whatever went wrong talking to the server, now that the
      * teardown it must not skip has run */
@@ -2382,15 +2384,13 @@ PMIX_EXPORT pmix_status_t PMIx_Abort(int flag, const char msg[],
         PMIX_CONSTRUCT_LOCK(&lock);
         if (NULL != pmix_host_server.abort2) {
             /* the host is the requester, so there is no identity to add */
-            rc = pmix_host_server.abort2(&pmix_globals.myid,
-                                         pmix_globals.mypeer->info->server_object,
-                                         flag, msg, procs, nprocs, NULL, 0,
-                                         opcb_wakeup, &lock);
+            PMIX_HOST_UPCALL(rc, op, abort2, opcb_wakeup, &lock, &pmix_globals.myid,
+                             pmix_globals.mypeer->info->server_object, flag, msg, procs,
+                             nprocs, NULL, 0);
         } else {
-            rc = pmix_host_server.abort(&pmix_globals.myid,
-                                        pmix_globals.mypeer->info->server_object,
-                                        flag, msg, procs, nprocs,
-                                        opcb_wakeup, &lock);
+            PMIX_HOST_UPCALL(rc, op, abort, opcb_wakeup, &lock, &pmix_globals.myid,
+                             pmix_globals.mypeer->info->server_object, flag, msg, procs,
+                             nprocs);
         }
         if (PMIX_SUCCESS == rc) {
             /* the host took it and will answer through the callback */

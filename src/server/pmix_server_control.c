@@ -160,6 +160,7 @@ pmix_status_t pmix_server_log(pmix_peer_t *peer, pmix_buffer_t *buf,
     time_t timestamp;
     size_t n, m;
     bool have_requestor = false;
+    void *hostreq;
 
     pmix_output_verbose(2, pmix_plog_base_framework.framework_output,
                         "pmix:server recvd log from client");
@@ -311,9 +312,8 @@ pmix_status_t pmix_server_log(pmix_peer_t *peer, pmix_buffer_t *buf,
         if (NULL != pmix_host_server.log2) {
             pmix_output_verbose(2, pmix_plog_base_framework.framework_output,
                                 "pmix:server using log2 upcall");
-            rc = pmix_host_server.log2(&proc, cd->info, cd->ninfo,
-                                       cd->directives, cd->ndirs,
-                                       localcbfn, (void *) cd);
+            PMIX_HOST_UPCALL(rc, op, log2, localcbfn, cd, &proc, cd->info, cd->ninfo,
+                             cd->directives, cd->ndirs);
             if (PMIX_SUCCESS != rc) {
                 PMIX_RELEASE(cd);
                 return rc;
@@ -322,9 +322,14 @@ pmix_status_t pmix_server_log(pmix_peer_t *peer, pmix_buffer_t *buf,
         } else if (NULL != pmix_host_server.log) {
             pmix_output_verbose(2, pmix_plog_base_framework.framework_output,
                                 "pmix:server using log upcall");
+            hostreq = pmix_host_request_op(localcbfn, cd);
+            if (NULL == hostreq) {
+                PMIX_RELEASE(cd);
+                return PMIX_ERR_NOMEM;
+            }
             pmix_host_server.log(&proc, cd->info, cd->ninfo,
                                  cd->directives, cd->ndirs,
-                                 localcbfn, (void *) cd);
+                                 pmix_host_answer_op, hostreq);
         } else {
             // tell the client that we cannot do this
             PMIX_RELEASE(cd);
@@ -423,7 +428,7 @@ pmix_status_t pmix_server_alloc(pmix_peer_t *peer, pmix_buffer_t *buf,
     proc.rank = peer->info->pname.rank;
 
     /* ask the host to execute the request */
-    rc = pmix_host_server.allocate(&proc, directive, cd->info, cd->ninfo, cbfunc, cd);
+    PMIX_HOST_UPCALL(rc, info, allocate, cbfunc, cd, &proc, directive, cd->info, cd->ninfo);
     if (PMIX_SUCCESS != rc) {
         goto exit;
     }
@@ -1198,9 +1203,9 @@ pmix_status_t pmix_server_job_ctrl(pmix_peer_t *peer, pmix_buffer_t *buf,
     proc.rank = peer->info->pname.rank;
 
     /* ask the host to execute the request */
-    if (PMIX_SUCCESS
-        != (rc = pmix_host_server.job_control(&proc, cd->targets, cd->ntargets, cd->info, cd->ninfo,
-                                              cbfunc, cd))) {
+    PMIX_HOST_UPCALL(rc, info, job_control, cbfunc, cd, &proc, cd->targets, cd->ntargets,
+                     cd->info, cd->ninfo);
+    if (PMIX_SUCCESS != rc) {
         goto exit;
     }
     PMIX_LIST_DESTRUCT(&epicache);
@@ -1423,7 +1428,7 @@ pmix_status_t pmix_server_get_credential(pmix_peer_t *peer, pmix_buffer_t *buf,
     proc.rank = peer->info->pname.rank;
 
     /* ask the host to execute the request */
-    rc = pmix_host_server.get_credential(&proc, cd->info, cd->ninfo, cbfunc, cd);
+    PMIX_HOST_UPCALL(rc, cred, get_credential, cbfunc, cd, &proc, cd->info, cd->ninfo);
     /* PMIX_OPERATION_SUCCEEDED cannot express this operation's result -
      * the credential itself, which comes back through the callback the
      * switchyard always supplies, since pmix_credential_cbfunc_t carries
@@ -1512,7 +1517,8 @@ pmix_status_t pmix_server_validate_credential(pmix_peer_t *peer, pmix_buffer_t *
     proc.rank = peer->info->pname.rank;
 
     /* ask the host to execute the request */
-    rc = pmix_host_server.validate_credential(&proc, &cd->bo, cd->info, cd->ninfo, cbfunc, cd);
+    PMIX_HOST_UPCALL(rc, valid, validate_credential, cbfunc, cd, &proc, &cd->bo, cd->info,
+                     cd->ninfo);
     /* as for get_credential above: the validation results are this
      * operation's product and pmix_validation_cbfunc_t is their only
      * channel, so there is no way to carry them alongside an atomic
@@ -1611,8 +1617,8 @@ pmix_status_t pmix_server_session_ctrl(pmix_server_caddy_t *cd,
     proc.rank = cd->peer->info->pname.rank;
 
     /* ask the host to execute the request */
-    rc = pmix_host_server.session_control(&proc, scd->sessionid,
-                                          scd->info, scd->ninfo, cbfunc, scd);
+    PMIX_HOST_UPCALL(rc, info, session_control, cbfunc, scd, &proc, scd->sessionid, scd->info,
+                     scd->ninfo);
     if (PMIX_SUCCESS != rc) {
         goto exit;
     }
@@ -1734,10 +1740,8 @@ pmix_status_t pmix_server_resblk(pmix_server_caddy_t *cd,
     proc.rank = cd->peer->info->pname.rank;
 
     /* ask the host to execute the request */
-    rc = pmix_host_server.resource_block(&proc, directive, scd->nspace,
-                                         scd->units, scd->nunits,
-                                         scd->info, scd->ninfo,
-                                         cbfunc, scd);
+    PMIX_HOST_UPCALL(rc, op, resource_block, cbfunc, scd, &proc, directive, scd->nspace,
+                     scd->units, scd->nunits, scd->info, scd->ninfo);
     if (PMIX_SUCCESS != rc) {
         goto exit;
     }

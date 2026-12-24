@@ -278,10 +278,9 @@ static pmix_status_t request_help(pmix_query_caddy_t *cd)
                             "pmix:query handed to RM");
         cd->host_called = true;
         /* on behalf of the process that asked, if it was not us */
-        rc = pmix_host_server.query((NULL != cd->requestor) ? cd->requestor
-                                                            : &pmix_globals.myid,
-                                    cd->queries, cd->nqueries,
-                                    finalstep, (void*)cd);
+        PMIX_HOST_UPCALL(rc, info, query, finalstep, cd,
+                         (NULL != cd->requestor) ? cd->requestor : &pmix_globals.myid,
+                         cd->queries, cd->nqueries);
         return rc;
     }
 

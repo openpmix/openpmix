@@ -229,7 +229,8 @@ one.
        updating a running job
    * - Transport and connections
      - ``ptl_*``, ``rndz_*``, ``idenv``, ``fork_modes``,
-       ``connect_inputs``, ``init_paths``, ``finalize_paths``
+       ``connect_inputs``, ``init_paths``, ``finalize_paths``,
+       ``host_answers``
      - The handshake, listeners, tokens, peer and server identity, legacy
        peers, user namespaces, timeouts, lost connections, and rendezvous
        files

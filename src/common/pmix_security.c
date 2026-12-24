@@ -342,8 +342,8 @@ PMIX_EXPORT pmix_status_t PMIx_Get_credential_nb(const pmix_info_t info[], size_
         }
         relay->cbfunc = cbfunc;
         relay->cbdata = cbdata;
-        rc = pmix_host_server.get_credential(&pmix_globals.myid, info, ninfo,
-                                             cred_relay, relay);
+        PMIX_HOST_UPCALL(rc, cred, get_credential, cred_relay, relay, &pmix_globals.myid, info,
+                         ninfo);
         if (PMIX_SUCCESS != rc) {
             /* the host will not be calling back */
             free(relay);
@@ -585,8 +585,8 @@ PMIX_EXPORT pmix_status_t PMIx_Validate_credential_nb(const pmix_byte_object_t *
         }
         /* the host is available, so let them try to validate it */
         pmix_output_verbose(2, pmix_globals.debug_output, "pmix:get_credential handed to RM");
-        rc = pmix_host_server.validate_credential(&pmix_globals.myid, cred, directives, ndirs,
-                                                  cbfunc, cbdata);
+        PMIX_HOST_UPCALL(rc, valid, validate_credential, cbfunc, cbdata, &pmix_globals.myid,
+                         cred, directives, ndirs);
         return rc;
     }
 

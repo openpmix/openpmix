@@ -284,10 +284,8 @@ static void _spawn_for_host(int sd, short args, void *cbdata)
     stash_spawn_iof_flags(&fcd->flags);
 
     /* call the local host */
-    rc = pmix_host_server.spawn(&pmix_globals.myid,
-                                fcd->info, fcd->ninfo,
-                                fcd->apps, fcd->napps,
-                                localcbfunc, fcd);
+    PMIX_HOST_UPCALL(rc, spawn, spawn, localcbfunc, fcd, &pmix_globals.myid, fcd->info,
+                     fcd->ninfo, fcd->apps, fcd->napps);
     /* PMIX_OPERATION_SUCCEEDED is not a usable answer here. This
      * up-call's entire product is the namespace of the job that was
      * started, and it comes back through the callback - which we
