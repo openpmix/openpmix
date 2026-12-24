@@ -176,6 +176,13 @@ static pmix_value_cmp_t cmp_proc_info(pmix_proc_info_t *pi1,
     } else if (pi2->exit_code > pi1->exit_code) {
         return PMIX_VALUE2_GREATER;
     }
+    /* exit codes match */
+
+    if (pi1->state > pi2->state) {
+        return PMIX_VALUE1_GREATER;
+    } else if (pi2->state > pi1->state) {
+        return PMIX_VALUE2_GREATER;
+    }
     return PMIX_EQUAL;
 }
 
@@ -233,7 +240,7 @@ checkvalue:
     if (e1->separator < e2->separator) {
         return PMIX_VALUE2_GREATER;
     }
-    if (e1->separator < e2->separator) {
+    if (e1->separator > e2->separator) {
         return PMIX_VALUE1_GREATER;
     }
     return PMIX_EQUAL;
@@ -247,10 +254,13 @@ static pmix_value_cmp_t cmp_coord(pmix_coord_t *c1,
     if (c1->view != c2->view) {
         return PMIX_VALUE_INCOMPATIBLE_OBJECTS;
     }
-    if (0 == c1->dims && 0 != c2->dims) {
+    if (c1->dims < c2->dims) {
         return PMIX_VALUE2_GREATER;
-    } else if (0 != c1->dims && 0 == c2->dims) {
+    } else if (c1->dims > c2->dims) {
         return PMIX_VALUE1_GREATER;
+    }
+    if (0 == c1->dims) {
+        return PMIX_EQUAL;
     }
     ret = memcmp(c1->coord, c2->coord, c1->dims * sizeof(uint32_t));
     PMIX_CHECK_SIMPLE(ret);
@@ -667,6 +677,9 @@ static pmix_value_cmp_t cmp_dbuf(pmix_data_buffer_t *db1,
         return PMIX_VALUE2_GREATER;
     }
     /* same number of bytes used */
+    if (0 == db1->bytes_used) {
+        return PMIX_EQUAL;
+    }
     ret = memcmp(db1->base_ptr, db2->base_ptr, db1->bytes_used);
     if (ret < 0) {
         return PMIX_VALUE2_GREATER;
