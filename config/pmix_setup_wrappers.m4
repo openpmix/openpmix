@@ -174,6 +174,12 @@ AC_DEFUN([PMIX_SETUP_RPATH],[
     AC_MSG_CHECKING([if linker supports RPATH])
     PMIX_LIBTOOL_CONFIG([hardcode_libdir_flag_spec],[rpath_args],[],[libdir=LIBDIR])
 
+    # Libtool usually gives the option and the directory as two words,
+    # "-Wl,-rpath -Wl,LIBDIR".  Make them one: pkg-config may drop a
+    # word that it has already seen, and with two directories that
+    # leaves the first without its option.
+    rpath_args=`echo "$rpath_args" | sed -e 's/\(-Wl,[[^ ]]*\) -Wl,LIBDIR/\1,LIBDIR/'`
+
     AS_IF([test -n "$rpath_args"],
           [WRAPPER_RPATH_SUPPORT=rpath
            AC_MSG_RESULT([yes ($rpath_args)])],
