@@ -150,6 +150,18 @@ $fails += run("pctrl --pset without targets",
               [$bin{pctrl}, "--pset", "ocean"],
               1, qr/--targets option is required/);
 
+# help is no failure
+foreach my $name ("palloc", "pctrl") {
+    $fails += run("$name --help", [$bin{$name}, "--help"], 0, qr/$name/);
+}
+
+# a target names a rank, or all of them with "*"
+foreach my $rank ("", "x", "1x", "-1", " 1", "**", "99999999999") {
+    $fails += run("pctrl --targets with rank \"$rank\"",
+                  [$bin{pctrl}, "--pset", "ocean", "--targets", "job:$rank"],
+                  1, qr/is not a rank/);
+}
+
 # palloc checks its options before it connects to anything. There is no
 # --uid option, and --gid must name a group, by number or by name.
 $fails += run("palloc --uid is not an option",
