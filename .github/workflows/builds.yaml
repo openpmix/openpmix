@@ -295,7 +295,7 @@ jobs:
     - name: Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends libevent-dev zlib1g-dev
+        sudo apt-get install -y --no-install-recommends libevent-dev zlib1g-dev liblz4-dev libzstd-dev
     - name: Build hwloc and libxml2 with static libraries
       run: |
         deps=$RUNNER_TEMP/deps
