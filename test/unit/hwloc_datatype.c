@@ -577,7 +577,7 @@ static void test_cpuset_parse_bad_input(void)
 /* ------------------------------------------------------------------ */
 
 /* hwloc sizes a bitmap by the largest index it is handed, so every list
- * string is screened against pmix_hwloc_max_cpu_index (default 1048575)
+ * string is screened against pmix_hwloc_max_cpu_index (default 65535)
  * first - on the wire, in PMIx_Parse_cpuset_string and in a locality
  * string. Indices up to the limit, and an open-ended "N-" range, still
  * parse. */
@@ -624,15 +624,28 @@ static void test_cpuset_index_limit(void)
     pmix_locality_t loc = 0;
     pmix_status_t rc;
 
-    report("cpuset index at the limit survives pack/unpack", cpuset_round_trip(1048575));
-    report("cpuset index past the limit is refused on unpack", !cpuset_round_trip(2000000));
+    report("cpuset index at the limit survives pack/unpack", cpuset_round_trip(65535));
+    report("cpuset index past the limit is refused on unpack", !cpuset_round_trip(65536));
 
-    report("parse accepts indices up to the limit", parses("hwloc:0-3,1048575"));
+    report("parse accepts indices up to the limit", parses("hwloc:0-3,65535"));
     report("parse accepts an open-ended range", parses("hwloc:5-"));
     report("parse refuses an index past the limit", !parses("hwloc:0,4294967294"));
-    report("parse refuses a range ending past the limit", !parses("hwloc:0-1048576"));
-    report("parse refuses a hex index past the limit", !parses("hwloc:0x100000"));
+    report("parse refuses a range ending past the limit", !parses("hwloc:0-65536"));
+    report("parse refuses a hex index past the limit", !parses("hwloc:0x10000"));
     report("parse refuses a negative index", !parses("hwloc:0,-1"));
+
+    /* and so is how many processors a list names in all: hwloc sets the
+     * bits of a range again each time it is named */
+    report("parse accepts every index once", parses("hwloc:0-65535"));
+    report("parse accepts every index once, in two ranges", parses("hwloc:0-9,10-65535"));
+    report("parse refuses every index and one more", !parses("hwloc:0-65535,7"));
+    report("parse refuses every index and one more, the other way round",
+           !parses("hwloc:7,0-65535"));
+    report("parse refuses a range named twice", !parses("hwloc:0-40000,0-40000"));
+    report("parse accepts a small range named twice", parses("hwloc:0-3,0-3"));
+    report("parse counts a range that runs backwards as empty",
+           parses("hwloc:65535-0,0-65535"));
+    report("parse accepts an open-ended range after others", parses("hwloc:0-65534,65535-"));
 
     rc = PMIx_Get_relative_locality("NM4294967294:CR0", "NM4294967294:CR0", &loc);
     report("relative locality skips a token past the limit",
