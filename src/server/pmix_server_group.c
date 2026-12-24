@@ -1542,170 +1542,182 @@ static void grp_set_participants(grp_block_t *blk, pmix_info_t **info, size_t *n
     free(cbs);
 }
 
+/* Sort the array, and leave in it each process once, and none that a wildcard
+ * for its job covers. Returns how many that is */
+static size_t unique_procs(pmix_proc_t *procs, size_t nprocs)
+{
+    size_t n, k = 0;
+
+    /* a job's wildcard sorts after all of its ranks */
+    qsort(procs, nprocs, sizeof(pmix_proc_t), pmix_util_compare_proc);
+    for (n = 0; n < nprocs; n++) {
+        while (0 < k && (0 == pmix_util_compare_proc(&procs[k - 1], &procs[n]) ||
+                         (PMIX_RANK_WILDCARD == procs[n].rank &&
+                          PMIX_CHECK_NSPACE_STRICT(procs[k - 1].nspace, procs[n].nspace)))) {
+            --k;
+        }
+        if (k != n) {
+            memcpy(&procs[k], &procs[n], sizeof(pmix_proc_t));
+        }
+        ++k;
+    }
+    return k;
+}
+
+/* Put the PMIX_GROUP_ADD_MEMBERS of every caller into *dst: each process once,
+ * and none that a wildcard for its job covers */
+static pmix_status_t combine_added(const grp_block_t *blk, pmix_info_t *dst)
+{
+    grp_trk_t *trk;
+    pmix_data_array_t *darray;
+    pmix_proc_t *procs;
+    size_t n, k, total = 0;
+
+    PMIX_LIST_FOREACH (trk, &blk->mbrs, grp_trk_t) {
+        for (n = 0; n < trk->ninfo; n++) {
+            if (!PMIX_CHECK_KEY(&trk->info[n], PMIX_GROUP_ADD_MEMBERS)) {
+                continue;
+            }
+            /* pmix_server_group() checked that it is an array of procs */
+            total += trk->info[n].value.data.darray->size;
+        }
+    }
+    PMIX_PROC_CREATE(procs, total);
+    if (NULL == procs) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        return PMIX_ERR_NOMEM;
+    }
+    k = 0;
+    PMIX_LIST_FOREACH (trk, &blk->mbrs, grp_trk_t) {
+        for (n = 0; n < trk->ninfo; n++) {
+            if (PMIX_CHECK_KEY(&trk->info[n], PMIX_GROUP_ADD_MEMBERS)) {
+                darray = trk->info[n].value.data.darray;
+                memcpy(&procs[k], darray->array, darray->size * sizeof(pmix_proc_t));
+                k += darray->size;
+            }
+        }
+    }
+    k = unique_procs(procs, total);
+    darray = dst->value.data.darray;
+    PMIX_PROC_FREE(darray->array, darray->size);
+    darray->array = procs;
+    darray->size = k;
+    return PMIX_SUCCESS;
+}
+
+/* Combine the info of this block's callers into the one array the host is
+ * given:
+ *   - the processes each names in PMIX_GROUP_ADD_MEMBERS, as one array;
+ *   - PMIX_GROUP_BOOTSTRAP once, and they must agree on it;
+ *   - every PMIX_GROUP_INFO and PMIX_PROC_INFO_ARRAY, each being its
+ *     caller's own contribution;
+ *   - anything else once if they all give it the same value, and each value
+ *     that differs from the first */
 static pmix_status_t aggregate_info(grp_block_t *blk)
 {
     grp_trk_t *trk;
-    pmix_list_t ilist, nmlist;
-    size_t n, m, j, k, niptr;
-    pmix_info_t *iptr;
-    bool found, nmfound;
-    pmix_info_caddy_t *icd;
-    pmix_proclist_t *nm;
-    pmix_proc_t *nmarray, *trkarray, *tmp;
-    size_t nmsize, trksize, bt, bt2;
-    pmix_status_t rc;
+    pmix_info_t *iptr, *info;
+    const pmix_info_t **keep, *first;
+    pmix_hash_table_t seen;
+    size_t n, total = 0, nkeep = 0, addmbrs = SIZE_MAX, b1, b2;
+    pmix_status_t rc = PMIX_SUCCESS;
+    void *val;
+    bool several = false;
 
-    // only keep unique entries
-    PMIX_CONSTRUCT(&ilist, pmix_list_t);
+    PMIX_LIST_FOREACH (trk, &blk->mbrs, grp_trk_t) {
+        total += trk->ninfo;
+    }
+    if (0 == total) {
+        return PMIX_SUCCESS;
+    }
+    keep = (const pmix_info_t **) pmix_calloc(total, sizeof(pmix_info_t *));
+    if (NULL == keep) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        return PMIX_ERR_NOMEM;
+    }
+    /* the first entry with each key */
+    PMIX_CONSTRUCT(&seen, pmix_hash_table_t);
+    rc = pmix_hash_table_init(&seen, 32);
+    if (PMIX_SUCCESS != rc) {
+        goto done;
+    }
 
-    PMIX_LIST_FOREACH(trk, &blk->mbrs, grp_trk_t) {
-        // aggregate info structs
-        for (n=0; n < trk->ninfo; n++) {
-            found = false;
-            for (m=0; m < blk->ninfo; m++) {
-                // if the keys match, then aggregate the values
-                if (PMIX_CHECK_KEY(&trk->info[n], blk->info[m].key)) {
-                    // check a few critical keys
-                    if (PMIX_CHECK_KEY(&blk->info[m], PMIX_GROUP_ADD_MEMBERS)) {
-                        /* both of these were unpacked off the wire, so the
-                         * key having matched says nothing about the union */
-                        if (!pmix_server_valid_darray(&blk->info[m], PMIX_PROC, 1) ||
-                            !pmix_server_valid_darray(&trk->info[n], PMIX_PROC, 1)) {
-                            rc = PMIX_ERR_TYPE_MISMATCH;
-                            PMIX_ERROR_LOG(rc);
-                            goto bailout;
-                        }
-                        // aggregate the members
-                        nmarray = (pmix_proc_t*)blk->info[m].value.data.darray->array;
-                        nmsize = blk->info[m].value.data.darray->size;
-                        trkarray = (pmix_proc_t*)trk->info[n].value.data.darray->array;
-                        trksize = trk->info[n].value.data.darray->size;
-                        PMIX_CONSTRUCT(&nmlist, pmix_list_t);
-                        // sadly, an exhaustive search
-                        for (k=0; k < trksize; k++) {
-                            nmfound = false;
-                            for (j=0; j < nmsize; j++) {
-                                if (PMIX_CHECK_PROCID(&nmarray[j], &trkarray[k])) {
-                                    // if the new one is rank=WILDCARD, then ensure
-                                    // we keep it as wildcard
-                                    if (PMIX_RANK_WILDCARD == trkarray[k].rank) {
-                                        nmarray[j].rank = PMIX_RANK_WILDCARD;
-                                    }
-                                    nmfound = true;
-                                    break;
-                                }
-                            }
-                            if (!nmfound) {
-                                nm = PMIX_NEW(pmix_proclist_t);
-                                if (NULL == nm) {
-                                    rc = PMIX_ERR_NOMEM;
-                                    PMIX_ERROR_LOG(rc);
-                                    PMIX_LIST_DESTRUCT(&nmlist);
-                                    goto bailout;
-                                }
-                                memcpy(&nm->proc, &trkarray[k], sizeof(pmix_proc_t));
-                                pmix_list_append(&nmlist, &nm->super);
-                            }
-                        }
-                        // create the replacement array, if needed
-                        if (0 < pmix_list_get_size(&nmlist)) {
-                            bt = nmsize + pmix_list_get_size(&nmlist);
-                            PMIX_PROC_CREATE(tmp, bt);
-                            if (NULL == tmp) {
-                                rc = PMIX_ERR_NOMEM;
-                                PMIX_ERROR_LOG(rc);
-                                PMIX_LIST_DESTRUCT(&nmlist);
-                                goto bailout;
-                            }
-                            memcpy(tmp, nmarray, nmsize * sizeof(pmix_proc_t));
-                            j = nmsize;
-                            PMIX_LIST_FOREACH(nm, &nmlist, pmix_proclist_t) {
-                                memcpy(&tmp[j], &nm->proc, sizeof(pmix_proc_t));
-                                ++j;
-                            }
-                            PMIX_PROC_FREE(nmarray, nmsize);
-                            blk->info[m].value.data.darray->array = tmp;
-                            blk->info[m].value.data.darray->size = bt;
-                        }
-                        PMIX_LIST_DESTRUCT(&nmlist);
-
-                    } else if (PMIX_CHECK_KEY(&blk->info[m], PMIX_GROUP_BOOTSTRAP)) {
-                        // the numbers must match
-                        rc = PMIx_Value_get_number(&blk->info[m].value, &bt, PMIX_SIZE);
-                        if (PMIX_SUCCESS != rc) {
-                            PMIX_ERROR_LOG(rc);
-                            goto bailout;
-                        }
-                        rc = PMIx_Value_get_number(&trk->info[n].value, &bt2, PMIX_SIZE);
-                        if (PMIX_SUCCESS != rc) {
-                            PMIX_ERROR_LOG(rc);
-                            goto bailout;
-                        }
-                        if (bt != bt2) {
-                            /* the participants disagree about how many procs
-                             * are bootstrapping this group - the host cannot
-                             * be told two different numbers */
-                            rc = PMIX_ERR_BAD_PARAM;
-                            PMIX_ERROR_LOG(rc);
-                            goto bailout;
-                        }
-                    } else if (PMIX_CHECK_KEY(&blk->info[m], PMIX_PROC_INFO_ARRAY) ||
-                               PMIX_CHECK_KEY(&blk->info[m], PMIX_GROUP_INFO)) {
-                        // keep the duplicates
-                        icd = PMIX_NEW(pmix_info_caddy_t);
-                        if (NULL == icd) {
-                            rc = PMIX_ERR_NOMEM;
-                            PMIX_ERROR_LOG(rc);
-                            goto bailout;
-                        }
-                        icd->info = &trk->info[n];
-                        icd->ninfo = 1;
-                        pmix_list_append(&ilist, &icd->super);
-                    }
-                    found = true;
-                    break;
-                }
+    PMIX_LIST_FOREACH (trk, &blk->mbrs, grp_trk_t) {
+        for (n = 0; n < trk->ninfo; n++) {
+            info = &trk->info[n];
+            /* an entry the caller never filled in has no key to go by */
+            if (PMIX_CHECK_KEY(info, PMIX_PROC_INFO_ARRAY) ||
+                PMIX_CHECK_KEY(info, PMIX_GROUP_INFO) || '\0' == info->key[0]) {
+                keep[nkeep++] = info;
+                continue;
             }
-            if (!found) {
-                // add this one in
-                icd = PMIX_NEW(pmix_info_caddy_t);
-                if (NULL == icd) {
-                    rc = PMIX_ERR_NOMEM;
+            if (PMIX_SUCCESS != pmix_hash_table_get_value_ptr(&seen, info->key,
+                                                              strnlen(info->key, PMIX_MAX_KEYLEN),
+                                                              &val)) {
+                rc = pmix_hash_table_set_value_ptr(&seen, info->key,
+                                                   strnlen(info->key, PMIX_MAX_KEYLEN), info);
+                if (PMIX_SUCCESS != rc) {
+                    goto done;
+                }
+                if (PMIX_CHECK_KEY(info, PMIX_GROUP_ADD_MEMBERS)) {
+                    addmbrs = nkeep;
+                }
+                keep[nkeep++] = info;
+                continue;
+            }
+            first = (const pmix_info_t *) val;
+            if (PMIX_CHECK_KEY(info, PMIX_GROUP_ADD_MEMBERS)) {
+                several = true;
+
+            } else if (PMIX_CHECK_KEY(info, PMIX_GROUP_BOOTSTRAP)) {
+                rc = PMIx_Value_get_number(&first->value, &b1, PMIX_SIZE);
+                if (PMIX_SUCCESS == rc) {
+                    rc = PMIx_Value_get_number(&info->value, &b2, PMIX_SIZE);
+                }
+                if (PMIX_SUCCESS == rc && b1 != b2) {
+                    /* the participants disagree about how many procs
+                     * are bootstrapping this group - the host cannot
+                     * be told two different numbers */
+                    rc = PMIX_ERR_BAD_PARAM;
+                }
+                if (PMIX_SUCCESS != rc) {
                     PMIX_ERROR_LOG(rc);
-                    goto bailout;
+                    goto done;
                 }
-                icd->info = &trk->info[n];
-                icd->ninfo = 1;
-                pmix_list_append(&ilist, &icd->super);
+
+            } else if (PMIX_INFO_IS_REQUIRED(first) != PMIX_INFO_IS_REQUIRED(info) ||
+                       PMIX_EQUAL != PMIx_Value_compare((pmix_value_t *) &first->value,
+                                                        &info->value)) {
+                keep[nkeep++] = info;
             }
         }
     }
-    if (0 < pmix_list_get_size(&ilist)) {
-        niptr = blk->ninfo + pmix_list_get_size(&ilist);
-        PMIX_INFO_CREATE(iptr, niptr);
-        if (NULL == iptr) {
-            rc = PMIX_ERR_NOMEM;
-            PMIX_ERROR_LOG(rc);
-            goto bailout;
-        }
-        for (n=0; n < blk->ninfo; n++) {
-            PMIX_INFO_XFER(&iptr[n], &blk->info[n]);
-        }
-        n = blk->ninfo;
-        PMIX_LIST_FOREACH(icd, &ilist, pmix_info_caddy_t) {
-            PMIX_INFO_XFER(&iptr[n], icd->info);
-            ++n;
-        }
-        PMIX_INFO_FREE(blk->info, blk->ninfo);
-        blk->info = iptr;
-        blk->ninfo = niptr;
-        /* cleanup */
-    }
-    PMIX_LIST_DESTRUCT(&ilist);
-    return PMIX_SUCCESS;
 
-bailout:
-    PMIX_LIST_DESTRUCT(&ilist);
+    PMIX_INFO_CREATE(iptr, nkeep);
+    if (NULL == iptr) {
+        rc = PMIX_ERR_NOMEM;
+        PMIX_ERROR_LOG(rc);
+        goto done;
+    }
+    for (n = 0; n < nkeep; n++) {
+        PMIX_INFO_XFER(&iptr[n], keep[n]);
+    }
+    if (several) {
+        rc = combine_added(blk, &iptr[addmbrs]);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_INFO_FREE(iptr, nkeep);
+            goto done;
+        }
+    }
+    if (NULL != blk->info) {
+        PMIX_INFO_FREE(blk->info, blk->ninfo);
+    }
+    blk->info = iptr;
+    blk->ninfo = nkeep;
+
+done:
+    PMIX_DESTRUCT(&seen);
+    pmix_free(keep);
     return rc;
 }
 
@@ -2572,6 +2584,15 @@ pmix_status_t pmix_server_group_invite(pmix_server_caddy_t *cd,
     inv->optional = optional;
     inv->assignid = assignid;
 
+    /* A proc named twice - by rank and by its job's wildcard, or by the
+     * same rank twice - is one member. Each answer is counted against the
+     * first entry that names its sender, so a second entry would never be
+     * answered and the invitation would never resolve. Done before the
+     * wildcards are expanded: each is then expanded once. The group is
+     * recorded sorted (invite_broadcast), so sorting here changes nothing
+     * a member sees */
+    nprocs = unique_procs(procs, nprocs);
+
     /* expand any wildcard rank into the namespace's concrete ranks - the
      * accounting below is by identity, so a wildcard cannot be matched
      * against an answer */
@@ -2638,21 +2659,6 @@ pmix_status_t pmix_server_group_invite(pmix_server_caddy_t *cd,
             ranks = NULL;
         } else {
             memcpy(&inv->members[i], &procs[n], sizeof(pmix_proc_t));
-            ++i;
-        }
-    }
-    /* A proc named twice - by rank and by its job's wildcard, or by the
-     * same rank twice - is one member. Each answer is counted against the
-     * first entry that names its sender, so a second entry would never be
-     * answered and the invitation would never resolve. The group is
-     * recorded sorted (invite_broadcast), so sorting here changes nothing
-     * a member sees */
-    qsort(inv->members, inv->nmembers, sizeof(pmix_proc_t), pmix_util_compare_proc);
-    for (n = 1, i = 1; n < inv->nmembers; n++) {
-        if (!same_proc(&inv->members[n], &inv->members[i - 1])) {
-            if (i != n) {
-                memcpy(&inv->members[i], &inv->members[n], sizeof(pmix_proc_t));
-            }
             ++i;
         }
     }
@@ -3158,6 +3164,12 @@ pmix_status_t pmix_server_group(pmix_server_caddy_t *cd, pmix_buffer_t *buf,
 
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_GROUP_ADD_MEMBERS)) {
             addmembers = true;
+            /* unpacked off the wire, so the key says nothing of the union */
+            if (!pmix_server_valid_darray(&info[n], PMIX_PROC, 1)) {
+                rc = PMIX_ERR_TYPE_MISMATCH;
+                PMIX_ERROR_LOG(rc);
+                goto error;
+            }
 
         } else if (PMIX_CHECK_KEY(&info[n], PMIX_GROUP_NOTIFY_TERMINATION)) {
             havenotterm = true;
