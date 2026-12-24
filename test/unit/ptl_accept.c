@@ -1207,6 +1207,76 @@ static bool send_finalize(int sd, uint32_t index)
 
 /* ---- the server ---- */
 
+/* Wait until cond holds, for up to five seconds. What follows checks it,
+ * so running out of time is not reported here. For what a case expects to
+ * happen on a thread other than the server's progress thread: that it has
+ * not happened yet, on a busy machine, is not a failure */
+#define WAIT_FOR(cond)                                                                  \
+    do {                                                                                \
+        int wait_n;                                                                     \
+        for (wait_n = 0; wait_n < 500 && !(cond); wait_n++) {                           \
+            usleep(10000);                                                              \
+        }                                                                               \
+    } while (0)
+
+/* Let the server catch up with what it has been sent: give it usec, and
+ * then have its progress thread go round its event loop a number of times.
+ * On a busy machine the time alone may pass without that thread running.
+ * Not for use while the progress thread is held */
+#define SETTLE_TURNS 20
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+} settle_t;
+static void settle_cb(int sd, short args, void *cbdata)
+{
+    settle_t *st = (settle_t *) cbdata;
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    PMIX_ACQUIRE_OBJECT(st);
+    PMIX_WAKEUP_THREAD(&st->lock);
+}
+static void settle(unsigned int usec)
+{
+    settle_t *st;
+    int n;
+
+    usleep(usec);
+    st = (settle_t *) calloc(1, sizeof(*st));
+    if (NULL == st) {
+        return;
+    }
+    for (n = 0; n < SETTLE_TURNS; n++) {
+        PMIX_CONSTRUCT_LOCK(&st->lock);
+        PMIX_THREADSHIFT(st, settle_cb);
+        PMIX_WAIT_THREAD(&st->lock);
+        PMIX_DESTRUCT_LOCK(&st->lock);
+    }
+    free(st);
+}
+
+/* The server's end of the TCP connection whose other end is sd: the server
+ * is in this process. -1 if there is none */
+static int server_end(int sd)
+{
+    struct sockaddr_in me, peer;
+    socklen_t len = sizeof(me);
+    int fd;
+
+    if (0 != getsockname(sd, (struct sockaddr *) &me, &len) || AF_INET != me.sin_family) {
+        return -1;
+    }
+    for (fd = 0; fd < 1024; fd++) {
+        len = sizeof(peer);
+        if (0 == getpeername(fd, (struct sockaddr *) &peer, &len) &&
+            AF_INET == peer.sin_family && me.sin_port == peer.sin_port &&
+            me.sin_addr.s_addr == peer.sin_addr.s_addr) {
+            return fd;
+        }
+    }
+    return -1;
+}
+
 static pmix_namespace_t *find_ns(const char *name)
 {
     pmix_namespace_t *ns;
@@ -1476,7 +1546,7 @@ static int case_refused_changes_nothing(void)
     reply = send_ack(msg, sz, &sd);
     free(msg);
     free(blob.bytes);
-    usleep(200000);
+    settle(200000);
     if (PMIX_ERR_NO_PERMISSIONS != reply || 1 != nclient_connected) {
         fprintf(stdout, "    the host was not the one to refuse: %s\n", PMIx_Error_string(reply));
         return CHILD_FAIL;
@@ -1524,7 +1594,7 @@ static int case_refused_second(void)
     live = (int) index;
     reply = send_ack(msg, sz, &sd2);
     free(msg);
-    usleep(200000);
+    settle(200000);
     if (PMIX_SUCCESS == reply) {
         fprintf(stdout, "    the second connection was accepted\n");
         return CHILD_FAIL;
@@ -1575,7 +1645,7 @@ static int case_tool_joins(void)
         fprintf(stdout, "    the second tool was refused: %s\n", PMIx_Error_string(reply));
         return CHILD_FAIL;
     }
-    usleep(200000);
+    settle(200000);
     ns = find_ns(AC_TOOLNS);
     if (NULL == ns) {
         fprintf(stdout, "    the tools' namespace is gone - renamed?\n");
@@ -1704,7 +1774,7 @@ static int case_local_identity(bool tool)
                 PMIx_Error_string(reply));
         return CHILD_FAIL;
     }
-    usleep(200000);
+    settle(200000);
     if ((uint32_t) getuid() != host_uid || (uint32_t) getgid() != host_gid ||
         getpid() != host_pid || getpid() != host_reqpid || 1 != host_kernel_id) {
         fprintf(stdout,
@@ -2205,7 +2275,7 @@ static int named_rank_server(void)
                 PMIx_Error_string(reply));
         return -1;
     }
-    usleep(100000);
+    settle(100000);
     if (NULL == (ns = find_ns(AC_NSPACE)) || NULL == (uns = find_ns(AC_USERNS)) ||
         NULL == ns->compat.bfrops) {
         fprintf(stdout, "    the namespaces are not both held, with a wire format\n");
@@ -2519,7 +2589,7 @@ static int case_tcp_not_shmem3(void)
         fprintf(stdout, "    the client was refused: %s\n", PMIx_Error_string(reply));
         return CHILD_FAIL;
     }
-    usleep(200000);
+    settle(200000);
     ns = find_ns(AC_NSPACE);
     if (NULL == ns || NULL == ns->compat.gds) {
         return CHILD_SETUP;
@@ -2562,7 +2632,7 @@ static int case_tcp_fallback_not_shmem3(void)
         fprintf(stdout, "    the client was refused: %s\n", PMIx_Error_string(reply));
         return CHILD_SETUP;
     }
-    usleep(200000);
+    settle(200000);
     ns = find_ns(AC_NSPACE);
     if (NULL == ns || NULL == ns->compat.gds || 0 != strcmp(ns->compat.gds->name, AC_GDS)) {
         return CHILD_SETUP;
@@ -2584,7 +2654,7 @@ static int case_tcp_fallback_not_shmem3(void)
         close(sd);
         return CHILD_SETUP;
     }
-    usleep(300000);
+    settle(300000);
     close(sd);
     if (NULL == ns->compat.gds || 0 != strcmp(ns->compat.gds->name, AC_GDS)) {
         fprintf(stdout, "    the namespace was switched to %s\n",
@@ -2880,7 +2950,7 @@ static int case_local_groups(int how)
                 PMIx_Error_string(reply));
         return CHILD_FAIL;
     }
-    usleep(200000);
+    settle(200000);
     if ((uint32_t) want != host_gid) {
         fprintf(stdout, "    claimed gid %lu, the host was given gid %u, expected %lu\n",
                 (unsigned long) claim, host_gid, (unsigned long) want);
@@ -3024,11 +3094,11 @@ static bool local_client(int *sd, bool close_it)
     if (PMIX_SUCCESS != reply || !read_u32(*sd, &index)) {
         return false;
     }
-    usleep(100000);
+    settle(100000);
     if (close_it) {
         close(*sd);
         *sd = -1;
-        usleep(300000);
+        settle(300000);
     }
     return true;
 }
@@ -3065,7 +3135,7 @@ static int case_live_local_tcp_pid(void)
                 PMIx_Error_string(reply));
         return CHILD_FAIL;
     }
-    usleep(300000);
+    settle(300000);
     if (0 != nlost || 1 != count_live(AC_NSPACE, 0)) {
         fprintf(stdout, "    %d losses; %d live connections for the rank\n", nlost,
                 count_live(AC_NSPACE, 0));
@@ -3097,7 +3167,7 @@ static int case_tool_lost(void)
     if (PMIX_SUCCESS != reply) {
         return CHILD_SETUP;
     }
-    usleep(100000);
+    settle(100000);
     close(sd);
     if (1 != wait_lost(3)) {
         fprintf(stdout, "    %d lost-connection events for the disconnected tool\n", nlost);
@@ -3257,7 +3327,7 @@ static int case_register_held(bool other)
     if (PMIX_ERR_NOT_FOUND != reply) {
         return expect_status("a tool-client on an unregistered rank", reply, PMIX_ERR_NOT_FOUND);
     }
-    usleep(100000);
+    settle(100000);
     PMIX_LOAD_PROCID(&proc, AC_NSPACE, 7);
     rc = PMIx_server_register_client(&proc, want, getgid(), NULL, NULL, NULL);
     if (NULL != (ns = find_ns(AC_NSPACE))) {
@@ -3697,7 +3767,7 @@ static bool pid_disconnect(int sd, uint32_t index, bool finalize)
         ok = send_finalize(sd, index);
     }
     close(sd);
-    usleep(300000);
+    settle(300000);
     return ok;
 }
 
@@ -3768,6 +3838,14 @@ static pmix_status_t pid_connect_child(const char *token, bool tool, pid_t *cpid
                             break;
                         }
                     }
+                    /* a client that is taken is sent its index next. One that
+                     * left without it could be gone before the server had
+                     * sent it, and then it was not taken after all */
+                    if (!tool && PMIX_SUCCESS == (pmix_status_t) ntohl(u32)) {
+                        for (got = 0, rd = 1; 0 < rd && got < sizeof(len); got += (size_t) rd) {
+                            rd = read(sd, (char *) &len + got, sizeof(len) - got);
+                        }
+                    }
                 }
             }
         }
@@ -3789,7 +3867,7 @@ static pmix_status_t pid_connect_child(const char *token, bool tool, pid_t *cpid
     if (NULL != cpid) {
         *cpid = pid;
     }
-    usleep(300000);
+    settle(300000);
     return reply;
 }
 
@@ -3911,7 +3989,7 @@ static int case_token_pid(int how)
             return CHILD_FAIL;
         }
         close(sd);
-        usleep(300000);
+        settle(300000);
         if (getpid() != pmix_ptl_base_token_pid(AC_NSPACE, 0)) {
             fprintf(stdout, "    after the tool the token is bound to pid %ld, not %ld\n",
                     (long) pmix_ptl_base_token_pid(AC_NSPACE, 0), (long) getpid());
@@ -4052,7 +4130,7 @@ static int case_token_tool(int how)
             fprintf(stdout, "    the client read %s\n", PMIx_Error_string(reply));
             return CHILD_FAIL;
         }
-        usleep(100000);
+        settle(100000);
         reply = pid_connect_child(ac_token, true, NULL);
         rc = expect_status("a tool in another process on the live rank", reply,
                            PMIX_ERR_EXISTS);
@@ -4074,7 +4152,7 @@ static int case_token_tool(int how)
         return CHILD_FAIL;
     }
     close(sd);
-    usleep(300000);
+    settle(300000);
     if (0 != pmix_ptl_base_token_pid(AC_NSPACE, 0)) {
         fprintf(stdout, "    the tool bound the token to pid %ld\n",
                 (long) pmix_ptl_base_token_pid(AC_NSPACE, 0));
@@ -4273,7 +4351,8 @@ static int case_search_concurrent(void)
         return CHILD_SETUP;
     }
     free(msg);
-    usleep(200000);
+    WAIT_FOR(1 == pmix_ptl_base_waiting_tools());
+    settle(200000);
     /* the tool is being looked for: waiting, and the host not asked */
     if (1 != pmix_ptl_base_waiting_tools() || 0 != ntool_connected) {
         fprintf(stdout, "    the tool's search was not under way\n");
@@ -4333,7 +4412,7 @@ static int case_owner_search(void)
         if (!open_ack(msg, sz, &sd[n])) {
             return CHILD_SETUP;
         }
-        usleep(100000);
+        settle(100000);
     }
     free(msg);
     if (!read_u32(sd[2], &u32)) {
@@ -4379,18 +4458,18 @@ static int case_search_makes_way(void)
     pmix_util_getpid_test_denied = true;
     pmix_ptl_base_legacy_search_test_delay = 1000000;
     /* the owners of both are looked up before the first's process is */
-    pmix_ptl_base_owner_search_test_delay = 300000;
+    pmix_ptl_base_owner_search_test_delay = 600000;
     msg = build_ack(PMIX_TOOL_GIVEN_ID, AC_TOOLNS, 0, "native", &blob, false, &sz);
     if (!open_ack(msg, sz, &sda)) {
         return CHILD_SETUP;
     }
-    usleep(50000);
+    settle(50000);
     if (!open_ack(msg, sz, &sdb)) {
         return CHILD_SETUP;
     }
     free(msg);
     free(blob.bytes);
-    usleep(850000);
+    WAIT_FOR(1 == pmix_list_get_size(&pmix_ptl_base.tool_queue));
     /* the second waits its turn while the first is looked for */
     if (1 != pmix_list_get_size(&pmix_ptl_base.tool_queue)) {
         fprintf(stdout, "    %lu tools wait behind the one looked for\n",
@@ -4435,6 +4514,8 @@ static int case_search_finalize(void)
     }
     pmix_util_getpid_test_denied = true;
     pmix_ptl_base_legacy_search_test_delay = 1000000;
+    /* the owners of all three are looked up before the first's process is */
+    pmix_ptl_base_owner_search_test_delay = 300000;
     msg = build_ack(PMIX_TOOL_NEEDS_ID, "", 0, "native", &blob, false, &sz);
     free(blob.bytes);
     for (n = 0; n < 3; n++) {
@@ -4443,7 +4524,7 @@ static int case_search_finalize(void)
         }
     }
     free(msg);
-    usleep(200000);
+    WAIT_FOR(3 == pmix_ptl_base_waiting_tools());
     if (3 != pmix_ptl_base_waiting_tools() || 0 != ntool_connected) {
         fprintf(stdout, "    the tools' searches were not under way\n");
         return CHILD_SETUP;
@@ -4520,16 +4601,17 @@ static int case_search_gone(void)
     }
     /* were it looked for, it would be taken */
     pmix_util_getpid_test_denied = true;
-    pmix_ptl_base_legacy_search_test_delay = 500000;
+    pmix_ptl_base_legacy_search_test_delay = 1000000;
     msg = build_ack(PMIX_TOOL_NEEDS_ID, "", 0, "native", &blob, false, &sz);
     free(blob.bytes);
     if (!open_ack(msg, sz, &sd)) {
         return CHILD_SETUP;
     }
     free(msg);
-    usleep(200000);
+    settle(200000);
     close(sd);
-    usleep(800000);
+    settle(1300000);
+    WAIT_FOR(0 == pmix_ptl_base_waiting_tools());
     if (0 != ntool_connected || 0 != pmix_ptl_base_waiting_tools()) {
         fprintf(stdout, "    the host was asked about %d tools, and %lu wait\n", ntool_connected,
                 (unsigned long) pmix_ptl_base_waiting_tools());
@@ -4569,7 +4651,7 @@ static int case_host_info(bool tool)
     if (!tool && !read_u32(sd, &index)) {
         return CHILD_FAIL;
     }
-    usleep(200000);
+    settle(200000);
     if (0 != strcmp(host_credtype, "native")) {
         fprintf(stdout, "    the host was given credential type \"%s\"\n", host_credtype);
         return CHILD_FAIL;
@@ -4626,7 +4708,7 @@ static int case_real_ids(bool tool, bool good)
     if (!tool && !read_u32(sd, &index)) {
         return CHILD_FAIL;
     }
-    usleep(200000);
+    settle(200000);
     if (1 != nclient_connected + ntool_connected) {
         return CHILD_FAIL;
     }
@@ -4719,7 +4801,8 @@ static int case_tool_rank_dereg(void)
         return rc;
     }
     /* the host accepted it, so it is told the tool is not connected */
-    usleep(300000);
+    WAIT_FOR(0 != nlost);
+    settle(300000);
     if (1 != nlost || !PMIx_Check_nspace(lost_source.nspace, AC_TCNS)) {
         fprintf(stdout, "    the host was told of %d lost connections\n", nlost);
         return CHILD_FAIL;
@@ -4823,7 +4906,7 @@ static int case_self_named_host_registers(bool other)
     if (CHILD_PASS != rc) {
         return rc;
     }
-    usleep(200000);
+    settle(200000);
     ns = find_ns(AC_JOBNS);
     if (NULL == ns || ns->self_started) {
         fprintf(stdout, "    the host's namespace is %s\n",
@@ -4876,7 +4959,7 @@ static int case_host_named_joins_registered(void)
         return expect_status("a host-named tool whose namespace the host registers", reply,
                              PMIX_SUCCESS);
     }
-    usleep(200000);
+    settle(200000);
     PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
         if (NULL == ns->nspace || 0 != strcmp(ns->nspace, AC_JOBNS)) {
             continue;
@@ -4951,7 +5034,8 @@ static int case_client_rank_dereg(void)
     if (CHILD_PASS != rc) {
         return rc;
     }
-    usleep(300000);
+    WAIT_FOR(0 != nlost);
+    settle(300000);
     if (1 != nlost || !PMIx_Check_nspace(lost_source.nspace, AC_NSPACE)) {
         fprintf(stdout, "    the host was told of %d lost connections\n", nlost);
         return CHILD_FAIL;
@@ -4977,12 +5061,12 @@ static int case_both_waiting(void)
     if (!open_ack(msg, sz, &sd1)) {
         return CHILD_SETUP;
     }
-    usleep(200000);
+    WAIT_FOR(1 == ndeferred);
     if (!open_ack(msg, sz, &sd2)) {
         return CHILD_SETUP;
     }
     free(msg);
-    usleep(300000);
+    settle(300000);
     asked = nclient_connected;
     for (n = 0; n < ndeferred; n++) {
         deferred_cb[n](PMIX_SUCCESS, deferred_cbdata[n]);
@@ -4993,7 +5077,7 @@ static int case_both_waiting(void)
     if (!read_u32(sd2, &r2) || (PMIX_SUCCESS == (pmix_status_t) r2 && !read_u32(sd2, &i2))) {
         return CHILD_FAIL;
     }
-    usleep(200000);
+    settle(200000);
     if (1 != asked) {
         fprintf(stdout, "    the host was asked %d times\n", asked);
         return CHILD_FAIL;
@@ -5075,7 +5159,7 @@ static int case_listener_limit(int which)
     }
     if (2 == which) {
         /* a second unfinished connection pushes out the first */
-        usleep(200000);
+        settle(200000);
         msg = build_ack(PMIX_SIMPLE_CLIENT, AC_NSPACE, 0, "native", NULL, false, &sz);
         if (!open_ack(msg, sz / 2, &sd2)) {
             free(msg);
@@ -5263,7 +5347,7 @@ static int case_tool_counted(void)
         fprintf(stdout, "    the tool was refused: %s\n", PMIx_Error_string(reply));
         return CHILD_FAIL;
     }
-    usleep(200000);
+    settle(200000);
     ns = find_ns(AC_TOOLNS);
     if (NULL == ns || pmix_list_is_empty(&ns->ranks)) {
         return CHILD_SETUP;
@@ -5327,7 +5411,7 @@ static int case_tool_client_retired(void)
         return CHILD_FAIL;
     }
     close(sd1);
-    usleep(300000);
+    settle(300000);
     npeers = rank_peers(AC_NSPACE, 0, &live);
     if (0 != live) {
         free(msg);
@@ -5344,7 +5428,7 @@ static int case_tool_client_retired(void)
         fprintf(stdout, "    the rank's next tool was refused: %s\n", PMIx_Error_string(reply));
         return CHILD_FAIL;
     }
-    usleep(200000);
+    settle(200000);
     npeers = rank_peers(AC_NSPACE, 0, &live);
     if (1 != npeers || 1 != live) {
         fprintf(stdout, "    the rank has %d peers and counts %d live processes\n", npeers,
@@ -5389,7 +5473,7 @@ static int case_same_process(int how)
         fprintf(stdout, "    the first connection was refused: %s\n", PMIx_Error_string(reply));
         return CHILD_FAIL;
     }
-    usleep(100000);
+    settle(100000);
     asked = nclient_connected + ntool_connected;
     if (NULL != (ns = find_ns(nspace))) {
         nlocal = ns->nlocalprocs;
@@ -5403,7 +5487,7 @@ static int case_same_process(int how)
         return CHILD_FAIL;
     }
     /* past the window a lost-connection event is gathered in */
-    usleep(1500000);
+    settle(1500000);
     if (asked != nclient_connected + ntool_connected) {
         fprintf(stdout, "    the host was asked about the second connection\n");
         return CHILD_FAIL;
@@ -5468,7 +5552,7 @@ static int case_same_pid_other_kind(void)
     if (PMIX_SUCCESS != reply || !read_u32(sd1, &index)) {
         return CHILD_SETUP;
     }
-    usleep(100000);
+    settle(100000);
     msg = build_ack(PMIX_TOOL_CLIENT, AC_NSPACE, 0, "native", &blob2, false, &sz);
     reply = send_ack(msg, sz, &sd2);
     free(msg);
@@ -5561,13 +5645,15 @@ static int case_tool_queue(int how)
         return CHILD_SETUP;
     }
     free(msg);
-    usleep(200000);
+    WAIT_FOR(1 == ndeferred_tools);
+    settle(200000);
     msg = build_ack(flag, tns, (3 == how) ? 1 : 0, "native", NULL, false, &sz);
     if (!open_ack(msg, sz, &sd2)) {
         return CHILD_SETUP;
     }
     free(msg);
-    usleep(200000);
+    WAIT_FOR(2 == pmix_ptl_base_waiting_tools());
+    settle(200000);
     if (6 == how) {
         /* a tool the host is to name, asked about at once */
         msg = build_ack(PMIX_TOOL_NEEDS_ID, "", 0, "native", NULL, false, &sz);
@@ -5575,7 +5661,8 @@ static int case_tool_queue(int how)
             return CHILD_SETUP;
         }
         free(msg);
-        usleep(200000);
+        WAIT_FOR(2 == ndeferred_tools);
+        settle(200000);
         nasked = 2;
     }
     if (nasked != ntool_connected || nasked != ndeferred_tools) {
@@ -5628,7 +5715,7 @@ static int case_tool_queue(int how)
     }
     if (5 == how) {
         close(sd2);
-        usleep(200000);
+        settle(200000);
     }
     if (2 == how || 5 == how) {
         answer_tool(0, PMIX_ERR_NO_PERMISSIONS, NULL);
@@ -5645,7 +5732,7 @@ static int case_tool_queue(int how)
         fprintf(stdout, "    the first tool read %s\n", PMIx_Error_string(first));
         return CHILD_FAIL;
     }
-    usleep(200000);
+    settle(200000);
     if (5 == how) {
         if (1 != ntool_connected) {
             fprintf(stdout, "    the host was asked about a tool that had gone\n");
@@ -5692,8 +5779,9 @@ static int case_tool_cap(void)
             return CHILD_SETUP;
         }
         free(msg);
-        usleep(200000);
+        WAIT_FOR(n + 1 == ndeferred_tools);
     }
+    settle(200000);
     if (2 != ntool_connected) {
         fprintf(stdout, "    the host was asked about %d tools, not 2\n", ntool_connected);
         return CHILD_SETUP;
@@ -5729,11 +5817,12 @@ static int case_tool_cap_listener(void)
         return CHILD_SETUP;
     }
     free(msg);
-    usleep(200000);
+    WAIT_FOR(1 == ntool_connected);
+    settle(200000);
     if (1 != ntool_connected || !connect_server(&a)) {
         return CHILD_SETUP;
     }
-    usleep(200000);
+    settle(200000);
     if (!connect_server(&b)) {
         return CHILD_SETUP;
     }
@@ -5787,15 +5876,18 @@ static bool tool_of(uid_t uid, pmix_rank_t rank, pmix_status_t want, int *sd)
     char *msg;
     size_t sz;
     bool ok;
+    size_t waiting;
 
     ack_cred_uid = uid;
     msg = build_ack(PMIX_TOOL_GIVEN_ID, AC_TOOLNS, rank, "native", NULL, false, &sz);
     ack_cred_uid = AC_OWN_UID;
     pmix_util_getid_test_owner = uid;
     if (PMIX_SUCCESS == want) {
+        waiting = pmix_ptl_base_waiting_tools();
         ok = open_ack(msg, sz, sd);
         free(msg);
-        usleep(200000);
+        WAIT_FOR(waiting < pmix_ptl_base_waiting_tools());
+        settle(200000);
         ok = ok && !closes_within(*sd, 100);
     } else {
         ok = (want == send_ack(msg, sz, sd));
@@ -5893,7 +5985,7 @@ static int case_tool_uid_share(void)
     if (PMIX_ERR_NO_PERMISSIONS != reply) {
         return expect_status("the answered tool", reply, PMIX_ERR_NO_PERMISSIONS);
     }
-    usleep(200000);
+    settle(200000);
     if (1 != pmix_ptl_base_waiting_tools_of(ua)) {
         fprintf(stdout, "    with one of its tools answered, uid %lu has %lu waiting\n",
                 (unsigned long) ua, (unsigned long) pmix_ptl_base_waiting_tools_of(ua));
@@ -5909,7 +6001,7 @@ static int case_tool_uid_share(void)
     for (n = 1; n < ndeferred_tools; n++) {
         answer_tool(n, PMIX_ERR_NO_PERMISSIONS, NULL);
     }
-    usleep(300000);
+    settle(300000);
     if (0 != pmix_ptl_base_waiting_tools() || 0 != pmix_ptl_base_waiting_tools_of(ua) ||
         0 != pmix_ptl_base_waiting_tools_of(ub)) {
         fprintf(stdout, "    with every tool answered, %lu wait, %lu of uid %lu and %lu of "
@@ -5991,7 +6083,7 @@ static int case_tool_foreign_reserve(void)
     if (PMIX_ERR_NO_PERMISSIONS != reply) {
         return expect_status("the answered tool", reply, PMIX_ERR_NO_PERMISSIONS);
     }
-    usleep(200000);
+    settle(200000);
     if (5 != pmix_ptl_base.foreign_tools) {
         fprintf(stdout, "    with one foreign tool answered, %lu are counted\n",
                 (unsigned long) pmix_ptl_base.foreign_tools);
@@ -6005,7 +6097,7 @@ static int case_tool_foreign_reserve(void)
     for (n = 1; n < ndeferred_tools; n++) {
         answer_tool(n, PMIX_ERR_NO_PERMISSIONS, NULL);
     }
-    usleep(300000);
+    settle(300000);
     if (0 != pmix_ptl_base_waiting_tools() || 0 != pmix_ptl_base.foreign_tools) {
         fprintf(stdout, "    with every tool answered, %lu wait and %lu are counted foreign\n",
                 (unsigned long) pmix_ptl_base_waiting_tools(),
@@ -6262,9 +6354,9 @@ static int case_pending_bytes(void)
             10 != write(sd[n], bytes, 10)) {
             return CHILD_SETUP;
         }
-        usleep(20000);
+        settle(20000);
     }
-    usleep(200000);
+    settle(200000);
     if (8 * 4096 != pmix_ptl_base.pending_bytes) {
         fprintf(stdout, "    twelve connections hold %lu bytes, not %d within the limit\n",
                 (unsigned long) pmix_ptl_base.pending_bytes, 8 * 4096);
@@ -6299,7 +6391,7 @@ static int case_pending_bytes(void)
         fprintf(stdout, "    the connection that grew was dropped\n");
         return CHILD_FAIL;
     }
-    usleep(100000);
+    settle(100000);
     if (8 * 4096 != pmix_ptl_base.pending_bytes) {
         fprintf(stdout, "    after the newest grew, %lu bytes are held, not %d\n",
                 (unsigned long) pmix_ptl_base.pending_bytes, 8 * 4096);
@@ -6317,7 +6409,7 @@ static int case_pending_bytes(void)
         fprintf(stdout, "    the oldest connection was not dropped to let a client in\n");
         return CHILD_FAIL;
     }
-    usleep(100000);
+    settle(100000);
     if (7 * 4096 != pmix_ptl_base.pending_bytes) {
         fprintf(stdout, "    after the client connected, %lu bytes are held, not %d\n",
                 (unsigned long) pmix_ptl_base.pending_bytes, 7 * 4096);
@@ -6326,7 +6418,7 @@ static int case_pending_bytes(void)
     for (n = 0; n < 12; n++) {
         close(sd[n]);
     }
-    usleep(300000);
+    settle(300000);
     if (0 != pmix_ptl_base.pending_bytes) {
         fprintf(stdout, "    with every connection closed, %lu bytes are held\n",
                 (unsigned long) pmix_ptl_base.pending_bytes);
@@ -6342,7 +6434,7 @@ static int case_pending_bytes(void)
         return CHILD_FAIL;
     }
     close(big);
-    usleep(100000);
+    settle(100000);
     if (0 != pmix_ptl_base.pending_bytes) {
         fprintf(stdout, "    after the large connection, %lu bytes are held\n",
                 (unsigned long) pmix_ptl_base.pending_bytes);
@@ -6384,7 +6476,7 @@ static bool silent_of(uid_t uid, bool payload, int *sd)
             return false;
         }
     }
-    usleep(50000);
+    settle(50000);
     return true;
 }
 
@@ -6471,12 +6563,12 @@ static int case_pending_by_user(void)
     for (n = 0; n < 6; n++) {
         close(sd[n]);
     }
-    usleep(100000);
+    settle(100000);
     for (n = 0; n < 6; n++) {
         if (!connect_server(&sd[n])) {
             return CHILD_SETUP;
         }
-        usleep(50000);
+        settle(50000);
     }
     if (closes_within(first, 100) || closes_within(other, 100)) {
         fprintf(stdout, "    connections over TCP dropped one on the local socket\n");
@@ -6536,7 +6628,7 @@ static int case_pending_bytes_by_user(void)
     for (n = 0; n < 6; n++) {
         close(sd[n]);
     }
-    usleep(200000);
+    settle(200000);
     if (0 != pmix_ptl_base.pending_bytes || !pmix_list_is_empty(&pmix_ptl_base.pending_owners)) {
         fprintf(stdout, "    with every connection closed, %lu bytes and %lu users are "
                         "counted\n",
@@ -6573,7 +6665,7 @@ static int case_offer_not_oldest(void)
         free(msg);
         return CHILD_SETUP;
     }
-    usleep(100000);
+    settle(100000);
     /* B: half a header */
     memset(&hdr, 0, sizeof(hdr));
     hdr.nbytes = 64;
@@ -6582,7 +6674,7 @@ static int case_offer_not_oldest(void)
         free(msg);
         return CHILD_SETUP;
     }
-    usleep(100000);
+    settle(100000);
     /* A's offer, and the server's choice */
     if ((ssize_t) sz != write(sda, msg, sz) || !read_u32(sda, &u32)) {
         free(msg);
@@ -6602,7 +6694,7 @@ static int case_offer_not_oldest(void)
         }
         got += (size_t) rd;
     }
-    usleep(100000);
+    settle(100000);
     /* C, at the cap */
     if (!connect_local(&sdc)) {
         return CHILD_SETUP;
@@ -6682,7 +6774,8 @@ static int case_wait_counts(int how)
         return CHILD_SETUP;
     }
     free(msg);
-    usleep((0 == how) ? 1200000 : 2300000);
+    settle((0 == how) ? 1200000 : 2300000);
+    WAIT_FOR(1 == ntool_connected);
     if (1 != ntool_connected) {
         fprintf(stdout, "    the host was asked about %d tools of one name\n", ntool_connected);
         return CHILD_FAIL;
@@ -6745,7 +6838,7 @@ static int case_host_late(int how)
     if (!open_ack(msg, sz, &sd)) {
         return CHILD_SETUP;
     }
-    usleep(300000);
+    WAIT_FOR(1 == ndeferred + ndeferred_tools);
     if (1 != ndeferred + ndeferred_tools) {
         return CHILD_SETUP;
     }
@@ -6756,7 +6849,7 @@ static int case_host_late(int how)
     if (3 == how || 4 == how) {
         /* the process goes; the host then says yes */
         close(sd);
-        usleep(200000);
+        settle(200000);
         if (tool) {
             answer_tool(0, PMIX_SUCCESS, NULL);
         } else {
@@ -6774,7 +6867,7 @@ static int case_host_late(int how)
         if (!open_ack(msg, sz, &sd2)) {
             return CHILD_SETUP;
         }
-        usleep(300000);
+        settle(300000);
         if (tool) {
             if (1 != ntool_connected) {
                 fprintf(stdout, "    a second tool of the name was put to the host\n");
@@ -6794,7 +6887,7 @@ static int case_host_late(int how)
     free(msg);
     /* past the window a lost-connection event is gathered in: a process
      * that went may only be found gone once it was accepted */
-    usleep(1500000);
+    settle(1500000);
     if (2 == how) {
         if (0 != nlost) {
             fprintf(stdout, "    the host was told of a client it refused\n");
@@ -6802,6 +6895,7 @@ static int case_host_late(int how)
         }
         return CHILD_PASS;
     }
+    WAIT_FOR(0 != nlost);
     if (1 != nlost || !PMIx_Check_nspace(lost_source.nspace, nspace) || 0 != lost_source.rank) {
         fprintf(stdout, "    the host was told of %d lost connections (last %s:%u)\n", nlost,
                 lost_source.nspace, lost_source.rank);
@@ -6855,7 +6949,7 @@ static int case_contract(int mode)
     reply = send_ack(msg, sz, &sd);
     free(msg);
     /* give anything the host's extra answer left queued time to run */
-    usleep(300000);
+    settle(300000);
     switch (mode) {
     case HOST_CALLS_BACK_THEN_ERRS:
         return expect_status("callback, then an error", reply, PMIX_ERR_NO_PERMISSIONS);
@@ -6939,7 +7033,7 @@ static int case_tool_back_unread(void)
     }
     hold_reads_of(AC_TOOLNS);
     close(sd1);
-    usleep(300000);
+    settle(300000);
     reply = send_ack(msg, sz, &sd2);
     free(msg);
     if (PMIX_SUCCESS != reply || PMIX_SUCCESS != (reply = tool_replies(sd2))) {
@@ -6947,7 +7041,7 @@ static int case_tool_back_unread(void)
                 PMIx_Error_string(reply));
         return CHILD_FAIL;
     }
-    usleep(200000);
+    settle(200000);
     ns = find_ns(AC_TOOLNS);
     if (NULL == ns) {
         fprintf(stdout, "    the tool's namespace is not listed\n");
@@ -6995,7 +7089,7 @@ static int case_second(int how)
         close(sd1);
         sd1 = -1;
         /* let the server see it go - or, with its reads held, not */
-        usleep(300000);
+        settle(300000);
     } else if (2 == how && !send_finalize(sd1, index1)) {
         free(msg);
         fprintf(stdout, "    the first connection's finalize was not answered\n");
@@ -7117,17 +7211,20 @@ static void run_case(const char *name, case_fn_t fn)
 typedef struct {
     pmix_event_t ev;
 } progress_hold_t;
+static volatile bool progress_held = false;
 static void hold_progress_cb(int sd, short args, void *cbdata)
 {
     PMIX_HIDE_UNUSED_PARAMS(sd, args, cbdata);
+    progress_held = true;
     usleep(500000);
 }
 static void hold_progress(void)
 {
     static progress_hold_t hold;
 
+    progress_held = false;
     PMIX_THREADSHIFT(&hold, hold_progress_cb);
-    usleep(50000);
+    WAIT_FOR(progress_held);
 }
 
 /* A server finalized while the host decides on a connection tells the
@@ -7166,7 +7263,7 @@ static int finalize_undecided(bool tool, bool late, bool answered)
     }
     if (late) {
         /* the time it was given, and the grace after that */
-        usleep(3500000);
+        settle(3500000);
     }
     if (answered) {
         hold_progress();
@@ -7271,7 +7368,7 @@ static int case_notice_held(int how)
                 return CHILD_FAIL;
             }
         } else {
-            usleep(300000);
+            settle(300000);
             setsockopt(sdA, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
             close(sdA);
         }
@@ -7279,7 +7376,7 @@ static int case_notice_held(int how)
         if (!open_ack(msgA, szA, &sdB)) {
             return CHILD_SETUP;
         }
-        usleep(300000);
+        settle(300000);
         if (1 != ntool_connected) {
             fprintf(stdout, "    the second tool was put to the host before the first was "
                             "answered\n");
@@ -7302,7 +7399,7 @@ static int case_notice_held(int how)
         if (!connect_server(&sdB)) {
             return CHILD_SETUP;
         }
-        usleep(200000);
+        settle(200000);
         /* the second client's request and the host's late yes reach the
          * server together */
         hold_progress();
@@ -7318,7 +7415,7 @@ static int case_notice_held(int how)
         free(msgB);
     }
     /* past the window a lost-connection event is gathered in */
-    usleep(1500000);
+    settle(1500000);
     if (2 != how && PMIX_SUCCESS != reply) {
         fprintf(stdout, "    the second tool read %s\n", PMIx_Error_string(reply));
         return CHILD_FAIL;
@@ -7376,7 +7473,7 @@ static int case_second_fails(void)
     if (PMIX_SUCCESS != reply || !read_u32(sd1, &index)) {
         return CHILD_SETUP;
     }
-    usleep(100000);
+    settle(100000);
     /* the new connection's request and its reset reach the server together */
     hold_progress();
     if (!open_ack(msg, sz, &sd2)) {
@@ -7385,7 +7482,7 @@ static int case_second_fails(void)
     free(msg);
     setsockopt(sd2, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
     close(sd2);
-    usleep(1500000);
+    settle(1500000);
     if (0 != nlost) {
         fprintf(stdout, "    the host was told of %d lost connections\n", nlost);
         return CHILD_FAIL;
@@ -7421,7 +7518,7 @@ static int case_stale_peerid_cleared(void)
     pmix_rank_info_t *info;
     char *msg;
     size_t sz;
-    int sd = -1, n;
+    int sd = -1, far, n;
     uint32_t index;
     pmix_status_t reply;
 
@@ -7438,7 +7535,7 @@ static int case_stale_peerid_cleared(void)
     }
     close(sd);
     sd = -1;
-    usleep(300000);
+    settle(300000);
     ns = find_ns(AC_NSPACE);
     info = (NULL == ns) ? NULL : (pmix_rank_info_t *) pmix_list_get_first(&ns->ranks);
     if (NULL == info) {
@@ -7458,18 +7555,30 @@ static int case_stale_peerid_cleared(void)
     }
     free(msg);
     free(blob.bytes);
-    usleep(300000);
+    WAIT_FOR(0 != ndeferred);
     if (0 == ndeferred) {
         fprintf(stdout, "    the host was not asked about the reconnect\n");
         return CHILD_FAIL;
     }
+    far = server_end(sd);
+    if (0 > far) {
+        return CHILD_SETUP;
+    }
     setsockopt(sd, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
     close(sd);
     sd = -1;
+    /* the reset may take a moment to get there. An answer before it does
+     * has the client accepted, and then lost: the rank is right to point at
+     * its slot then */
+    WAIT_FOR(pmix_ptl_base_sd_closed(far));
+    if (!pmix_ptl_base_sd_closed(far)) {
+        fprintf(stdout, "    the reset did not reach the server\n");
+        return CHILD_SETUP;
+    }
     for (n = 0; n < ndeferred; n++) {
         deferred_cb[n](PMIX_SUCCESS, deferred_cbdata[n]);
     }
-    usleep(500000);
+    settle(500000);
     if (-1 != info->peerid) {
         fprintf(stdout, "    the rank still points at slot %d after a failed reconnect\n",
                 info->peerid);
@@ -7504,7 +7613,7 @@ static int case_remove_client_foreign(void)
     if (PMIX_SUCCESS != reply || PMIX_SUCCESS != tool_replies(sd)) {
         return CHILD_SETUP;
     }
-    usleep(200000);
+    settle(200000);
     for (n = 0; n < pmix_server_globals.clients.size; n++) {
         pmix_peer_t *pr = (pmix_peer_t *) pmix_pointer_array_get_item(&pmix_server_globals.clients,
                                                                       n);
@@ -7529,7 +7638,7 @@ static int case_remove_client_foreign(void)
     info->peerid = slot;
     PMIX_LOAD_NSPACE(nsname, AC_NSPACE);
     PMIx_server_deregister_nspace(nsname, NULL, NULL);
-    usleep(500000);
+    settle(500000);
     if (tool != (pmix_peer_t *) pmix_pointer_array_get_item(&pmix_server_globals.clients, slot) ||
         tool->finalized || tool->closed || 0 > tool->sd) {
         fprintf(stdout, "    the tool's connection was disturbed by deregistering the client\n");
@@ -7560,12 +7669,12 @@ static int case_finalizing_holds(void)
     if (PMIX_SUCCESS != reply || !read_u32(sd1, &index1)) {
         return CHILD_SETUP;
     }
-    usleep(100000);
+    settle(100000);
     /* the finalize, which the host holds */
     if (!send_finalize_request(sd1, index1)) {
         return CHILD_SETUP;
     }
-    usleep(200000);
+    settle(200000);
     /* the same process connects again */
     reply = send_ack(msg, sz, &sd2);
     free(msg);
@@ -7575,9 +7684,9 @@ static int case_finalizing_holds(void)
     }
     /* the host answers the finalize */
     finalize_cb(PMIX_SUCCESS, finalize_cbdata);
-    usleep(200000);
+    settle(200000);
     close(sd1);
-    usleep(300000);
+    settle(300000);
     ns = find_ns(AC_NSPACE);
     if (NULL == ns || ns->nfinalized != ns->nlocalprocs) {
         fprintf(stdout, "    the job counts %zu finalized of %zu local processes\n",
@@ -7587,7 +7696,7 @@ static int case_finalizing_holds(void)
     PMIX_RETAIN(ns);
     PMIX_LOAD_NSPACE(nsname, AC_NSPACE);
     PMIx_server_deregister_nspace(nsname, NULL, NULL);
-    usleep(300000);
+    settle(300000);
     if (!ns->local_app_fini_fired) {
         fprintf(stdout, "    every local process finalizing was not noticed\n");
         return CHILD_FAIL;
