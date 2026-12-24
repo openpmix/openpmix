@@ -355,17 +355,12 @@ static void prevcon(pmix_peer_events_info_t *p)
     /* the default-handler registration path never assigns this one, so
      * the constructor is where it gets its value */
     p->enviro_events = false;
-    p->affected = NULL;
-    p->naffected = 0;
     p->regid = 0;
 }
 static void prevdes(pmix_peer_events_info_t *p)
 {
     if (NULL != p->peer) {
         PMIX_RELEASE(p->peer);
-    }
-    if (NULL != p->affected) {
-        PMIX_PROC_FREE(p->affected, p->naffected);
     }
 }
 PMIX_CLASS_INSTANCE(pmix_peer_events_info_t,

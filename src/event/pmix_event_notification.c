@@ -1660,9 +1660,10 @@ static void _notify_client_event(int sd, short args, void *cbdata)
                     if (matched) {
                         continue;
                     }
-                    /* Deliberately NOT filtered on pr->affected here. That
-                     * array is the affected-proc restriction carried by one
-                     * registration *message*, and a peer's handlers do not
+                    /* Deliberately NOT filtered on affected procs here, and
+                     * they are not kept with the registration. Such a
+                     * restriction is carried by one registration *message*,
+                     * and a peer's handlers do not
                      * agree on it: _add_hdlr sends a message only when a
                      * code is new to us or the handler carries directives,
                      * so a handler registered later for an already-active
@@ -1678,9 +1679,8 @@ static void _notify_client_event(int sd, short args, void *cbdata)
                      * the affected-proc and source-range restrictions per
                      * handler in pmix_invoke_local_event_hdlr, which is the
                      * only place that knows what each handler asked for.
-                     * pmix_peer_events_info_t still records what the message
-                     * said - it is what _check_cached_events replays
-                     * against - it just does not gate delivery. */
+                     * _check_cached_events does go by what the message
+                     * said, for the one handler it replays to. */
                     /* An event with targets goes to the peers it names. A
                      * tool also sends it to the tools attached to it. */
                     targeted = false;
@@ -2019,6 +2019,8 @@ bool pmix_notify_check_affected(pmix_proc_t *interested, size_t ninterested, pmi
                                 size_t naffected)
 {
     size_t m, n;
+    pmix_proc_set_t set;
+    bool found = false;
 
     /* if they didn't restrict their interests, then accept it */
     if (NULL == interested) {
@@ -2027,6 +2029,24 @@ bool pmix_notify_check_affected(pmix_proc_t *interested, size_t ninterested, pmi
     /* if we weren't given the affected procs, then accept it */
     if (NULL == affected) {
         return true;
+    }
+    /* do not compare each with each if there are many of both */
+    if (16 < naffected && 256 < ninterested &&
+        PMIX_SUCCESS == pmix_proc_set_init(&set, naffected, true)) {
+        for (n = 0; n < naffected; n++) {
+            if (PMIX_SUCCESS != pmix_proc_set_add(&set, affected[n].nspace, affected[n].rank, n)) {
+                break;
+            }
+        }
+        if (n == naffected) {
+            for (m = 0; m < ninterested && !found; m++) {
+                found = pmix_proc_set_match(&set, interested[m].nspace, interested[m].rank,
+                                            NULL);
+            }
+            pmix_proc_set_fini(&set);
+            return found;
+        }
+        pmix_proc_set_fini(&set);
     }
     /* check if the two overlap */
     for (n = 0; n < naffected; n++) {

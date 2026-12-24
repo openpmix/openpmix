@@ -792,16 +792,6 @@ pmix_status_t pmix_server_register_events(pmix_peer_t *peer, pmix_buffer_t *buf,
         PMIX_RETAIN(peer);
         prev->peer = peer;
         prev->regid = regid;
-        if (NULL != affected) {
-            PMIX_PROC_CREATE(prev->affected, naffected);
-            if (NULL == prev->affected) {
-                PMIX_RELEASE(prev);
-                rc = PMIX_ERR_NOMEM;
-                goto cleanup;
-            }
-            prev->naffected = naffected;
-            memcpy(prev->affected, affected, naffected * sizeof(pmix_proc_t));
-        }
         pmix_list_append(&reginfo->peers, &prev->super);
         /* fall through rather than returning here: a default handler must
          * still be given any matching notification already sitting in the
@@ -835,16 +825,6 @@ pmix_status_t pmix_server_register_events(pmix_peer_t *peer, pmix_buffer_t *buf,
             PMIX_RETAIN(peer);
             prev->peer = peer;
             prev->regid = regid;
-            if (NULL != affected) {
-                PMIX_PROC_CREATE(prev->affected, naffected);
-                if (NULL == prev->affected) {
-                    PMIX_RELEASE(prev);
-                    rc = PMIX_ERR_NOMEM;
-                    goto cleanup;
-                }
-                prev->naffected = naffected;
-                memcpy(prev->affected, affected, naffected * sizeof(pmix_proc_t));
-            }
             prev->enviro_events = enviro_events;
             pmix_list_append(&reginfo->peers, &prev->super);
         } else {
@@ -864,16 +844,6 @@ pmix_status_t pmix_server_register_events(pmix_peer_t *peer, pmix_buffer_t *buf,
             PMIX_RETAIN(peer);
             prev->peer = peer;
             prev->regid = regid;
-            if (NULL != affected) {
-                PMIX_PROC_CREATE(prev->affected, naffected);
-                if (NULL == prev->affected) {
-                    PMIX_RELEASE(prev);
-                    rc = PMIX_ERR_NOMEM;
-                    goto cleanup;
-                }
-                prev->naffected = naffected;
-                memcpy(prev->affected, affected, naffected * sizeof(pmix_proc_t));
-            }
             prev->enviro_events = enviro_events;
             pmix_list_append(&rptr->peers, &prev->super);
         }

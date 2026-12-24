@@ -22,6 +22,7 @@
 
 #include "pmix.h"
 #include "src/util/pmix_argv.h"
+#include "test/unit/cost.h"
 
 static int npass = 0;
 static int nfail = 0;
@@ -444,6 +445,78 @@ static void test_insert_empty_source(void)
 
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* PMIx_Argv_split of every arrangement of delimiters, and of many       */
+/* ------------------------------------------------------------------ */
+
+static bool split_is(const char *str, bool empties)
+{
+    char **got, *copy, *p, *next;
+    size_t n = 0;
+    bool ok = true;
+
+    got = empties ? PMIx_Argv_split_with_empty(str, ',') : PMIx_Argv_split(str, ',');
+    copy = strdup(str);
+    /* nothing follows a delimiter that ends the string */
+    for (p = copy; ok && '\0' != *p; p = next) {
+        next = strchr(p, ',');
+        if (NULL == next) {
+            next = p + strlen(p);
+        } else {
+            *next++ = '\0';
+        }
+        if (empties || '\0' != *p) {
+            ok = NULL != got && NULL != got[n] && 0 == strcmp(got[n], p);
+            ++n;
+        }
+    }
+    ok = ok && (0 == n ? NULL == got : NULL != got && NULL == got[n]);
+    PMIx_Argv_free(got);
+    free(copy);
+    return ok;
+}
+
+static void split_many(size_t n, void *arg)
+{
+    char *str = (char *) malloc(2 * n + 1);
+    char **got;
+    size_t i;
+
+    PMIX_HIDE_UNUSED_PARAMS(arg);
+    for (i = 0; i < n; i++) {
+        str[2 * i] = 'a';
+        str[2 * i + 1] = ',';
+    }
+    str[2 * n] = '\0';
+    got = PMIx_Argv_split(str, ',');
+    PMIx_Argv_free(got);
+    free(str);
+}
+
+static void test_split_all(void)
+{
+    char str[8], big[2048];
+    size_t len, n, i, v;
+    bool ok = true;
+
+    for (len = 0; len < 7; len++) {
+        for (n = 0; n < (size_t) 1 << len; n++) {
+            for (i = 0, v = n; i < len; i++, v >>= 1) {
+                str[i] = (1 == (v & 1)) ? ',' : 'a' + (char) i;
+            }
+            str[len] = '\0';
+            ok = ok && split_is(str, false) && split_is(str, true);
+        }
+    }
+    report("split: every short string of letters and delimiters", ok);
+    memset(big, 'x', sizeof(big));
+    big[700] = ',';
+    big[sizeof(big) - 1] = '\0';
+    report("split: long arguments", split_is(big, false) && split_is(big, true));
+    report("split: the cost follows the number of arguments",
+           cost_follows_input("split", split_many, 2000, NULL));
+}
+
 int main(int argc, char **argv)
 {
     PMIX_HIDE_UNUSED_PARAMS(argc, argv);
@@ -482,6 +555,8 @@ int main(int argc, char **argv)
 
     test_append_unique_idx_new();
     test_append_unique_idx_duplicate();
+
+    test_split_all();
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
     return (nfail > 0) ? 1 : 0;

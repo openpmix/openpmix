@@ -574,6 +574,165 @@ static void test_job_entry(void)
     PMIx_server_deregister_nspace(proc.nspace, NULL, NULL);
 }
 
+/* --- a rank that calls again before the connect is complete ---
+ *
+ * What a rank has committed goes to the host with the connect. Each call
+ * of the rank is answered, but its data is given once. The job here has
+ * two processes on this node and only one is registered, so the connect
+ * waits while the first calls. */
+#define RPT_NS "connect.ut.repeat"
+
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    size_t ncalls;
+    size_t nparked;  /* calls waiting on the tracker */
+    size_t nentries; /* PMIX_PROC_INFO_ARRAY entries on it */
+    bool newest;     /* the entry has the last value committed */
+    pmix_status_t status;
+} rpt_req_t;
+
+/* the peer commits a value of a key it may have committed before */
+static pmix_status_t publish(pmix_peer_t *peer, const char *text)
+{
+    pmix_scope_t scope = PMIX_GLOBAL;
+    pmix_buffer_t buf, bkt;
+    pmix_kval_t kv;
+    pmix_value_t val;
+    pmix_status_t rc;
+
+    PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+    PMIX_CONSTRUCT(&bkt, pmix_buffer_t);
+    PMIX_VALUE_LOAD(&val, text, PMIX_STRING);
+    kv.key = (char *) "connect.ut.endpt";
+    kv.value = &val;
+    PMIX_BFROPS_PACK(rc, peer, &buf, &scope, 1, PMIX_SCOPE);
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, peer, &bkt, &kv, 1, PMIX_KVAL);
+    }
+    if (PMIX_SUCCESS == rc) {
+        PMIX_BFROPS_PACK(rc, peer, &buf, &bkt, 1, PMIX_BUFFER);
+    }
+    if (PMIX_SUCCESS == rc) {
+        rc = pmix_server_commit(peer, &buf);
+    }
+    PMIX_VALUE_DESTRUCT(&val);
+    PMIX_DESTRUCT(&bkt);
+    PMIX_DESTRUCT(&buf);
+    return rc;
+}
+
+static void do_repeat(int sd, short args, void *cbdata)
+{
+    rpt_req_t *r = (rpt_req_t *) cbdata;
+    pmix_namespace_t *ns, *nptr = NULL;
+    pmix_server_trkr_t *trk;
+    pmix_server_caddy_t *cd;
+    pmix_buffer_t buf;
+    pmix_peer_t *peer;
+    pmix_proc_t proc;
+    size_t n, nprocs = 1, ninfo = 0;
+    const pmix_info_t *own;
+    pmix_status_t rc;
+
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (0 == strcmp(ns->nspace, RPT_NS)) {
+            nptr = ns;
+        }
+    }
+    if (NULL == nptr || 0 == pmix_list_get_size(&nptr->ranks)) {
+        r->status = PMIX_ERR_NOT_FOUND;
+        PMIX_WAKEUP_THREAD(&r->lock);
+        return;
+    }
+    nptr->compat = pmix_globals.mypeer->nptr->compat;
+    peer = PMIX_NEW(pmix_peer_t);
+    PMIX_RETAIN(nptr);
+    peer->nptr = nptr;
+    peer->info = (pmix_rank_info_t *) pmix_list_get_first(&nptr->ranks);
+    PMIX_RETAIN(peer->info);
+    memcpy(&peer->proc_type, &pmix_globals.mypeer->proc_type, sizeof(pmix_proc_type_t));
+
+    rc = publish(peer, "endpoint 0");
+    PMIX_LOAD_PROCID(&proc, RPT_NS, PMIX_RANK_WILDCARD);
+    for (n = 0; PMIX_SUCCESS == rc && n < r->ncalls; n++) {
+        if (r->ncalls == n + 1) {
+            /* it has more to share by its last call, as a process that was
+             * lost and started again does */
+            rc = publish(peer, "endpoint 1");
+            if (PMIX_SUCCESS != rc) {
+                break;
+            }
+        }
+        PMIX_CONSTRUCT(&buf, pmix_buffer_t);
+        PMIX_BFROPS_PACK(rc, peer, &buf, &nprocs, 1, PMIX_SIZE);
+        if (PMIX_SUCCESS == rc) {
+            PMIX_BFROPS_PACK(rc, peer, &buf, &proc, 1, PMIX_PROC);
+        }
+        if (PMIX_SUCCESS == rc) {
+            PMIX_BFROPS_PACK(rc, peer, &buf, &ninfo, 1, PMIX_SIZE);
+        }
+        if (PMIX_SUCCESS == rc) {
+            cd = PMIX_NEW(pmix_server_caddy_t);
+            PMIX_RETAIN(peer);
+            cd->peer = peer;
+            rc = pmix_server_connect(cd, &buf, op_stub);
+            if (PMIX_SUCCESS != rc) {
+                PMIX_RELEASE(cd);
+            }
+        }
+        PMIX_DESTRUCT(&buf);
+    }
+    trk = pmix_server_get_tracker(NULL, &proc, 1, PMIX_CONNECTNB_CMD);
+    if (NULL != trk) {
+        r->nparked = pmix_list_get_size(&trk->local_cbs);
+        r->nentries = count_key(trk->info, trk->ninfo, PMIX_PROC_INFO_ARRAY);
+        for (n = 0; n < trk->ninfo; n++) {
+            if (PMIX_CHECK_KEY(&trk->info[n], PMIX_PROC_INFO_ARRAY)) {
+                own = (const pmix_info_t *) trk->info[n].value.data.darray->array;
+                r->newest = 2 == trk->info[n].value.data.darray->size &&
+                            0 == strcmp("endpoint 1", own[1].value.data.string);
+            }
+        }
+        pmix_list_remove_item(&pmix_server_globals.collectives, &trk->super);
+        PMIX_RELEASE(trk);
+    }
+    PMIX_RELEASE(peer);
+    r->status = rc;
+    PMIX_WAKEUP_THREAD(&r->lock);
+}
+
+static void test_repeat(void)
+{
+    rpt_req_t req;
+    pmix_proc_t proc;
+    pmix_info_t info;
+    uint32_t size = 2;
+    pmix_status_t rc;
+
+    PMIX_LOAD_PROCID(&proc, RPT_NS, 0);
+    PMIX_INFO_LOAD(&info, PMIX_JOB_SIZE, &size, PMIX_UINT32);
+    rc = PMIx_server_register_nspace(proc.nspace, 2, &info, 1, NULL, NULL);
+    if (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) {
+        rc = PMIx_server_register_client(&proc, geteuid(), getegid(), NULL, NULL, NULL);
+    }
+    report("a job with a process still to register",
+           PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc);
+    memset(&req, 0, sizeof(req));
+    PMIX_CONSTRUCT_LOCK(&req.lock);
+    req.ncalls = 5;
+    connect_calls = 0;
+    PMIX_THREADSHIFT(&req, do_repeat);
+    PMIX_WAIT_THREAD(&req.lock);
+    PMIX_DESTRUCT_LOCK(&req.lock);
+    report("a rank's calls all wait for the connect",
+           PMIX_SUCCESS == req.status && 0 == connect_calls && 5 == req.nparked);
+    report("and its data is on it once", 1 == req.nentries);
+    report("as it was at its last call", req.newest);
+    PMIx_server_deregister_nspace(proc.nspace, NULL, NULL);
+}
+
 /* --- what a connect reply holds ---
  *
  * The reply carries a blob for each namespace, led by its name, which the
@@ -878,6 +1037,7 @@ int main(int argc, char **argv)
     }
 
     test_job_entry();
+    test_repeat();
     test_reply();
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);

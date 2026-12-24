@@ -35,7 +35,7 @@ util_keyval_LDFLAGS = $(PMIX_PKG_CONFIG_LDFLAGS)
 util_keyval_LDADD = \
     $(top_builddir)/src/libpmix.la
 
-util_hash_SOURCES = util_hash.c
+util_hash_SOURCES = util_hash.c ../cost.h
 util_hash_LDFLAGS = $(PMIX_PKG_CONFIG_LDFLAGS)
 util_hash_LDADD = \
     $(top_builddir)/src/libpmix.la

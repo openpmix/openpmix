@@ -49,7 +49,45 @@
 #    include <sys/user.h>
 #endif
 
-/* Collect a device identifier into the caller's argv.
+static pmix_status_t add_name(pmix_pstat_names_t *names, const char *name)
+{
+    uint64_t key;
+    size_t size;
+    char **tmp;
+    void *val;
+
+    if (NULL == names->seen) {
+        names->seen = PMIX_NEW(pmix_hash_table_t);
+        if (NULL == names->seen) {
+            return PMIX_ERR_NOMEM;
+        }
+        pmix_hash_table_init(names->seen, 16);
+        names->seed = ((uint64_t) pmix_util_hash_seed(names) << 32) |
+                      pmix_util_hash_seed(names->seen);
+    }
+    key = pmix_util_hash_string(names->seed, name);
+    if (PMIX_SUCCESS == pmix_hash_table_get_value_uint64(names->seen, key, &val)) {
+        return PMIX_SUCCESS;
+    }
+    if (names->n + 1 >= names->size) {
+        size = 2 * names->size + 8;
+        tmp = (char **) realloc(names->names, size * sizeof(char *));
+        if (NULL == tmp) {
+            return PMIX_ERR_NOMEM;
+        }
+        names->names = tmp;
+        names->size = size;
+    }
+    names->names[names->n] = strdup(name);
+    names->names[names->n + 1] = NULL;
+    if (NULL == names->names[names->n]) {
+        return PMIX_ERR_NOMEM;
+    }
+    ++names->n;
+    return pmix_hash_table_set_value_uint64(names->seen, key, names->names);
+}
+
+/* Collect a device identifier.
  *
  * The info array these helpers walk is the data array carried inside the
  * caller's monitor value, and for a request that arrived from a client
@@ -59,7 +97,7 @@
  * and reading data.string out of a value the sender typed as, say,
  * PMIX_SIZE reinterprets an integer as a pointer and hands it to strdup.
  */
-static void collect_id(char ***argv, const pmix_info_t *info, bool *logged)
+static void collect_id(pmix_pstat_names_t *names, const pmix_info_t *info, bool *logged)
 {
     pmix_status_t rc;
 
@@ -72,7 +110,7 @@ static void collect_id(char ***argv, const pmix_info_t *info, bool *logged)
          * repeated ID must not make the device appear twice in the
          * results. The op's process targets are deduplicated the same
          * way, by pid (pmix_pstat_base_targets) */
-        rc = PMIx_Argv_append_unique_nosize(argv, info->value.data.string);
+        rc = add_name(names, info->value.data.string);
     }
     /* at most one diagnostic per request. PMIX_ERROR_LOG writes to stream 0,
      * which is never off, and the array being walked is caller-supplied -
@@ -121,7 +159,7 @@ void pmix_pstat_parse_procstats(pmix_procstats_t *pst,
     }
 }
 
-void pmix_pstat_parse_dkstats(char ***disks, pmix_dkstats_t *dkst,
+void pmix_pstat_parse_dkstats(pmix_pstat_names_t *disks, pmix_dkstats_t *dkst,
                               pmix_info_t *info, size_t sz)
 {
     size_t n;
@@ -172,7 +210,7 @@ void pmix_pstat_parse_dkstats(char ***disks, pmix_dkstats_t *dkst,
     }
 }
 
-void pmix_pstat_parse_netstats(char ***nets, pmix_netstats_t *netst,
+void pmix_pstat_parse_netstats(pmix_pstat_names_t *nets, pmix_netstats_t *netst,
                                pmix_info_t *info, size_t sz)
 {
     size_t n;
@@ -527,6 +565,7 @@ static bool recorded_pid(const pmix_proc_t *name, pid_t *pid)
 typedef struct {
     pmix_list_t *list;
     pmix_hash_table_t index;
+    pmix_proc_set_t named;  /* the procs the request has named so far */
 } target_set_t;
 
 /* no pid is negative but the -1, whose key is the owner's */
@@ -559,6 +598,17 @@ static pmix_status_t add_target(target_set_t *targets, const pmix_proc_t *name, 
     t->owner = owner;
     pmix_list_append(targets->list, &t->super);
     return PMIX_SUCCESS;
+}
+
+/* Is this proc named for the first time? The set keeps the address of the
+ * name, which the request holds until its sample has been taken */
+static bool named_first(target_set_t *targets, const pmix_proc_t *proc, pmix_status_t *rc)
+{
+    if (pmix_proc_set_has(&targets->named, proc->nspace, proc->rank, NULL)) {
+        return false;
+    }
+    *rc = pmix_proc_set_add(&targets->named, proc->nspace, proc->rank, 0);
+    return true;
 }
 
 /* one PMIx process of this node, at the pid its host recorded - skipped
@@ -638,6 +688,12 @@ static pmix_status_t get_targets(const pmix_proc_t *requestor, const pmix_info_t
             procs = (pmix_proc_t *) directives[n].value.data.darray->array;
             sz = directives[n].value.data.darray->size;
             for (m = 0; m < sz; m++) {
+                if (!named_first(targets, &procs[m], &rc)) {
+                    continue;
+                }
+                if (PMIX_SUCCESS != rc) {
+                    return rc;
+                }
                 nptr = find_nspace(procs[m].nspace);
                 if (NULL == nptr) {
                     /* not a job of this node's - the host covers others */
@@ -735,7 +791,11 @@ pmix_status_t pmix_pstat_base_targets(const pmix_proc_t *requestor,
     PMIX_LIST_FOREACH (t, targets, pmix_pstat_target_t) {
         (void) pmix_hash_table_set_value_uint64(&set.index, target_key(t->pid, t->owner), t);
     }
-    rc = get_targets(requestor, directives, ndirs, &set);
+    rc = pmix_proc_set_init(&set.named, 0, false);
+    if (PMIX_SUCCESS == rc) {
+        rc = get_targets(requestor, directives, ndirs, &set);
+        pmix_proc_set_fini(&set.named);
+    }
     PMIX_DESTRUCT(&set.index);
     return rc;
 }

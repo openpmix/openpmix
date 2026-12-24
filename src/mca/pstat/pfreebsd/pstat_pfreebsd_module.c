@@ -830,7 +830,7 @@ static pmix_status_t collect(pmix_pstat_op_t *op, void *answer)
         }
         if (0 != memcmp(&op->netstats, &znet, sizeof(pmix_netstats_t))) {
             nettaken = true;
-            rc = net_stat(ilist, op->nets, &op->netstats);
+            rc = net_stat(ilist, op->nets.names, &op->netstats);
             if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
                 PMIx_Info_list_release(ilist);
                 return rc;
@@ -838,7 +838,7 @@ static pmix_status_t collect(pmix_pstat_op_t *op, void *answer)
         }
         if (0 != memcmp(&op->dkstats, &zdk, sizeof(pmix_dkstats_t))) {
             dktaken = true;
-            rc = disk_stat(ilist, op->disks, &op->dkstats);
+            rc = disk_stat(ilist, op->disks.names, &op->dkstats);
             if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
                 PMIx_Info_list_release(ilist);
                 return rc;
@@ -862,7 +862,7 @@ static pmix_status_t collect(pmix_pstat_op_t *op, void *answer)
 
     // check for net stats
     if (!nettaken && 0 != memcmp(&op->netstats, &znet, sizeof(pmix_netstats_t))) {
-        rc = net_stat(answer, op->nets, &op->netstats);
+        rc = net_stat(answer, op->nets.names, &op->netstats);
         if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
             return rc;
         }
@@ -870,7 +870,7 @@ static pmix_status_t collect(pmix_pstat_op_t *op, void *answer)
 
     // check for disk stats
     if (!dktaken && 0 != memcmp(&op->dkstats, &zdk, sizeof(pmix_dkstats_t))) {
-        rc = disk_stat(answer, op->disks, &op->dkstats);
+        rc = disk_stat(answer, op->disks.names, &op->dkstats);
         if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
             return rc;
         }

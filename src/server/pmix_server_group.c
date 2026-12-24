@@ -75,8 +75,6 @@ typedef struct {
     int grpop;              // the group operation being tracked
     pmix_event_t ev;
     bool event_active;
-    pmix_proc_t *pcs;
-    size_t npcs;
     pmix_info_t *info;
     size_t ninfo;
     pmix_list_t mbrs;  // list of grp_trk_t - one per participant call; its
@@ -128,8 +126,6 @@ static void gbcon(grp_block_t *p)
     p->id = NULL;
     p->grpop = PMIX_GROUP_NONE;
     p->event_active = false;
-    p->pcs = NULL;
-    p->npcs = 0;
     p->info = NULL;
     p->ninfo = 0;
     PMIX_CONSTRUCT(&p->mbrs, pmix_list_t);
@@ -159,9 +155,6 @@ static void gbdes(grp_block_t *p)
     }
     if (NULL != p->id) {
         free(p->id);
-    }
-    if (NULL != p->pcs) {
-        PMIX_PROC_FREE(p->pcs, p->npcs);
     }
     if (NULL != p->info) {
         PMIX_INFO_FREE(p->info, p->ninfo);
@@ -1545,7 +1538,7 @@ static void grp_set_participants(grp_block_t *blk, pmix_info_t **info, size_t *n
 static pmix_status_t aggregate_info(grp_block_t *blk)
 {
     grp_trk_t *trk;
-    pmix_list_t ilist, nmlist, plist;
+    pmix_list_t ilist, nmlist;
     size_t n, m, j, k, niptr;
     pmix_info_t *iptr;
     bool found, nmfound;
@@ -1557,33 +1550,8 @@ static pmix_status_t aggregate_info(grp_block_t *blk)
 
     // only keep unique entries
     PMIX_CONSTRUCT(&ilist, pmix_list_t);
-    PMIX_CONSTRUCT(&plist, pmix_list_t);
 
     PMIX_LIST_FOREACH(trk, &blk->mbrs, grp_trk_t) {
-        // aggregate procs
-        for (n=0; n < trk->npcs; n++) {
-            found = false;
-            for (m=0; m < blk->npcs; m++) {
-                if (PMIX_CHECK_PROCID(&trk->pcs[n], &blk->pcs[m])) {
-                    found = true;
-                    // preserve WILDCARD rank
-                    if (PMIX_RANK_WILDCARD == trk->pcs[n].rank) {
-                        blk->pcs[m].rank = PMIX_RANK_WILDCARD;
-                    }
-                    break;
-                }
-            }
-            if (!found) {
-                nm = PMIX_NEW(pmix_proclist_t);
-                if (NULL == nm) {
-                    rc = PMIX_ERR_NOMEM;
-                    PMIX_ERROR_LOG(rc);
-                    goto bailout;
-                }
-                memcpy(&nm->proc, &trk->pcs[n], sizeof(pmix_proc_t));
-                pmix_list_append(&plist, &nm->super);
-            }
-        }
         // aggregate info structs
         for (n=0; n < trk->ninfo; n++) {
             found = false;
@@ -1705,28 +1673,6 @@ static pmix_status_t aggregate_info(grp_block_t *blk)
             }
         }
     }
-    if (0 < pmix_list_get_size(&plist)) {
-        m = blk->npcs + pmix_list_get_size(&plist);
-        PMIX_PROC_CREATE(tmp, m);
-        if (NULL == tmp) {
-            rc = PMIX_ERR_NOMEM;
-            PMIX_ERROR_LOG(rc);
-            goto bailout;
-        }
-        if (NULL != blk->pcs) {
-            memcpy(tmp, blk->pcs, blk->npcs * sizeof(pmix_proc_t));
-        }
-        n = blk->npcs;
-        PMIX_LIST_FOREACH(nm, &plist, pmix_proclist_t) {
-            memcpy(&tmp[n], &nm->proc, sizeof(pmix_proc_t));
-            n++;
-        }
-        if (NULL != blk->pcs) {
-            PMIX_PROC_FREE(blk->pcs, blk->npcs);
-        }
-        blk->pcs = tmp;
-        blk->npcs = m;
-    }
     if (0 < pmix_list_get_size(&ilist)) {
         niptr = blk->ninfo + pmix_list_get_size(&ilist);
         PMIX_INFO_CREATE(iptr, niptr);
@@ -1749,15 +1695,10 @@ static pmix_status_t aggregate_info(grp_block_t *blk)
         /* cleanup */
     }
     PMIX_LIST_DESTRUCT(&ilist);
-    PMIX_LIST_DESTRUCT(&plist);
     return PMIX_SUCCESS;
 
 bailout:
-    /* both scratch lists have to come down on the error paths too - the
-     * bootstrap-mismatch returns used to drop only ilist and leak every
-     * proc entry accumulated in plist */
     PMIX_LIST_DESTRUCT(&ilist);
-    PMIX_LIST_DESTRUCT(&plist);
     return rc;
 }
 

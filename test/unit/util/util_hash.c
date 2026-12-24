@@ -31,6 +31,7 @@
 #include "src/class/pmix_list.h"
 #include "src/mca/bfrops/bfrops_types.h"
 #include "src/util/pmix_hash.h"
+#include "test/unit/cost.h"
 
 static int npass = 0;
 static int nfail = 0;
@@ -588,6 +589,261 @@ static void test_job_keys_released(void)
            UINT32_MAX == key_id("unit.kr.job.key"));
 }
 
+/* ------------------------------------------------------------------ */
+/* the index of a rank with many values                                */
+/* ------------------------------------------------------------------ */
+
+/* an allocator that never frees, as a segment's does */
+static char *arena = NULL;
+static size_t arena_used = 0;
+#define ARENA_SIZE ((size_t) 512 * 1024 * 1024)
+
+static void *a_malloc(pmix_tma_t *tma, size_t size)
+{
+    const size_t need = (size + 16 + 15) & ~(size_t) 15;
+    char *p;
+    PMIX_HIDE_UNUSED_PARAMS(tma);
+
+    if (ARENA_SIZE - arena_used < need) {
+        return NULL;
+    }
+    p = arena + arena_used;
+    arena_used += need;
+    memcpy(p, &size, sizeof(size));
+    return p + 16;
+}
+
+static void *a_calloc(pmix_tma_t *tma, size_t n, size_t size)
+{
+    void *p = a_malloc(tma, n * size);
+
+    if (NULL != p) {
+        memset(p, 0, n * size);
+    }
+    return p;
+}
+
+static void *a_realloc(pmix_tma_t *tma, void *ptr, size_t size)
+{
+    void *p = a_malloc(tma, size);
+    size_t old;
+
+    if (NULL != p && NULL != ptr) {
+        memcpy(&old, (char *) ptr - 16, sizeof(old));
+        memcpy(p, ptr, (old < size) ? old : size);
+    }
+    return p;
+}
+
+static char *a_strdup(pmix_tma_t *tma, const char *str)
+{
+    const size_t len = strlen(str) + 1;
+    char *p = a_malloc(tma, len);
+
+    if (NULL != p) {
+        memcpy(p, str, len);
+    }
+    return p;
+}
+
+static void a_free(pmix_tma_t *tma, void *ptr)
+{
+    PMIX_HIDE_UNUSED_PARAMS(tma, ptr);
+}
+
+static pmix_tma_t arena_tma = {
+    .tma_malloc = a_malloc,
+    .tma_calloc = a_calloc,
+    .tma_realloc = a_realloc,
+    .tma_strdup = a_strdup,
+    .tma_free = a_free
+};
+
+static pmix_hash_table_t *new_arena_table(pmix_keyindex_t **kidx)
+{
+    pmix_hash_table_t *t = PMIX_NEW(pmix_hash_table_t, &arena_tma);
+
+    pmix_hash_table_init(t, 64);
+    *kidx = PMIX_NEW(pmix_keyindex_t, &arena_tma);
+    pmix_keyindex_init(*kidx, 64);
+    return t;
+}
+
+/* The number stored under a key and qualifiers, or -1 */
+static int held(pmix_hash_table_t *t, pmix_keyindex_t *kidx, const char *key, pmix_info_t *quals,
+                size_t nquals)
+{
+    pmix_list_t kvals;
+    pmix_kval_t *kv;
+    pmix_value_t *v;
+    int ans = -1;
+
+    PMIX_CONSTRUCT(&kvals, pmix_list_t);
+    if (PMIX_SUCCESS == pmix_hash_fetch(t, 3, key, quals, nquals, &kvals, kidx)) {
+        kv = (pmix_kval_t *) pmix_list_get_first(&kvals);
+        v = kv->value;
+        if (PMIX_DATA_ARRAY == v->type) {
+            v = &((pmix_info_t *) v->data.darray->array)[0].value;
+        }
+        ans = v->data.integer;
+    }
+    drain_list(&kvals);
+    PMIX_DESTRUCT(&kvals);
+    return ans;
+}
+
+/* Do the same things to a table with an index, to one that is indexed while
+ * it is filled, and to one that has none. All must hold the same. */
+static void test_index_matches_walk(void)
+{
+    pmix_hash_table_t *t[3];
+    pmix_keyindex_t *kidx[3] = {NULL, NULL, NULL};
+    pmix_info_t quals[3];
+    pmix_kval_t kv;
+    pmix_value_t val;
+    char key[64], str[16];
+    unsigned rnd = 12345;
+    int k, n, x, y, step, got[3], differ = 0, found = 0;
+    size_t nquals;
+    float f;
+
+    t[0] = new_table();
+    t[1] = new_arena_table(&kidx[1]);
+    t[2] = new_arena_table(&kidx[2]);
+    for (step = 0; step < 6000; step++) {
+        rnd = rnd * 1103515245u + 12345u;
+        x = (int) ((rnd >> 16) % 150);
+        snprintf(key, sizeof(key), "unit.ix.%d", x);
+        /* a key has a plain value, and values with one, two or three
+         * qualifiers, of several types */
+        rnd = rnd * 1103515245u + 12345u;
+        nquals = (rnd >> 16) % 4;
+        y = (int) ((rnd >> 20) % 5);
+        snprintf(str, sizeof(str), "s%d", y);
+        f = (float) (y / 2);
+        PMIX_INFO_LOAD(&quals[0], "unit.ix.qa", &y, PMIX_INT);
+        PMIX_INFO_LOAD(&quals[1], "unit.ix.qb", str, PMIX_STRING);
+        PMIX_INFO_LOAD(&quals[2], "unit.ix.qc", &f, PMIX_FLOAT);
+        for (n = 0; n < 3; n++) {
+            PMIX_INFO_SET_QUALIFIER(&quals[n]);
+        }
+        rnd = rnd * 1103515245u + 12345u;
+        /* fill for a while, then empty again, so that it crosses the
+         * number that gets an index both ways */
+        if ((rnd >> 16) % 10 < ((step / 1500) % 2 ? 3u : 8u)) {
+            PMIX_VALUE_LOAD(&val, &step, PMIX_INT);
+            kv.key = key;
+            kv.value = &val;
+            for (k = 0; k < 3; k++) {
+                if (2 == k) {
+                    pmix_hash_fill_begin();
+                }
+                if (PMIX_SUCCESS != pmix_hash_store(t[k], 3, &kv, quals, nquals, kidx[k])) {
+                    ++differ;
+                }
+            }
+        } else {
+            for (k = 0; k < 3; k++) {
+                (void) pmix_hash_remove_value(t[k], 3, key, quals, nquals, kidx[k]);
+            }
+        }
+        for (k = 0; k < 3; k++) {
+            got[k] = held(t[k], kidx[k], key, &quals[step % 2], (0 == nquals) ? 0 : 1);
+        }
+        differ += (got[0] != got[1] || got[2] != got[1]);
+        found += (0 <= got[1]);
+        if (0 == step % 100) {
+            /* end the filling now and then, with changes in between that
+             * it does not see */
+            pmix_hash_fill_end();
+        }
+        for (n = 0; n < 3; n++) {
+            PMIX_INFO_DESTRUCT(&quals[n]);
+        }
+    }
+    pmix_hash_fill_end();
+    report("index: a rank with many values answers as a walk of them does",
+           0 == differ && 1000 < found);
+    for (x = 0, differ = 0; x < 150; x++) {
+        snprintf(key, sizeof(key), "unit.ix.%d", x);
+        differ += (held(t[0], NULL, key, NULL, 0) != held(t[1], kidx[1], key, NULL, 0));
+        differ += (held(t[2], kidx[2], key, NULL, 0) != held(t[1], kidx[1], key, NULL, 0));
+    }
+    report("index: and holds the same at the end", 0 == differ);
+    pmix_hash_remove_data(t[0], 3, NULL, NULL);
+    PMIX_RELEASE(t[0]);
+}
+
+typedef struct {
+    bool arena;
+    int kind; /* 0 plain, 1 one key with many qualifiers' values, 2 many qualifiers */
+} fill_t;
+
+/* store n values for one rank */
+static void fill_rank(size_t n, void *arg)
+{
+    fill_t *f = (fill_t *) arg;
+    pmix_hash_table_t *t;
+    pmix_keyindex_t *kidx = NULL;
+    pmix_info_t *q;
+    pmix_kval_t kv;
+    pmix_value_t val;
+    char key[64];
+    size_t i, nq = (2 == f->kind) ? n : 1;
+    uint32_t u;
+
+    arena_used = 0;
+    t = f->arena ? new_arena_table(&kidx) : new_table();
+    if (f->arena) {
+        pmix_hash_fill_begin();
+    }
+    PMIX_INFO_CREATE(q, nq);
+    for (i = 0; i < nq; i++) {
+        /* the last to be looked at first */
+        snprintf(key, sizeof(key), "unit.fr.q%zu", (2 == f->kind) ? nq - i : i);
+        u = (uint32_t) i;
+        PMIX_INFO_LOAD(&q[i], key, &u, PMIX_UINT32);
+        PMIX_INFO_SET_QUALIFIER(&q[i]);
+    }
+    for (i = 0; i < ((2 == f->kind) ? 4 : n); i++) {
+        u = (uint32_t) i;
+        PMIX_VALUE_LOAD(&val, &u, PMIX_UINT32);
+        kv.key = key;
+        kv.value = &val;
+        if (0 == f->kind) {
+            snprintf(key, sizeof(key), "unit.fr.%zu", i);
+            pmix_hash_store(t, 0, &kv, NULL, 0, kidx);
+        } else {
+            snprintf(key, sizeof(key), "unit.fr.k");
+            if (1 == f->kind) {
+                q[0].value.data.uint32 = u;
+            }
+            pmix_hash_store(t, 0, &kv, q, nq, kidx);
+        }
+    }
+    PMIX_INFO_FREE(q, nq);
+    if (f->arena) {
+        pmix_hash_fill_end();
+    } else {
+        pmix_hash_remove_data(t, 0, NULL, NULL);
+        PMIX_RELEASE(t);
+    }
+}
+
+static void test_store_cost(void)
+{
+    fill_t plain = {false, 0}, quals = {false, 1}, many = {false, 2}, seg = {true, 0};
+
+    report("cost: storing many keys of a rank",
+           cost_follows_input("keys", fill_rank, 2000, &plain));
+    report("cost: storing many qualified values of a key",
+           cost_follows_input("qualified values", fill_rank, 1000, &quals));
+    report("cost: storing a value with many qualifiers",
+           cost_follows_input("qualifiers", fill_rank, 2000, &many));
+    report("cost: storing many keys of a rank in a segment",
+           cost_follows_input("keys, segment", fill_rank, 2000, &seg));
+}
+
 int main(int argc, char **argv)
 {
     pmix_status_t rc;
@@ -617,6 +873,15 @@ int main(int argc, char **argv)
     test_key_release();
     test_key_churn();
     test_job_keys_released();
+    arena = (char *) malloc(ARENA_SIZE);
+    if (NULL == arena || PMIX_SUCCESS != pmix_tma_register(&arena_tma)) {
+        fprintf(stderr, "no memory for the test's allocator\n");
+        return 1;
+    }
+    test_index_matches_walk();
+    test_store_cost();
+    pmix_tma_deregister(&arena_tma);
+    free(arena);
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
 

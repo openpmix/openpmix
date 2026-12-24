@@ -359,12 +359,552 @@ static PMIX_CLASS_INSTANCE(pmix_proc_data_t,
                            pmix_object_t,
                            pdcon, pddes);
 
+/* ------------------------------------------------------------------ *
+ * Finding a value among many
+ *
+ * The values of a rank are in an array in no order, and looking for one
+ * walks it. Every store looks first, so filling the array costs the
+ * square of what goes in. That does not matter for the few dozen values
+ * a rank normally has. From KEY_INDEX_MIN on there is an index: hashed
+ * chains of array slots, one node for a plain value under its key, and
+ * one for each qualifier of a qualified value under the key, the
+ * qualifier and its value. A chain says where to look - whoever follows
+ * it checks what is there.
+ *
+ * The index is this process's own memory. A record in a shared segment
+ * has no room for it, and other processes read the record by its layout.
+ * So a record of a table without an allocator is of a class that adds the
+ * index to pmix_proc_data_t, and for a segment there is one index at a
+ * time, for the record being filled - see pmix_hash_fill_begin().
+ *
+ * It is a convenience: if there is no memory for it, the array is walked.
+ * ------------------------------------------------------------------ */
+#define KEY_INDEX_MIN 64
+
+typedef struct {
+    uint32_t hash;
+    int slot; /* in the data array, or -1 for a node not in use */
+    int next; /* in its chain, or in the list of those not in use */
+} key_node_t;
+
+typedef struct {
+    int first;
+    int count;
+} key_chain_t;
+
+typedef struct {
+    key_chain_t *chains;
+    uint32_t nchains; /* a power of two */
+    key_node_t *nodes;
+    int nnodes;     /* allocated */
+    int nused;      /* in use */
+    int free_nodes; /* the first not in use, or -1 */
+    bool failed;    /* could not be kept: walk the array */
+} key_index_t;
+
+typedef struct {
+    pmix_proc_data_t super;
+    key_index_t index;
+} pmix_proc_indexed_t;
+
+static void key_index_clear(key_index_t *ix)
+{
+    free(ix->chains);
+    free(ix->nodes);
+    memset(ix, 0, sizeof(*ix));
+}
+
+static void picon(pmix_proc_indexed_t *p)
+{
+    memset(&p->index, 0, sizeof(p->index));
+}
+static void pides(pmix_proc_indexed_t *p)
+{
+    key_index_clear(&p->index);
+}
+static PMIX_CLASS_INSTANCE(pmix_proc_indexed_t,
+                           pmix_proc_data_t,
+                           picon, pides);
+
+/* the record in a segment that is being filled, and its index */
+static struct {
+    bool active;
+    pmix_proc_data_t *proc;
+    key_index_t index;
+} filling = {0};
+
+void pmix_hash_fill_begin(void)
+{
+    pmix_hash_fill_end();
+    filling.active = true;
+}
+
+void pmix_hash_fill_end(void)
+{
+    key_index_clear(&filling.index);
+    filling.proc = NULL;
+    filling.active = false;
+}
+
+/* the index that goes with a record, if it can have one */
+static key_index_t *index_of(pmix_proc_data_t *proc)
+{
+    if (!pmix_obj_has_tma(&proc->super)) {
+        return &((pmix_proc_indexed_t *) proc)->index;
+    }
+    return (filling.active && proc == filling.proc) ? &filling.index : NULL;
+}
+
+static uint32_t mix(uint32_t h, const void *data, size_t len)
+{
+    const unsigned char *c = (const unsigned char *) data;
+
+    while (0 < len--) {
+        h = (h ^ *c++) * 16777619u;
+    }
+    return h;
+}
+
+static uint32_t mix_word(uint32_t h, uint32_t w)
+{
+    h = (h ^ w) * 0x9E3779B1u;
+    return h ^ (h >> 15);
+}
+
+/* Two values that PMIx_Value_compare() calls equal must have the same
+ * hash. For a type not listed that is true of the type alone. */
+static uint32_t mix_value(uint32_t h, const pmix_value_t *v)
+{
+    if (NULL == v) {
+        return h;
+    }
+    h = mix_word(h, v->type);
+    if (pmix_bfrops_base_value_is_null_object((pmix_value_t *) v)) {
+        return h;
+    }
+    switch (v->type) {
+    case PMIX_STRING:
+        return (NULL == v->data.string) ? h : mix(h, v->data.string, strlen(v->data.string));
+    case PMIX_BOOL:
+        return mix(h, &v->data.flag, sizeof(bool));
+    case PMIX_BYTE:
+        return mix(h, &v->data.byte, 1);
+    case PMIX_SIZE:
+        return mix(h, &v->data.size, sizeof(size_t));
+    case PMIX_PID:
+        return mix(h, &v->data.pid, sizeof(pid_t));
+    case PMIX_INT:
+    case PMIX_UINT:
+        return mix(h, &v->data.integer, sizeof(int));
+    case PMIX_INT8:
+    case PMIX_UINT8:
+        return mix(h, &v->data.int8, sizeof(int8_t));
+    case PMIX_INT16:
+    case PMIX_UINT16:
+        return mix(h, &v->data.int16, sizeof(int16_t));
+    case PMIX_INT32:
+    case PMIX_UINT32:
+        return mix(h, &v->data.int32, sizeof(int32_t));
+    case PMIX_INT64:
+    case PMIX_UINT64:
+        return mix(h, &v->data.int64, sizeof(int64_t));
+    case PMIX_FLOAT:
+        return mix(h, &v->data.fval, sizeof(float));
+    case PMIX_DOUBLE:
+        return mix(h, &v->data.dval, sizeof(double));
+    case PMIX_TIME:
+        return mix(h, &v->data.time, sizeof(time_t));
+    case PMIX_STATUS:
+        return mix(h, &v->data.status, sizeof(pmix_status_t));
+    case PMIX_PROC_RANK:
+        return mix(h, &v->data.rank, sizeof(pmix_rank_t));
+    case PMIX_BYTE_OBJECT:
+        return (NULL == v->data.bo.bytes) ? h : mix(h, v->data.bo.bytes, v->data.bo.size);
+    case PMIX_PROC_NSPACE:
+        return pmix_util_hash_nspace(h, *v->data.nspace);
+    case PMIX_PROC:
+        return mix_word(pmix_util_hash_nspace(h, v->data.proc->nspace), v->data.proc->rank);
+    default:
+        return h;
+    }
+}
+
+static uint32_t hash_plain(uint32_t kid)
+{
+    return mix_word(2166136261u, kid);
+}
+
+static uint32_t hash_qualifier(uint32_t qid, const pmix_value_t *v)
+{
+    return mix_value(mix_word(2166136261u, qid), v);
+}
+
+static uint32_t hash_qualified(uint32_t kid, uint32_t qhash)
+{
+    return mix_word(qhash, kid);
+}
+
+static void chain_add(key_index_t *ix, int node)
+{
+    key_chain_t *c = &ix->chains[ix->nodes[node].hash & (ix->nchains - 1)];
+
+    ix->nodes[node].next = c->first;
+    c->first = node;
+    ++c->count;
+}
+
+static void key_index_node(key_index_t *ix, uint32_t hash, int slot)
+{
+    key_node_t *nodes;
+    key_chain_t *chains;
+    uint32_t nchains;
+    int n, size;
+
+    if (ix->failed) {
+        return;
+    }
+    if (ix->nused == ix->nnodes) {
+        if (INT_MAX / 4 < ix->nnodes) {
+            goto fail;
+        }
+        /* twice the nodes, and as many chains */
+        size = (0 == ix->nnodes) ? 4 * KEY_INDEX_MIN : 2 * ix->nnodes;
+        nchains = (uint32_t) size;
+        nodes = (key_node_t *) realloc(ix->nodes, size * sizeof(key_node_t));
+        if (NULL == nodes) {
+            goto fail;
+        }
+        ix->nodes = nodes;
+        chains = (key_chain_t *) malloc(nchains * sizeof(key_chain_t));
+        if (NULL == chains) {
+            goto fail;
+        }
+        free(ix->chains);
+        ix->chains = chains;
+        ix->nchains = nchains;
+        for (n = 0; n < size; n++) {
+            chains[n].first = -1;
+            chains[n].count = 0;
+        }
+        for (n = 0; n < ix->nnodes; n++) {
+            chain_add(ix, n);
+        }
+        ix->free_nodes = -1;
+        for (n = size - 1; n >= ix->nnodes; n--) {
+            nodes[n].slot = -1;
+            nodes[n].next = ix->free_nodes;
+            ix->free_nodes = n;
+        }
+        ix->nnodes = size;
+    }
+    n = ix->free_nodes;
+    ix->free_nodes = ix->nodes[n].next;
+    ix->nodes[n].hash = hash;
+    ix->nodes[n].slot = slot;
+    chain_add(ix, n);
+    ++ix->nused;
+    return;
+
+fail:
+    key_index_clear(ix);
+    ix->failed = true;
+}
+
+static void key_index_unnode(key_index_t *ix, uint32_t hash, int slot)
+{
+    key_chain_t *c = &ix->chains[hash & (ix->nchains - 1)];
+    int *link, n;
+
+    for (link = &c->first; 0 <= *link; link = &ix->nodes[*link].next) {
+        n = *link;
+        if (hash == ix->nodes[n].hash && slot == ix->nodes[n].slot) {
+            *link = ix->nodes[n].next;
+            --c->count;
+            ix->nodes[n].slot = -1;
+            ix->nodes[n].next = ix->free_nodes;
+            ix->free_nodes = n;
+            --ix->nused;
+            return;
+        }
+    }
+}
+
+/* add the value in this slot to the index, or take it out */
+static void key_index_value(key_index_t *ix, pmix_proc_data_t *proc, const pmix_dstor_t *d,
+                            int slot, bool add)
+{
+    void (*const fn)(key_index_t *, uint32_t, int) = add ? key_index_node : key_index_unnode;
+    pmix_data_array_t *darray;
+    pmix_qual_t *q;
+    size_t n;
+
+    if (UINT32_MAX == d->qualindex) {
+        fn(ix, hash_plain(d->index), slot);
+        return;
+    }
+    darray = (pmix_data_array_t *) pmix_pointer_array_get_item(proc->quals, (int) d->qualindex);
+    if (NULL == darray) {
+        return;
+    }
+    q = (pmix_qual_t *) darray->array;
+    for (n = 0; n < darray->size && !ix->failed; n++) {
+        fn(ix, hash_qualified(d->index, hash_qualifier(q[n].index, q[n].value)), slot);
+    }
+}
+
+/* The index of this record if there is one to use. It is made here, once
+ * the record has enough values. */
+static key_index_t *key_index_get(pmix_proc_data_t *proc)
+{
+    key_index_t *ix;
+    pmix_dstor_t *d;
+    int n;
+
+    if (KEY_INDEX_MIN > pmix_pointer_array_get_occupancy(proc->data)) {
+        return NULL;
+    }
+    if (filling.active && pmix_obj_has_tma(&proc->super) && proc != filling.proc) {
+        key_index_clear(&filling.index);
+        filling.proc = proc;
+    }
+    ix = index_of(proc);
+    if (NULL == ix || ix->failed) {
+        return NULL;
+    }
+    if (0 == ix->nnodes) {
+        for (n = 0; n < proc->data->size && !ix->failed; n++) {
+            d = (pmix_dstor_t *) pmix_pointer_array_get_item(proc->data, n);
+            if (NULL != d) {
+                key_index_value(ix, proc, d, n, true);
+            }
+        }
+    }
+    return ix->failed ? NULL : ix;
+}
+
+/* a value was put in this slot, or is about to be taken out of it */
+static void key_index_update(pmix_proc_data_t *proc, const pmix_dstor_t *d, int slot, bool add)
+{
+    key_index_t *ix = index_of(proc);
+
+    if (NULL != ix && 0 != ix->nnodes) {
+        key_index_value(ix, proc, d, slot, add);
+    }
+}
+
+/* The qualifiers a value is looked for with */
+typedef struct {
+    uint32_t id;
+    uint32_t hash;
+    pmix_value_t *value;
+} want_t;
+
+#define WANT_LOCAL 8
+
+typedef struct {
+    want_t local[WANT_LOCAL];
+    want_t *q;
+    size_t n;
+} wanted_t;
+
+static void wanted_free(wanted_t *w)
+{
+    if (w->q != w->local) {
+        free(w->q);
+    }
+}
+
+/* Take the entries marked as qualifiers from an array. False if one has a
+ * key that was never registered: nothing can be stored under it. Looked up
+ * without registering it - see pmix_hash_fetch() */
+static bool wanted_load(wanted_t *w, pmix_info_t *qualifiers, size_t nquals,
+                        pmix_keyindex_t *keyindex)
+{
+    pmix_regattr_input_t *p;
+    size_t m;
+
+    w->q = w->local;
+    w->n = 0;
+    for (m = 0; NULL != qualifiers && m < nquals; m++) {
+        if (PMIX_INFO_IS_QUALIFIER(&qualifiers[m])) {
+            ++w->n;
+        }
+    }
+    if (0 == w->n) {
+        return true;
+    }
+    if (WANT_LOCAL < w->n) {
+        w->q = (want_t *) malloc(w->n * sizeof(want_t));
+        if (NULL == w->q) {
+            return false;
+        }
+    }
+    w->n = 0;
+    for (m = 0; m < nquals; m++) {
+        if (!PMIX_INFO_IS_QUALIFIER(&qualifiers[m])) {
+            continue;
+        }
+        p = pmix_hash_find_key(UINT32_MAX, qualifiers[m].key, keyindex);
+        if (NULL == p) {
+            wanted_free(w);
+            return false;
+        }
+        w->q[w->n].id = p->index;
+        w->q[w->n].value = &qualifiers[m].value;
+        w->q[w->n].hash = hash_qualifier(p->index, &qualifiers[m].value);
+        ++w->n;
+    }
+    return true;
+}
+
+static int want_compare(const void *a, const void *b)
+{
+    const uint32_t x = ((const want_t *) a)->hash;
+    const uint32_t y = ((const want_t *) b)->hash;
+
+    return (x > y) - (x < y);
+}
+
+/* Are all the wanted qualifiers among those of a stored value? */
+static bool wanted_held(const wanted_t *w, const pmix_data_array_t *darray)
+{
+    pmix_qual_t *held = (pmix_qual_t *) darray->array;
+    want_t *sorted;
+    size_t m, n, lo, hi;
+
+    if (w->n * darray->size > 4096) {
+        /* too many to compare each with each */
+        sorted = (want_t *) malloc(darray->size * sizeof(want_t));
+        if (NULL != sorted) {
+            for (n = 0; n < darray->size; n++) {
+                sorted[n].id = held[n].index;
+                sorted[n].value = held[n].value;
+                sorted[n].hash = hash_qualifier(held[n].index, held[n].value);
+            }
+            qsort(sorted, darray->size, sizeof(want_t), want_compare);
+            for (m = 0; m < w->n; m++) {
+                /* the first with this hash */
+                lo = 0;
+                hi = darray->size;
+                while (lo < hi) {
+                    n = lo + (hi - lo) / 2;
+                    if (sorted[n].hash < w->q[m].hash) {
+                        lo = n + 1;
+                    } else {
+                        hi = n;
+                    }
+                }
+                while (lo < darray->size && sorted[lo].hash == w->q[m].hash &&
+                       (sorted[lo].id != w->q[m].id ||
+                        PMIX_EQUAL != PMIx_Value_compare(w->q[m].value, sorted[lo].value))) {
+                    ++lo;
+                }
+                if (lo == darray->size || sorted[lo].hash != w->q[m].hash) {
+                    break;
+                }
+            }
+            free(sorted);
+            return m == w->n;
+        }
+    }
+    for (m = 0; m < w->n; m++) {
+        for (n = 0; n < darray->size; n++) {
+            if (held[n].index == w->q[m].id &&
+                PMIX_EQUAL == PMIx_Value_compare(w->q[m].value, held[n].value)) {
+                break;
+            }
+        }
+        if (n == darray->size) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The slots that can hold a value of this key with these qualifiers, to be
+ * walked with slot_next() */
+typedef struct {
+    pmix_proc_data_t *proc;
+    key_index_t *ix;
+    uint32_t hash;
+    int node; /* with an index */
+    int slot, nseen, occupancy; /* without */
+} slot_walk_t;
+
+static void slot_first(slot_walk_t *w, pmix_proc_data_t *proc, uint32_t kid,
+                       const wanted_t *want)
+{
+    key_chain_t *c, *best = NULL;
+    uint32_t h;
+    size_t n;
+
+    memset(w, 0, sizeof(*w));
+    w->proc = proc;
+    w->ix = key_index_get(proc);
+    if (NULL == w->ix) {
+        /* Stop once every stored entry has been seen rather than at the
+         * end of the allocation. The two are far apart: a proc_data's
+         * array is created with 128 slots (see pdcon) and a proc
+         * typically publishes a handful of keys. Holes are possible once
+         * anything has been removed, so the bound counts entries seen
+         * rather than indices visited. */
+        w->occupancy = pmix_pointer_array_get_occupancy(proc->data);
+        return;
+    }
+    for (n = 0; n < want->n; n++) {
+        /* any of them leads there, so take the one with the least to
+         * look at */
+        h = hash_qualified(kid, want->q[n].hash);
+        c = &w->ix->chains[h & (w->ix->nchains - 1)];
+        if (NULL == best || c->count < best->count) {
+            best = c;
+            w->hash = h;
+        }
+    }
+    if (NULL == best) {
+        w->hash = hash_plain(kid);
+        best = &w->ix->chains[w->hash & (w->ix->nchains - 1)];
+    }
+    w->node = best->first;
+}
+
+static pmix_dstor_t *slot_next(slot_walk_t *w, int *slot)
+{
+    pmix_dstor_t *d;
+
+    if (NULL == w->ix) {
+        while (w->slot < w->proc->data->size && w->nseen < w->occupancy) {
+            *slot = w->slot++;
+            d = (pmix_dstor_t *) pmix_pointer_array_get_item(w->proc->data, *slot);
+            if (NULL != d) {
+                ++w->nseen;
+                return d;
+            }
+        }
+        return NULL;
+    }
+    while (0 <= w->node) {
+        key_node_t *node = &w->ix->nodes[w->node];
+        w->node = node->next;
+        if (node->hash == w->hash) {
+            *slot = node->slot;
+            return (pmix_dstor_t *) pmix_pointer_array_get_item(w->proc->data, *slot);
+        }
+    }
+    return NULL;
+}
+
 static pmix_dstor_t *lookup_keyval(pmix_proc_data_t *proc, uint32_t kid,
                                    pmix_info_t *qualifiers, size_t nquals,
                                    pmix_keyindex_t *kidx);
 static pmix_proc_data_t *lookup_proc(pmix_hash_table_t *jtable, uint32_t id, bool create);
 static void erase_qualifiers(pmix_proc_data_t *proc,
                              uint32_t index);
+static pmix_dstor_t *lookup_exact(pmix_proc_data_t *proc_data, uint32_t kid,
+                                  pmix_info_t *qualifiers, size_t nquals,
+                                  pmix_keyindex_t *keyindex, int *slot);
+static void drop_entry(pmix_proc_data_t *proc_data, pmix_dstor_t *d, int slot,
+                       pmix_tma_t *tma);
 
 
 pmix_status_t pmix_hash_store(pmix_hash_table_t *table,
@@ -574,7 +1114,8 @@ pmix_status_t pmix_hash_store(pmix_hash_table_t *table,
                     (NULL == table->ht_label) ? "UNKNOWN" : table->ht_label);
         free(v);
     }
-    if (PMIX_UNLIKELY(0 > pmix_pointer_array_add(proc_data->data, hv))) {
+    idx = pmix_pointer_array_add(proc_data->data, hv);
+    if (PMIX_UNLIKELY(0 > idx)) {
         /* not added, so nothing would ever find it - or free it */
         if (UINT32_MAX != hv->qualindex) {
             erase_qualifiers(proc_data, hv->qualindex);
@@ -582,6 +1123,7 @@ pmix_status_t pmix_hash_store(pmix_hash_table_t *table,
         dstor_release(hv, tma);
         return PMIX_ERR_OUT_OF_RESOURCE;
     }
+    key_index_update(proc_data, hv, idx, true);
     return PMIX_SUCCESS;
 }
 
@@ -1124,20 +1666,9 @@ pmix_status_t pmix_hash_remove_data(pmix_hash_table_t *table,
                 if (NULL == key) {
                     PMIX_RELEASE(proc_data);
                 } else {
-                    for (n=0; n < proc_data->data->size; n++) {
-                        d = (pmix_dstor_t*)pmix_pointer_array_get_item(proc_data->data, n);
-                        if (NULL != d && kid == d->index && UINT32_MAX == d->qualindex) {
-                            if (NULL != d->value) {
-                                pmix_bfrops_base_tma_value_release(&d->value, tma);
-                            }
-                            if (UINT32_MAX != d->qualindex) {
-                                erase_qualifiers(proc_data, d->qualindex);
-                            }
-                            key_drop(d->index, tma);
-                            pmix_tma_free(tma, d);
-                            pmix_pointer_array_set_item(proc_data->data, n, NULL);
-                            break;
-                        }
+                    d = lookup_exact(proc_data, kid, NULL, 0, keyindex, &n);
+                    if (NULL != d) {
+                        drop_entry(proc_data, d, n, tma);
                     }
                 }
             }
@@ -1168,15 +1699,7 @@ pmix_status_t pmix_hash_remove_data(pmix_hash_table_t *table,
         for (n=0; n < proc_data->data->size; n++) {
             d = (pmix_dstor_t*)pmix_pointer_array_get_item(proc_data->data, n);
             if (NULL != d) {
-                if (NULL != d->value) {
-                    pmix_bfrops_base_tma_value_release(&d->value, tma);
-                }
-                if (UINT32_MAX != d->qualindex) {
-                    erase_qualifiers(proc_data, d->qualindex);
-                }
-                key_drop(d->index, tma);
-                pmix_tma_free(tma, d);
-                pmix_pointer_array_set_item(proc_data->data, n, NULL);
+                drop_entry(proc_data, d, n, tma);
             }
         }
         /* remove the proc_data object itself from the jtable */
@@ -1191,23 +1714,59 @@ pmix_status_t pmix_hash_remove_data(pmix_hash_table_t *table,
      * key without qualifiers never returns; taking the first entry with
      * the key, whichever it was, could remove one of those and leave the
      * value the caller named in place. */
-    for (n=0; n < proc_data->data->size; n++) {
-        d = (pmix_dstor_t*)pmix_pointer_array_get_item(proc_data->data, n);
-        if (NULL != d && kid == d->index && UINT32_MAX == d->qualindex) {
-            if (NULL != d->value) {
-                pmix_bfrops_base_tma_value_release(&d->value, tma);
-            }
-            if (UINT32_MAX != d->qualindex) {
-                erase_qualifiers(proc_data, d->qualindex);
-            }
-            key_drop(d->index, tma);
-            pmix_tma_free(tma, d);
-            pmix_pointer_array_set_item(proc_data->data, n, NULL);
-            break;
-        }
+    d = lookup_exact(proc_data, kid, NULL, 0, keyindex, &n);
+    if (NULL != d) {
+        drop_entry(proc_data, d, n, tma);
     }
 
     return PMIX_SUCCESS;
+}
+
+/* The value stored under this key and with these qualifiers - exactly
+ * these, or these and perhaps more. If there are several, the one in the
+ * lowest slot. */
+static pmix_dstor_t *find_value(pmix_proc_data_t *proc_data, uint32_t kid,
+                                pmix_info_t *qualifiers, size_t nquals,
+                                pmix_keyindex_t *keyindex, bool exact, int *slot)
+{
+    pmix_dstor_t *d, *found = NULL;
+    pmix_data_array_t *darray;
+    slot_walk_t walk;
+    wanted_t want;
+    int n;
+
+    if (!wanted_load(&want, qualifiers, nquals, keyindex)) {
+        return NULL;
+    }
+    slot_first(&walk, proc_data, kid, &want);
+    while (NULL != (d = slot_next(&walk, &n))) {
+        if (kid != d->index || (NULL != found && *slot < n)) {
+            continue;
+        }
+        if (0 == want.n) {
+            if (UINT32_MAX != d->qualindex) {
+                continue;
+            }
+        } else {
+            if (UINT32_MAX == d->qualindex) {
+                continue;
+            }
+            darray = (pmix_data_array_t *) pmix_pointer_array_get_item(proc_data->quals,
+                                                                       (int) d->qualindex);
+            if (NULL == darray || (exact && darray->size != want.n) ||
+                !wanted_held(&want, darray)) {
+                continue;
+            }
+        }
+        found = d;
+        *slot = n;
+        if (NULL == walk.ix || 0 == want.n) {
+            /* the lowest, or the only one there can be */
+            break;
+        }
+    }
+    wanted_free(&want);
+    return found;
 }
 
 /* The entry stored under exactly this key and these qualifiers - the
@@ -1219,67 +1778,13 @@ static pmix_dstor_t *lookup_exact(pmix_proc_data_t *proc_data, uint32_t kid,
                                   pmix_info_t *qualifiers, size_t nquals,
                                   pmix_keyindex_t *keyindex, int *slot)
 {
-    pmix_dstor_t *d;
-    pmix_data_array_t *darray;
-    pmix_qual_t *qarray;
-    pmix_regattr_input_t *p;
-    size_t m, nq, numquals = 0, nfound;
-    int n;
-
-    for (m = 0; NULL != qualifiers && m < nquals; m++) {
-        if (PMIX_INFO_IS_QUALIFIER(&qualifiers[m])) {
-            ++numquals;
-        }
-    }
-    for (n = 0; n < proc_data->data->size; n++) {
-        d = (pmix_dstor_t *) pmix_pointer_array_get_item(proc_data->data, n);
-        if (NULL == d || kid != d->index) {
-            continue;
-        }
-        if (0 == numquals) {
-            if (UINT32_MAX == d->qualindex) {
-                *slot = n;
-                return d;
-            }
-            continue;
-        }
-        if (UINT32_MAX == d->qualindex) {
-            continue;
-        }
-        darray = (pmix_data_array_t *) pmix_pointer_array_get_item(proc_data->quals,
-                                                                   d->qualindex);
-        if (NULL == darray || darray->size != numquals) {
-            continue;
-        }
-        qarray = (pmix_qual_t *) darray->array;
-        nfound = 0;
-        for (m = 0; m < nquals; m++) {
-            if (!PMIX_INFO_IS_QUALIFIER(&qualifiers[m])) {
-                continue;
-            }
-            p = pmix_hash_find_key(UINT32_MAX, qualifiers[m].key, keyindex);
-            if (NULL == p) {
-                return NULL;
-            }
-            for (nq = 0; nq < darray->size; nq++) {
-                if (qarray[nq].index == p->index &&
-                    PMIX_EQUAL == PMIx_Value_compare(&qualifiers[m].value, qarray[nq].value)) {
-                    ++nfound;
-                    break;
-                }
-            }
-        }
-        if (nfound == numquals) {
-            *slot = n;
-            return d;
-        }
-    }
-    return NULL;
+    return find_value(proc_data, kid, qualifiers, nquals, keyindex, true, slot);
 }
 
 static void drop_entry(pmix_proc_data_t *proc_data, pmix_dstor_t *d, int slot,
                        pmix_tma_t *tma)
 {
+    key_index_update(proc_data, d, slot, false);
     if (NULL != d->value) {
         pmix_bfrops_base_tma_value_release(&d->value, tma);
     }
@@ -1373,91 +1878,10 @@ static pmix_dstor_t *lookup_keyval(pmix_proc_data_t *proc_data, uint32_t kid,
                                    pmix_info_t *qualifiers, size_t nquals,
                                    pmix_keyindex_t *kidx)
 {
-    pmix_dstor_t *d;
-    pmix_data_array_t *darray;
-    pmix_qual_t *qarray;
-    pmix_regattr_input_t *p;
-    size_t m, numquals = 0, nq, nfound;
-    int n, nseen = 0, occupancy;
-    pmix_keyindex_t *const keyindex = get_keyindex_ptr(kidx);
+    int slot;
 
-    if (NULL != qualifiers) {
-        /* count the qualifiers */
-        for (m=0; m < nquals; m++) {
-            /* if this isn't marked as a qualifier, skip it */
-            if (PMIX_INFO_IS_QUALIFIER(&qualifiers[m])) {
-                ++numquals;
-            }
-        }
-    }
-
-    /* Stop once every stored entry has been seen rather than at the end
-     * of the allocation. The two are far apart: a proc_data's array is
-     * created with 128 slots (see pdcon) and a proc typically publishes
-     * a handful of keys, so a miss used to scan 128 slots to look at
-     * three - and a fetch for an unqualified rank does this once per
-     * rank. Holes are possible once anything has been removed, so the
-     * bound counts entries seen rather than indices visited. */
-    occupancy = pmix_pointer_array_get_occupancy(proc_data->data);
-    for (n=0; n < proc_data->data->size && nseen < occupancy; n++) {
-        d = (pmix_dstor_t*)pmix_pointer_array_get_item(proc_data->data, n);
-        if (NULL == d) {
-            continue;
-        }
-        ++nseen;
-        if (kid == d->index) {
-            if (0 < numquals) {
-                if (UINT32_MAX == d->qualindex) {
-                    continue;
-                }
-                darray = (pmix_data_array_t*)pmix_pointer_array_get_item(proc_data->quals, d->qualindex);
-                if (NULL == darray) {
-                    continue;
-                }
-                qarray = (pmix_qual_t*)darray->array;
-                nfound = 0;
-                /* check the qualifiers */
-                for (m=0; m < nquals; m++) {
-                    /* if this isn't marked as a qualifier, skip it */
-                    if (!PMIX_INFO_IS_QUALIFIER(&qualifiers[m])) {
-                        continue;
-                    }
-                    /* a qualifier key we have never registered cannot
-                     * match anything already stored, so look without
-                     * registering - see the note in pmix_hash_fetch */
-                    p = pmix_hash_find_key(UINT32_MAX, qualifiers[m].key, keyindex);
-                    if (NULL == p) {
-                        /* we don't know this key */
-                        return NULL;
-                    }
-                    for (nq=0; nq < darray->size; nq++) {
-                        /* see if the keys match */
-                        if (qarray[nq].index == p->index) {
-                            /* if the values don't match, then we reject
-                             * this entry */
-                            if (PMIX_EQUAL == PMIx_Value_compare(&qualifiers[m].value, qarray[nq].value)) {
-                                /* match! */
-                                ++nfound;
-                                break;
-                            }
-                        }
-                    }
-                }
-                /* did we get a complete match? */
-                if (nfound == numquals) {
-                    return d;
-                }
-            } else {
-                /* if the stored key is also "unqualified",
-                 * then return it */
-                if (UINT32_MAX == d->qualindex) {
-                    return d;
-                }
-            }
-        }
-    }
-
-    return NULL;
+    return find_value(proc_data, kid, qualifiers, nquals, get_keyindex_ptr(kidx), false,
+                      &slot);
 }
 
 /**
@@ -1471,7 +1895,11 @@ static pmix_proc_data_t *lookup_proc(pmix_hash_table_t *jtable, uint32_t id, boo
     pmix_hash_table_get_value_uint32(jtable, id, (void **) &proc_data);
     if (NULL == proc_data && create) {
         /* The proc clearly exists, so create a data structure for it */
-        proc_data = PMIX_NEW(pmix_proc_data_t, pmix_obj_get_tma(&jtable->super));
+        if (pmix_obj_has_tma(&jtable->super)) {
+            proc_data = PMIX_NEW(pmix_proc_data_t, pmix_obj_get_tma(&jtable->super));
+        } else {
+            proc_data = (pmix_proc_data_t *) PMIX_NEW(pmix_proc_indexed_t);
+        }
         if (PMIX_UNLIKELY(NULL == proc_data)) {
             return NULL;
         }

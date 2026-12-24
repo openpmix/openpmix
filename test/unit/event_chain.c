@@ -129,6 +129,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "cost.h"
+
 /* arbitrary test status codes - outside both the reserved system
  * event range (-230..-330) and the range of defined PMIx constants */
 #define EVUT_CODE_ORDER    -9001
@@ -412,13 +414,26 @@ static void test_group_left(void)
     PMIX_RELEASE(gp);
 }
 
+#define AFFECTED_MANY 512
+
 /* ------------------------------------------------------------------ */
 /* pmix_notify_check_affected                                          */
 /* ------------------------------------------------------------------ */
 
+static void affected_many(size_t n, void *arg)
+{
+    pmix_proc_t *a = (pmix_proc_t *) arg;
+
+    /* none in common, so all of both are looked at */
+    if (pmix_notify_check_affected(a, n, a + 16 * AFFECTED_MANY, n)) {
+        abort();
+    }
+}
+
 static void test_check_affected(void)
 {
-    pmix_proc_t interested[2], affected[2];
+    pmix_proc_t interested[2], affected[2], *many;
+    size_t n, k = 16 * AFFECTED_MANY;
 
     PMIX_LOAD_PROCID(&interested[0], "aff-nsp", 1);
     PMIX_LOAD_PROCID(&interested[1], "aff-nsp", 3);
@@ -440,6 +455,28 @@ static void test_check_affected(void)
     PMIX_LOAD_PROCID(&affected[0], "aff-nsp", 42);
     report("check_affected: wildcard rank matches nspace",
            pmix_notify_check_affected(interested, 1, affected, 1));
+
+    /* many of both */
+    PMIX_PROC_CREATE(many, 2 * k);
+    for (n = 0; n < k; n++) {
+        PMIX_LOAD_PROCID(&many[n], "aff-nsp", n);
+        PMIX_LOAD_PROCID(&many[k + n], "other-nsp", n);
+    }
+    report("check_affected: many disjoint procs rejected",
+           !pmix_notify_check_affected(many, k, &many[k], k));
+    PMIX_LOAD_NSPACE(many[2 * k - 1].nspace, "aff-nsp");
+    report("check_affected: one of many in common accepted",
+           pmix_notify_check_affected(many, k, &many[k], k));
+    many[2 * k - 1].rank = k;
+    report("check_affected: the same nspace is not enough",
+           !pmix_notify_check_affected(many, k, &many[k], k));
+    many[0].rank = PMIX_RANK_WILDCARD;
+    report("check_affected: a wildcard among many matches",
+           pmix_notify_check_affected(many, k, &many[k], k));
+    many[0].rank = 0;
+    report("check_affected: the cost follows the number of procs",
+           cost_follows_input("affected procs", affected_many, AFFECTED_MANY, many));
+    PMIX_PROC_FREE(many, 2 * k);
 }
 
 /* ------------------------------------------------------------------ */

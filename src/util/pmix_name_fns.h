@@ -30,6 +30,8 @@
 #    include <stdint.h>
 #endif
 
+#include <stdbool.h>
+
 #include "pmix_common.h"
 
 BEGIN_C_DECLS
@@ -82,6 +84,46 @@ PMIX_EXPORT char *pmix_util_print_rank(const pmix_rank_t vpid);
  * exactly what a sort mixing ordinary and reserved ranks does.
  */
 PMIX_EXPORT int pmix_util_compare_proc(const void *a, const void *b);
+
+/* Hash a namespace, or another string held to PMIX_MAX_NSLEN. Take the
+ * seed from pmix_util_hash_seed() when the table is made, so that which
+ * strings land together differs from one table to the next. */
+PMIX_EXPORT uint32_t pmix_util_hash_seed(const void *table);
+PMIX_EXPORT uint32_t pmix_util_hash_nspace(uint32_t seed, const char *nspace);
+/* The same for a string of any length. With a seed nobody else knows, two
+ * strings that are not the same give the same number so rarely that a table
+ * may go by the number alone. */
+PMIX_EXPORT uint64_t pmix_util_hash_string(uint64_t seed, const char *str);
+
+/* A set of procs, to ask many times whether a proc is among many without
+ * walking them each time. An entry is a proc and a number of the caller's,
+ * such as its place in an array; one added again keeps the lowest number it
+ * was given. The set keeps the address of each namespace, not a copy, so the
+ * strings must stay where they are until pmix_proc_set_fini().
+ *
+ * pmix_proc_set_has() finds the same proc: the same name and the same rank,
+ * whatever those are. pmix_proc_set_match() goes by PMIx_Check_procid(),
+ * where a wildcard rank and an empty namespace match any, and gives the
+ * lowest number of those that match. It needs a set initialized for that. */
+typedef struct {
+    struct pmix_proc_set_entry *entries;
+    size_t capacity;
+    size_t used;
+    size_t nprocs; /* different procs added */
+    uint32_t seed;
+    bool matching;
+} pmix_proc_set_t;
+
+PMIX_EXPORT pmix_status_t pmix_proc_set_init(pmix_proc_set_t *set, size_t estimate,
+                                             bool matching);
+PMIX_EXPORT void pmix_proc_set_fini(pmix_proc_set_t *set);
+PMIX_EXPORT pmix_status_t pmix_proc_set_add(pmix_proc_set_t *set, const char *nspace,
+                                            pmix_rank_t rank, size_t number);
+/* "number" may be NULL */
+PMIX_EXPORT bool pmix_proc_set_has(const pmix_proc_set_t *set, const char *nspace,
+                                   pmix_rank_t rank, size_t *number);
+PMIX_EXPORT bool pmix_proc_set_match(const pmix_proc_set_t *set, const char *nspace,
+                                     pmix_rank_t rank, size_t *number);
 
 /* reset the one-time initialization of the print-buffer TSD key so that
  * a subsequent PMIx_Init recreates it. The key itself is deleted by

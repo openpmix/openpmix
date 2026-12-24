@@ -2018,79 +2018,48 @@ char** pmix_bfrops_base_tma_argv_split_inter(const char *src_string,
                                              bool include_empty,
                                              pmix_tma_t *tma)
 {
-    char arg[512];
-    char **argv = NULL;
+    char **argv;
     const char *p;
-    char *argtemp;
-    size_t arglen;
+    size_t arglen, max = 1, n = 0;
 
-    while (src_string && *src_string) {
-        p = src_string;
-        arglen = 0;
-
-        while (('\0' != *p) && (*p != delimiter)) {
-            ++p;
-            ++arglen;
-        }
-
-        /* zero length argument, skip */
-
-        if (src_string == p) {
-            if (include_empty) {
-                arg[0] = '\0';
-                if (PMIX_SUCCESS != pmix_bfrops_base_tma_argv_append_nosize(&argv, arg, NULL)) {
-                    return NULL;
-                }
-            }
-            src_string = p + 1;
-            continue;
-        }
-
-        /* tail argument, add straight from the original string */
-
-        else if ('\0' == *p) {
-            if (PMIX_SUCCESS != pmix_bfrops_base_tma_argv_append_nosize(&argv, src_string, tma)) {
-                return NULL;
-            }
-            src_string = p;
-            continue;
-        }
-
-        /* long argument, malloc buffer, copy and add */
-
-        else if (arglen > 511) {
-            argtemp = (char *)pmix_tma_calloc(tma, arglen + 1, sizeof(char));
-            if (PMIX_UNLIKELY(NULL == argtemp)) {
-                return NULL;
-            }
-
-            pmix_strncpy(argtemp, src_string, arglen);
-            argtemp[arglen] = '\0';
-
-            if (PMIX_SUCCESS != pmix_bfrops_base_tma_argv_append_nosize(&argv, argtemp, tma)) {
-                pmix_tma_free(tma, argtemp);
-                return NULL;
-            }
-
-            pmix_tma_free(tma, argtemp);
-        }
-
-        /* short argument, copy to buffer and add */
-
-        else {
-            pmix_strncpy(arg, src_string, arglen);
-            arg[arglen] = '\0';
-
-            if (PMIX_SUCCESS != pmix_bfrops_base_tma_argv_append_nosize(&argv, arg, tma)) {
-                return NULL;
-            }
-        }
-
-        src_string = p + 1;
+    if (NULL == src_string || '\0' == *src_string) {
+        return NULL;
     }
-
-    /* All done */
-
+    /* there is at most one more argument than there are delimiters. Size
+     * the array for them all: appending one at a time counts the ones
+     * before it again for each */
+    for (p = src_string; '\0' != *p; p++) {
+        if (*p == delimiter) {
+            ++max;
+        }
+    }
+    argv = (char **) pmix_tma_calloc(tma, max + 1, sizeof(char *));
+    if (PMIX_UNLIKELY(NULL == argv)) {
+        return NULL;
+    }
+    while ('\0' != *src_string) {
+        for (p = src_string; '\0' != *p && *p != delimiter; p++) {
+            ;
+        }
+        arglen = p - src_string;
+        /* a zero length argument is skipped, unless they are wanted */
+        if (0 < arglen || include_empty) {
+            argv[n] = (char *) pmix_tma_malloc(tma, arglen + 1);
+            if (PMIX_UNLIKELY(NULL == argv[n])) {
+                pmix_bfrops_base_tma_argv_free(argv, tma);
+                return NULL;
+            }
+            memcpy(argv[n], src_string, arglen);
+            argv[n][arglen] = '\0';
+            ++n;
+        }
+        src_string = ('\0' == *p) ? p : p + 1;
+    }
+    if (0 == n) {
+        /* nothing but delimiters */
+        pmix_tma_free(tma, argv);
+        return NULL;
+    }
     return argv;
 }
 

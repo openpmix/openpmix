@@ -31,6 +31,15 @@ PMIX_EXPORT pmix_status_t pmix_hash_store(pmix_hash_table_t *table,
                                           pmix_info_t *qualifiers, size_t nquals,
                                           pmix_keyindex_t *kidx);
 
+/* Between these two, a store into a table of a shared-memory segment keeps
+ * an index of the values of the rank it last stored for, in this process's
+ * own memory. Without it each store walks all the values the rank has. Put
+ * them around a loop that stores many values of one rank after the other;
+ * the segment must not go away before the end. A table on the heap has its
+ * index anyway. Progress thread only, and not nested. */
+PMIX_EXPORT void pmix_hash_fill_begin(void);
+PMIX_EXPORT void pmix_hash_fill_end(void);
+
 /* Fetch the value for a specified key and rank from within
  * the given hash_table */
 /* Number of key slots initially allocated per process in the
