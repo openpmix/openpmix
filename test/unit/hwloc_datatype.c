@@ -26,6 +26,7 @@
 #include "include/pmix.h"
 #include "include/pmix_server.h"
 #include "src/include/pmix_globals.h"
+#include "src/mca/bfrops/base/base.h"
 #include "src/util/pmix_printf.h"
 #include "src/hwloc/pmix_hwloc.h"
 
@@ -650,6 +651,51 @@ static void test_cpuset_index_limit(void)
     rc = PMIx_Get_relative_locality("NM4294967294:CR0", "NM4294967294:CR0", &loc);
     report("relative locality skips a token past the limit",
            PMIX_SUCCESS != rc || !(loc & PMIX_LOCALITY_SHARE_NUMA));
+}
+
+/* The bitmap of a received cpuset is charged to its unpack before it is
+ * allocated: an index at the limit takes 8 KiB, whatever the length of
+ * the list naming it. An array of them unpacks when the size limit is
+ * exactly what the bitmaps take, and not when it is one byte less. */
+static void test_cpuset_array_limit(void)
+{
+    enum { N = 16 };
+    const size_t need = N * ((65535 + 1) / 8);
+    pmix_cpuset_t src[N], dst[N];
+    pmix_data_buffer_t buf;
+    pmix_status_t rc[2] = {PMIX_ERROR, PMIX_ERROR};
+    size_t saved = pmix_bfrops_globals.max_unpack_size;
+    int32_t count;
+    int n, t;
+
+    for (n = 0; n < N; n++) {
+        PMIX_CPUSET_CONSTRUCT(&src[n]);
+        src[n].source = strdup("hwloc");
+        src[n].bitmap = hwloc_bitmap_alloc();
+        hwloc_bitmap_set((hwloc_bitmap_t) src[n].bitmap, 65535);
+    }
+    for (t = 0; t < 2; t++) {
+        for (n = 0; n < N; n++) {
+            PMIX_CPUSET_CONSTRUCT(&dst[n]);
+        }
+        PMIx_Data_buffer_construct(&buf);
+        if (PMIX_SUCCESS == PMIx_Data_pack(NULL, &buf, src, N, PMIX_PROC_CPUSET)) {
+            count = N;
+            pmix_bfrops_globals.max_unpack_size = need - t;
+            rc[t] = PMIx_Data_unpack(NULL, &buf, dst, &count, PMIX_PROC_CPUSET);
+            pmix_bfrops_globals.max_unpack_size = saved;
+        }
+        PMIx_Data_buffer_destruct(&buf);
+        for (n = 0; n < N; n++) {
+            PMIx_Cpuset_destruct(&dst[n]);
+        }
+    }
+    for (n = 0; n < N; n++) {
+        PMIx_Cpuset_destruct(&src[n]);
+    }
+    report("an array of cpusets within the size limit unpacks", PMIX_SUCCESS == rc[0]);
+    report("an array of cpusets past the size limit is refused",
+           PMIX_ERR_UNPACK_FAILURE == rc[1]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1894,6 +1940,7 @@ int main(int argc, char **argv)
     test_cpuset_parse_bad_input();
     test_load_topology_request(&topo);
     test_cpuset_index_limit();
+    test_cpuset_array_limit();
     test_cpuset_string_bad_source();
     test_relative_locality();
     test_empty_topology_value();

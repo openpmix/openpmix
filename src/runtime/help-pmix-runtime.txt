@@ -120,17 +120,18 @@ you have set a size limit with bfrops_base_max_unpack_size, raise it
 bfrops_base_max_unpack_expansion, if lowered, applies too.
 #
 [bfrops:decompress_budget]
-A message carries more compressed data than this PMIx library will
-decompress while unpacking it:
+A message carries data that is larger once expanded - compressed
+values, or lists of processors - than this PMIx library will expand
+while unpacking it:
 
-  Decompressed size required:   %lu bytes
-  Decompressed size remaining:  %lu bytes
-  Limit per message:            %lu bytes
+  Expanded size required:   %lu bytes
+  Expanded size remaining:  %lu bytes
+  Limit per unpack:         %lu bytes
 
-The limit is bfrops_base_max_unpack_size, when it is set, and bounds
-the total that one message may decompress to, across every compressed
-value it carries. If the message is expected to be this large, raise
-that parameter (0 removes the limit). The deprecated
+The limit is bfrops_base_max_unpack_size, when it is set, and 4 GiB
+otherwise. It bounds the total that one call to unpack may expand,
+across every such value it reads. If that parameter is set and the message
+is expected to be this large, raise it. The deprecated
 pcompress_base_max_size, if set, applies too.
 #
 [tool:no-server]

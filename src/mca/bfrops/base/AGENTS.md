@@ -395,7 +395,8 @@ million processes through `BFROPS_MODEX_PROCS`, `_ENTRIES` and
 optional: memory already follows what is received without it - a
 message is allocated as its bytes arrive (`recv_grow` in
 `ptl_base_sendrecv.c`), decompression grows its output as it goes, and
-an unpack is held to a multiple of the bytes still unread. A site sets
+an unpack is held to a multiple of the bytes still unread, but for what
+compressed strings and cpusets expand to (the last row below). A site sets
 it only to put a hard ceiling on top. It is read in bytes, so it is
 documented everywhere with an `M` or `G` suffix (`512M`, `32G`), and
 `pmix_bfrop_register()` refuses a setting from 1 to 1M - 1 with the
@@ -413,7 +414,7 @@ is set) and `own`, the path's own bound:
 | one call to unpack allocates | none: the ratio below | `pmix_bfrop_unpack_budget_open()` |
 | a client/server message | 4 GiB less one, what the header can carry - or the deprecated `ptl_base_max_msg_size` when set | `pmix_ptl_base_recv_handler()` |
 | what a compressed blob claims | 4 GiB less one, what its prefix can carry - or the deprecated `pcompress_base_max_size` | `pmix_compress_base_outbuf_start()` |
-| what one unpack decompresses in all | the same as a blob | `pmix_bfrop_unpack_budget_open()` |
+| what one unpack decompresses in all, with the bitmaps of the cpusets in it | the same as a blob | `pmix_bfrop_unpack_budget_open()` |
 
 So with nothing set, every path takes as much as its format can carry,
 and one setting bounds them all - one number for an admin to size, and
@@ -520,7 +521,9 @@ length its blob claims - the quantity the per-blob bound applies to,
 so a lone blob at exactly the limit still expands - before anything is
 allocated; the decompressor then holds the blob to that length
 exactly. A refusal is `PMIX_ERR_UNPACK_FAILURE` with the
-`bfrops:decompress_budget` `show_help`. The allowance is per unpack,
+`bfrops:decompress_budget` `show_help`. The bitmap of a received cpuset
+is charged here too (`pmix_hwloc_unpack_cpuset`): it is as large as the
+highest index in a short list makes it. The allowance is per unpack,
 not cumulative: the same blobs unpacked one call at a time all expand.
 It is not tied to `bfrops_base_max_unpack_expansion`, and setting that
 to 0 does not lift it. `test_max_size_per_message` in

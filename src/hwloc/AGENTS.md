@@ -126,11 +126,21 @@ time the range is named, so a list may name no more processors in all than
 there are indices up to that limit; hwloc names each one once. Every
 place a list is parsed calls it: `pmix_hwloc_parse_cpuset_string`, the
 rebuild of a flat cpuset in `pmix_hwloc_tma_copy_cpuset`, the token loop in
-`pmix_hwloc_get_relative_locality`, and `pmix_hwloc_unpack_cpuset`. The screen walks the
+`pmix_hwloc_get_relative_locality`, and `pmix_hwloc_unpack_cpuset`, through
+`pmix_hwloc_cpulist_size()`. The screen walks the
 string the way hwloc does (`strtoul` base 0, one separator character after
 each number), so a hex or signed number is bounded too; an open-ended `"N-"`
 range bounds only `N`. A new parse site calls it as well.
 `test_cpuset_index_limit` in `test/unit/hwloc_datatype.c` covers it.
+
+**A received cpuset's bitmap is charged to its unpack.** One index at the
+limit is a bitmap of 8 KiB from a list of five characters, and a message
+can hold an array of them. So `pmix_hwloc_unpack_cpuset` gets the bitmap's
+size from `pmix_hwloc_cpulist_size()` and charges it with
+`pmix_bfrop_decompress_charge()` before allocating it. That is the allowance
+for data that expands, not the one that is a multiple of the message's
+bytes, which a well-formed cpuset could exceed. `test_cpuset_array_limit`
+covers it.
 
 **The locality strings do not.** `pmix_hwloc_generate_locality_string`
 returns bare tokens — a real one off a 4-core Mac is
