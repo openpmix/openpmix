@@ -145,6 +145,15 @@ $fails += run("pattrs --tool-fns", [$bin{pattrs}, "--tool-fns"],
     }
 }
 
+# a tool does not run with a parameter given a value it cannot have, whether
+# or not it is one that connects
+$fails += run("pmix_info with a bad setting",
+              ["env", "PMIX_MCA_ptl_base_max_msg_size=abc", $bin{pmix_info}, "-c"],
+              1, qr/^(?!.*Configured).*ptl_base_max_msg_size/s);
+$fails += run("pattrs with a bad setting",
+              ["env", "PMIX_MCA_ptl_base_max_msg_size=abc", $bin{pattrs}, "--client-fns"],
+              undef, qr/^(?!.*FUNCTIONS).*ptl_base_max_msg_size/s);
+
 # every other pctrl operation acts on the processes it is given
 $fails += run("pctrl --pset without targets",
               [$bin{pctrl}, "--pset", "ocean"],

@@ -571,18 +571,21 @@ PMIX_EXPORT int pmix_mca_base_var_build_env(char ***env, int *num_env);
 PMIX_EXPORT int pmix_mca_base_var_finalize(void);
 
 /**
- * Was one of PMIx's own parameters given a value it cannot have?
+ * Was one of this project's parameters given a value it cannot have?
+ *
+ * @param[in] project_name The project the parameters were registered for:
+ *                         "pmix" for PMIx's own.
  *
  * @returns PMIX_SUCCESS if not
  * @returns PMIX_ERR_SILENT if so. The value was reported to the user when
  * the parameter was registered.
  *
  * Registering a parameter returns an error for a bad value, but few callers
- * look at it. So each init function calls this once the frameworks it opens
- * have registered theirs. The parameters of another project that uses this
- * code (PRRTE) are reported as well, but are not included here.
+ * look at it. So each PMIx init function calls this once the frameworks it
+ * opens have registered theirs. It asks only about PMIx's parameters: another
+ * project that uses this code (PRRTE) calls it for its own.
  */
-PMIX_EXPORT int pmix_mca_base_var_check_settings(void);
+PMIX_EXPORT int pmix_mca_base_var_check_settings(const char *project_name);
 
 /**
  * Read a boolean from the string given for a parameter.

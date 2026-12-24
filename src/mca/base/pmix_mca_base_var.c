@@ -65,8 +65,8 @@
  * global variables
  */
 bool pmix_mca_base_var_initialized = false;
-/* a parameter of ours was given a value it cannot have */
-static bool pmix_mca_base_var_bad_setting = false;
+/* the projects with a parameter that was given a value it cannot have */
+static char **pmix_mca_base_var_bad_settings = NULL;
 pmix_list_t pmix_mca_base_var_file_values = PMIX_LIST_STATIC_INIT(pmix_mca_base_var_file_values);
 pmix_list_t pmix_mca_base_var_override_values = PMIX_LIST_STATIC_INIT(pmix_mca_base_var_override_values);
 
@@ -718,7 +718,7 @@ static int var_set_from_string(pmix_mca_base_var_t *var, char *src)
 {
     pmix_mca_base_var_storage_t *dst = var->mbv_storage;
     const char *expected = "a whole number, optionally followed by K, M or G";
-    char *valid_values = NULL;
+    char *valid_values = NULL, *msg;
     uint64_t int_value = 0;
     bool negative = false;
     int ret, enum_value;
@@ -805,12 +805,19 @@ static int var_set_from_string(pmix_mca_base_var_t *var, char *src)
         if (NULL != var->mbv_enumerator &&
             PMIX_SUCCESS == var->mbv_enumerator->dump(var->mbv_enumerator, &valid_values,
                                                       PMIX_MCA_BASE_VAR_ENUM_DUMP_READABLE)) {
-            pmix_show_help("help-pmix-mca-var.txt", "invalid-value-enum", true,
-                           var->mbv_full_name, src, valid_values);
+            msg = pmix_show_help_string("help-pmix-mca-var.txt", "invalid-value-enum", true,
+                                        var->mbv_full_name, src, valid_values);
             free(valid_values);
         } else {
-            pmix_show_help("help-pmix-mca-var.txt", "invalid-value", true, var->mbv_full_name,
-                           src, expected);
+            msg = pmix_show_help_string("help-pmix-mca-var.txt", "invalid-value", true,
+                                        var->mbv_full_name, src, expected);
+        }
+        /* write it here: pmix_show_help() leaves that to the progress thread
+         * once there is one, and this ends the init that found it, and often
+         * the process, before that thread gets to it */
+        if (NULL != msg) {
+            fprintf(stderr, "%s", msg);
+            free(msg);
         }
         ret = PMIX_ERR_VALUE_OUT_OF_BOUNDS;
     }
@@ -1132,7 +1139,8 @@ int pmix_mca_base_var_finalize(void)
         }
 
         pmix_mca_base_var_initialized = false;
-        pmix_mca_base_var_bad_setting = false;
+        PMIx_Argv_free(pmix_mca_base_var_bad_settings);
+        pmix_mca_base_var_bad_settings = NULL;
         pmix_mca_base_var_count = 0;
 
         if (NULL != pmix_mca_base_var_file_list) {
@@ -1265,9 +1273,16 @@ static int read_files(char *file_list, pmix_list_t *file_values, char sep)
     return PMIX_SUCCESS;
 }
 
-int pmix_mca_base_var_check_settings(void)
+int pmix_mca_base_var_check_settings(const char *project_name)
 {
-    return pmix_mca_base_var_bad_setting ? PMIX_ERR_SILENT : PMIX_SUCCESS;
+    char **ptr = pmix_mca_base_var_bad_settings;
+
+    for (; NULL != ptr && NULL != *ptr; ptr++) {
+        if (0 == strcmp(project_name, *ptr)) {
+            return PMIX_ERR_SILENT;
+        }
+    }
+    return PMIX_SUCCESS;
 }
 
 /******************************************************************************/
@@ -1497,11 +1512,9 @@ static int register_variable(const char *project_name, const char *framework_nam
     ret = var_set_initial(var, original);
     if (PMIX_SUCCESS != ret) {
         /* most callers do not look at what we return, so remember it for
-         * pmix_mca_base_var_check_settings(). Another project's parameters
-         * are its own to judge */
-        if (NULL == project_name || 0 == strcmp(project_name, "pmix")) {
-            pmix_mca_base_var_bad_setting = true;
-        }
+         * pmix_mca_base_var_check_settings() */
+        (void) PMIx_Argv_append_unique_nosize(&pmix_mca_base_var_bad_settings,
+                                              NULL == project_name ? "pmix" : project_name);
         return ret;
     }
 
