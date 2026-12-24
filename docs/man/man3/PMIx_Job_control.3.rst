@@ -152,6 +152,12 @@ Required of supporting host environments:
 * ``PMIX_CLEANUP_LEAVE_TOPDIR`` (bool) |mdash| when recursively cleaning
   subdirectories, do not remove the top-level directory.
 
+The cleanup is done with the permissions of the process that asked for it.
+What a process registers for itself is removed before its call to
+``PMIx_Finalize`` returns, unless that takes longer than the server's
+``runas_timeout`` MCA parameter (10 seconds by default); the cleanup then goes on
+after the call has returned.
+
 A request naming both ``PMIX_CLEANUP_RECURSIVE`` and ``PMIX_CLEANUP_EMPTY``
 is rejected with ``PMIX_ERR_CONFLICTING_CLEANUP_DIRECTIVES``, as is one
 that asks for a path to be cleaned up when that path is already named by a

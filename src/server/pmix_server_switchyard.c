@@ -42,6 +42,7 @@
 #    include <sys/socket.h>
 #endif
 
+#include "src/common/pmix_user_worker.h"
 #include "src/mca/bfrops/base/base.h"
 #include "src/mca/gds/base/base.h"
 #include "src/mca/ptl/base/base.h"
@@ -175,6 +176,64 @@ static void op_cbfunc2(pmix_status_t status, void *cbdata)
     PMIX_THREADSHIFT(scd, _opcbfunc);
 }
 
+/* A peer has asked to finalize, and its cleanup is over or has taken longer
+ * than runas_timeout, or it has closed its connection: tell the host, and
+ * answer the peer */
+static void finalize_client(void *cbdata)
+{
+    pmix_server_caddy_t *cd = (pmix_server_caddy_t *) cbdata;
+    pmix_peer_t *peer = cd->peer;
+    pmix_proc_t proc;
+    pmix_status_t rc = PMIX_SUCCESS;
+
+    peer->fin_gate = NULL;
+    if (pmix_atomic_check_bool(&pmix_globals.progress_thread_stopped)) {
+        PMIX_RELEASE(cd);
+        return;
+    }
+
+    /* Call the local server, if supported. A tool counts here just as a
+     * client does: the host was told when the tool connected, and this
+     * is the only notice it will ever get that the tool has gone. The
+     * connection drop that follows cannot serve instead - the peer is
+     * marked finalized by then, so no lost-connection event is raised
+     * for it - so a host that skipped this call would carry the tool's
+     * state, and anything the tool was granted, for the rest of its own
+     * lifetime. peer->info is set for a tool peer exactly as it is for
+     * a client; server_object is simply NULL for one the host never
+     * registered, which the host must already tolerate.
+     *
+     * A scheduler counts too. It connects as a tool does, and the host
+     * is told of it the same way, but its peer is typed a server
+     * (PMIX_PROC_SCHEDULER), not a tool - so testing for a tool alone
+     * left the host believing a scheduler that had finalized was still
+     * attached, and passing it requests nobody would answer. */
+    if (NULL != pmix_host_server.client_finalized && !peer->deregistered &&
+        (PMIX_PEER_IS_CLIENT(peer) || PMIX_PEER_IS_TOOL(peer) ||
+         PMIX_PEER_IS_SCHEDULER(peer))) {
+        PMIX_LOAD_PROCID(&proc, peer->info->pname.nspace, peer->info->pname.rank);
+        /* now tell the host server */
+        rc = pmix_host_server.client_finalized(&proc, peer->info->server_object, op_cbfunc2, cd);
+        if (PMIX_SUCCESS == rc) {
+            /* don't reply to them ourselves - we will do so when the host
+             * server calls us back */
+            return;
+        } else if (PMIX_OPERATION_SUCCEEDED == rc) {
+            /* they did it atomically */
+            rc = PMIX_SUCCESS;
+        }
+        /* if the call doesn't succeed (e.g., they provided the stub
+         * but return NOT_SUPPORTED), then the callback function
+         * won't be called, but we still need to cleanup
+         * any lingering references to this peer and answer
+         * the client. Thus, we call the callback function ourselves
+         * in this case, as we do if the host provides no
+         * client_finalized function, or took the rank back while the
+         * peer's cleanup was running */
+    }
+    op_cbfunc2(rc, cd);
+}
+
 static void _resopcbfunc(int sd, short args, void *cbdata)
 {
     pmix_shift_caddy_t *scdwrapper = (pmix_shift_caddy_t *) cbdata;
@@ -293,7 +352,7 @@ static pmix_status_t server_switchyard(pmix_peer_t *peer, uint32_t tag, pmix_buf
     int32_t cnt;
     pmix_cmd_t cmd;
     pmix_server_caddy_t *cd;
-    pmix_proc_t proc;
+    pmix_user_gate_t *gate;
     pmix_buffer_t *reply;
 
     /* protect against zero-byte buffers - these can come if the
@@ -552,6 +611,10 @@ static pmix_status_t server_switchyard(pmix_peer_t *peer, uint32_t tag, pmix_buf
     }
 
     if (PMIX_FINALIZE_CMD == cmd) {
+        if (NULL != peer->fin_gate) {
+            /* it has asked already, and that is still to be answered */
+            return PMIX_ERR_BAD_PARAM;
+        }
         if (!peer->finalize_counted) {
             peer->nptr->nfinalized++;
             peer->finalize_counted = true;
@@ -563,59 +626,21 @@ static pmix_status_t server_switchyard(pmix_peer_t *peer, uint32_t tag, pmix_buf
         pmix_server_purge_events(peer, NULL, PMIX_ERR_NOT_FOUND);
         PMIX_GDS_CADDY(cd, peer, tag);
         if (NULL == cd) {
+            pmix_execute_epilog(&peer->epilog, NULL);
             return PMIX_ERR_NOMEM;
         }
-        /* Call the local server, if supported. A tool counts here just as a
-         * client does: the host was told when the tool connected, and this
-         * is the only notice it will ever get that the tool has gone. The
-         * connection drop that follows cannot serve instead - the peer is
-         * marked finalized by then, so no lost-connection event is raised
-         * for it - so a host that skipped this call would carry the tool's
-         * state, and anything the tool was granted, for the rest of its own
-         * lifetime. peer->info is set for a tool peer exactly as it is for
-         * a client; server_object is simply NULL for one the host never
-         * registered, which the host must already tolerate.
-         *
-         * A scheduler counts too. It connects as a tool does, and the host
-         * is told of it the same way, but its peer is typed a server
-         * (PMIX_PROC_SCHEDULER), not a tool - so testing for a tool alone
-         * left the host believing a scheduler that had finalized was still
-         * attached, and passing it requests nobody would answer. */
-        if (NULL != pmix_host_server.client_finalized &&
-            (PMIX_PEER_IS_CLIENT(peer) || PMIX_PEER_IS_TOOL(peer) ||
-             PMIX_PEER_IS_SCHEDULER(peer))) {
-            pmix_strncpy(proc.nspace, peer->info->pname.nspace, PMIX_MAX_NSLEN);
-            proc.rank = peer->info->pname.rank;
-            /* now tell the host server */
-            rc = pmix_host_server.client_finalized(&proc, peer->info->server_object, op_cbfunc2, cd);
-            if (PMIX_SUCCESS == rc) {
-                /* don't reply to them ourselves - we will do so when the host
-                 * server calls us back */
-                return rc;
-            } else if (PMIX_OPERATION_SUCCEEDED == rc) {
-                /* they did it atomically */
-                rc = PMIX_SUCCESS;
-            }
-            /* if the call doesn't succeed (e.g., they provided the stub
-             * but return NOT_SUPPORTED), then the callback function
-             * won't be called, but we still need to cleanup
-             * any lingering references to this peer and answer
-             * the client. Thus, we call the callback function ourselves
-             * in this case */
-            op_cbfunc2(rc, cd);
-            /* return SUCCESS as the cbfunc generated the return msg
-             * and released the cd object */
-            return PMIX_SUCCESS;
+        /* The peer's own cleanup comes before the host is told and the
+         * peer answered: once PMIx_Finalize returns, the process may
+         * create the same files again. It may take a while, so the rest
+         * is done when it is over */
+        gate = pmix_user_gate_open(finalize_client, cd);
+        peer->fin_gate = gate;
+        pmix_execute_epilog(&peer->epilog, gate);
+        if (NULL == gate) {
+            finalize_client(cd);
+        } else {
+            pmix_user_gate_close(gate);
         }
-        /* if the host doesn't provide a client_finalized function,
-         * we still need to ensure that we cleanup any lingering
-         * references to this peer. We use the callback function
-         * here as well to ensure the client gets its required
-         * response and that we delay before cleaning up the
-         * connection*/
-        op_cbfunc2(PMIX_SUCCESS, cd);
-        /* return SUCCESS as the cbfunc generated the return msg
-         * and released the cd object */
         return PMIX_SUCCESS;
     }
 

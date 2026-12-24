@@ -41,6 +41,7 @@
 
 #include "src/class/pmix_pointer_array.h"
 #include "src/client/pmix_client_ops.h"
+#include "src/common/pmix_user_worker.h"
 #include "src/include/pmix_globals.h"
 #include "src/mca/psensor/psensor.h"
 #include "src/mca/pstat/base/base.h"
@@ -363,10 +364,27 @@ bool pmix_ptl_base_queue_full(pmix_peer_t *peer, const pmix_buffer_t *buf)
     return true;
 }
 
+/* A client went without finalizing, and its cleanup is over or has taken
+ * longer than runas_timeout */
+static void report_loss(void *cbdata)
+{
+    pmix_peer_t *peer = (pmix_peer_t *) cbdata;
+
+    /* a host that has deregistered it in the meantime knows, and may have
+     * registered the rank again */
+    if (!pmix_atomic_check_bool(&pmix_globals.progress_thread_stopped) &&
+        !pmix_globals.mypeer->finalized && !peer->deregistered) {
+        PMIX_REPORT_EVENT(PMIX_ERR_LOST_CONNECTION, peer, PMIX_RANGE_PROC_LOCAL,
+                          _notify_complete);
+    }
+    PMIX_RELEASE(peer);
+}
+
 static void lost_connection(pmix_peer_t *peer);
 
 static void lost_connection(pmix_peer_t *peer)
 {
+    pmix_user_gate_t *gate = NULL;
     pmix_ptl_recv_t *msg;
 
     /* stop all events */
@@ -444,6 +462,24 @@ static void lost_connection(pmix_peer_t *peer)
          * connection really did drop, so that is what anyone parked on
          * this peer's data is told. */
         pmix_server_purge_events(peer, NULL, PMIX_ERR_LOST_CONNECTION);
+        /* Its finalize may be waiting for its cleanup. The host is told now
+         * instead: a self-started tool's name is free once this is over,
+         * and the notice is not to come after another has taken it */
+        pmix_user_gate_let_go(peer->fin_gate);
+        /* Ensure we honor any peer-level epilog requests. The loss of a
+         * client is reported when they are over, since a host may start the
+         * process again when it hears of it. That of a self-started tool is
+         * not held up, for the reason given where it is reported */
+        if (!fin && !pmix_globals.mypeer->finalized &&
+            peer != pmix_client_globals.myserver && NULL != peer->nptr &&
+            !peer->nptr->self_started) {
+            PMIX_RETAIN(peer);
+            gate = pmix_user_gate_open(report_loss, peer);
+            if (NULL == gate) {
+                PMIX_RELEASE(peer);
+            }
+        }
+        pmix_execute_epilog(&peer->epilog, gate);
 
         /* Ask which peer went away, not what I am. A launcher - prun, and
          * anything else that passes PMIX_LAUNCHER to PMIx_tool_init - is a
@@ -470,7 +506,9 @@ static void lost_connection(pmix_peer_t *peer)
             pmix_pstat_base_peer_lost((struct pmix_peer_t *) peer);
         }
         pmix_ptl_base_complete_recvs(peer);
-        if (!pmix_globals.mypeer->finalized && !fin) {
+        if (NULL != gate) {
+            pmix_user_gate_close(gate);
+        } else if (!pmix_globals.mypeer->finalized && !fin) {
             /* if this peer already called finalize, then
              * we are just seeing their connection go away
              * when they terminate - so do not generate

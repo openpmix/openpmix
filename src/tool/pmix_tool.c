@@ -57,6 +57,7 @@
 #include "src/common/pmix_idenv.h"
 #include "src/common/pmix_iof.h"
 #include "src/common/pmix_pfexec.h"
+#include "src/common/pmix_user_worker.h"
 #include "src/hwloc/pmix_hwloc.h"
 #include "src/include/pmix_globals.h"
 #include "src/mca/bfrops/base/base.h"
@@ -1823,6 +1824,7 @@ static void finwait_cbfunc(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
 
 PMIX_EXPORT pmix_status_t PMIx_tool_finalize(void)
 {
+    pmix_namespace_t *ns;
     pmix_buffer_t *msg;
     pmix_cmd_t cmd = PMIX_FINALIZE_CMD;
     pmix_status_t rc, ret = PMIX_SUCCESS;
@@ -2061,6 +2063,12 @@ PMIX_EXPORT pmix_status_t PMIx_tool_finalize(void)
     /* the jobs' output sinks flush into iof_residuals when they close, and
      * the namespaces holding them are released after it is gone */
     pmix_iof_close_sinks();
+    /* the cleanup asked for on the jobs, and then all of it finished - see
+     * server_teardown() */
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        pmix_execute_epilog(&ns->epilog, NULL);
+    }
+    pmix_user_worker_finalize();
     PMIX_LIST_DESTRUCT(&pmix_server_globals.iof);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.iof_residuals);
     PMIX_LIST_DESTRUCT(&pmix_server_globals.psets);

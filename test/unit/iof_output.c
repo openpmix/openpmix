@@ -407,7 +407,7 @@ static void read_sinks(int sd, short args, void *cbdata)
         PMIX_LIST_FOREACH (sink, &ns->sinks, pmix_iof_sink_t) {
             ++v->nsinks;
             v->queued += pmix_list_get_size(&sink->wev.outputs);
-            if (0 <= sink->wev.fd) {
+            if (0 <= sink->wev.fd || NULL != sink->wev.file) {
                 ++v->open;
             }
         }

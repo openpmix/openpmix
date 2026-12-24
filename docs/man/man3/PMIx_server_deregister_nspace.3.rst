@@ -86,6 +86,13 @@ and a blocking mode, selected by the ``cbfunc`` argument:
 Because the function returns ``void``, callers that need to know the outcome
 must supply a ``cbfunc`` and inspect the status delivered to it.
 
+The deregistration is complete once the output files PMIx writes for the job, and the cleanup registered for it,
+have been finished as well. They involve paths the user chose, which may not
+respond, so the library waits for them no longer than the ``runas_timeout`` MCA
+parameter (10 seconds by default; 0 waits without limit). After that the call
+completes with the same status, and the work goes on in the background. Other
+requests are served in the meantime.
+
 
 CALLBACK FUNCTION
 -----------------

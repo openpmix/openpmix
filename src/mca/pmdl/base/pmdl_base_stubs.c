@@ -17,6 +17,10 @@
 #include "src/include/pmix_config.h"
 
 #include <string.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdatomic.h>
+#include <sys/stat.h>
 #ifdef HAVE_UNISTD_H
 #    include <unistd.h>
 #endif
@@ -29,12 +33,14 @@
 #include "src/include/pmix_frameworks.h"
 
 #include "src/class/pmix_list.h"
+#include "src/common/pmix_user_worker.h"
 #include "src/mca/base/pmix_mca_base_vari.h"
 #include "src/server/pmix_server_ops.h"
 #include "src/util/pmix_argv.h"
 #include "src/util/pmix_error.h"
 #include "src/util/pmix_environ.h"
 #include "src/util/pmix_printf.h"
+#include "src/util/pmix_runas.h"
 
 #include "src/mca/pmdl/base/base.h"
 
@@ -73,6 +79,226 @@ static pmix_status_t add_file_value(pmix_list_t *ilist,
     free(tmp);
     pmix_list_append(ilist, &kv->super);
     return PMIX_SUCCESS;
+}
+
+#if defined(O_CLOEXEC)
+#    define PMIX_PMDL_O_CLOEXEC O_CLOEXEC
+#else
+#    define PMIX_PMDL_O_CLOEXEC 0
+#endif
+
+/* O_NONBLOCK so that a FIFO at the name cannot hold up the open,
+ * O_NOCTTY so that a terminal at the name does not become our
+ * controlling terminal, and O_CLOEXEC so that a child forked while
+ * it is open does not inherit it. A symlink is followed: param files
+ * are commonly linked into place. */
+int pmix_pmdl_base_open_file(void *arg)
+{
+    int fd;
+
+    fd = open((const char *) arg, O_RDONLY | O_NONBLOCK | O_NOCTTY | PMIX_PMDL_O_CLOEXEC);
+    if (0 > fd) {
+        fd = open("/dev/null", O_RDONLY | PMIX_PMDL_O_CLOEXEC);
+    }
+    return fd;
+}
+
+/* Shared by the list below and the thread reading the file */
+typedef struct user_file_t {
+    struct user_file_t *next;
+    atomic_int refs;
+    uid_t uid;
+    gid_t gid;
+    gid_t *gids;
+    size_t ngids;
+    char *path;
+    size_t max;
+    struct pmix_user_gate_t *gate;
+    bool read;     /* the rest is valid. Progress thread only */
+    bool looked;
+    char *data;
+    size_t len;
+} user_file_t;
+
+/* progress thread only */
+static user_file_t *user_files = NULL;
+
+static void release_user_file(void *arg)
+{
+    user_file_t *f = (user_file_t *) arg;
+
+    if (1 < atomic_fetch_sub(&f->refs, 1)) {
+        return;
+    }
+    free(f->gids);
+    free(f->path);
+    free(f->data);
+    free(f);
+}
+
+static void read_user_file(void *arg)
+{
+    user_file_t *f = (user_file_t *) arg;
+    struct stat buf;
+    size_t size = 0, want;
+    char *tmp;
+    ssize_t n;
+    int fd;
+
+    fd = pmix_util_run_as(f->uid, f->gid, f->gids, f->ngids, true, pmix_pmdl_base_open_file,
+                          f->path);
+    f->looked = (0 <= fd);
+    if (0 > fd) {
+        return;
+    }
+    if (0 != fstat(fd, &buf) || !S_ISREG(buf.st_mode) || buf.st_uid != f->uid) {
+        close(fd);
+        return;
+    }
+    /* judged on what is read, since the file can grow after the fstat */
+    for (;;) {
+        if (f->len == size) {
+            want = size + 4096;
+            tmp = (char *) realloc(f->data, want);
+            if (NULL == tmp) {
+                goto none;
+            }
+            f->data = tmp;
+            size = want;
+        }
+        n = read(fd, &f->data[f->len], size - f->len);
+        if (0 > n && EINTR == errno) {
+            continue;
+        }
+        if (0 > n) {
+            goto none;
+        }
+        if (0 == n) {
+            break;
+        }
+        f->len += (size_t) n;
+        if (0 < f->max && f->max < f->len) {
+            goto none;
+        }
+    }
+    close(fd);
+    return;
+
+none:
+    /* all of it or none of it */
+    close(fd);
+    free(f->data);
+    f->data = NULL;
+    f->len = 0;
+}
+
+static void user_file_read(void *arg)
+{
+    user_file_t *f = (user_file_t *) arg;
+
+    f->read = true;
+    pmix_user_gate_drop(f->gate);
+}
+
+void pmix_pmdl_base_fetch_user_file(uid_t uid, gid_t gid, const char *path, size_t max,
+                                    struct pmix_user_gate_t *gate)
+{
+    user_file_t *f, **p;
+
+    for (p = &user_files; NULL != (f = *p); p = &f->next) {
+        if (uid != f->uid || 0 != strcmp(path, f->path)) {
+            continue;
+        }
+        if (!f->read) {
+            /* for an earlier job of the user's */
+            pmix_user_worker_flush(uid, PMIX_USER_WORKER_FILES, gate);
+            return;
+        }
+        if (f->looked) {
+            return;
+        }
+        /* it could not be looked for then - try again */
+        *p = f->next;
+        release_user_file(f);
+        break;
+    }
+    f = (user_file_t *) calloc(1, sizeof(user_file_t));
+    if (NULL == f) {
+        return;
+    }
+    atomic_init(&f->refs, 1);
+    f->uid = uid;
+    f->gid = gid;
+    f->max = max;
+    f->path = strdup(path);
+    if (NULL == f->path ||
+        PMIX_SUCCESS != pmix_server_user_groups(uid, gid, &f->gids, &f->ngids)) {
+        release_user_file(f);
+        return;
+    }
+    f->gate = gate;
+    pmix_user_gate_hold(gate);
+    atomic_fetch_add(&f->refs, 1);
+    if (PMIX_SUCCESS != pmix_user_worker_submit(uid, PMIX_USER_WORKER_FILES, read_user_file,
+                                                user_file_read, release_user_file, f)) {
+        pmix_user_gate_drop(gate);
+        release_user_file(f);
+        release_user_file(f);
+        return;
+    }
+    f->next = user_files;
+    user_files = f;
+}
+
+pmix_status_t pmix_pmdl_base_take_user_file(uid_t uid, const char *path, char **data,
+                                            size_t *len)
+{
+    user_file_t *f, **p;
+    bool looked;
+
+    *data = NULL;
+    *len = 0;
+    for (p = &user_files; NULL != (f = *p); p = &f->next) {
+        if (uid != f->uid || 0 != strcmp(path, f->path)) {
+            continue;
+        }
+        if (!f->read) {
+            return PMIX_ERR_NOT_AVAILABLE;
+        }
+        *p = f->next;
+        looked = f->looked;
+        *data = f->data;
+        *len = f->len;
+        f->data = NULL;
+        release_user_file(f);
+        return looked ? PMIX_SUCCESS : PMIX_ERR_NOT_AVAILABLE;
+    }
+    return PMIX_ERR_NOT_FOUND;
+}
+
+void pmix_pmdl_base_drop_user_files(void)
+{
+    user_file_t *f;
+
+    while (NULL != (f = user_files)) {
+        user_files = f->next;
+        release_user_file(f);
+    }
+}
+
+void pmix_pmdl_base_prefetch(const pmix_info_t info[], size_t ninfo,
+                             struct pmix_user_gate_t *gate)
+{
+    pmix_pmdl_base_active_module_t *active;
+
+    if (!pmix_pmdl_globals.initialized) {
+        return;
+    }
+    PMIX_LIST_FOREACH (active, &pmix_pmdl_globals.actives, pmix_pmdl_base_active_module_t) {
+        if (NULL != active->module->prefetch) {
+            active->module->prefetch(info, ninfo, gate);
+        }
+    }
 }
 
 pmix_status_t pmix_pmdl_base_harvest_envars(char *nspace, const pmix_info_t info[], size_t ninfo,

@@ -56,6 +56,7 @@ pmix_pmdl_globals_t pmix_pmdl_globals = {
 
 pmix_pmdl_API_module_t pmix_pmdl = {
     .harvest_envars = pmix_pmdl_base_harvest_envars,
+    .prefetch = pmix_pmdl_base_prefetch,
     .parse_file_envars = pmix_pmdl_base_parse_file_envars,
     .setup_nspace = pmix_pmdl_base_setup_nspace,
     .setup_nspace_kv = pmix_pmdl_base_setup_nspace_kv,
@@ -115,6 +116,7 @@ static pmix_status_t pmix_pmdl_close(void)
         PMIX_RELEASE(active);
     }
     PMIX_DESTRUCT(&pmix_pmdl_globals.actives);
+    pmix_pmdl_base_drop_user_files();
 
     PMIX_DESTRUCT_LOCK(&pmix_pmdl_globals.lock);
     return pmix_mca_base_framework_components_close(&pmix_pmdl_base_framework, NULL);
