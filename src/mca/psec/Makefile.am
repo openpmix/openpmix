@@ -21,8 +21,6 @@
 # $HEADER$
 #
 
-AM_CPPFLAGS = $(LTDLINCL)
-
 # main library setup
 noinst_LTLIBRARIES = libmca_psec.la
 libmca_psec_la_SOURCES =

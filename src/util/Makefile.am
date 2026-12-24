@@ -26,9 +26,6 @@
 
 # Source code files
 
-AM_CPPFLAGS = \
-    $(LTDLINCL)
-
 include $(top_srcdir)/Makefile.openpmix-rules
 
 noinst_LTLIBRARIES = libpmix_util.la
