@@ -294,6 +294,7 @@ test/unit/bfrops_helpers
 test/unit/construct_init
 test/unit/bfrops_null_object
 test/unit/bfrops_print_timeval
+test/unit/bfrops_values
 test/unit/deprecated_stats
 test/unit/abi_v4_symbols
 test/unit/bfrops_malformed

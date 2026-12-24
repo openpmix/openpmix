@@ -550,9 +550,9 @@ int pmix_bfrops_base_print_double(char **output, char *prefix, double *src, pmix
 
 int pmix_bfrops_base_print_time(char **output, char *prefix, time_t *src, pmix_data_type_t type)
 {
-    char *t;
+    char t[64];
     int ret;
-    struct tm *local;
+    struct tm local;
 
     PMIX_HIDE_UNUSED_PARAMS(type);
 
@@ -567,9 +567,11 @@ int pmix_bfrops_base_print_time(char **output, char *prefix, time_t *src, pmix_d
         }
     }
 
-    local = localtime(src);
-    t = asctime(local);
-    t[strlen(t) - 1] = '\0'; // remove trailing newline
+    /* a time too far off has no year to print - give the number then */
+    if (NULL == localtime_r(src, &local) ||
+        0 == strftime(t, sizeof(t), "%a %b %e %H:%M:%S %Y", &local)) {
+        pmix_snprintf(t, sizeof(t), "%lld", (long long) *src);
+    }
 
     ret = pmix_asprintf(output, "%sData type: PMIX_TIME\tValue: %s",
                    (NULL == prefix) ? " " : prefix, t);
@@ -910,15 +912,16 @@ int pmix_bfrops_base_print_info(char **output, char *prefix, pmix_info_t *src,
 int pmix_bfrops_base_print_pdata(char **output, char *prefix, pmix_pdata_t *src,
                                  pmix_data_type_t type)
 {
-    char *tmp1, *tmp2;
+    char *tmp1 = NULL, *tmp2 = NULL;
     int ret;
 
     PMIX_HIDE_UNUSED_PARAMS(type);
 
+    /* neither is set by a print that fails */
     pmix_bfrops_base_print_proc(&tmp1, prefix, &src->proc, PMIX_PROC);
     pmix_bfrops_base_print_value(&tmp2, prefix, &src->value, PMIX_VALUE);
     ret = pmix_asprintf(output, "%s  %s  KEY: %s %s",
-                   (NULL == prefix) ? " " : prefix, tmp1,
+                   (NULL == prefix) ? " " : prefix, (NULL == tmp1) ? "NULL" : tmp1,
                    PMIx_Get_attribute_name(src->key),
                    (NULL == tmp2) ? "NULL" : tmp2);
     if (NULL != tmp1) {
@@ -2035,7 +2038,7 @@ pmix_status_t pmix_bfrops_base_print_devtype(char **output, char *prefix, pmix_d
 
     ret = pmix_asprintf(output, "%sData type: PMIX_DEVICE_TYPE\tValue: 0x%" PRIx64,
                    (NULL == prefix) ? " " : prefix,
-                   (uint64_t) src);
+                   (uint64_t) *src);
 
     if (0 > ret) {
         return PMIX_ERR_OUT_OF_RESOURCE;

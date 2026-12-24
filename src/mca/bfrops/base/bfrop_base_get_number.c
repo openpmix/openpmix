@@ -1895,7 +1895,8 @@ static pmix_status_t check_float(const pmix_value_t *value,
         return PMIX_SUCCESS;
     }
     if (PMIX_INT64 == type) {
-        if (18446744073709551000.0 < value->data.fval) {
+        // the largest is one less than this
+        if (9223372036854775808.0 <= value->data.fval) {
             return PMIX_ERR_LOST_PRECISION;
         } else if (-9223372036854775808.0 > value->data.fval) {
             return PMIX_ERR_LOST_PRECISION;
@@ -1940,7 +1941,7 @@ static pmix_status_t check_float(const pmix_value_t *value,
         return PMIX_SUCCESS;
     }
     if (PMIX_UINT64 == type) {
-        if (18446744073709551000.0 < value->data.fval) {
+        if (18446744073709551616.0 <= value->data.fval) {
             return PMIX_ERR_LOST_PRECISION;
         }
         u64 = (uint64_t*)dest;
@@ -1949,7 +1950,7 @@ static pmix_status_t check_float(const pmix_value_t *value,
     }
 
     if (PMIX_SIZE == type) {
-        if (18446744073709551000.0 < value->data.fval) {
+        if (18446744073709551616.0 <= value->data.fval) {
             return PMIX_ERR_LOST_PRECISION;
         }
         sz = (size_t*)dest;
@@ -2066,7 +2067,8 @@ static pmix_status_t check_double(const pmix_value_t *value,
         return PMIX_SUCCESS;
     }
     if (PMIX_INT64 == type) {
-        if (18446744073709551000.0 < value->data.dval) {
+        // the largest is one less than this
+        if (9223372036854775808.0 <= value->data.dval) {
             return PMIX_ERR_LOST_PRECISION;
         } else if (-9223372036854775808.0 > value->data.dval) {
             return PMIX_ERR_LOST_PRECISION;
@@ -2077,7 +2079,7 @@ static pmix_status_t check_double(const pmix_value_t *value,
     }
 
     if (PMIX_UINT == type) {
-        if (42949670295.0 < value->data.dval) {
+        if (4294967295.0 < value->data.dval) {
             return PMIX_ERR_LOST_PRECISION;
         }
         u = (unsigned int *)dest;
@@ -2109,7 +2111,7 @@ static pmix_status_t check_double(const pmix_value_t *value,
         return PMIX_SUCCESS;
     }
     if (PMIX_UINT64 == type) {
-        if (18446744073709551000.0 < value->data.dval) {
+        if (18446744073709551616.0 <= value->data.dval) {
             return PMIX_ERR_LOST_PRECISION;
         }
         u64 = (uint64_t*)dest;
@@ -2118,7 +2120,7 @@ static pmix_status_t check_double(const pmix_value_t *value,
     }
 
     if (PMIX_SIZE == type) {
-        if (18446744073709551000.0 < value->data.dval) {
+        if (18446744073709551616.0 <= value->data.dval) {
             return PMIX_ERR_LOST_PRECISION;
         }
         sz = (size_t*)dest;

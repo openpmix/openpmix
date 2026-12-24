@@ -1444,6 +1444,7 @@ static void test_sizes_count_what_elements_hold(void)
     pmix_pdata_t pd;
     pmix_buffer_t buf;
     pmix_cmd_t cmd = 0;
+    pmix_data_array_t inner;
     int ok = 1;
 
     memset(text, 'x', big - 1);
@@ -1453,6 +1454,11 @@ static void test_sizes_count_what_elements_hold(void)
     PMIX_INFO_CONSTRUCT(&info[1]);
 
     ok &= measures(PMIX_VALUE, &val, big);
+    memset(&inner, 0, sizeof(inner));
+    inner.type = PMIX_VALUE;
+    inner.size = 1;
+    inner.array = &val;
+    ok &= measures(PMIX_DATA_ARRAY, &inner, big);
     ok &= measures(PMIX_INFO, info, big);
     PMIX_APP_CONSTRUCT(&app);
     app.cmd = text;
