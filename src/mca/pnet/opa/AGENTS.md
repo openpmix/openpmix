@@ -103,21 +103,13 @@ the info array for `PMIX_SETUP_APP_ENVARS` / `PMIX_SETUP_APP_ALL` /
 array, for `PMIX_ALLOC_NETWORK_SEC_KEY` / `PMIX_ALLOC_NETWORK_ID`, to
 decide two booleans: **seckeys** and **envars**. Then:
 
-- **seckeys** → generate two 64-bit random words (from `/dev/urandom`,
-  falling back to `pmix_srand`/`pmix_rand`), format them as a hex
-  `NNNN-NNNN` string via `transports_print`, and pack it as the envar
-  `OMPI_MCA_orte_precondition_transports`. This is the shared transport
-  "pre-conditioning" key every process in the job must agree on.
+- **seckeys** → take 128 bits from `pmix_util_random_bytes()`, format
+  them as a hex `NNNN-NNNN` string via `transports_print`, and pack it as
+  the envar `OMPI_MCA_orte_precondition_transports`. This is the shared
+  transport "pre-conditioning" key every process in the job must agree on.
+  If the system gives no random bytes, `allocate` returns the error: a key
+  made from anything else could be another job's.
 
-  The fallback path is reached whenever `/dev/urandom` cannot be opened
-  or short-reads — a chroot or container with a restricted `/dev`, or a
-  process out of descriptors. So `transports_use_rand` **seeds once and
-  keeps drawing from that stream**: it used to re-seed from `time(NULL)`
-  on every call, which handed two jobs allocated inside the same second
-  the same key. It also fills both
-  halves of each 64-bit word, because `pmix_rand` returns 32 bits at a
-  time and the caller is asking for 128. `pnet/tcp`'s `generate_key` is
-  the same code and carries the same fix.
   The same request also packs **`FI_OPX_UUID`**, OPX's job key, right
   after it. OPX names its intra-node shared-memory segments with that key
   and hands it to the driver as the context uuid, so two processes reach

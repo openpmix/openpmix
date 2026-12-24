@@ -140,6 +140,7 @@ int main(int argc, char **argv)
     pmix_info_t *blob = NULL;
     size_t nblob = 0;
     char **env = NULL;
+    pmix_list_t none;
     const char *ev;
     pmix_proc_t proc;
     pmix_status_t rc;
@@ -261,6 +262,23 @@ int main(int argc, char **argv)
     ok(PMIX_SUCCESS != rc, "a blob that cannot be decompressed is refused");
     PMIX_INFO_FREE(blob, nblob);
     pmix_pgpu.deregister_nspace(TESTNS "-junk");
+
+    /* nor is something under our key that is not a blob */
+    PMIX_INFO_CREATE(blob, 1);
+    PMIX_INFO_LOAD(&blob[0], PMIX_PGPU_NVD_BLOB, "a string", PMIX_STRING);
+    rc = pmix_pgpu.setup_local(TESTNS "-string", blob, 1);
+    ok(PMIX_ERR_TYPE_MISMATCH == rc, "a value that is not a blob is refused");
+    PMIX_INFO_FREE(blob, 1);
+
+    /* an empty namespace names no job - and must not be taken for the
+     * first one we hold, which TESTNS "-string" is */
+    memset(&proc, 0, sizeof(proc));
+    PMIX_CONSTRUCT(&none, pmix_list_t);
+    ok(PMIX_ERR_BAD_PARAM == pmix_pgpu.setup_fork(&proc, &env), "setup_fork of no job is refused");
+    ok(PMIX_ERR_BAD_PARAM == pmix_pgpu.setup_local("", NULL, 0), "as is setup_local");
+    ok(PMIX_ERR_BAD_PARAM == pmix_pgpu.allocate("", NULL, 0, &none), "and allocate");
+    PMIX_LIST_DESTRUCT(&none);
+    pmix_pgpu.deregister_nspace(TESTNS "-string");
 
     PMIx_server_finalize();
     fprintf(stderr, "%s: %d checks, %d failures\n",

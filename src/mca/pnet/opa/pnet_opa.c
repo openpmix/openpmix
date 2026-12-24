@@ -30,7 +30,6 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
-#include <time.h>
 
 #include "pmix_common.h"
 
@@ -38,13 +37,13 @@
 #include "src/hwloc/pmix_hwloc.h"
 #include "src/include/pmix_globals.h"
 #include "src/mca/pcompress/pcompress.h"
-#include "src/util/pmix_alfg.h"
 #include "src/util/pmix_argv.h"
 #include "src/util/pmix_environ.h"
 #include "src/util/pmix_error.h"
 #include "src/util/pmix_name_fns.h"
 #include "src/util/pmix_output.h"
 #include "src/util/pmix_printf.h"
+#include "src/util/pmix_random_bytes.h"
 
 #include "pnet_opa.h"
 #include "src/mca/pnet/base/base.h"
@@ -145,46 +144,6 @@ static pnet_opa_uuid_t *find_uuid(const char *nspace)
  * into the environment of every MPI process when launched.
  */
 
-/* the fallback for when /dev/urandom cannot be read - a chroot or a
- * container with a restricted /dev, or a process out of descriptors.
- * It cannot be as good as the real thing, but it has to be good enough
- * that two jobs do not end up pre-conditioning their transports with
- * the same key, because nothing downstream would ever say so */
-static inline void transports_use_rand(uint64_t *unique_key)
-{
-    static pmix_rng_buff_t rng;
-    static bool seeded = false;
-    uint32_t hi, lo;
-
-    pmix_output_verbose(2, pmix_pnet_base_framework.framework_output,
-                        "pnet: opa falling back to a generated transport key");
-
-    if (!seeded) {
-        /* seed once and keep drawing from that stream. Re-seeding from
-         * the clock on every call would hand two jobs allocated within
-         * the same second the identical key.
-         *
-         * pmix_srand() wants a 32-bit seed, so fold the full width of
-         * the time_t into 32 bits rather than silently truncating it -
-         * that lets every bit of the clock contribute and remains
-         * well-defined whether time_t is 32 or 64 bits wide. Mixing in
-         * our pid separates two servers started in the same second */
-        uint64_t now = (uint64_t) time(NULL);
-        uint32_t seed = (uint32_t) now ^ (uint32_t) (now >> 32) ^ (uint32_t) getpid();
-        pmix_srand(&rng, seed);
-        seeded = true;
-    }
-    /* pmix_rand returns 32 bits at a time, and the caller is asking for
-     * a 128-bit key - so fill each half of each word rather than
-     * leaving the top half of both of them zero */
-    hi = pmix_rand(&rng);
-    lo = pmix_rand(&rng);
-    unique_key[0] = ((uint64_t) hi << 32) | (uint64_t) lo;
-    hi = pmix_rand(&rng);
-    lo = pmix_rand(&rng);
-    unique_key[1] = ((uint64_t) hi << 32) | (uint64_t) lo;
-}
-
 static char *transports_print(uint64_t *unique_key)
 {
     unsigned int *int_ptr;
@@ -250,24 +209,6 @@ static char *transports_print(uint64_t *unique_key)
     return string_key;
 }
 
-/* 128 bits from /dev/urandom, or from the fallback stream when that cannot
- * be read */
-static void fill_key(uint64_t *unique_key)
-{
-    int fd_rand;
-    ssize_t bytes_read;
-
-    if (-1 == (fd_rand = open("/dev/urandom", O_RDONLY))) {
-        transports_use_rand(unique_key);
-    } else {
-        bytes_read = read(fd_rand, (char *) unique_key, 2 * sizeof(uint64_t));
-        if ((ssize_t) (2 * sizeof(uint64_t)) != bytes_read) {
-            transports_use_rand(unique_key);
-        }
-        close(fd_rand);
-    }
-}
-
 /* The FI_OPX_UUID for a job, recorded under its namespace.
  *
  * The key is a job's and the jobs it spawns: they have to share it to reach
@@ -300,7 +241,9 @@ static char *opx_job_uuid(const char *nspace, const pmix_proc_t *parent)
     if (NULL != p) {
         uuid = strdup(p->uuid);
     } else {
-        fill_key(key);
+        if (PMIX_SUCCESS != pmix_util_random_bytes(key, sizeof(key))) {
+            return NULL;
+        }
         if (0 > pmix_asprintf(&uuid, "%016" PRIx64 "%016" PRIx64, key[0], key[1])) {
             uuid = NULL;
         }
@@ -406,7 +349,14 @@ static pmix_status_t allocate(pmix_namespace_t *nptr, pmix_info_t info[], size_t
         /* put the number here - or else create an appropriate string. this just needs to
          * eventually be a string variable
          */
-        fill_key(unique_key);
+        rc = pmix_util_random_bytes(unique_key, sizeof(unique_key));
+        if (PMIX_SUCCESS != rc) {
+            /* nothing else will do: it has to differ from every other
+             * job's */
+            PMIX_ERROR_LOG(rc);
+            PMIX_DESTRUCT(&mydata);
+            return rc;
+        }
 
         if (NULL == (string_key = transports_print(unique_key))) {
             PMIX_ERROR_LOG(PMIX_ERR_OUT_OF_RESOURCE);
@@ -566,9 +516,12 @@ static pmix_status_t setup_local_network(pmix_nspace_env_cache_t *ns,
                     return PMIX_ERR_UNPACK_FAILURE;
                 }
                 release = true;
-            } else {
+            } else if (PMIX_BYTE_OBJECT == info[n].value.type) {
                 data = (uint8_t *) info[n].value.data.bo.bytes;
                 size = info[n].value.data.bo.size;
+            } else {
+                PMIX_ERROR_LOG(PMIX_ERR_TYPE_MISMATCH);
+                return PMIX_ERR_TYPE_MISMATCH;
             }
             PMIX_LOAD_BUFFER_NON_DESTRUCT(pmix_globals.mypeer, &bkt, data, size);
 

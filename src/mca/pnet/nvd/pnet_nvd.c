@@ -227,9 +227,12 @@ static pmix_status_t setup_local_network(pmix_nspace_env_cache_t *ns,
                     return PMIX_ERR_UNPACK_FAILURE;
                 }
                 release = true;
-            } else {
+            } else if (PMIX_BYTE_OBJECT == info[n].value.type) {
                 data = (uint8_t *) info[n].value.data.bo.bytes;
                 size = info[n].value.data.bo.size;
+            } else {
+                PMIX_ERROR_LOG(PMIX_ERR_TYPE_MISMATCH);
+                return PMIX_ERR_TYPE_MISMATCH;
             }
             PMIX_LOAD_BUFFER_NON_DESTRUCT(pmix_globals.mypeer, &bkt, data, size);
 
