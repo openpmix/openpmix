@@ -335,8 +335,9 @@ host should check at least:
 
 * that it started a process with this namespace and rank;
 * that ``PMIX_PROC_PID`` is the pid of the process it started with
-  that identity. The host knows the pids of the processes it launched;
-  PMIx does not.
+  that identity, or of a process descended from it: a script the host
+  started may run the client as its child. The host knows the pids of
+  the processes it launched; PMIx does not.
 
 **For a tool:**
 
@@ -344,7 +345,12 @@ host should check at least:
 * that what the tool asks to be - a launcher, a scheduler, a debugger
   attaching to a job - is something that user is allowed to be.
 
-PRRTE, the reference host, makes all of these checks.
+**For a tool on a client's rank** - the tool a script started, which took
+the rank from its environment - the pid check is the same as for a client.
+
+PRRTE, the reference host, makes all of these checks. It compares the pid
+wherever PMIx gives it one, and records that of a singleton, which it did
+not start.
 
 To reject a connection:
 
