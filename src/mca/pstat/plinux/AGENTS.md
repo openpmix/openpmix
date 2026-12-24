@@ -24,7 +24,7 @@ described there.
 |------|----------|
 | `pstat_plinux.h` | Declares the component and module symbols. |
 | `pstat_plinux_component.c` | Component struct + `pstat_plinux_component_query`. |
-| `pstat_plinux_module.c` | The module: `query`, `collect`, the four `*_stat` readers, and the `/proc` text-parsing helpers. |
+| `pstat_plinux_module.c` | The module: its `query`, the four `*_stat` readers, and the `/proc` text-parsing helpers. |
 | `configure.m4` | Gates the build to Linux-with-`/proc`. |
 
 ## Component (`pstat_plinux_component.c`)
@@ -55,84 +55,9 @@ run-time `#ifdef`.
 
 ## Module (`pstat_plinux_module.c`)
 
-`init`/`finalize` are no-ops. All the substance is in `query`, its four
-category readers, and the shared line-parsers.
-
-### `query` — request dispatch
-
-`query` implements exactly the framework contract described in the
-framework guide. Its shape:
-
-1. **Cancel fast-path.** If the monitor key is `PMIX_MONITOR_CANCEL`,
-   find the op by its `PMIX_MONITOR_ID` string in `pmix_pstat_base.ops`,
-   remove and release it, and return (unknown id ⇒ success).
-2. **Build an op.** `PMIX_NEW(pmix_pstat_op_t)`, copy in the `requestor`
-   and `eventcode`, and scan `directives` for `PMIX_MONITOR_ID` and
-   `PMIX_MONITOR_RESOURCE_RATE`.
-3. **Branch on the monitor key** — one block each for
-   `PMIX_MONITOR_PROC_RESOURCE_USAGE`, `..._NODE_...`, `..._DISK_...`,
-   `..._NET_...`. Each block:
-   - parses its requested fields out of `monitor->value` (a data array)
-     with the corresponding base helper;
-   - for the proc block, builds the **targets** with
-     `pmix_pstat_base_targets()` (see "Which processes a monitor
-     samples" in [`../AGENTS.md`](../AGENTS.md)). `proc_stat` opens
-     `/proc/<pid>` as a directory, refuses it unless its owner is the
-     target's, and reads `stat`, `status` and `smaps` relative to that
-     descriptor, so a process that exits and a pid that is reused both
-     fail the read rather than reaching another process;
-   - hands the op to `pmix_pstat_base_start()`, which has `collect()` run on
-     the requester's thread.
-
-The **node** block is the interesting one: `PMIX_MONITOR_NODE_RESOURCE_USAGE`
-parses node, net, *and* disk specs from the same array, so a single node
-request can nest network and disk sub-arrays inside the returned
-`PMIX_NODE_RESOURCE_USAGE` data array. The base seeds such an answer with the
-hostname and nodeID (`op->node`), and returns success with no results if
-nothing was added to them.
-
-An empty sample is not an error. An empty first sample still arms a monitor
-given a rate: the request answers with no results, and each later tick
-reports whatever it finds.
-
-**Everything `query` reads out of `monitor` and `directives` is
-type-checked first.** For a client request both arrays came off the wire and
-nothing between `pmix_server_monitor()`'s unpack and here inspects them.
-`PMIx_Check_key` compares only the key, so the *type* has to be checked
-before the union is read: `monitor_fields()` is the one place that
-unwraps `monitor->value` into the field array (`PMIX_UNDEF` means "every
-field in this category", `PMIX_DATA_ARRAY` is the real list, anything
-else is `PMIX_ERR_BAD_PARAM`), and `PMIX_MONITOR_ID` is checked for both
-type and a `NULL` string before it is `strdup`ed. The framework guide's
-"Check a value's declared type before reading it" note is the same rule
-applied one level down.
-
-### `collect` — the collection engine
-
-`collect()` runs on the thread of the requester's user, for the first sample
-and for each later one alike. See the framework guide for what it may touch;
-the Linux specifics:
-
-- It uses a zeroed spec struct + `memcmp` to decide whether each category
-  was requested before doing any file I/O.
-- A reader that returns `PMIX_ERR_NOT_FOUND` is reporting an absence, not
-  a failure — no `/proc/diskstats` on this kernel, no `/proc/net/dev`
-  inside this container, a client that exited between being selected and
-  being sampled. `collect()` skips that category (or, for a process, that
-  peer) and keeps the rest of the sample. Only a genuine error abandons
-  it.
-- The node path collects node stats into a sub-list and, when net/disk
-  were *also* requested as part of a node request, folds them into that
-  same sub-list (tracked by `nettaken` / `dktaken` so the standalone
-  net/disk blocks below don't double-collect).
-- Each reader converts its own sub-list with `PMIx_Info_list_convert()`
-  and then `PMIx_Info_list_add()`s the result as a `PMIX_DATA_ARRAY`.
-  That add **copies**, so every one of them destructs its array
-  afterwards; skipping it leaks a full sample per proc/disk/interface on
-  every tick.
-- `smaps` is read only for `PMIX_PROC_PSS`: the kernel walks the process's
-  page tables to produce it. Only the lines whose key is exactly `Pss` count;
-  `Pss_Anon`, `Pss_Dirty` and the like are parts of the same number.
+`init`/`finalize` are no-ops, and `query` hands the readers to
+`pmix_pstat_base_query()`, as every component's does. All the substance is in
+the four category readers and the shared line-parsers.
 
 ### The four `/proc` readers
 

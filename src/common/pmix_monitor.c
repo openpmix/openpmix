@@ -214,6 +214,11 @@ static void hostprocess(int sd, short args, void *cbdata)
         cb->info = info;
         cb->ninfo = ninfo;
 
+        // our part is good, but it is not all that was asked for
+        if (PMIX_SUCCESS != scd->status && PMIX_OPERATION_SUCCEEDED != scd->status) {
+            cb->status = PMIX_ERR_PARTIAL_SUCCESS;
+        }
+
         PMIX_RELEASE(cb2);
         if (NULL != scd->cbfunc.relfn) {
             scd->cbfunc.relfn(scd->relcbdata);
@@ -284,9 +289,13 @@ static void local_results(pmix_status_t status, pmix_info_t *results, size_t nre
         if (PMIX_SUCCESS == cb2->status) {
             return;
         }
-        cb->status = cb2->status;
-        results = NULL;
-        nresults = 0;
+        // it has nothing to add - our own part still answers the request
+        if (PMIX_OPERATION_SUCCEEDED != cb2->status) {
+            cb->status = PMIX_ERR_PARTIAL_SUCCESS;
+        }
+        cb2->infocopy = false;
+        cb2->info = NULL;
+        cb2->ninfo = 0;
     }
     PMIX_RELEASE(cb2);
     // the results, if any, replace the monitor argument
@@ -297,13 +306,59 @@ static void local_results(pmix_status_t status, pmix_info_t *results, size_t nre
     complete_request(cb);
 }
 
+/* Are all processes of this job on our node? */
+static bool job_is_local(const char *nspace)
+{
+    pmix_namespace_t *ns;
+
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (PMIX_CHECK_NSPACE_STRICT(ns->nspace, nspace)) {
+            return 0 < ns->nprocs && ns->nprocs == ns->nlocalprocs;
+        }
+    }
+    return false;
+}
+
+/* Of the processes a request names, is any a client of ours, and is any
+ * not? The clients are gone through once, however many are named */
+static pmix_status_t find_targets(const pmix_proc_t *procs, size_t nprocs, bool *local,
+                                  bool *remote)
+{
+    pmix_proc_set_t clients;
+    pmix_peer_t *peer;
+    pmix_status_t rc;
+    size_t n;
+    int k;
+
+    rc = pmix_proc_set_init(&clients, pmix_server_globals.clients.size, true);
+    for (k = 0; PMIX_SUCCESS == rc && k < pmix_server_globals.clients.size; k++) {
+        peer = (pmix_peer_t *) pmix_pointer_array_get_item(&pmix_server_globals.clients, k);
+        if (NULL != peer) {
+            rc = pmix_proc_set_add(&clients, peer->info->pname.nspace, peer->info->pname.rank, k);
+        }
+    }
+    for (n = 0; PMIX_SUCCESS == rc && n < nprocs && (!*local || !*remote); n++) {
+        if (!pmix_proc_set_match(&clients, procs[n].nspace, procs[n].rank, NULL)) {
+            *remote = true;
+            continue;
+        }
+        *local = true;
+        /* "every rank" takes in those on other nodes */
+        if (PMIx_Nspace_invalid(procs[n].nspace) ||
+            (PMIX_RANK_WILDCARD == procs[n].rank && !job_is_local(procs[n].nspace))) {
+            *remote = true;
+        }
+    }
+    pmix_proc_set_fini(&clients);
+    return rc;
+}
+
 void pmix_monitor_processing(int sd, short args, void *cbdata)
 {
     pmix_cb_t *cb = (pmix_cb_t*)cbdata, *cb2;
     pmix_status_t rc, error;
-    pmix_proc_t *procs, proc;
+    pmix_proc_t *procs;
     size_t sz, m, n;
-    int k;
     pmix_peer_t *ptr;
     pmix_node_pid_t *ppid;
     char **hostnames;
@@ -370,19 +425,9 @@ void pmix_monitor_processing(int sd, short args, void *cbdata)
                 continue;
             }
             // are any of the procs local?
-            for (m=0; (!local || !remote) && m < sz; m++) {
-                for (k=0; (!local || !remote) && k < pmix_server_globals.clients.size; k++) {
-                    ptr = (pmix_peer_t*)pmix_pointer_array_get_item(&pmix_server_globals.clients, k);
-                    if (NULL == ptr) {
-                        continue;
-                    }
-                    PMIx_Load_procid(&proc, ptr->info->pname.nspace, ptr->info->pname.rank);
-                    if (PMIx_Check_procid(&procs[m], &proc)) {
-                        local = true;
-                    } else {
-                        remote = true;
-                    }
-                }
+            cb->status = find_targets(procs, sz, &local, &remote);
+            if (PMIX_SUCCESS != cb->status) {
+                goto complete;
             }
             if (local && remote) {
                 continue;
