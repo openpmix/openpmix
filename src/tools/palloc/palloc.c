@@ -201,7 +201,11 @@ int main(int argc, char **argv)
 {
     pmix_proc_t myproc;
     pmix_status_t rc;
-    pmix_shift_caddy_t *req = NULL;
+    /* the event handler has this too, and with --do-not-wait so has the
+     * answer that is still to come. Either may use it until
+     * PMIx_tool_finalize returns, and an object cannot be released after
+     * that - so it is kept until we exit */
+    static pmix_shift_caddy_t *req = NULL;
     pmix_info_t *info;
     pmix_data_array_t darray;
     void *options;
@@ -228,7 +232,7 @@ int main(int argc, char **argv)
 
     // setup the base infrastructure
     if (PMIX_SUCCESS != pmix_init_util(NULL, 0, NULL)) {
-        return PMIX_ERROR;
+        return 1;
     }
 
     /* Parse the command line options */
@@ -237,13 +241,13 @@ int main(int argc, char **argv)
                              NULL, &results, "help-palloc.txt");
 
     if (PMIX_SUCCESS != rc) {
-        if (PMIX_ERR_SILENT != rc && PMIX_OPERATION_SUCCEEDED != rc) {
+        if (PMIX_OPERATION_SUCCEEDED == rc) {
+            exit(0);
+        }
+        if (PMIX_ERR_SILENT != rc) {
             fprintf(stderr, "%s: command line error (%s)\n", argv[0], PMIx_Error_string(rc));
         }
-        if (PMIX_OPERATION_SUCCEEDED == rc) {
-            rc = PMIX_SUCCESS;
-        }
-        exit(rc);
+        exit(1);
     }
 
     // handle relevant MCA params
@@ -288,14 +292,14 @@ int main(int argc, char **argv)
                 pmix_show_help("help-palloc.txt", "bad-option-input", true, pmix_tool_basename,
                                "--pid", opt->values[0], "file:path");
                 PMIX_INFO_FREE(info, n);
-                return PMIX_ERR_BAD_PARAM;
+                return 1;
             }
             ++param;
             fp = fopen(param, "r");
             if (NULL == fp) {
                 pmix_show_help("help-palloc.txt", "file-open-error", true, pmix_tool_basename,
                                "--pid", opt->values[0], param);
-                return PMIX_ERR_BAD_PARAM;
+                return 1;
             }
             rc = fscanf(fp, "%lu", &ulpid);
             if (1 != rc || 0 == ulpid || (unsigned long) (pid_t) ulpid != ulpid) {
@@ -304,7 +308,7 @@ int main(int argc, char **argv)
                                "--pid", opt->values[0], param);
                 fclose(fp);
                 PMIX_INFO_FREE(info, n);
-                return PMIX_ERR_BAD_PARAM;
+                return 1;
             }
             fclose(fp);
             pid = (pid_t) ulpid;
@@ -314,7 +318,7 @@ int main(int argc, char **argv)
                            pmix_tool_basename, "--pid",
                            opt->values[0], "file:path");
             PMIX_INFO_FREE(info, n);
-            return PMIX_ERR_BAD_PARAM;
+            return 1;
         }
 
     } else if (NULL != (opt = pmix_cmd_line_get_param(&results, PMIX_CLI_NAMESPACE))) {
@@ -363,7 +367,7 @@ int main(int argc, char **argv)
     PMIX_INFO_FREE(info, n);
     if (PMIX_SUCCESS != rc) {
         fprintf(stderr, "PMIx_tool_init failed: %s\n", PMIx_Error_string(rc));
-        exit(rc);
+        exit(1);
     }
 
     /* construct the allocation request */
@@ -600,9 +604,6 @@ int main(int argc, char **argv)
             /* the request completed synchronously, so no callback fired
              * and no session ID was returned to us */
             fprintf(stderr, "Allocation granted\n");
-            PMIX_RELEASE(req);
-            /* avoid a second release of the same caddy at "done:" */
-            req = NULL;
             rc = PMIX_SUCCESS;
             goto done;
         }
@@ -616,7 +617,8 @@ int main(int argc, char **argv)
     }
 
     PMIX_WAIT_THREAD(&req->lock);
-    if (PMIX_SUCCESS == req->status) {
+    rc = req->status;
+    if (PMIX_SUCCESS == rc) {
         /* cbfunc records the returned session ID (if any) in req->sessionid */
         if (UINT32_MAX == req->sessionid) {
             fprintf(stderr, "Allocation granted\n");
@@ -624,16 +626,14 @@ int main(int argc, char **argv)
             fprintf(stderr, "Allocation granted: session %u\n", req->sessionid);
         }
     } else {
-        fprintf(stderr, "Allocation request failed: %s\n", PMIx_Error_string(req->status));
+        fprintf(stderr, "Allocation request failed: %s\n", PMIx_Error_string(rc));
     }
 
 done:
-    if (NULL != req) {
-        PMIX_RELEASE(req);
-    }
     PMIx_tool_finalize();
 
-    return (rc);
+    /* not the status itself, as only its low 8 bits would be seen */
+    return (PMIX_SUCCESS == rc) ? 0 : 1;
 }
 
 typedef struct {
