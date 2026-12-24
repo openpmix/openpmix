@@ -121,12 +121,15 @@ form (`"hwloc:0-3"`), the form `PMIX_CPUSET` carries; an unbound cpuset
 **Every list string is screened with `pmix_hwloc_cpulist_ok()` before
 `hwloc_bitmap_list_sscanf`.** hwloc sizes the bitmap by the largest index it
 is given, so each number in the list must be no larger than
-`pmix_hwloc_max_cpu_index` (default 1048575). The three places a list is
-parsed — `pmix_hwloc_unpack_cpuset`, `pmix_hwloc_parse_cpuset_string` and
-the token loop in `pmix_hwloc_get_relative_locality` — all call it. The
-screen walks the string the way hwloc does (`strtoul` base 0, one separator
-character after each number), so a hex or signed number is bounded too; an
-open-ended `"N-"` range bounds only `N`. A new parse site calls it as well.
+`pmix_hwloc_max_cpu_index` (default 65535). It also sets a range's bits each
+time the range is named, so a list may name no more processors in all than
+there are indices up to that limit; hwloc names each one once. Every
+place a list is parsed calls it: `pmix_hwloc_parse_cpuset_string`, the
+rebuild of a flat cpuset in `pmix_hwloc_tma_copy_cpuset`, the token loop in
+`pmix_hwloc_get_relative_locality`, and `pmix_hwloc_unpack_cpuset`. The screen walks the
+string the way hwloc does (`strtoul` base 0, one separator character after
+each number), so a hex or signed number is bounded too; an open-ended `"N-"`
+range bounds only `N`. A new parse site calls it as well.
 `test_cpuset_index_limit` in `test/unit/hwloc_datatype.c` covers it.
 
 **The locality strings do not.** `pmix_hwloc_generate_locality_string`

@@ -371,6 +371,10 @@ New and changed parameters
        `Shared systems`_). ``ptl_base_max_msg_size``,
        ``pcompress_base_max_size`` and
        ``bfrops_base_max_unpack_expansion`` are deprecated.
+   * - ``pmix_hwloc_max_cpu_index``
+     - 65535
+     - Largest processor index accepted in a cpuset. A cpuset may also name no more processors in all than
+       there are indices up to it. The default was 1048575 in v5.0.12.
    * - ``plog_base_max_suppressed``
      - 1024
      - Distinct log messages remembered for duplicate suppression.

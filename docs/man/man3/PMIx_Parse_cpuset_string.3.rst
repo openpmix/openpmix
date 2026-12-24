@@ -75,7 +75,10 @@ returned, including:
 
 * ``PMIX_ERR_INIT`` |mdash| the PMIx library has not been initialized.
 * ``PMIX_ERR_BAD_PARAM`` |mdash| the string is malformed |mdash| for example,
-  it lacks the ``source:`` delimiter, or the list could not be parsed.
+  it lacks the ``source:`` delimiter, or the list could not be parsed
+  |mdash| or the list names a processor index above the
+  ``pmix_hwloc_max_cpu_index`` MCA parameter (65535 by default), or more
+  processors in all than there are indices up to it.
 
 Any other negative value indicates an appropriate error condition. PMIx error
 constants are defined in ``pmix_common.h``.
