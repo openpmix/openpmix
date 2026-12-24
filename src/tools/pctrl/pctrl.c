@@ -29,6 +29,8 @@
 #include "pmix_common.h"
 #include "include/pmix_server.h"
 
+#include <ctype.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -130,7 +132,7 @@ int main(int argc, char **argv)
 
     // setup the base infrastructure
     if (PMIX_SUCCESS != pmix_init_util(NULL, 0, NULL)) {
-        return PMIX_ERROR;
+        return 1;
     }
 
     /* Parse the command line options */
@@ -145,7 +147,7 @@ int main(int argc, char **argv)
         if (PMIX_ERR_SILENT != rc) {
             fprintf(stderr, "%s: command line error (%s)\n", argv[0], PMIx_Error_string(rc));
         }
-        exit(rc);
+        exit(1);
     }
 
     // handle relevant MCA params
@@ -165,7 +167,7 @@ int main(int argc, char **argv)
         rc = convert_procs(opt->values[0], &darray);
         if (PMIX_SUCCESS != rc) {
             // report the error
-            exit(rc);
+            exit(1);
         }
         targets = (pmix_proc_t*)darray.array;
         ntargets = darray.size;
@@ -194,7 +196,7 @@ int main(int argc, char **argv)
                 fprintf(stderr, "PMIx info list add failed: %s\n", PMIx_Error_string(rc));
                 PMIx_Info_list_release(options);
                 free(targets);
-                exit(rc);
+                exit(1);
             }
         } else if (0 == strncasecmp(opt->values[0], "file", 4)) {
             FILE *fp;
@@ -206,7 +208,7 @@ int main(int argc, char **argv)
                                "--pid", opt->values[0], "file:path");
                 PMIx_Info_list_release(options);
                 free(targets);
-                return PMIX_ERR_BAD_PARAM;
+                return 1;
             }
             ++param;
             fp = fopen(param, "r");
@@ -215,7 +217,7 @@ int main(int argc, char **argv)
                                "--pid", opt->values[0], param);
                 PMIx_Info_list_release(options);
                 free(targets);
-                return PMIX_ERR_BAD_PARAM;
+                return 1;
             }
             rc = fscanf(fp, "%lu", &ulpid);
             if (1 != rc || 0 == ulpid || (unsigned long) (pid_t) ulpid != ulpid) {
@@ -225,7 +227,7 @@ int main(int argc, char **argv)
                 fclose(fp);
                 PMIx_Info_list_release(options);
                 free(targets);
-                return PMIX_ERR_BAD_PARAM;
+                return 1;
             }
             fclose(fp);
             pid = (pid_t) ulpid;
@@ -234,7 +236,7 @@ int main(int argc, char **argv)
                 fprintf(stderr, "PMIx info list add failed: %s\n", PMIx_Error_string(rc));
                 PMIx_Info_list_release(options);
                 free(targets);
-                exit(rc);
+                exit(1);
             }
         } else { /* a string that's neither an integer nor starts with 'file:' */
             pmix_show_help("help-pquery.txt", "bad-option-input", true,
@@ -242,7 +244,7 @@ int main(int argc, char **argv)
                            opt->values[0], "file:path");
             PMIx_Info_list_release(options);
             free(targets);
-            return PMIX_ERR_BAD_PARAM;
+            return 1;
         }
 
     } else if (NULL != (opt = pmix_cmd_line_get_param(&results, PMIX_CLI_NAMESPACE))) {
@@ -251,7 +253,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "PMIx info list add failed: %s\n", PMIx_Error_string(rc));
             PMIx_Info_list_release(options);
             free(targets);
-            exit(rc);
+            exit(1);
         }
 
     } else if (NULL != (opt = pmix_cmd_line_get_param(&results, PMIX_CLI_NSPACE))) {
@@ -260,7 +262,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "PMIx info list add failed: %s\n", PMIx_Error_string(rc));
             PMIx_Info_list_release(options);
             free(targets);
-            exit(rc);
+            exit(1);
         }
 
     } else if (NULL != (opt = pmix_cmd_line_get_param(&results, PMIX_CLI_URI))) {
@@ -269,7 +271,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "PMIx info list add failed: %s\n", PMIx_Error_string(rc));
             PMIx_Info_list_release(options);
             free(targets);
-            exit(rc);
+            exit(1);
         }
 
     } else if (pmix_cmd_line_is_taken(&results, PMIX_CLI_SYS_SERVER_FIRST)) {
@@ -278,7 +280,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "PMIx info list add failed: %s\n", PMIx_Error_string(rc));
             PMIx_Info_list_release(options);
             free(targets);
-            exit(rc);
+            exit(1);
         }
 
     } else if (pmix_cmd_line_is_taken(&results, PMIX_CLI_SYS_SERVER_ONLY)) {
@@ -287,7 +289,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "PMIx info list add failed: %s\n", PMIx_Error_string(rc));
             PMIx_Info_list_release(options);
             free(targets);
-            exit(rc);
+            exit(1);
         }
     }
 
@@ -298,7 +300,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "PMIx info list add failed: %s\n", PMIx_Error_string(rc));
         PMIx_Info_list_release(options);
         free(targets);
-        exit(rc);
+        exit(1);
     }
     free(kptr);
     rc = PMIx_Info_list_add(options, PMIX_TOOL_RANK, &rank, PMIX_PROC_RANK);
@@ -306,7 +308,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "PMIx info list add failed: %s\n", PMIx_Error_string(rc));
         PMIx_Info_list_release(options);
         free(targets);
-        exit(rc);
+        exit(1);
     }
     rc = PMIx_Info_list_convert(options, &darray);
     info = (pmix_info_t *) darray.array;
@@ -319,7 +321,7 @@ int main(int argc, char **argv)
     if (PMIX_SUCCESS != rc) {
         fprintf(stderr, "PMIx_tool_init failed: %s\n", PMIx_Error_string(rc));
         free(targets);
-        exit(rc);
+        exit(1);
     }
 
     /* construct the job control request */
@@ -480,10 +482,11 @@ int main(int argc, char **argv)
     }
 
     PMIX_WAIT_THREAD(&req->lock);
-    if (PMIX_SUCCESS == req->status) {
+    rc = req->status;
+    if (PMIX_SUCCESS == rc) {
         fprintf(stderr, "Job control %s granted\n", req->key);
     } else {
-        fprintf(stderr, "Job control request failed: %s\n", PMIx_Error_string(req->status));
+        fprintf(stderr, "Job control request failed: %s\n", PMIx_Error_string(rc));
     }
 
 done:
@@ -495,7 +498,30 @@ done:
     }
     PMIx_tool_finalize();
 
-    return (rc);
+    /* not the status itself, as only its low 8 bits would be seen */
+    return (PMIX_SUCCESS == rc) ? 0 : 1;
+}
+
+/* a rank, or "*" for all of them */
+static bool convert_rank(const char *val, pmix_rank_t *rank)
+{
+    unsigned long value;
+    char *end;
+
+    if (0 == strcmp(val, "*")) {
+        *rank = PMIX_RANK_WILDCARD;
+        return true;
+    }
+    if (!isdigit((unsigned char) val[0])) {
+        return false;
+    }
+    errno = 0;
+    value = strtoul(val, &end, 10);
+    if ('\0' != *end || 0 != errno || value > (PMIX_RANK_VALID)) {
+        return false;
+    }
+    *rank = (pmix_rank_t) value;
+    return true;
 }
 
 static pmix_status_t convert_procs(const char *vals,
@@ -527,10 +553,12 @@ static pmix_status_t convert_procs(const char *vals,
         *r = '\0';
         ++r;  // step over the colon
         PMIX_LOAD_NSPACE(procs[n].nspace, p[n]);
-        if ('*' == *r) {
-            procs[n].rank = PMIX_RANK_WILDCARD;
-        } else {
-            procs[n].rank = strtoul(r, NULL, 10);
+        if (!convert_rank(r, &procs[n].rank)) {
+            fprintf(stderr, "%s: \"%s\" is not a rank - expected a number or \"*\"\n",
+                    pmix_tool_basename, r);
+            PMIx_Argv_free(p);
+            PMIx_Data_array_destruct(array);
+            return PMIX_ERR_BAD_PARAM;
         }
     }
     PMIx_Argv_free(p);
