@@ -122,6 +122,14 @@ pmix_status_t pmix_bfrops_base_std_copy(void **dest, void *src, pmix_data_type_t
         datasize = sizeof(float);
         break;
 
+    case PMIX_DOUBLE:
+        datasize = sizeof(double);
+        break;
+
+    case PMIX_DATA_TYPE:
+        datasize = sizeof(pmix_data_type_t);
+        break;
+
     case PMIX_TIMEVAL:
         datasize = sizeof(struct timeval);
         break;
@@ -282,20 +290,33 @@ pmix_status_t pmix_bfrops_base_copy_kval(pmix_kval_t **dest, pmix_kval_t *src,
                                          pmix_data_type_t type)
 {
     pmix_kval_t *p;
+    pmix_status_t rc = PMIX_SUCCESS;
 
     PMIX_HIDE_UNUSED_PARAMS(type);
 
-    /* create the new object */
-    *dest = PMIX_NEW(pmix_kval_t);
-    if (NULL == *dest) {
+    *dest = NULL;
+    p = PMIX_NEW(pmix_kval_t);
+    if (NULL == p) {
         return PMIX_ERR_OUT_OF_RESOURCE;
     }
-    p = *dest;
-
-    /* copy the type */
-    p->value->type = src->value->type;
-    /* copy the data */
-    return pmix_bfrops_base_value_xfer(p->value, src->value);
+    if (NULL != src->key) {
+        p->key = strdup(src->key);
+        if (NULL == p->key) {
+            rc = PMIX_ERR_OUT_OF_RESOURCE;
+        }
+    }
+    /* a new kval has no value to copy into */
+    if (PMIX_SUCCESS == rc && NULL != src->value) {
+        PMIX_VALUE_CREATE(p->value, 1);
+        rc = (NULL == p->value) ? PMIX_ERR_OUT_OF_RESOURCE
+                                : pmix_bfrops_base_value_xfer(p->value, src->value);
+    }
+    if (PMIX_SUCCESS != rc) {
+        PMIX_RELEASE(p);
+        return rc;
+    }
+    *dest = p;
+    return PMIX_SUCCESS;
 }
 
 pmix_status_t pmix_bfrops_base_copy_proc(pmix_proc_t **dest, pmix_proc_t *src,
@@ -340,7 +361,9 @@ pmix_status_t pmix_bfrops_base_copy_bo(pmix_byte_object_t **dest, pmix_byte_obje
         *dest = NULL;
         return PMIX_ERR_OUT_OF_RESOURCE;
     }
-    memcpy((*dest)->bytes, src->bytes, src->size);
+    if (0 < src->size) {
+        memcpy((*dest)->bytes, src->bytes, src->size);
+    }
     (*dest)->size = src->size;
     return PMIX_SUCCESS;
 }
@@ -376,6 +399,7 @@ pmix_status_t pmix_bfrops_base_copy_query(pmix_query_t **dest, pmix_query_t *src
                                           pmix_data_type_t type)
 {
     pmix_status_t rc;
+    size_t n;
 
     PMIX_HIDE_UNUSED_PARAMS(type);
 
@@ -386,13 +410,21 @@ pmix_status_t pmix_bfrops_base_copy_query(pmix_query_t **dest, pmix_query_t *src
     if (NULL != src->keys) {
         (*dest)->keys = PMIx_Argv_copy(src->keys);
     }
-    (*dest)->nqual = src->nqual;
-    if (NULL != src->qualifiers) {
-        if (PMIX_SUCCESS
-            != (rc = pmix_bfrops_base_copy_info(&((*dest)->qualifiers), src->qualifiers,
-                                                PMIX_INFO))) {
-            free(*dest);
-            return rc;
+    if (NULL != src->qualifiers && 0 < src->nqual) {
+        PMIX_INFO_CREATE((*dest)->qualifiers, src->nqual);
+        if (NULL == (*dest)->qualifiers) {
+            PMIX_QUERY_FREE(*dest, 1);
+            *dest = NULL;
+            return PMIX_ERR_OUT_OF_RESOURCE;
+        }
+        (*dest)->nqual = src->nqual;
+        for (n = 0; n < src->nqual; n++) {
+            rc = PMIx_Info_xfer(&(*dest)->qualifiers[n], &src->qualifiers[n]);
+            if (PMIX_SUCCESS != rc) {
+                PMIX_QUERY_FREE(*dest, 1);
+                *dest = NULL;
+                return rc;
+            }
         }
     }
     return PMIX_SUCCESS;

@@ -245,7 +245,9 @@ pmix_status_t pmix_bfrops_base_value_load(pmix_value_t *v,
                 PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
                 return PMIX_ERR_NOMEM;
             }
-            memcpy(v->data.bo.bytes, bo->bytes, bo->size);
+            if (0 < bo->size) {
+                memcpy(v->data.bo.bytes, bo->bytes, bo->size);
+            }
             memcpy(&(v->data.bo.size), &bo->size, sizeof(size_t));
             break;
         case PMIX_PERSIST:
@@ -1771,6 +1773,7 @@ static pmix_status_t get_darray_size(pmix_data_array_t *array,
     pmix_kval_t *kv;
     pmix_buffer_t *buf;
     pmix_pdata_t *pd;
+    pmix_data_array_t *da;
 
     *sz = 0;
     if (0 == array->size) {
@@ -1970,7 +1973,14 @@ static pmix_status_t get_darray_size(pmix_data_array_t *array,
             }
             break;
         case PMIX_DATA_ARRAY:
-            rc = PMIX_ERR_NOT_SUPPORTED;
+            da = (pmix_data_array_t*)array->array;
+            for (n=0; n < array->size; n++) {
+                rc = get_darray_size(&da[n], &sz2);
+                if (PMIX_SUCCESS != rc) {
+                    return rc;
+                }
+                *sz += sizeof(pmix_data_array_t) + sz2;
+            }
             break;
         case PMIX_POINTER:
             *sz = array->size * sizeof(void *);
