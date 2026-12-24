@@ -28,6 +28,8 @@ AC_DEFUN([MCA_pmix_pcompress_zlibng_CONFIG],[
 
     pmix_zlibng_support=0
 
+    # the name pkg-config knows it by
+    m4_define([zlibng_pkgconfig_module], [zlib-ng])
     OAC_CHECK_PACKAGE([zlibng],
                       [pcompress_zlibng],
                       [zlib-ng.h],

@@ -23,6 +23,8 @@ AC_DEFUN([MCA_pmix_pcompress_lz4_CONFIG],[
 
     pmix_lz4_support=0
 
+    # the name pkg-config knows it by
+    m4_define([lz4_pkgconfig_module], [liblz4])
     OAC_CHECK_PACKAGE([lz4],
                       [pcompress_lz4],
                       [lz4frame.h],

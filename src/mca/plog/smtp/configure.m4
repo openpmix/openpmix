@@ -34,6 +34,8 @@ AC_DEFUN([MCA_pmix_plog_smtp_CONFIG], [
 
     pmix_smtp_support=0
 
+    # the name pkg-config knows it by
+    m4_define([smtp_pkgconfig_module], [libesmtp-1.0])
     OAC_CHECK_PACKAGE([smtp],
                       [plog_smtp],
                       [libesmtp.h],

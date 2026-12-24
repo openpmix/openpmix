@@ -23,6 +23,8 @@ AC_DEFUN([MCA_pmix_pcompress_zstd_CONFIG],[
 
     pmix_zstd_support=0
 
+    # the name pkg-config knows it by
+    m4_define([zstd_pkgconfig_module], [libzstd])
     OAC_CHECK_PACKAGE([zstd],
                       [pcompress_zstd],
                       [zstd.h],
