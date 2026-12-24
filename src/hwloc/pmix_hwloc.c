@@ -1084,12 +1084,12 @@ pmix_status_t pmix_hwloc_generate_cpuset_string(const pmix_cpuset_t *cpuset,
     return PMIX_SUCCESS;
 }
 
-/* Walk the numbers of a list, checking each. Refused are an
+/* Walk the numbers of a list, giving back the largest. Refused are an
  * index past max_cpu_index, and a list that names more processors in all
  * than there are indices up to it. hwloc names each processor once, so
  * only a list that repeats itself can do that - and hwloc sets a range's
  * bits again each time it is repeated. */
-bool pmix_hwloc_cpulist_ok(const char *list)
+static bool scan_cpulist(const char *list, unsigned long *largest)
 {
     const char *p = list;
     char *next;
@@ -1097,6 +1097,7 @@ bool pmix_hwloc_cpulist_ok(const char *list)
     unsigned long left; // how many more the list may name
     bool range = false;
 
+    *largest = 0;
     if (NULL == list) {
         return false;
     }
@@ -1121,6 +1122,9 @@ bool pmix_hwloc_cpulist_ok(const char *list)
         if (ERANGE == errno || val > max_cpu_index) {
             return false;
         }
+        if (val > *largest) {
+            *largest = val;
+        }
         if (!range && '-' == *next && '\0' != next[1]) {
             /* the range is counted at its end */
             range = true;
@@ -1144,6 +1148,30 @@ bool pmix_hwloc_cpulist_ok(const char *list)
         p = next + 1;
     }
     return true;
+}
+
+bool pmix_hwloc_cpulist_ok(const char *list)
+{
+    unsigned long largest;
+
+    return scan_cpulist(list, &largest);
+}
+
+size_t pmix_hwloc_cpulist_size(const char *list)
+{
+    unsigned long largest;
+    size_t need, words;
+
+    if (!scan_cpulist(list, &largest)) {
+        return 0;
+    }
+    /* hwloc allocates whole words, 512 bits to begin with, and doubles */
+    need = largest / (8 * sizeof(unsigned long)) + 1;
+    words = 512 / (8 * sizeof(unsigned long));
+    while (words < need) {
+        words *= 2;
+    }
+    return words * sizeof(unsigned long);
 }
 
 pmix_status_t pmix_hwloc_parse_cpuset_string(const char *cpuset_string, pmix_cpuset_t *cpuset)

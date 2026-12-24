@@ -93,10 +93,16 @@ every well-formed message: the element that costs the most memory per byte
 on the wire is a `pmix_info_t` with an empty key and no value, which
 unpacks to about 138 times its packed size.
 
+Data that expands |mdash| compressed strings, and the bitmap of a
+`pmix_cpuset_t`, which is as large as the highest processor index in it
+|mdash| is not charged against that multiple. It has an allowance of its
+own for each call: 4 GiB less one byte, or ``bfrops_base_max_unpack_size``
+when that is set.
+
 Because that bound is a ratio, the total still grows with the message.
 The ``bfrops_base_max_unpack_size`` MCA parameter caps the total: when it
 is set, no one call to unpack may allocate more than that many bytes,
-whatever the size of the message. It bounds one call, not one message: a
+and as many again for data that expands, whatever the size of the message. It bounds one call, not one message: a
 message read one item per call, as the library reads most of its own, is
 held to it item by item. It is zero (no cap) by default, since any cap also
 refuses a well-formed message that needs more |mdash| a message of a few
