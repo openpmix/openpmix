@@ -320,6 +320,7 @@ test/unit/bad_setting
 test/unit/host_answers
 test/unit/invite_refused
 test/unit/client_cycle
+test/unit/debug_stop
 test/unit/tool_cleanup
 test/unit/tool_cycle
 test/unit/event_chain

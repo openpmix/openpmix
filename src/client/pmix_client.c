@@ -1417,6 +1417,11 @@ static void client_teardown(void)
 
 static int client_init_cntr = 0;
 
+/* This process has been through the point in PMIx_Init where it stops for a
+ * debugger. It stops there once: a debugger that has released a job does not
+ * expect one of its processes to stop again. So this outlives PMIx_Finalize */
+static bool past_debug_stop = false;
+
 /* a singleton's later init was given connection info: connect, here on
  * the progress thread */
 static void reinit_connect(int sd, short args, void *cbdata)
@@ -1925,7 +1930,10 @@ pmix_status_t PMIx_Init(pmix_proc_t *proc,
         }
     }
 
-    /* look for a debugger attach key */
+    /* look for a debugger attach key, unless an earlier init did */
+    if (past_debug_stop) {
+        goto nodebugger;
+    }
     pmix_strncpy(wildcard.nspace, pmix_globals.myid.nspace, PMIX_MAX_NSLEN);
     wildcard.rank = PMIX_RANK_WILDCARD;
     PMIX_CONSTRUCT(&cb, pmix_cb_t);
@@ -2101,6 +2109,7 @@ pmix_status_t PMIx_Init(pmix_proc_t *proc,
         PMIX_DESTRUCT(&cb);
     }
 nodebugger:
+    past_debug_stop = true;
 
     /* check to see if we need to notify anyone */
     if (NULL != info) {
