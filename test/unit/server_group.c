@@ -182,6 +182,13 @@ static bool group_has_id = false;
 /* how many PMIX_LOCAL_COLLECTIVE_STATUS entries the host was handed */
 static size_t group_nstatus = 0;
 static bool next_ids = false;
+/* the PMIX_GROUP_ADD_MEMBERS entries the host was handed, and the procs in
+ * the last of them; and its PMIX_GROUP_FT_COLLECTIVE entries */
+#define GRPUT_MAXADD 8
+static size_t group_naddkeys = 0;
+static size_t group_nadd = 0;
+static pmix_proc_t group_add[GRPUT_MAXADD];
+static size_t group_nft = 0;
 /* the PMIX_GROUP_INFO the host was given: its leading proc and size */
 static bool group_contrib_seen = false;
 static pmix_group_operation_t group_op = PMIX_GROUP_NONE;
@@ -217,6 +224,9 @@ static pmix_status_t stub_group(pmix_group_operation_t op, char grp[],
     group_part_seen = false;
     group_npart = 0;
     group_local_status = PMIX_SUCCESS;
+    group_naddkeys = 0;
+    group_nadd = 0;
+    group_nft = 0;
     for (size_t d = 0; NULL != directives && d < ndirs; d++) {
         const pmix_info_t *gi;
 
@@ -226,6 +236,18 @@ static pmix_status_t stub_group(pmix_group_operation_t op, char grp[],
         }
         if (PMIX_CHECK_KEY(&directives[d], PMIX_LOCAL_COLLECTIVE_STATUS)) {
             ++group_nstatus;
+        }
+        if (PMIX_CHECK_KEY(&directives[d], PMIX_GROUP_FT_COLLECTIVE)) {
+            ++group_nft;
+        }
+        if (PMIX_CHECK_KEY(&directives[d], PMIX_GROUP_ADD_MEMBERS) &&
+            PMIX_DATA_ARRAY == directives[d].value.type &&
+            NULL != directives[d].value.data.darray &&
+            GRPUT_MAXADD >= directives[d].value.data.darray->size) {
+            ++group_naddkeys;
+            group_nadd = directives[d].value.data.darray->size;
+            memcpy(group_add, directives[d].value.data.darray->array,
+                   group_nadd * sizeof(pmix_proc_t));
         }
 
         if (PMIX_CHECK_KEY(&directives[d], PMIX_LOCAL_PARTICIPANTS) &&
@@ -329,6 +351,10 @@ typedef struct {
     const pmix_proc_t *fakepart;
     pmix_status_t status;
 } grp_req_t;
+
+/* give the added members as a string, or without their key */
+static bool addmbrs_wrong = false;
+static bool addmbrs_nokey = false;
 
 static void do_group(int sd, short args, void *cbdata)
 {
@@ -437,6 +463,13 @@ static void do_group(int sd, short args, void *cbdata)
                 memcpy(am->array, r->addmbrs, r->naddmbrs * sizeof(pmix_proc_t));
                 PMIX_INFO_LOAD(&dirs[n], PMIX_GROUP_ADD_MEMBERS, am, PMIX_DATA_ARRAY);
                 PMIX_DATA_ARRAY_FREE(am);
+                if (addmbrs_wrong) {
+                    PMIX_INFO_DESTRUCT(&dirs[n]);
+                    PMIX_INFO_LOAD(&dirs[n], PMIX_GROUP_ADD_MEMBERS, "these", PMIX_STRING);
+                }
+                if (addmbrs_nokey) {
+                    PMIX_LOAD_KEY(dirs[n].key, "");
+                }
             } else if (r->bootstrap) {
                 PMIX_INFO_LOAD(&dirs[n], PMIX_GROUP_BOOTSTRAP, &nboot, PMIX_SIZE);
             } else {
@@ -611,6 +644,18 @@ static pmix_status_t drive_op(pmix_group_operation_t op, const char *grpid,
     rc = req.status;
     PMIX_DESTRUCT_LOCK(&req.lock);
     return rc;
+}
+
+static bool was_added(const pmix_proc_t *proc)
+{
+    size_t n;
+
+    for (n = 0; n < group_nadd; n++) {
+        if (0 == strcmp(group_add[n].nspace, proc->nspace) && group_add[n].rank == proc->rank) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* Drive an "add members" construct by `peer`: these leaders, adding these */
@@ -1849,6 +1894,8 @@ int main(int argc, char **argv)
     report("first of two participants is accepted", PMIX_SUCCESS == rc);
     rc = drive_group_procs_as("grput.two", twoprocs, 2, false, two1);
     report("second of two participants is accepted", PMIX_SUCCESS == rc);
+    report("two callers: what both of them say is said once",
+           1 == group_nft && 1 == group_nstatus);
     report("both park while a participant namespace is unknown",
            !group_fired && !nothing_parked());
 
@@ -2070,6 +2117,44 @@ int main(int argc, char **argv)
             rc = drive_addmembers("grput.method2", rboth, 2, added, 1, m1);
             report("...and an add-members one completes it",
                    PMIX_SUCCESS == rc && group_fired && nothing_parked());
+
+            /* what the leaders of one server add is combined: each once,
+             * and a job's wildcard in place of its ranks */
+            {
+                pmix_proc_t add0[4], add1[3];
+
+                PMIX_LOAD_PROCID(&add0[0], GRPUT_NSPACE, 6);
+                PMIX_LOAD_PROCID(&add0[1], GRPUT_NSPACE, 5);
+                PMIX_LOAD_PROCID(&add0[2], GRPUT_HOLES, 2);
+                PMIX_LOAD_PROCID(&add0[3], GRPUT_HOLES, 3);
+                PMIX_LOAD_PROCID(&add1[0], GRPUT_HOLES, PMIX_RANK_WILDCARD);
+                PMIX_LOAD_PROCID(&add1[1], GRPUT_NSPACE, 7);
+                PMIX_LOAD_PROCID(&add1[2], GRPUT_NSPACE, 6);
+                rc = drive_addmembers("grput.combine", both, 2, add0, 4, m0);
+                report("a leader adds four procs", PMIX_SUCCESS == rc && !group_fired);
+                rc = drive_addmembers("grput.combine", rboth, 2, add1, 3, m1);
+                report("...another adds three, and the host is given one list",
+                       PMIX_SUCCESS == rc && group_fired && 1 == group_naddkeys);
+                report("...with each proc once", 4 == group_nadd &&
+                       was_added(&add0[0]) && was_added(&add0[1]) &&
+                       was_added(&add1[0]) && was_added(&add1[1]));
+                report("...and one status", 1 == group_nstatus && nothing_parked());
+
+                addmbrs_wrong = true;
+                rc = drive_addmembers("grput.wrong", both, 2, add0, 4, m0);
+                addmbrs_wrong = false;
+                report("a leader whose added members are not procs is refused",
+                       PMIX_ERR_TYPE_MISMATCH == rc && !group_fired && nothing_parked());
+
+                /* an entry never filled in is no reason to refuse anybody */
+                addmbrs_nokey = true;
+                rc = drive_addmembers("grput.nokey", both, 2, add0, 4, m0);
+                report("an info without a key is accepted", PMIX_SUCCESS == rc && !group_fired);
+                rc = drive_addmembers("grput.nokey", rboth, 2, add1, 3, m1);
+                addmbrs_nokey = false;
+                report("...and the construct goes to the host",
+                       PMIX_SUCCESS == rc && group_fired && nothing_parked());
+            }
 
             /* A process of another job, not among the leaders, joins that
              * ID's add-members construct neither by naming only itself nor

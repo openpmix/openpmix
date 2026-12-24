@@ -92,10 +92,14 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "cost.h"
+
 #define INVNS "srvinv-x"
 /* a job whose ranks are 0, 2 and 3 - as one that has shrunk from four,
  * losing rank 1, has them */
 #define HOLENS "srvinv-holes"
+#define BIGNS  "srvinv-big"
+#define BIGNP  2000
 
 static int npass = 0;
 static int nfail = 0;
@@ -640,6 +644,17 @@ static pmix_status_t reg_holes(void)
     return rc;
 }
 
+/* Invite that job by its wildcard, n * n / 16 times over in one invitation -
+ * from a process that is not in it, so that nothing is started. If each time
+ * costs another expansion of the job, one invitation of 64 costs 16 times
+ * what 16 of 4 do; if they are found to be the same, less than one of them */
+static void invite_repeats(size_t n, void *arg)
+{
+    pmix_proc_t *whole = (pmix_proc_t *) arg;
+
+    (void) invite("srvinv-big1", whole, n * n / 16);
+}
+
 int main(int argc, char **argv)
 {
     pmix_proc_t procs[3], p1, p2;
@@ -725,6 +740,29 @@ int main(int argc, char **argv)
         answer(PMIX_GROUP_INVITE_ACCEPTED, &h3, "srvinv-w1", NULL);
         report("...and ranks 0, 2 and 3 accepting completes it",
                saw_complete("srvinv-w1", 40));
+    }
+
+    /* --- the same wildcard over and over is one --- */
+    {
+        pmix_proc_t *whole;
+        pmix_info_t info;
+        pmix_nspace_t ns;
+        uint32_t np = BIGNP;
+        size_t n, nwhole = (COST_FACTOR * 4) * (COST_FACTOR * 4) / 16;
+
+        PMIX_INFO_LOAD(&info, PMIX_JOB_SIZE, &np, PMIX_UINT32);
+        PMIX_LOAD_NSPACE(ns, BIGNS);
+        rc = PMIx_server_register_nspace(ns, 0, &info, 1, NULL, NULL);
+        report("a large job is registered", PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc);
+        PMIX_PROC_CREATE(whole, nwhole);
+        for (n = 0; n < nwhole; n++) {
+            PMIX_LOAD_PROCID(&whole[n], BIGNS, PMIX_RANK_WILDCARD);
+        }
+        rc = invite("srvinv-big1", whole, nwhole);
+        report("an invitation without its leader is refused", PMIX_ERR_NOT_A_MEMBER == rc);
+        report("a wildcard given again and again is expanded once",
+               cost_follows_input("a job named repeatedly", invite_repeats, 4, whole));
+        PMIX_PROC_FREE(whole, nwhole);
     }
 
     /* --- an invitation goes with its leader --- */

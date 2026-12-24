@@ -292,9 +292,12 @@ For the collective (fully-specified) method:
   ``mbrs``) or **departed**.
 
 * When the predicate holds and the block has not already been forwarded,
-  ``aggregate_info()`` merges every tracker's procs/info into the block
-  (deduplicating and special-casing ``PMIX_GROUP_ADD_MEMBERS``,
-  ``PMIX_GROUP_BOOTSTRAP``, ``PMIX_PROC_INFO_ARRAY``, and ``PMIX_GROUP_INFO``), the
+  ``aggregate_info()`` combines every tracker's info into the block. The
+  processes the callers name in ``PMIX_GROUP_ADD_MEMBERS`` become one array,
+  with each process once. Every ``PMIX_GROUP_INFO`` and
+  ``PMIX_PROC_INFO_ARRAY`` is kept, being its caller's own contribution. Any
+  other entry is given once if the callers agree on it; they must agree on
+  ``PMIX_GROUP_BOOTSTRAP``. Then the
   fault decision below is applied, the local-phase timer is deleted,
   ``host_called`` is set, and the operation is forwarded to
   ``pmix_host_server.group()``.
