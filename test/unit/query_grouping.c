@@ -14,6 +14,9 @@
  * qualifiers, so the host sees the question as the caller put it rather
  * than once per key. Keys from different queries stay in different
  * queries, since each carries its own qualifiers.
+ *
+ * If the host refuses, the caller is given what was answered here, and
+ * PMIX_ERR_PARTIAL_SUCCESS.
  */
 
 #include "src/include/pmix_config.h"
@@ -50,6 +53,13 @@ static char **seen_keys[4] = {NULL};
 static size_t seen_nqual[4] = {0};
 static char *seen_qual[4] = {NULL};
 
+/* the host has no answer */
+static bool refuse = false;
+/* what the host answers with once it has accepted, and whether it has
+ * an answer to give with that */
+static pmix_status_t answer_with = PMIX_SUCCESS;
+static bool answer_has = false;
+
 static pmix_status_t myquery(pmix_proc_t *proct, pmix_query_t *queries, size_t nqueries,
                              pmix_info_cbfunc_t cbfunc, void *cbdata)
 {
@@ -58,6 +68,17 @@ static pmix_status_t myquery(pmix_proc_t *proct, pmix_query_t *queries, size_t n
     uint32_t v = 1;
     PMIX_HIDE_UNUSED_PARAMS(proct);
 
+    if (refuse) {
+        return PMIX_ERR_NOT_FOUND;
+    }
+    if (PMIX_SUCCESS != answer_with) {
+        /* its answer, after it accepted the request */
+        PMIX_INFO_CREATE(info, 1);
+        PMIX_INFO_LOAD(&info[0], KEY_B, &v, PMIX_UINT32);
+        cbfunc(answer_with, answer_has ? info : NULL, answer_has ? 1 : 0, cbdata, NULL, NULL);
+        PMIX_INFO_FREE(info, 1);
+        return PMIX_SUCCESS;
+    }
     seen_nqueries = nqueries;
     for (n = 0; n < nqueries; n++) {
         ninfo += PMIx_Argv_count(queries[n].keys);
@@ -182,7 +203,7 @@ static void test_attr_repeats(void)
 
 int main(int argc, char **argv)
 {
-    pmix_query_t *q;
+    pmix_query_t *q, *alone;
     pmix_info_t *results = NULL;
     size_t nresults = 0, n;
     pmix_status_t rc;
@@ -229,6 +250,53 @@ int main(int argc, char **argv)
     if (NULL != results) {
         PMIX_INFO_FREE(results, nresults);
     }
+
+    /* the host refuses, so there is an answer to one key of three */
+    refuse = true;
+    results = NULL;
+    nresults = 0;
+    rc = PMIx_Query_info(q, 1, &results, &nresults);
+    refuse = false;
+    report("a query answered in part returns PMIX_ERR_PARTIAL_SUCCESS",
+           PMIX_ERR_PARTIAL_SUCCESS == rc);
+    report("and the part that was",
+           has_key(results, nresults, PMIX_QUERY_STABLE_ABI_VERSION) &&
+               !has_key(results, nresults, KEY_A));
+    if (NULL != results) {
+        PMIX_INFO_FREE(results, nresults);
+    }
+
+    /* it accepts, and then answers with an error; or with the status hosts
+     * have used for some of the answers, and those */
+    for (n = 0; n < 2; n++) {
+        answer_with = (0 == n) ? PMIX_ERR_NOT_FOUND : PMIX_QUERY_PARTIAL_SUCCESS;
+        answer_has = (1 == n);
+        results = NULL;
+        nresults = 0;
+        rc = PMIx_Query_info(q, 1, &results, &nresults);
+        report((0 == n) ? "so does one whose host answers with an error"
+                        : "or with PMIX_QUERY_PARTIAL_SUCCESS",
+               PMIX_ERR_PARTIAL_SUCCESS == rc);
+        report("...and the part that was",
+               has_key(results, nresults, PMIX_QUERY_STABLE_ABI_VERSION) &&
+                   answer_has == has_key(results, nresults, KEY_B));
+        if (NULL != results) {
+            PMIX_INFO_FREE(results, nresults);
+        }
+    }
+    /* nothing is found anywhere: the host's error is the answer */
+    answer_with = PMIX_ERR_NOT_FOUND;
+    answer_has = false;
+    results = NULL;
+    nresults = 0;
+    PMIX_QUERY_CREATE(alone, 1);
+    PMIx_Argv_append_nosize(&alone->keys, KEY_C);
+    rc = PMIx_Query_info(alone, 1, &results, &nresults);
+    PMIX_QUERY_FREE(alone, 1);
+    answer_with = PMIX_SUCCESS;
+    report("the host's error is returned if there are no results",
+           PMIX_ERR_NOT_FOUND == rc && NULL == results && 0 == nresults);
+
     PMIX_QUERY_FREE(q, 2);
     for (n = 0; n < 4; n++) {
         PMIx_Argv_free(seen_keys[n]);

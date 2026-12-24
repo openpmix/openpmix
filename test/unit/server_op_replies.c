@@ -57,6 +57,10 @@
  *   one value the peer cannot copy      -> PMIX_ERR_PARTIAL_SUCCESS
  *   and the element that did copy       -> still in the reply
  *   host reported an error, no data     -> that status, reply carries no data
+ *   a query answered in part            -> PMIX_ERR_PARTIAL_SUCCESS and the
+ *                                          results; before v5.0.7 a client
+ *                                          took none from that status, so
+ *                                          one is told PMIX_SUCCESS
  */
 
 #include "src/include/pmix_config.h"
@@ -235,6 +239,42 @@ static pmix_status_t read_reply(pmix_buffer_t *reply, pmix_pdata_t **pdata, size
     return st;
 }
 
+/* The status and number of results a query's partial answer reaches a client
+ * of this release with */
+static pmix_status_t drive_partial_query(uint8_t major, uint8_t minor, uint8_t release,
+                                         size_t *ninfo)
+{
+    pmix_server_caddy_t *cd = PMIX_NEW(pmix_server_caddy_t);
+    pmix_proc_type_t was = standin()->proc_type;
+    pmix_status_t st = PMIX_ERR_NOT_FOUND, rc;
+    pmix_buffer_t *reply;
+    pmix_info_t info;
+    int32_t cnt = 1;
+
+    standin()->proc_type.major = major;
+    standin()->proc_type.minor = minor;
+    standin()->proc_type.release = release;
+    cd->peer = standin();
+    PMIX_RETAIN(cd->peer);
+    cd->hdr.tag = 0;
+    PMIX_INFO_LOAD(&info, OPUT_KEY1, "a-value", PMIX_STRING);
+    pmix_server_query_cbfunc(PMIX_ERR_PARTIAL_SUCCESS, &info, 1, cd, NULL, NULL);
+    settle();
+    PMIX_INFO_DESTRUCT(&info);
+    standin()->proc_type = was;
+
+    *ninfo = 0;
+    reply = take_queued_reply();
+    if (NULL != reply) {
+        PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, reply, &st, &cnt, PMIX_STATUS);
+        cnt = 1;
+        PMIX_BFROPS_UNPACK(rc, pmix_globals.mypeer, reply, ninfo, &cnt, PMIX_SIZE);
+        PMIX_HIDE_UNUSED_PARAMS(rc);
+        PMIX_RELEASE(reply);
+    }
+    return st;
+}
+
 int main(int argc, char **argv)
 {
     static pmix_server_module_t mymodule = {0};
@@ -305,6 +345,17 @@ int main(int argc, char **argv)
     if (NULL != reply) {
         PMIX_RELEASE(reply);
     }
+
+    /* --- a query answered in part ------------------------------------- */
+    st = drive_partial_query(7, 0, 0, &ngot);
+    report("a partial answer to a query is said to be one",
+           PMIX_ERR_PARTIAL_SUCCESS == st && 1 == ngot, PMIx_Error_string(st));
+    st = drive_partial_query(5, 0, 7, &ngot);
+    report("...to a v5.0.7 client too", PMIX_ERR_PARTIAL_SUCCESS == st && 1 == ngot,
+           PMIx_Error_string(st));
+    st = drive_partial_query(5, 0, 6, &ngot);
+    report("...and is a success to one before that", PMIX_SUCCESS == st && 1 == ngot,
+           PMIx_Error_string(st));
 
     release_standin();
     PMIx_server_finalize();

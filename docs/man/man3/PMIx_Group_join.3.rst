@@ -138,6 +138,10 @@ is stored for retrieval through :ref:`PMIx_Get(3) <man3-PMIx_Get>` instead.
 Loss of the leader before the construct resolves completes the call with
 ``PMIX_GROUP_LEADER_FAILED``, since the construct can no longer resolve.
 
+No outcome will come if this process's server refuses the response, or if the
+connection to that server is lost. The call then completes with the server's
+error, or with ``PMIX_ERR_UNREACH`` for a lost connection.
+
 Two cases have no construct outcome to wait for, and so complete as soon as the
 notification to the leader has been issued, with ``results`` empty: declining the
 invitation (``PMIX_GROUP_DECLINE``), and accepting without naming a ``leader``.

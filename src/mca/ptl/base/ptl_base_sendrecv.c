@@ -751,7 +751,7 @@ fail:
  * message" in AGENTS.md.
  *
  * At most PMIX_PTL_FDS_PER_SEND go in one sendmsg, the most Linux takes
- * (SCM_MAX_FD); the receiver's control buffer is sized for the same. Each
+ * (SCM_MAX_FD); the receiver's control buffer has room for them. Each
  * batch rides on the bytes of the sendmsg that carries it, so a message
  * with more than one batch sends every batch but the last with a single
  * byte of its own, and the last with the rest. */
@@ -761,6 +761,21 @@ typedef union {
     struct cmsghdr align;
     char buf[CMSG_SPACE(PMIX_PTL_FDS_PER_SEND * sizeof(int))];
 } pmix_ptl_fd_ctl_t;
+
+/* The room to take descriptors in. Linux lets a sender attach no more than
+ * we do. macOS lets it attach one more (254), and any the receiver has no
+ * room for stay open where nothing can find them - so elsewhere there is
+ * room to spare */
+#if defined(__linux__)
+#    define PMIX_PTL_FDS_PER_RECV PMIX_PTL_FDS_PER_SEND
+#else
+#    define PMIX_PTL_FDS_PER_RECV 512
+#endif
+
+typedef union {
+    struct cmsghdr align;
+    char buf[CMSG_SPACE(PMIX_PTL_FDS_PER_RECV * sizeof(int))];
+} pmix_ptl_fd_recv_t;
 
 static ssize_t send_with_fds(int sd, struct iovec *iov, int iovcnt, const int *fds,
                              size_t nfds)
@@ -1046,6 +1061,58 @@ static bool keeps_fds(pmix_peer_t *peer)
     return NULL != peer && (peer == pmix_client_globals.myserver || peer->upstream);
 }
 
+/* How many descriptors a control message holds. Where there was no room for
+ * all of them its length may still count those that were dropped (macOS), so
+ * no more than the buffer it is in has room for */
+static size_t count_fds(const struct msghdr *mh, struct cmsghdr *cm)
+{
+    const char *data = (const char *) CMSG_DATA(cm);
+    const char *end = (const char *) mh->msg_control + mh->msg_controllen;
+    size_t n, room;
+
+    if (SOL_SOCKET != cm->cmsg_level || SCM_RIGHTS != cm->cmsg_type ||
+        cm->cmsg_len < CMSG_LEN(0)) {
+        return 0;
+    }
+    n = (cm->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+    room = (data < end) ? (size_t) (end - data) / sizeof(int) : 0;
+    return (n < room) ? n : room;
+}
+
+ssize_t pmix_ptl_base_recv_no_fds(int sd, void *buf, size_t size)
+{
+#if PMIX_PTL_DISCARDS_UNREAD_FDS
+    return recv(sd, buf, size, 0);
+#else
+    struct msghdr mh;
+    struct iovec iov;
+    struct cmsghdr *cm;
+    pmix_ptl_fd_recv_t ctl;
+    ssize_t rc;
+    size_t n, i;
+    int fd;
+
+    iov.iov_base = buf;
+    iov.iov_len = size;
+    memset(&mh, 0, sizeof(mh));
+    mh.msg_iov = &iov;
+    mh.msg_iovlen = 1;
+    mh.msg_control = ctl.buf;
+    mh.msg_controllen = sizeof(ctl.buf);
+    rc = recvmsg(sd, &mh, 0);
+    if (0 < rc) {
+        for (cm = CMSG_FIRSTHDR(&mh); NULL != cm; cm = CMSG_NXTHDR(&mh, cm)) {
+            n = count_fds(&mh, cm);
+            for (i = 0; i < n; i++) {
+                memcpy(&fd, (char *) CMSG_DATA(cm) + i * sizeof(int), sizeof(int));
+                close(fd);
+            }
+        }
+    }
+    return rc;
+#endif
+}
+
 /* Collect the descriptors one read brought, in the order they came */
 static pmix_status_t take_fds(pmix_ptl_recv_t *msg, struct msghdr *mh)
 {
@@ -1056,10 +1123,7 @@ static pmix_status_t take_fds(pmix_ptl_recv_t *msg, struct msghdr *mh)
     int fd, *tmp;
 
     for (cm = CMSG_FIRSTHDR(mh); NULL != cm; cm = CMSG_NXTHDR(mh, cm)) {
-        if (SOL_SOCKET != cm->cmsg_level || SCM_RIGHTS != cm->cmsg_type) {
-            continue;
-        }
-        n = (cm->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        n = count_fds(mh, cm);
         for (i = 0; i < n; i++) {
             memcpy(&fd, (char *) CMSG_DATA(cm) + i * sizeof(int), sizeof(int));
             if (!keep || PMIX_SUCCESS != ret) {
@@ -1095,7 +1159,7 @@ static pmix_status_t read_bytes(int sd, char **buf, size_t *remain, pmix_ptl_rec
     char *ptr = *buf;
     struct msghdr mh;
     struct iovec iov;
-    pmix_ptl_fd_ctl_t ctl;
+    pmix_ptl_fd_recv_t ctl;
     bool room = PMIX_PTL_DISCARDS_UNREAD_FDS ? keeps_fds(msg->peer) : true;
 
     /* read until all bytes recvd or error */
@@ -1793,6 +1857,19 @@ void pmix_ptl_base_process_msg(int fd, short flags, void *cbdata)
                         "%s message received from %s with %d bytes for tag %u on socket %d",
                         PMIX_NAME_PRINT(&pmix_globals.myid), PMIX_PEER_PRINT(msg->peer),
                         (int) msg->hdr.nbytes, msg->hdr.tag, msg->sd);
+
+    /* A process we serve whose connection was torn down after this was read
+     * is accounted for as gone, and what it asked for is not started. What
+     * our own server sent before it went still counts. */
+    if (NULL != msg->peer && msg->peer->closed &&
+        msg->peer != pmix_client_globals.myserver && !msg->peer->upstream) {
+        pmix_output_verbose(2, pmix_ptl_base_framework.framework_output,
+                            "%s discarding message from departed %s on tag %u",
+                            PMIX_NAME_PRINT(&pmix_globals.myid), PMIX_PEER_PRINT(msg->peer),
+                            msg->hdr.tag);
+        PMIX_RELEASE(msg);
+        return;
+    }
 
     /* see if we have a waiting recv for this message */
     PMIX_LIST_FOREACH (rcv, &pmix_ptl_base.posted_recvs, pmix_ptl_posted_recv_t) {

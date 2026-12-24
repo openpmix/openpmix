@@ -523,6 +523,15 @@ nothing.
   join path does this only for an acceptance that waits on a leader; a
   decline or a leaderless accept is completed by its send and sends
   directly.
+
+  *A construct that will have no outcome completes the caller too.* The
+  request's tracker holds a reference to the watch, and a reply carrying
+  the server's refusal completes the caller through `watch_failed()`. The
+  watch is also registered for `PMIX_ERR_LOST_CONNECTION`, and acts on it
+  when `pmix_globals.connected` is false. `watch_failed()` does nothing if
+  an outcome came first. Two requests made one after the other may reach
+  the server in either order, since each waits for its own registration.
+  `test/unit/invite_refused.c` covers it.
 - **Record the group before you build the results, not after.**
   `construct_cbfunc()` reports the server's status in `ret` and assembles
   the caller's results separately, so every failure in that assembly is

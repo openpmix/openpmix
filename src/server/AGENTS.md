@@ -2844,7 +2844,11 @@ deregistration. Only a *stranded* peer that a newer connection has
 already displaced is freed immediately. This deferral keeps concurrent
 spawn/connect/disconnect collectives and direct-modex gets — which
 resolve ranks through `info->peerid` — from racing peer teardown. Do not
-"simplify" this by freeing peers eagerly. A **self-started tool** is the
+"simplify" this by freeing peers eagerly. A tool may also close before
+its host answers `client_finalized` - its own wait is bounded by
+`pmix_finalize_timeout` - and the answer then retires it
+(`_opcbfunc`, `pmix_server_switchyard.c`; `test/unit/finalize_paths.c`).
+A **self-started tool** is the
 exception: nothing resolves it through `info->peerid`, and the host may
 never learn it left, so `pmix_server_tool_departed` retires its peer at
 once and removes its rank entry and namespace when no connected process

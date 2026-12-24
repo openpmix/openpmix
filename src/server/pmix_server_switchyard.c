@@ -65,6 +65,7 @@ static void _opcbfunc(int sd, short args, void *cbdata)
     pmix_server_caddy_t *cd = (pmix_server_caddy_t*)scd->cbdata;
     pmix_buffer_t *reply;
     pmix_status_t rc;
+    bool late;
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
     PMIX_ACQUIRE_OBJECT(scd);
@@ -108,7 +109,18 @@ static void _opcbfunc(int sd, short args, void *cbdata)
          * will generate an event when the socket closes - yes,
          * it should have been done, but it is REALLY important
          * that it be set */
+        late = cd->peer->closed && !cd->peer->finalized;
         cd->peer->finalized = true;
+        if (late && NULL != cd->peer->nptr && !cd->peer->nptr->self_started &&
+            PMIX_PEER_IS_TOOL(cd->peer) && !PMIX_PEER_IS_CLIENT(cd->peer)) {
+            /* It closed before the host answered, so nothing retired it
+             * then. The close took it off the rank's count of connections,
+             * and this does so too */
+            if (NULL != cd->peer->info) {
+                ++cd->peer->info->proc_cnt;
+            }
+            pmix_server_peer_finalized(cd->peer);
+        }
     }
 
 cleanup:
