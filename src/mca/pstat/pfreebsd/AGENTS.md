@@ -25,7 +25,7 @@ given host builds exactly one of the three.
 |------|----------|
 | `pstat_pfreebsd.h` | Declares the component and module symbols. |
 | `pstat_pfreebsd_component.c` | Component struct + `pstat_pfreebsd_component_query`. |
-| `pstat_pfreebsd_module.c` | The module: `query`, the periodic `update`, and the four FreeBSD `*_stat` readers. |
+| `pstat_pfreebsd_module.c` | The module: `query`, `collect`, and the four FreeBSD `*_stat` readers. |
 | `configure.m4` | Gates the build to FreeBSD 12 and later. |
 
 ## Component and build gating
@@ -40,7 +40,7 @@ from libc, so there is nothing to link.
 
 ## Module (`pstat_pfreebsd_module.c`)
 
-`init`/`finalize` are no-ops. `query`, `monitor_fields` and `update` are
+`init`/`finalize` are no-ops. `query`, `monitor_fields` and `collect` are
 the same code as in `plinux` and `pmacos`, copied verbatim; see the
 `pmacos` guide for why that matters and how to check it. Only the four
 readers are FreeBSD's.
@@ -58,7 +58,7 @@ readers are FreeBSD's.
   of the numbers reported, and there is no second read to race a reused
   pid. A pid with no process answers `ESRCH`, and so does another user's
   process to a server that is not root while `security.bsd.see_other_uids`
-  is `0`; both are `PMIX_ERR_NOT_FOUND`, which `update()` skips. `pss` and
+  is `0`; both are `PMIX_ERR_NOT_FOUND`, which `collect()` skips. `pss` and
   `pkvsize` have no FreeBSD analog and are not emitted.
 - **`node_stat`** - `getloadavg`, `hw.physmem` for the total,
   `vm.stats.vm.v_free_count` for free, `vfs.bufspace` for buffers, and

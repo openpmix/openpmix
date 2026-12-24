@@ -44,10 +44,24 @@ BEGIN_C_DECLS
  */
 typedef pmix_status_t (*pmix_pstat_base_module_init_fn_t)(void);
 
+/* The answer to a query, on the progress thread. The results belong to
+ * the function, and there may be none. PMIX_ERR_PARTIAL_SUCCESS comes with
+ * results, and says there was more to report than one answer may hold */
+typedef void (*pmix_pstat_base_cbfunc_t)(pmix_status_t status, pmix_info_t *results,
+                                         size_t nresults, void *cbdata);
+
+/* Collect statistics, or end a monitor that does. Collecting is done on a
+ * thread of the requester's user, never by the caller, so:
+ *   PMIX_SUCCESS             - cbfunc will be called, after this returns.
+ *                              The directives must stay until then
+ *   PMIX_OPERATION_SUCCEEDED - done, there is nothing to report and cbfunc
+ *                              is not called
+ *   an error                 - nothing was started and cbfunc is not called
+ * Called on the progress thread. */
 typedef pmix_status_t (*pmix_pstat_base_module_query_fn_t)(pmix_proc_t *requestor,
                                                            const pmix_info_t *monitor, pmix_status_t error,
                                                            const pmix_info_t directives[], size_t ndirs,
-                                                           pmix_info_t **results, size_t *nresults);
+                                                           pmix_pstat_base_cbfunc_t cbfunc, void *cbdata);
 
 typedef pmix_status_t (*pmix_pstat_base_module_fini_fn_t)(void);
 
@@ -77,7 +91,7 @@ typedef struct pmix_pstat_base_module_1_0_0_t pmix_pstat_base_module_t;
  * the same three by pasting its name, so the two cannot drift apart.
  * Bump it on any change to the module interface that a component built
  * against the previous one would not survive. */
-#define PMIX_MCA_pstat_MAJOR_VERSION   1
+#define PMIX_MCA_pstat_MAJOR_VERSION   2
 #define PMIX_MCA_pstat_MINOR_VERSION   0
 #define PMIX_MCA_pstat_RELEASE_VERSION 0
 

@@ -57,6 +57,12 @@
 
 BEGIN_C_DECLS
 
+/* The most of anything a server holds, or does in one go, because one
+ * process asked for it. No application comes near this. It is there so that
+ * a request without end is answered with an error, rather than taking
+ * memory until there is none */
+#define PMIX_COUNT_LIMIT 65536
+
 /* some limits */
 #define PMIX_MAX_CRED_SIZE     131072 // set max at 128kbytes
 #define PMIX_MAX_ERR_CONSTANT  INT_MIN

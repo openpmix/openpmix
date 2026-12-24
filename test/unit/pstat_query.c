@@ -35,10 +35,15 @@
 #include "src/include/pmix_config.h"
 
 #include "pmix_common.h"
+#include "src/common/pmix_user_worker.h"
+#include "src/include/pmix_globals.h"
 #include "src/mca/base/pmix_base.h"
 #include "src/mca/base/pmix_mca_base_framework.h"
 #include "src/mca/pstat/base/base.h"
 #include "src/runtime/pmix_init_util.h"
+#include "src/runtime/pmix_progress_threads.h"
+#include "src/server/pmix_server_ops.h"
+#include "src/threads/pmix_threads.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -95,6 +100,65 @@ static bool only_named_disk(const pmix_info_t *results, size_t nresults,
     return true;
 }
 
+/* A query is made on the progress thread, and answered there once the
+ * sample has been taken on another. Make one, and wait for its answer */
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    pmix_proc_t *requestor;
+    pmix_info_t *monitor;
+    pmix_info_t *directives;
+    size_t ndirs;
+    pmix_status_t rc;
+    pmix_info_t *results;
+    size_t nresults;
+} ask_t;
+
+static void answered(pmix_status_t status, pmix_info_t *results, size_t nresults, void *cbdata)
+{
+    ask_t *a = (ask_t *) cbdata;
+
+    a->rc = status;
+    a->results = results;
+    a->nresults = nresults;
+    PMIX_WAKEUP_THREAD(&a->lock);
+}
+
+static void do_ask(int sd, short args, void *cbdata)
+{
+    ask_t *a = (ask_t *) cbdata;
+    pmix_status_t rc;
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+
+    rc = pmix_pstat.query(a->requestor, a->monitor, PMIX_SUCCESS, a->directives, a->ndirs,
+                          answered, a);
+    if (PMIX_SUCCESS != rc) {
+        /* there will be no answer */
+        answered((PMIX_OPERATION_SUCCEEDED == rc) ? PMIX_SUCCESS : rc, NULL, 0, a);
+    }
+}
+
+static pmix_status_t ask(pmix_proc_t *requestor, pmix_info_t *monitor, pmix_status_t error,
+                         pmix_info_t *directives, size_t ndirs, pmix_info_t **results,
+                         size_t *nresults)
+{
+    ask_t a;
+    PMIX_HIDE_UNUSED_PARAMS(error);
+
+    memset(&a, 0, sizeof(a));
+    PMIX_CONSTRUCT_LOCK(&a.lock);
+    a.requestor = requestor;
+    a.monitor = monitor;
+    a.directives = directives;
+    a.ndirs = ndirs;
+    PMIX_THREADSHIFT(&a, do_ask);
+    PMIX_WAIT_THREAD(&a.lock);
+    PMIX_DESTRUCT_LOCK(&a.lock);
+    *results = a.results;
+    *nresults = a.nresults;
+    return a.rc;
+}
+
 int main(int argc, char **argv)
 {
     pmix_proc_t requestor;
@@ -112,11 +176,18 @@ int main(int argc, char **argv)
      * the mca/ suite does */
     setenv("PMIX_MCA_mca_base_param_files", "none", 1);
 
+    pmix_event_use_threads();
     ret = pmix_init_util(NULL, 0, NULL);
     if (PMIX_SUCCESS != ret) {
         fprintf(stderr, "pmix_init_util failed: %d\n", ret);
         return 1;
     }
+    pmix_globals.evbase = pmix_progress_thread_init(NULL);
+    if (NULL == pmix_globals.evbase || PMIX_SUCCESS != pmix_progress_thread_start(NULL)) {
+        fprintf(stderr, "the progress thread did not start\n");
+        return 1;
+    }
+    PMIX_CONSTRUCT(&pmix_server_globals.clients, pmix_pointer_array_t);
     ret = pmix_mca_base_framework_open(&pmix_pstat_base_framework, PMIX_MCA_BASE_OPEN_DEFAULT);
     if (PMIX_SUCCESS != ret) {
         fprintf(stderr, "pstat framework failed to open: %d\n", ret);
@@ -143,7 +214,7 @@ int main(int argc, char **argv)
     monitor.value.data.size = BOGUS_POINTER_BITS;
     results = NULL;
     nresults = 0;
-    rc = pmix_pstat.query(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
+    rc = ask(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
     report("cancel: a non-string id is rejected", PMIX_ERR_BAD_PARAM == rc);
     PMIX_INFO_DESTRUCT(&monitor);
 
@@ -152,7 +223,7 @@ int main(int argc, char **argv)
     PMIX_LOAD_KEY(monitor.key, PMIX_MONITOR_CANCEL);
     monitor.value.type = PMIX_STRING;
     monitor.value.data.string = NULL;
-    rc = pmix_pstat.query(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
+    rc = ask(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
     report("cancel: a NULL id is rejected", PMIX_ERR_BAD_PARAM == rc);
     PMIX_INFO_DESTRUCT(&monitor);
 
@@ -165,7 +236,7 @@ int main(int argc, char **argv)
     PMIX_INFO_CONSTRUCT(&monitor);
     PMIX_LOAD_KEY(monitor.key, PMIX_MONITOR_CANCEL);
     PMIX_INFO_LOAD(&monitor, PMIX_MONITOR_CANCEL, "no.such.monitor", PMIX_STRING);
-    rc = pmix_pstat.query(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
+    rc = ask(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
     report("cancel: an unknown id is not an error", PMIX_SUCCESS == rc);
     PMIX_INFO_DESTRUCT(&monitor);
 
@@ -188,19 +259,19 @@ int main(int argc, char **argv)
 
         PMIx_Load_procid(&other, "pstat.query.other", 0);
         PMIX_INFO_LOAD(&monitor, PMIX_MONITOR_CANCEL, "mine", PMIX_STRING);
-        rc = pmix_pstat.query(&other, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
+        rc = ask(&other, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
         present = (1 == pmix_list_get_size(&pmix_pstat_base.ops));
         report("cancel: another process cannot cancel a monitor it did not start",
                PMIX_SUCCESS == rc && present);
 
         /* same nspace, different rank: still somebody else */
         PMIx_Load_procid(&other, requestor.nspace, requestor.rank + 1);
-        rc = pmix_pstat.query(&other, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
+        rc = ask(&other, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
         present = (1 == pmix_list_get_size(&pmix_pstat_base.ops));
         report("cancel: another rank of the same job cannot cancel it either",
                PMIX_SUCCESS == rc && present);
 
-        rc = pmix_pstat.query(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
+        rc = ask(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
         present = (0 < pmix_list_get_size(&pmix_pstat_base.ops));
         report("cancel: the process that started it can", PMIX_SUCCESS == rc && !present);
         PMIX_INFO_DESTRUCT(&monitor);
@@ -222,7 +293,7 @@ int main(int argc, char **argv)
     monitor.value.data.size = BOGUS_POINTER_BITS;
     results = NULL;
     nresults = 0;
-    rc = pmix_pstat.query(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
+    rc = ask(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
     report("fields: a non-array monitor value is rejected", PMIX_ERR_BAD_PARAM == rc);
     report("fields: a rejected request returns no results",
            NULL == results && 0 == nresults);
@@ -235,7 +306,7 @@ int main(int argc, char **argv)
     monitor.value.type = PMIX_UNDEF;
     results = NULL;
     nresults = 0;
-    rc = pmix_pstat.query(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
+    rc = ask(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
     report("fields: an undefined monitor value means every field", PMIX_SUCCESS == rc);
     if (NULL != results) {
         PMIX_INFO_FREE(results, nresults);
@@ -253,7 +324,7 @@ int main(int argc, char **argv)
         monitor.value.data.darray = &empty;
         results = NULL;
         nresults = 0;
-        rc = pmix_pstat.query(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
+        rc = ask(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
         report("fields: an empty array of any type means every field", PMIX_SUCCESS == rc);
         if (NULL != results) {
             PMIX_INFO_FREE(results, nresults);
@@ -282,7 +353,7 @@ int main(int argc, char **argv)
         monitor.value.data.darray = &mislabeled;
         results = NULL;
         nresults = 0;
-        rc = pmix_pstat.query(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
+        rc = ask(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
         report("fields: an array that is not of pmix_info_t is rejected",
                PMIX_ERR_BAD_PARAM == rc);
         if (NULL != results) {
@@ -301,7 +372,7 @@ int main(int argc, char **argv)
         directive.value.data.darray = &mislabeled;
         results = NULL;
         nresults = 0;
-        rc = pmix_pstat.query(&requestor, &monitor, PMIX_SUCCESS, &directive, 1, &results,
+        rc = ask(&requestor, &monitor, PMIX_SUCCESS, &directive, 1, &results,
                               &nresults);
         report("targets: a proc list that is not of pmix_proc_t is rejected",
                PMIX_ERR_BAD_PARAM == rc);
@@ -327,7 +398,7 @@ int main(int argc, char **argv)
     directive.value.data.size = BOGUS_POINTER_BITS;
     results = NULL;
     nresults = 0;
-    rc = pmix_pstat.query(&requestor, &monitor, PMIX_SUCCESS, &directive, 1, &results, &nresults);
+    rc = ask(&requestor, &monitor, PMIX_SUCCESS, &directive, 1, &results, &nresults);
     report("directives: a non-string monitor id is rejected", PMIX_ERR_BAD_PARAM == rc);
     PMIX_INFO_DESTRUCT(&directive);
     PMIX_INFO_DESTRUCT(&monitor);
@@ -350,7 +421,7 @@ int main(int argc, char **argv)
     PMIX_DATA_ARRAY_DESTRUCT(&fields);
     results = NULL;
     nresults = 0;
-    rc = pmix_pstat.query(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
+    rc = ask(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
     report("filter: a disk request naming a device is accepted", PMIX_SUCCESS == rc);
     report("filter: no device other than the one named is reported",
            PMIX_SUCCESS != rc || only_named_disk(results, nresults, "sd01"));
@@ -368,12 +439,16 @@ int main(int argc, char **argv)
     PMIX_INFO_LOAD(&monitor, PMIX_JOB_SIZE, NULL, PMIX_BOOL);
     results = NULL;
     nresults = 0;
-    rc = pmix_pstat.query(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
+    rc = ask(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
     report("dispatch: an unrecognized monitor key is not supported",
            PMIX_ERR_NOT_SUPPORTED == rc);
     PMIX_INFO_DESTRUCT(&monitor);
 
+    (void) pmix_progress_thread_pause(NULL);
+    pmix_user_worker_finalize();
     (void) pmix_mca_base_framework_close(&pmix_pstat_base_framework);
+    (void) pmix_progress_thread_stop(NULL);
+    pmix_globals.evbase = NULL;
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
 

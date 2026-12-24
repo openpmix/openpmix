@@ -252,12 +252,56 @@ static void hostcb(pmix_status_t status, pmix_info_t *info, size_t ninfo, void *
     PMIX_THREADSHIFT(scd, hostprocess);
 }
 
+/* Answer the request, with whatever its caddy holds */
+static void complete_request(pmix_cb_t *cb)
+{
+    if (NULL != cb->cbfunc.infofn) {
+        /* relcbfunc holds the caddy's only reference and releases it */
+        cb->cbfunc.infofn(cb->status, cb->info, cb->ninfo, cb->cbdata, relcbfunc, (void *) cb);
+    } else {
+        PMIX_WAKEUP_THREAD(&cb->lock);
+    }
+}
+
+/* Our own part of a request is over. "cbdata" has the request, the event
+ * code its monitor raises, and whether other nodes have a part in it too */
+static void local_results(pmix_status_t status, pmix_info_t *results, size_t nresults,
+                          void *cbdata)
+{
+    pmix_cb_t *cb2 = (pmix_cb_t *) cbdata;
+    pmix_cb_t *cb = (pmix_cb_t *) cb2->cbdata;
+    pmix_status_t error = cb2->status;
+
+    cb->status = status;
+    if (cb2->copy && (PMIX_SUCCESS == status || PMIX_ERR_PARTIAL_SUCCESS == status)) {
+        // hold our results while the host collects the others - hostprocess()
+        // puts them together
+        cb2->infocopy = true;
+        cb2->info = results;
+        cb2->ninfo = nresults;
+        cb2->status = pmix_host_server.monitor(cb->proc, cb->info, error, cb->directives,
+                                               cb->ndirs, hostcb, cb2);
+        if (PMIX_SUCCESS == cb2->status) {
+            return;
+        }
+        cb->status = cb2->status;
+        results = NULL;
+        nresults = 0;
+    }
+    PMIX_RELEASE(cb2);
+    // the results, if any, replace the monitor argument
+    drop_monitor_arg(cb);
+    cb->infocopy = true;
+    cb->info = results;
+    cb->ninfo = nresults;
+    complete_request(cb);
+}
+
 void pmix_monitor_processing(int sd, short args, void *cbdata)
 {
     pmix_cb_t *cb = (pmix_cb_t*)cbdata, *cb2;
     pmix_status_t rc, error;
     pmix_proc_t *procs, proc;
-    pmix_info_t *results;
     size_t sz, m, n;
     int k;
     pmix_peer_t *ptr;
@@ -442,42 +486,19 @@ void pmix_monitor_processing(int sd, short args, void *cbdata)
         goto complete;
     }
 
-    if (!remote) {
-        // we have strictly local participation, so pass it down for processing
-        // and return the results directly to the caller
-        cb->status = pmix_pstat.query(cb->proc, cb->info, error,
-                                      cb->directives, cb->ndirs,
-                                      &results, &sz);
-        if (PMIX_SUCCESS != cb->status) {
-            if (NULL != cb->proc) {
-                PMIX_PROC_FREE(cb->proc, 1);
-            }
-            if (cb->infocopy) {
-                PMIX_INFO_FREE(cb->info, cb->ninfo);
-                cb->info = NULL;
-                cb->ninfo = 0;
-                cb->infocopy = false;
-            }
-            goto complete;
-        }
-        // replace the monitor struct with the returned results
-        if (cb->infocopy) {
-            PMIX_INFO_FREE(cb->info, cb->ninfo);
-        }
-        cb->infocopy = true;
-        cb->info = results;
-        cb->ninfo = sz;
-        if (NULL != cb->cbfunc.infofn) {
-            /* relcbfunc holds the caddy's only reference and releases
-             * it - retaining here as well would leave the count at one
-             * and leak the caddy along with the results it carries */
-            cb->cbfunc.infofn(cb->status, cb->info, cb->ninfo, cb->cbdata,
-                              relcbfunc, (void*)cb);
-        } else {
-            PMIX_WAKEUP_THREAD(&cb->lock);
+    if (local || !remote) {
+        // sample our own part first - the rest is done in local_results()
+        cb2 = PMIX_NEW(pmix_cb_t);
+        cb2->cbdata = cb;
+        cb2->status = error;
+        cb2->copy = remote;
+        rc = pmix_pstat.query(cb->proc, cb->info, error, cb->directives, cb->ndirs,
+                              local_results, cb2);
+        if (PMIX_SUCCESS != rc) {
+            local_results((PMIX_OPERATION_SUCCEEDED == rc) ? PMIX_SUCCESS : rc, NULL, 0, cb2);
         }
 
-    } else if (!local) {
+    } else {
         // strictly remote participation, so pass it up - we already checked
         // for host-level support
         pmix_output_verbose(2, pmix_globals.debug_output,
@@ -498,61 +519,13 @@ void pmix_monitor_processing(int sd, short args, void *cbdata)
             goto complete;
         }
 
-    } else {
-        // we have both local and remote participation, so handle the local
-        // contribution first
-        cb->status = pmix_pstat.query(cb->proc, cb->info, error,
-                                      cb->directives, cb->ndirs,
-                                      &results, &sz);
-        if (PMIX_SUCCESS != cb->status) {
-            if (NULL != cb->proc) {
-                PMIX_PROC_FREE(cb->proc, 1);
-            }
-            if (cb->infocopy) {
-                PMIX_INFO_FREE(cb->info, cb->ninfo);
-                cb->info = NULL;
-                cb->ninfo = 0;
-                cb->infocopy = false;
-            }
-            goto complete;
-        }
-
-        // create a tracking object to hold the local results
-        cb2 = PMIX_NEW(pmix_cb_t);
-        // cache the local results
-        cb2->copy = true;
-        cb2->infocopy = true;
-        cb2->info = results;
-        cb2->ninfo = sz;
-        // cache the original object
-        cb2->cbdata = cb;
-
-        // now pass it up for distribution
-        cb2->status = pmix_host_server.monitor(cb->proc, cb->info, error,
-                                               cb->directives, cb->ndirs, hostcb,
-                                               cb2);
-        if (PMIX_SUCCESS != cb2->status) {
-            cb->status = cb2->status;
-            PMIX_RELEASE(cb2);
-            if (cb->infocopy) {
-                PMIX_INFO_FREE(cb->info, cb->ninfo);
-                cb->info = NULL;
-                cb->ninfo = 0;
-                cb->infocopy = false;
-            }
-            goto complete;
-        }
     }
 
     // wait for callback
     return;
 
 complete:
-    if (NULL != cb->cbfunc.infofn) {
-        cb->cbfunc.infofn(cb->status, cb->info, cb->ninfo, cb->cbdata, relcbfunc, (void*)cb);
-    } else {
-        PMIX_WAKEUP_THREAD(&cb->lock);
-    }
+    complete_request(cb);
 }
 
 pmix_status_t PMIx_Process_monitor_nb(const pmix_info_t *monitor, pmix_status_t error,

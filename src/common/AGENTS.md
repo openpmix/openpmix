@@ -55,7 +55,7 @@ entry point.
 | `pmix_attributes.c/.h` | `PMIx_Register_attributes` | Attribute registration + `pmix_info` introspection tables. **The `*_fns[]` tables are stale vs. the Standard** — see the top-level guidance; treat the Standard as authoritative. |
 | `pmix_alloc.c` | `PMIx_Allocation_request[_nb]`, `PMIx_Resource_block[_nb]` | RM/scheduler allocation + resource-block requests; caches returned info into GDS. |
 | `pmix_control.c` | `PMIx_Job_control[_nb]` | Job-control directives. `query_cbfunc` here is the **reference** lost-connection handler — copy it. |
-| `pmix_monitor.c/.h` | `PMIx_Process_monitor[_nb]`, `PMIx_Heartbeat` | The most complex of the request files: offers to `psensor`, then resolves local vs. remote targets and merges `pstat` + host results. |
+| `pmix_monitor.c/.h` | `PMIx_Process_monitor[_nb]`, `PMIx_Heartbeat` | The most complex of the request files: offers to `psensor`, then resolves local vs. remote targets and merges `pstat` + host results. The `pstat` part is asynchronous: `local_results()` gets it, then asks the host if it has a part. |
 | `pmix_log.c` | `PMIx_Log[_nb]` | Log/alert delivery; falls back to local `plog` when the server returns `PMIX_ERR_NOT_AVAILABLE`. |
 | `pmix_security.c` | `PMIx_Get_credential[_nb]`, `PMIx_Validate_credential[_nb]` | psec credential handshake; self-serves when not connected. |
 | `pmix_session.c` | `PMIx_Session_control` | Smallest complete threadshift+PTL example. Good template. |
@@ -516,16 +516,20 @@ in [`test/unit/iof_file_perms.c`](../../test/unit/iof_file_perms.c).
 
 Work a server does for one user that may take long goes to a thread of that
 user's: `pmix_user_worker_submit(uid, kind, work, done, release, arg)`.
-There is one thread per user and kind (`PMIX_USER_WORKER_FILES` for output
-files, cleanup and the user's own files). It is started by the first work
-given to it, does what it is given in order, and ends after
-a few idle seconds.
+There is one thread per user and kind: `PMIX_USER_WORKER_FILES` for output
+files, cleanup and the user's own files, and `PMIX_USER_WORKER_SAMPLES` for
+resource usage, so that a sample does not wait for a file system. It is
+started by the first work given to it, does what it is given in order, and
+ends after a few idle seconds.
 
 - **`work` runs on that thread and touches no library state.** It can be
   held by a file system for longer than the library stays initialized, so
   `arg` is plain memory with copies of what it needs - no PMIx object, no
   pointer into a namespace or peer - and `work` is a function in `libpmix`,
-  never in a component, which may be unloaded meanwhile.
+  not in a component, which may be unloaded meanwhile. The samples are the
+  exception: they run a `pstat` component on objects of the framework's.
+  `pmix_user_worker_left()` says after the finalize whether a thread is still
+  held, and then the component stays loaded and the class system stays up.
 - **`done` runs on the progress thread**, and is where library state may be
   touched. It is not called for work `pmix_user_worker_finalize()` gave up
   on; `release` always is, on either thread.

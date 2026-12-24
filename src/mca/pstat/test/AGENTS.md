@@ -24,7 +24,7 @@ to `test`.
 |------|----------|
 | `pstat_test.h` | Declares the component and module symbols. |
 | `pstat_test_component.c` | Component struct + `pstat_test_component_query`. |
-| `pstat_test.c` | The module: `query`, `update`, and the four canned `*_stat` readers. |
+| `pstat_test.c` | The module: `query`, `collect`, and the four canned `*_stat` readers. |
 
 There is **no `configure.m4`**: `test` has no OS dependency and is always
 built, so it is available as a fallback on every platform.
@@ -51,15 +51,15 @@ numbers) on non-Linux systems.
 The module is a near-exact structural clone of `plinux`'s module, and
 this is deliberate: keeping the two in lock-step means the `test`
 component genuinely exercises the same request-dispatch, op-lifecycle,
-and `update()` duality that `plinux` uses — only the leaf `*_stat`
+and `collect()` duality that `plinux` uses — only the leaf `*_stat`
 readers differ. Concretely:
 
-- **`query`**, **`monitor_fields`** and **`update`** are the *same code*
+- **`query`**, **`monitor_fields`** and **`collect`** are the *same code*
   as `plinux`'s — not merely the same shape. Same cancel fast-path, same
   op construction, same `PMIX_MONITOR_ID` / `PMIX_MONITOR_RESOURCE_RATE`
   parsing and validation, same four monitor-key branches, same target
   resolution through `pmix_pstat_base_targets()`, same
-  synchronous-`op->cb` collection and error reporting, same periodic
+  collection and error reporting, same periodic
   timer arming, and the same `PMIX_RANGE_CUSTOM` notification targeted at
   the requestor.
 
@@ -75,7 +75,7 @@ readers differ. Concretely:
   stands in for is not testing the thing it is standing in for.
 
   The rules this shared code encodes — type-checking the monitor value,
-  who owns the answer list on the synchronous path, why a reader's
+  who owns the answer list, why a reader's
   `PMIX_ERR_NOT_FOUND` is skipped rather than fatal, why every
   `PMIx_Info_list_convert()` result is destructed after it is added, and
   why a refused `PMIx_Notify_event` releases its own caddy — are written
@@ -125,7 +125,7 @@ on a developer laptop.
 ## When modifying `test`
 
 - **Keep it in sync with `plinux`.** Its value as a test double comes
-  from executing the *same* control flow, and `query`/`update` are
+  from executing the *same* control flow, and `query`/`collect` are
   currently identical text. If you add a monitor key, a directive, or
   change the op lifecycle in `plinux`, mirror it here — and in `pmacos`,
   which is the third copy — so CI keeps covering the new path. All three
