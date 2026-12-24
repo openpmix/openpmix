@@ -1305,7 +1305,8 @@ static pmix_status_t read_available(int sd, char *buf, size_t size, size_t *recv
     ssize_t rc;
 
     while (*recvd < size) {
-        rc = recv(sd, buf + *recvd, size - *recvd, 0);
+        /* a connection request brings no descriptors we want */
+        rc = pmix_ptl_base_recv_no_fds(sd, buf + *recvd, size - *recvd);
         if (0 < rc) {
             *recvd += (size_t) rc;
             continue;

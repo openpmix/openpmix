@@ -220,6 +220,13 @@ static void finalstep(pmix_status_t status, pmix_info_t info[], size_t ninfo, vo
         }
         pmix_list_append(&cd->results, &kv->super);
     }
+    /* an error from the host is not the whole answer if there are results:
+     * its own, or what we found before it was asked */
+    if (PMIX_QUERY_PARTIAL_SUCCESS == status ||
+        (PMIX_SUCCESS != status && status == lstat &&
+         0 < pmix_list_get_size(&cd->results))) {
+        lstat = PMIX_ERR_PARTIAL_SUCCESS;
+    }
 
     /* construct the final response */
     if (NULL != cd->cbfunc) {
@@ -318,7 +325,7 @@ void pmix_parse_localquery(int sd, short args, void *cbdata)
     pmix_query_caddy_t *cd = (pmix_query_caddy_t *) cbdata;
     pmix_query_t *queries = cd->queries;
     size_t nqueries = cd->nqueries;
-    pmix_status_t rc = PMIX_SUCCESS;
+    pmix_status_t rc = PMIX_SUCCESS, xfer;
     pmix_cb_t cb;
     size_t n, p, m;
     pmix_list_t unresolved;
@@ -561,8 +568,9 @@ void pmix_parse_localquery(int sd, short args, void *cbdata)
             n = 0;
             PMIX_LIST_FOREACH(kv, &cd->results, pmix_kval_t) {
                 PMIX_LOAD_KEY(cd->info[n].key, kv->key);
-                rc = PMIx_Value_xfer(&cd->info[n].value, kv->value);
-                if (PMIX_SUCCESS != rc) {
+                xfer = PMIx_Value_xfer(&cd->info[n].value, kv->value);
+                if (PMIX_SUCCESS != xfer) {
+                    rc = xfer;
                     cd->status = rc;
                     PMIX_INFO_FREE(cd->info, cd->ninfo);
                     cd->ninfo = 0;

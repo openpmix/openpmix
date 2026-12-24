@@ -45,6 +45,7 @@
 #include "src/mca/ptl/base/base.h"
 #include "src/threads/pmix_threads.h"
 
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -166,6 +167,91 @@ static void test_taken_names(const pmix_proc_t *me)
 }
 
 /* in a child, as it takes the longest namespace there is for its own */
+/* a child that has been reaped stays listed until its output ends, and its
+ * pid may be another process's by then */
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    pmix_pfexec_child_t *child;
+} list_t;
+
+static void list_child(int sd, short args, void *cbdata)
+{
+    list_t *l = (list_t *) cbdata;
+
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+    PMIX_RETAIN(l->child);
+    pmix_list_append(&pmix_pfexec_globals.children, &l->child->super);
+    l->child->onlist = true;
+    PMIX_WAKEUP_THREAD(&l->lock);
+}
+
+static void unlist_child(int sd, short args, void *cbdata)
+{
+    list_t *l = (list_t *) cbdata;
+
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+    /* a kill takes it off the list itself */
+    if (l->child->onlist) {
+        pmix_list_remove_item(&pmix_pfexec_globals.children, &l->child->super);
+        l->child->onlist = false;
+        PMIX_RELEASE(l->child);
+    }
+    PMIX_WAKEUP_THREAD(&l->lock);
+}
+
+static void test_reaped_child(const pmix_proc_t *me)
+{
+    pmix_pfexec_signal_caddy_t *sig;
+    list_t l;
+    pmix_lock_t lock;
+    pmix_status_t rc[2];
+    int status = 0;
+    pid_t pid, gone;
+
+    pid = fork();
+    if (0 == pid) {
+        /* the process that has the pid now */
+        sleep(30);
+        _exit(0);
+    }
+    memset(&l, 0, sizeof(l));
+    l.child = PMIX_NEW(pmix_pfexec_child_t);
+    PMIX_LOAD_PROCID(&l.child->proc, me->nspace, 77);
+    l.child->pid = pid;
+    l.child->completed = true;
+    PMIX_CONSTRUCT_LOCK(&l.lock);
+    PMIX_THREADSHIFT(&l, list_child);
+    PMIX_WAIT_THREAD(&l.lock);
+    PMIX_DESTRUCT_LOCK(&l.lock);
+
+    PMIX_CONSTRUCT_LOCK(&lock);
+    PMIX_PFEXEC_SIGNAL(sig, &l.child->proc, SIGTERM, pmix_pfexec_base_signal_proc, &lock);
+    PMIX_WAIT_THREAD(&lock);
+    rc[0] = lock.status;
+    PMIX_DESTRUCT_LOCK(&lock);
+    PMIX_CONSTRUCT_LOCK(&lock);
+    PMIX_PFEXEC_KILL(&l.child->proc, &lock);
+    PMIX_WAIT_THREAD(&lock);
+    rc[1] = lock.status;
+    PMIX_DESTRUCT_LOCK(&lock);
+    usleep(100000);
+    gone = waitpid(pid, &status, WNOHANG);
+    report("a reaped child is not signaled",
+           PMIX_SUCCESS == rc[0] && PMIX_SUCCESS == rc[1] && 0 == gone,
+           "the process that has its pid was");
+    if (0 == gone) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+    }
+
+    PMIX_CONSTRUCT_LOCK(&l.lock);
+    PMIX_THREADSHIFT(&l, unlist_child);
+    PMIX_WAIT_THREAD(&l.lock);
+    PMIX_DESTRUCT_LOCK(&l.lock);
+    PMIX_RELEASE(l.child);
+}
+
 static int long_name(void)
 {
     char name[PMIX_MAX_NSLEN + 1];
@@ -261,6 +347,7 @@ int main(int argc, char **argv)
                TEST_POLL_MAX, pmix_pfexec_globals.poll_max_interval);
 
     test_taken_names(&myproc);
+    test_reaped_child(&myproc);
 
     rc = PMIx_tool_finalize();
     report("launcher finalized", PMIX_SUCCESS == rc, PMIx_Error_string(rc));

@@ -192,7 +192,7 @@ static void _qrycbfunc(int sd, short args, void *cbdata)
     pmix_shift_caddy_t *scd = (pmix_shift_caddy_t*)cbdata;
     pmix_server_caddy_t *cd = (pmix_server_caddy_t*)scd->cbdata;
     pmix_buffer_t *reply;
-    pmix_status_t rc;
+    pmix_status_t rc, status = scd->status;
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
     if (pmix_atomic_check_bool(&pmix_globals.progress_thread_stopped)) {
@@ -205,6 +205,12 @@ static void _qrycbfunc(int sd, short args, void *cbdata)
         return;
     }
 
+    /* before v5.0.7 a client read the results only if it was told of
+     * success, and so that is what it is told of a partial one */
+    if (PMIX_ERR_PARTIAL_SUCCESS == status && PMIX_PEER_IS_EARLIER(cd->peer, 5, 0, 7)) {
+        status = PMIX_SUCCESS;
+    }
+
     pmix_output_verbose(2, pmix_server_globals.base_output,
                         "pmix:query callback with status %s",
                         PMIx_Error_string(scd->status));
@@ -214,7 +220,7 @@ static void _qrycbfunc(int sd, short args, void *cbdata)
         PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
         goto cleanup;
     }
-    PMIX_BFROPS_PACK(rc, cd->peer, reply, &scd->status, 1, PMIX_STATUS);
+    PMIX_BFROPS_PACK(rc, cd->peer, reply, &status, 1, PMIX_STATUS);
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
         goto complete;

@@ -141,7 +141,7 @@ complete:
     if (NULL != cd->cbfunc.infocbfunc) {
         cd->cbfunc.infocbfunc(results->status, results->info, results->ninfo, cd->cbdata, relcbfunc, results);
     } else {
-        PMIX_RELEASE(results);
+        relcbfunc(results);
     }
     PMIX_RELEASE(cd);
 }

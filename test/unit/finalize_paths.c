@@ -21,6 +21,10 @@
  *                       PMIX_ERR_NOT_SUPPORTED, which is no failure:
  *                       PMIx_Finalize returns PMIX_SUCCESS
  *
+ *   late answer      -> the same, by a tool the host started, and the host
+ *                       answers once it has gone: the server no longer
+ *                       holds it
+ *
  * and a tool, with no server:
  *
  *   in a handler     -> PMIx_tool_finalize called from an event handler,
@@ -38,6 +42,7 @@
 #include "include/pmix_server.h"
 #include "include/pmix_tool.h"
 #include "src/include/pmix_globals.h"
+#include "src/server/pmix_server_ops.h"
 
 #include <signal.h>
 #include <stdio.h>
@@ -48,7 +53,9 @@
 #include <unistd.h>
 
 #define FP_NSPACE "finalize.paths"
-#define NKIDS     4
+/* a job has clients or tools, never both */
+#define FP_TOOLS  "finalize.paths.tools"
+#define NKIDS     5
 
 static int npass = 0;
 static int nfail = 0;
@@ -80,6 +87,8 @@ typedef enum {
 
 static volatile fin_mode_t fin_mode = FIN_OK;
 static volatile int nfences = 0;
+static pmix_op_cbfunc_t fin_cbfunc = NULL;
+static void *fin_cbdata = NULL;
 
 static pmix_status_t client_connected2(const pmix_proc_t *proc, void *server_object,
                                        pmix_info_t info[], size_t ninfo,
@@ -99,6 +108,8 @@ static pmix_status_t client_finalized(const pmix_proc_t *proc, void *server_obje
         cbfunc(PMIX_ERR_NO_PERMISSIONS, cbdata);
         return PMIX_SUCCESS;
     case FIN_SILENT:
+        fin_cbfunc = cbfunc;
+        fin_cbdata = cbdata;
         return PMIX_SUCCESS;
     case FIN_UNSUPPORTED:
         return PMIX_ERR_NOT_SUPPORTED;
@@ -118,8 +129,19 @@ static pmix_status_t fence_nb(const pmix_proc_t procs[], size_t nprocs, const pm
     return PMIX_SUCCESS;
 }
 
+static void tool_connected(pmix_info_t *info, size_t ninfo, pmix_tool_connection_cbfunc_t cbfunc,
+                           void *cbdata)
+{
+    pmix_proc_t proc;
+
+    PMIX_HIDE_UNUSED_PARAMS(info, ninfo);
+    PMIX_LOAD_PROCID(&proc, FP_TOOLS, 0);
+    cbfunc(PMIX_SUCCESS, &proc, cbdata);
+}
+
 static pmix_server_module_t mymodule = {
     .client_connected2 = client_connected2,
+    .tool_connected = tool_connected,
     .client_finalized = client_finalized,
     .fence_nb = fence_nb
 };
@@ -171,6 +193,13 @@ static int kid_main(int envfd, int resultfd)
         return 1;
     }
     alarm(60);
+    if (NULL != getenv("FP_TOOL")) {
+        rc = PMIx_tool_init(&me, NULL, 0);
+        if (PMIX_SUCCESS == rc) {
+            rc = PMIx_tool_finalize();
+        }
+        return put(resultfd, &rc, sizeof(rc)) ? 0 : 1;
+    }
     rc = PMIx_Init(&me, NULL, 0);
     if (PMIX_SUCCESS == rc) {
         if (NULL != getenv("FP_BARRIER")) {
@@ -230,16 +259,17 @@ static void send_env(kid_t *k, char **env)
     close(k->env);
 }
 
-/* run a client as rank 0 with the environment setup_fork gives it, plus
+/* run a client as rank 0 of this job with the environment setup_fork gives it, plus
  * `extra` (NAME=VALUE, or NULL), and return what its finalize returned */
-static pmix_status_t run_client(kid_t *k, const char *extra, const char *extra2)
+static pmix_status_t run_client(kid_t *k, const char *job, const char *extra,
+                                const char *extra2)
 {
     pmix_proc_t proc;
     char **env = NULL;
     pmix_status_t rc = PMIX_ERROR;
     int status;
 
-    PMIX_LOAD_PROCID(&proc, FP_NSPACE, 0);
+    PMIX_LOAD_PROCID(&proc, job, 0);
     if (PMIX_SUCCESS != PMIx_server_setup_fork(&proc, &env)) {
         return PMIX_ERROR;
     }
@@ -257,6 +287,63 @@ static pmix_status_t run_client(kid_t *k, const char *extra, const char *extra2)
     close(k->result);
     waitpid(k->pid, &status, 0);
     return rc;
+}
+
+/* a job of one process, on this node: a fence over it waits for that alone */
+static pmix_status_t register_job(const char *job)
+{
+    pmix_info_t info[2];
+    pmix_nspace_t ns;
+    pmix_proc_t proc;
+    pmix_status_t rc;
+    uint32_t one = 1;
+
+    PMIX_LOAD_NSPACE(ns, job);
+    PMIX_INFO_LOAD(&info[0], PMIX_JOB_SIZE, &one, PMIX_UINT32);
+    PMIX_INFO_LOAD(&info[1], PMIX_LOCAL_SIZE, &one, PMIX_UINT32);
+    rc = PMIx_server_register_nspace(ns, 1, info, 2, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&info[0]);
+    PMIX_INFO_DESTRUCT(&info[1]);
+    if (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) {
+        PMIX_LOAD_PROCID(&proc, job, 0);
+        rc = PMIx_server_register_client(&proc, geteuid(), getegid(), NULL, NULL, NULL);
+    }
+    return (PMIX_OPERATION_SUCCEEDED == rc) ? PMIX_SUCCESS : rc;
+}
+
+/* how many tools the server holds */
+typedef struct {
+    pmix_event_t ev;
+    pmix_lock_t lock;
+    int ntools;
+    int nconnected;
+} count_t;
+
+static void count_tools(int sd, short args, void *cbdata)
+{
+    count_t *c = (count_t *) cbdata;
+    pmix_peer_t *peer;
+    int n;
+
+    PMIX_HIDE_UNUSED_PARAMS(sd, args);
+    c->ntools = 0;
+    c->nconnected = 0;
+    for (n = 0; n < pmix_server_globals.clients.size; n++) {
+        peer = (pmix_peer_t *) pmix_pointer_array_get_item(&pmix_server_globals.clients, n);
+        if (NULL != peer && PMIX_PEER_IS_TOOL(peer)) {
+            ++c->ntools;
+            c->nconnected += peer->closed ? 0 : 1;
+        }
+    }
+    PMIX_WAKEUP_THREAD(&c->lock);
+}
+
+static void tools_held(count_t *c)
+{
+    PMIX_CONSTRUCT_LOCK(&c->lock);
+    PMIX_THREADSHIFT(c, count_tools);
+    PMIX_WAIT_THREAD(&c->lock);
+    PMIX_DESTRUCT_LOCK(&c->lock);
 }
 
 /* ---- the tool ---- */
@@ -310,14 +397,12 @@ static int tool_main(int resultfd)
 int main(int argc, char **argv)
 {
     kid_t kids[NKIDS];
-    pmix_proc_t proc;
-    pmix_nspace_t ns;
     pmix_status_t rc, out[3];
     pmix_info_t jinfo[2];
-    uint32_t one = 1;
     char detail[256];
     int n, resp[2], status;
     pid_t tool;
+    count_t held;
     PMIX_HIDE_UNUSED_PARAMS(argc, argv);
 
     fprintf(stdout, "\n=== what finalize does and returns ===\n\n");
@@ -354,51 +439,68 @@ int main(int argc, char **argv)
     /* a fence of local processes alone completes without the host; this
      * one is to reach it, so the fence is seen */
     setenv("PMIX_MCA_pmix_server_fence_localonly_opt", "0", 1);
-    rc = PMIx_server_init(&mymodule, NULL, 0);
+    PMIX_INFO_LOAD(&jinfo[0], PMIX_SERVER_TOOL_SUPPORT, NULL, PMIX_BOOL);
+    rc = PMIx_server_init(&mymodule, jinfo, 1);
+    PMIX_INFO_DESTRUCT(&jinfo[0]);
     if (PMIX_SUCCESS != rc) {
         fprintf(stderr, "PMIx_server_init failed: %s\n", PMIx_Error_string(rc));
         return 1;
     }
-    PMIX_LOAD_NSPACE(ns, FP_NSPACE);
-    /* one process, on this node: a fence over the job waits for it alone */
-    PMIX_INFO_LOAD(&jinfo[0], PMIX_JOB_SIZE, &one, PMIX_UINT32);
-    PMIX_INFO_LOAD(&jinfo[1], PMIX_LOCAL_SIZE, &one, PMIX_UINT32);
-    rc = PMIx_server_register_nspace(ns, 1, jinfo, 2, NULL, NULL);
-    PMIX_INFO_DESTRUCT(&jinfo[0]);
-    PMIX_INFO_DESTRUCT(&jinfo[1]);
-    PMIX_LOAD_PROCID(&proc, FP_NSPACE, 0);
-    if (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) {
-        rc = PMIx_server_register_client(&proc, geteuid(), getegid(), NULL, NULL, NULL);
+    rc = register_job(FP_NSPACE);
+    if (PMIX_SUCCESS == rc) {
+        rc = register_job(FP_TOOLS);
     }
-    if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
+    if (PMIX_SUCCESS != rc) {
         fprintf(stderr, "registration failed: %s\n", PMIx_Error_string(rc));
         return 1;
     }
 
     fin_mode = FIN_OK;
     nfences = 0;
-    rc = run_client(&kids[0], "FP_BARRIER=1", NULL);
+    rc = run_client(&kids[0], FP_NSPACE, "FP_BARRIER=1", NULL);
     snprintf(detail, sizeof(detail), "finalize %s, %d fences", PMIx_Error_string(rc), nfences);
     report("an embedded barrier reaches the host's fence", PMIX_SUCCESS == rc && 1 == nfences,
            detail);
 
     fin_mode = FIN_ERROR;
-    rc = run_client(&kids[1], NULL, NULL);
+    rc = run_client(&kids[1], FP_NSPACE, NULL, NULL);
     snprintf(detail, sizeof(detail), "finalize %s", PMIx_Error_string(rc));
     report("the host's error answer is what finalize returns", PMIX_ERR_NO_PERMISSIONS == rc,
            detail);
 
     fin_mode = FIN_SILENT;
-    rc = run_client(&kids[2], "PMIX_MCA_pmix_finalize_timeout=1", NULL);
+    rc = run_client(&kids[2], FP_NSPACE, "PMIX_MCA_pmix_finalize_timeout=1", NULL);
     snprintf(detail, sizeof(detail), "finalize %s", PMIx_Error_string(rc));
     report("a host that never answers: finalize returns PMIX_ERR_TIMEOUT",
            PMIX_ERR_TIMEOUT == rc, detail);
 
     fin_mode = FIN_UNSUPPORTED;
-    rc = run_client(&kids[3], NULL, NULL);
+    rc = run_client(&kids[3], FP_NSPACE, NULL, NULL);
     snprintf(detail, sizeof(detail), "finalize %s", PMIx_Error_string(rc));
     report("a host whose client_finalized is not supported: finalize succeeds",
            PMIX_SUCCESS == rc, detail);
+
+    fin_mode = FIN_SILENT;
+    fin_cbfunc = NULL;
+    rc = run_client(&kids[4], FP_TOOLS, "PMIX_MCA_pmix_finalize_timeout=1", "FP_TOOL=1");
+    memset(&held, 0, sizeof(held));
+    for (n = 0; n < 200; n++) {
+        tools_held(&held);
+        if (0 == held.nconnected) {
+            break;
+        }
+        usleep(10000);
+    }
+    snprintf(detail, sizeof(detail), "finalize %s, host %sasked, %d tools held",
+             PMIx_Error_string(rc), (NULL == fin_cbfunc) ? "not " : "", held.ntools);
+    report("a tool that gave up waiting is held until the host answers",
+           PMIX_ERR_TIMEOUT == rc && NULL != fin_cbfunc && 1 == held.ntools, detail);
+    if (NULL != fin_cbfunc) {
+        fin_cbfunc(PMIX_SUCCESS, fin_cbdata);
+    }
+    tools_held(&held);
+    snprintf(detail, sizeof(detail), "%d tools held", held.ntools);
+    report("...and not after", 0 == held.ntools, detail);
 
     PMIx_server_finalize();
     fprintf(stdout, "\n%d passed, %d failed\n", npass, nfail);

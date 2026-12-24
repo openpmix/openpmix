@@ -231,6 +231,8 @@ was successfully accepted for processing; the final status is delivered to
   empty namespace) or carries a special rank other than ``PMIX_RANK_WILDCARD``.
 * ``PMIX_ERR_OUT_OF_RESOURCE`` |mdash| the caller already leads as many unresolved
   invitations as its server allows.
+* ``PMIX_ERR_UNREACH`` |mdash| the connection to the server was lost before the
+  construct resolved.
 * ``PMIX_ERR_NOT_SUPPORTED`` |mdash| the host environment does not support group
   operations.
 * ``PMIX_ERR_INIT`` |mdash| the PMIx library has not been initialized.

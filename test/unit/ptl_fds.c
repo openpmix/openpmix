@@ -36,7 +36,11 @@
  *    they are never taken in at all: a record lock this process holds on
  *    a file shows it, since closing any descriptor for the file would
  *    drop the lock. macOS installs them even into a read with no room,
- *    so there they are taken and closed, which drops it.
+ *    so there they are taken and closed, which drops it;
+ *  - any that come with the bytes of a connection request are closed;
+ *  - a message read from a process this one serves is dropped if the
+ *    connection was torn down before it was looked at, and one from this
+ *    process's own server is not.
  */
 
 #include "src/include/pmix_config.h"
@@ -369,6 +373,16 @@ static void stop_reading(void *arg)
     }
 }
 
+/* take back a recv posted on a fixed tag, which stays posted */
+static void unpost(void *arg)
+{
+    probe_t *probe = (probe_t *) arg;
+
+    pmix_list_remove_item(&pmix_ptl_base.posted_recvs, &probe->rcv->super);
+    PMIX_RELEASE(probe->rcv);
+    probe->rcv = NULL;
+}
+
 #if defined(__linux__) && defined(ETOOMANYREFS)
 static void start_reading(void *arg)
 {
@@ -378,16 +392,6 @@ static void start_reading(void *arg)
         pmix_event_add(&peer->recv_event, 0);
         peer->recv_ev_active = true;
     }
-}
-
-/* take back a recv posted on a fixed tag, which stays posted */
-static void unpost(void *arg)
-{
-    probe_t *probe = (probe_t *) arg;
-
-    pmix_list_remove_item(&pmix_ptl_base.posted_recvs, &probe->rcv->super);
-    PMIX_RELEASE(probe->rcv);
-    probe->rcv = NULL;
 }
 
 /* a tag below the dynamic range, whose recv takes every message on it */
@@ -476,6 +480,69 @@ static pid_t send_raw(int sd, const char *path, pmix_ptl_tag_t tag)
         _exit((ssize_t) sizeof(data) == sendmsg(sd, &mh, 0) ? 0 : 1);
     }
     return pid;
+}
+
+/* what a connection request's reader does with descriptors: the bytes
+ * arrive, and nothing is left open */
+static void test_no_fds(int base)
+{
+    static const size_t counts[] = {1, 253, 254};
+    struct msghdr mh;
+    struct iovec iov;
+    struct cmsghdr *cm;
+    union {
+        struct cmsghdr align;
+        char buf[CMSG_SPACE(254 * sizeof(int))];
+    } ctl;
+    char byte = 'x', got, name[120], detail[80];
+    size_t n, i;
+    ssize_t rc;
+    int sv[2], now;
+
+    for (n = 0; n < sizeof(counts) / sizeof(counts[0]); n++) {
+        if (0 != socketpair(AF_UNIX, SOCK_STREAM, 0, sv)) {
+            perror("socketpair");
+            exit(1);
+        }
+        iov.iov_base = &byte;
+        iov.iov_len = 1;
+        memset(&mh, 0, sizeof(mh));
+        memset(&ctl, 0, sizeof(ctl));
+        mh.msg_iov = &iov;
+        mh.msg_iovlen = 1;
+        mh.msg_control = ctl.buf;
+        mh.msg_controllen = CMSG_SPACE(counts[n] * sizeof(int));
+        cm = CMSG_FIRSTHDR(&mh);
+        cm->cmsg_level = SOL_SOCKET;
+        cm->cmsg_type = SCM_RIGHTS;
+        cm->cmsg_len = CMSG_LEN(counts[n] * sizeof(int));
+        for (i = 0; i < counts[n]; i++) {
+            memcpy(CMSG_DATA(cm) + i * sizeof(int), &files[0], sizeof(int));
+        }
+        rc = sendmsg(sv[0], &mh, 0);
+        if (0 > rc) {
+            /* more than this system takes in one message */
+            fprintf(stdout, "  SKIP: %lu descriptors with a request (%s)\n",
+                    (unsigned long) counts[n], strerror(errno));
+            close(sv[0]);
+            close(sv[1]);
+            continue;
+        }
+        got = '\0';
+        rc = pmix_ptl_base_recv_no_fds(sv[1], &got, 1);
+        close(sv[0]);
+        close(sv[1]);
+        now = nopen();
+        snprintf(name, sizeof(name), "%lu descriptors with a request's bytes are closed",
+                 (unsigned long) counts[n]);
+        snprintf(detail, sizeof(detail), "read %ld, %d open, %d before", (long) rc, now, base);
+        report(name, 1 == rc && 'x' == got && base == now, detail);
+    }
+}
+
+static void mark_closed(void *arg)
+{
+    ((pmix_peer_t *) arg)->closed = true;
 }
 
 int main(int argc, char **argv)
@@ -777,6 +844,22 @@ int main(int argc, char **argv)
             unlink(lpath);
         }
     }
+
+    test_no_fds(nopen());
+
+    /* ---- a message whose connection was torn down since it was read ---- */
+    on_progress_thread(mark_closed, pair.rcv);
+    rc = send_fds(&pair, &probe, 0, false, PMIX_PTL_TAG_DYNAMIC + 7);
+    snprintf(detail, sizeof(detail), "rc %s, %d calls", PMIx_Error_string(rc), probe.calls);
+    report("a message from a departed process is dropped", PMIX_SUCCESS == rc && 0 == probe.calls,
+           detail);
+    on_progress_thread(unpost, &probe);
+    on_progress_thread(set_server, pair.rcv);
+    rc = send_fds(&pair, &probe, 0, false, PMIX_PTL_TAG_DYNAMIC + 8);
+    snprintf(detail, sizeof(detail), "rc %s, %d calls", PMIx_Error_string(rc), probe.calls);
+    report("...and one from this process's server is not", PMIX_SUCCESS == rc && 1 == probe.calls,
+           detail);
+    on_progress_thread(set_server, myserver);
 
     on_progress_thread(drop_pair, &pair);
     for (i = 0; i < NFILES; i++) {
