@@ -72,6 +72,7 @@ struct pmix_hash_table_t {
     int ht_density_numer, ht_density_denom; /**< max allowed density of table */
     int ht_growth_numer, ht_growth_denom;   /**< growth factor when grown  */
     pmix_hash_key_type_t ht_key_type;       /**< what kind of key is stored */
+    uint64_t ht_seed;                       /**< random, for the hash of a pointer key */
 };
 typedef struct pmix_hash_table_t pmix_hash_table_t;
 
@@ -87,7 +88,8 @@ typedef struct pmix_hash_table_t pmix_hash_table_t;
     .ht_density_denom = 0,                          \
     .ht_growth_numer = 0,                           \
     .ht_growth_denom = 0,                           \
-    .ht_key_type = PMIX_HASH_KEY_NONE               \
+    .ht_key_type = PMIX_HASH_KEY_NONE,              \
+    .ht_seed = 0                                    \
 }
 /**
  *  Initializes the table size, must be called before using
