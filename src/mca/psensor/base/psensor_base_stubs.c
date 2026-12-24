@@ -103,6 +103,11 @@ pmix_status_t pmix_psensor_base_claim(pmix_peer_t *peer)
     psensor_claim_t *cl, *found = NULL;
     pmix_status_t rc = PMIX_SUCCESS;
 
+    /* its monitors were stopped when its connection closed, and nothing
+     * would stop this one */
+    if (peer->closed) {
+        return PMIX_ERR_LOST_CONNECTION;
+    }
     pmix_mutex_lock(&pmix_psensor_base.lock);
     PMIX_LIST_FOREACH (cl, &pmix_psensor_base.claims, psensor_claim_t) {
         if (cl->peer == peer) {

@@ -440,8 +440,9 @@ was accepted for processing; the final status and any data are delivered to
 
 * ``PMIX_SUCCESS`` |mdash| the request was processed successfully.
 * ``PMIX_ERR_PARTIAL_SUCCESS`` |mdash| the request covers more processes than one
-  answer holds, which is 65536 on each node. The results are those that were
-  collected.
+  answer holds, which is 65536 on each node, or it covers other nodes as well
+  as this one and the host environment returned an error for them. The results
+  are those that were collected.
 * ``PMIX_ERR_BAD_PARAM`` |mdash| an invalid argument was supplied |mdash| for
   example, a ``NULL`` ``monitor``, or a server attempting to use
   ``PMIX_SEND_HEARTBEAT``.

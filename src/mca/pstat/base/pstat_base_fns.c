@@ -1160,6 +1160,29 @@ static void submit(pmix_pstat_op_t *op, pmix_pstat_sample_t *s, pmix_pstat_user_
     }
 }
 
+/* Is this the name of a client or tool of ours that has no open connection
+ * left? A name we hold no peer for is that of a requester elsewhere */
+static bool requester_left(const pmix_proc_t *requestor)
+{
+    pmix_peer_t *peer;
+    bool left = false;
+    int n;
+
+    for (n = 0; n < pmix_server_globals.clients.size; n++) {
+        peer = (pmix_peer_t *) pmix_pointer_array_get_item(&pmix_server_globals.clients, n);
+        if (NULL == peer || NULL == peer->info || NULL == peer->info->pname.nspace ||
+            0 != strncmp(peer->info->pname.nspace, requestor->nspace, PMIX_MAX_NSLEN) ||
+            peer->info->pname.rank != requestor->rank) {
+            continue;
+        }
+        if (!peer->closed) {
+            return false;
+        }
+        left = true;
+    }
+    return left;
+}
+
 pmix_status_t pmix_pstat_base_start(pmix_pstat_op_t *op, pmix_pstat_base_collect_fn_t collect,
                                     const pmix_info_t directives[], size_t ndirs,
                                     pmix_pstat_base_cbfunc_t cbfunc, void *cbdata)
@@ -1181,6 +1204,12 @@ pmix_status_t pmix_pstat_base_start(pmix_pstat_op_t *op, pmix_pstat_base_collect
     if (PMIX_SUCCESS != pmix_server_access_requester(&op->requestor, directives, ndirs, &peer,
                                                      &host, &op->uid, &gid)) {
         op->uid = geteuid();
+    }
+    /* one whose connection closed on the way here has left already, and
+     * nothing would end its monitor */
+    if (requester_left(&op->requestor)) {
+        PMIX_RELEASE(op);
+        return PMIX_ERR_LOST_CONNECTION;
     }
     user = find_user(op->uid, true);
     s = (NULL == user) ? NULL : PMIX_NEW(pmix_pstat_sample_t);
@@ -1244,4 +1273,276 @@ void pmix_pstat_base_end(pmix_pstat_op_t *op)
     }
     pmix_list_remove_item(&pmix_pstat_base.ops, &op->super);
     PMIX_RELEASE(op);
+}
+
+/* Collect what an op asks for. This runs on a thread of the requester's
+ * user - see pmix_pstat_base_readers_t */
+static pmix_status_t collect(pmix_pstat_op_t *op, void *answer)
+{
+    void *ilist;
+    pmix_status_t rc;
+    pmix_data_array_t darray;
+    pmix_procstats_t zproc;
+    pmix_ndstats_t znd;
+    pmix_netstats_t znet;
+    pmix_dkstats_t zdk;
+    bool nettaken = false, dktaken = false, partial = false;
+
+    PMIX_PROCSTATS_INIT(&zproc);
+    PMIX_NDSTATS_INIT(&znd);
+    PMIX_NETSTATS_INIT(&znet);
+    PMIX_DKSTATS_INIT(&zdk);
+
+    // check for pstat request
+    if (0 != memcmp(&op->pstats, &zproc, sizeof(pmix_procstats_t))) {
+        rc = pmix_pstat_base_sample_targets(answer, op, op->readers->proc);
+        if (PMIX_ERR_PARTIAL_SUCCESS == rc) {
+            partial = true;
+        } else if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+    }
+
+    // check for node stats
+    if (0 != memcmp(&op->ndstats, &znd, sizeof(pmix_ndstats_t))) {
+        ilist = PMIx_Info_list_start();
+        // start with hostname
+        rc = PMIx_Info_list_add(ilist, PMIX_HOSTNAME, op->hostname, PMIX_STRING);
+        if (PMIX_SUCCESS != rc) {
+            PMIx_Info_list_release(ilist);
+            return rc;
+        }
+        // add our nodeID
+        rc = PMIx_Info_list_add(ilist, PMIX_NODEID, &op->nodeid, PMIX_UINT32);
+        if (PMIX_SUCCESS != rc) {
+            PMIx_Info_list_release(ilist);
+            return rc;
+        }
+        // collect the stats
+        rc = op->readers->node(ilist, &op->ndstats);
+        if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
+            PMIx_Info_list_release(ilist);
+            return rc;
+        }
+        if (0 != memcmp(&op->netstats, &znet, sizeof(pmix_netstats_t))) {
+            nettaken = true;
+            rc = op->readers->net(ilist, op->nets.names, &op->netstats);
+            if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
+                PMIx_Info_list_release(ilist);
+                return rc;
+            }
+        }
+        if (0 != memcmp(&op->dkstats, &zdk, sizeof(pmix_dkstats_t))) {
+            dktaken = true;
+            rc = op->readers->disk(ilist, op->disks.names, &op->dkstats);
+            if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
+                PMIx_Info_list_release(ilist);
+                return rc;
+            }
+        }
+        // add this to the final answer
+        rc = PMIx_Info_list_convert(ilist, &darray);
+        PMIx_Info_list_release(ilist);
+        if (PMIX_SUCCESS != rc) {
+            /* the conversion creates its array before filling it, so a
+             * failure partway still leaves one here to release */
+            PMIX_DATA_ARRAY_DESTRUCT(&darray);
+            return rc;
+        }
+        rc = PMIx_Info_list_add(answer, PMIX_NODE_RESOURCE_USAGE, &darray, PMIX_DATA_ARRAY);
+        PMIX_DATA_ARRAY_DESTRUCT(&darray);
+        if (PMIX_SUCCESS != rc) {
+            return rc;
+        }
+    }
+
+    // check for net stats
+    if (!nettaken && 0 != memcmp(&op->netstats, &znet, sizeof(pmix_netstats_t))) {
+        rc = op->readers->net(answer, op->nets.names, &op->netstats);
+        if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
+            return rc;
+        }
+    }
+
+    // check for disk stats
+    if (!dktaken && 0 != memcmp(&op->dkstats, &zdk, sizeof(pmix_dkstats_t))) {
+        rc = op->readers->disk(answer, op->disks.names, &op->dkstats);
+        if (PMIX_SUCCESS != rc && PMIX_ERR_NOT_FOUND != rc) {
+            return rc;
+        }
+    }
+    return partial ? PMIX_ERR_PARTIAL_SUCCESS : PMIX_SUCCESS;
+}
+
+/* The monitor's value carries the list of fields being requested as a
+ * data array. For a client request that value came off the wire, and
+ * nothing between the unpack in pmix_server_monitor() and here looks at
+ * it - so check the declared type before reading data.darray, or a value
+ * the sender typed as, say, an integer hands us those bytes as a
+ * pointer. An absent value (PMIX_UNDEF) is not malformed: it is how a
+ * caller asks for every field in the category, which is what the base
+ * parse helpers do when handed a NULL array. */
+static pmix_status_t monitor_fields(const pmix_info_t *monitor,
+                                    pmix_info_t **iptr, size_t *sz)
+{
+    *iptr = NULL;
+    *sz = 0;
+
+    if (PMIX_UNDEF == monitor->value.type) {
+        return PMIX_SUCCESS;
+    }
+    /* A data array holding nothing asks for every field, as a NULL array
+     * does - whatever element type it declares, since it has no elements
+     * to read. Callers have long asked for "everything" with an empty
+     * array typed PMIX_PROC or PMIX_STRING (the examples do), and refusing
+     * that broke every one of them */
+    if (PMIX_DATA_ARRAY == monitor->value.type &&
+        (NULL == monitor->value.data.darray || 0 == monitor->value.data.darray->size)) {
+        return PMIX_SUCCESS;
+    }
+    /* otherwise the fields must be a data array of pmix_info_t */
+    if (PMIX_DATA_ARRAY != monitor->value.type ||
+        NULL == monitor->value.data.darray ||
+        PMIX_INFO != monitor->value.data.darray->type ||
+        (0 < monitor->value.data.darray->size &&
+         NULL == monitor->value.data.darray->array)) {
+        return PMIX_ERR_BAD_PARAM;
+    }
+    *iptr = (pmix_info_t*)monitor->value.data.darray->array;
+    *sz = monitor->value.data.darray->size;
+    return PMIX_SUCCESS;
+}
+
+pmix_status_t pmix_pstat_base_query(const pmix_pstat_base_readers_t *readers,
+                                    pmix_proc_t *requestor, const pmix_info_t *monitor,
+                                    pmix_status_t eventcode,
+                                    const pmix_info_t directives[], size_t ndirs,
+                                    pmix_pstat_base_cbfunc_t cbfunc, void *cbdata)
+{
+    pmix_info_t *iptr;
+    size_t sz;
+    size_t n;
+    pmix_status_t rc;
+    pmix_pstat_op_t *op;
+
+    if (PMIx_Check_key(monitor->key, PMIX_MONITOR_CANCEL)) {
+        // cancel an existing monitor operation - ID must be the provided value
+        if (PMIX_STRING != monitor->value.type ||
+            NULL == monitor->value.data.string) {
+            return PMIX_ERR_BAD_PARAM;
+        }
+        // cycle through our list of ops operations
+        if (0 == pmix_list_get_size(&pmix_pstat_base.ops)) {
+            // we don't have any operations - this is okay
+            return PMIX_OPERATION_SUCCEEDED;
+        }
+        PMIX_LIST_FOREACH(op, &pmix_pstat_base.ops, pmix_pstat_op_t) {
+            /* an op only carries an id if the request that created it
+             * supplied one - a rate with no PMIX_MONITOR_ID is legal and
+             * leaves it NULL, so it can never match a cancel. A monitor
+             * is cancelled only by the process that started it, compared
+             * exactly rather than with PMIX_CHECK_NSPACE, which treats
+             * an empty namespace as a wildcard */
+            if (NULL != op->id &&
+                0 == strcmp(monitor->value.data.string, op->id) &&
+                NULL != requestor &&
+                0 == strncmp(op->requestor.nspace, requestor->nspace, PMIX_MAX_NSLEN) &&
+                op->requestor.rank == requestor->rank) {
+                // terminate this operation
+                pmix_pstat_base_end(op);
+                return PMIX_OPERATION_SUCCEEDED;
+            }
+        }
+        // didn't find the operation - this is okay
+        return PMIX_OPERATION_SUCCEEDED;
+    }
+
+    op = PMIX_NEW(pmix_pstat_op_t);
+    memcpy(&op->requestor, requestor, sizeof(pmix_proc_t));
+    op->eventcode = eventcode;
+
+    for (n=0; n < ndirs; n++) {
+        // did they give us an ID for this request?
+        if (PMIx_Check_key(directives[n].key, PMIX_MONITOR_ID)) {
+            if (PMIX_STRING != directives[n].value.type ||
+                NULL == directives[n].value.data.string) {
+                PMIX_RELEASE(op);
+                return PMIX_ERR_BAD_PARAM;
+            }
+            if (NULL == op->id) {
+                /* nothing stops a caller from naming the monitor twice;
+                 * the first name wins, and overwriting would lose the
+                 * string we already took */
+                op->id = strdup(directives[n].value.data.string);
+            }
+
+        } else if (PMIx_Check_key(directives[n].key, PMIX_MONITOR_RESOURCE_RATE)) {
+            // they are asking us to update it at regular intervals
+            rc = PMIx_Value_get_number(&directives[n].value, (void*)&op->rate, PMIX_UINT32);
+            if (PMIX_SUCCESS != rc) {
+                PMIX_RELEASE(op);
+                return rc;
+            }
+        }
+        if (NULL != op->id && 0 < op->rate) {
+            // don't keep searching if unnecessary
+            break;
+        }
+    }
+
+    // a monitor that repeats is one more timer we service until it ends
+    if (0 < op->rate) {
+        rc = pmix_pstat_base_may_add(requestor);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_RELEASE(op);
+            return rc;
+        }
+    }
+
+    op->readers = readers;
+
+    // see what data we are being asked to collect - and which values of it
+    // are to be returned
+    if (PMIx_Check_key(monitor->key, PMIX_MONITOR_PROC_RESOURCE_USAGE)) {
+        rc = monitor_fields(monitor, &iptr, &sz);
+        if (PMIX_SUCCESS == rc) {
+            pmix_pstat_parse_procstats(&op->pstats, iptr, sz);
+            op->procs = true;
+        }
+
+    } else if (PMIx_Check_key(monitor->key, PMIX_MONITOR_NODE_RESOURCE_USAGE)) {
+        rc = monitor_fields(monitor, &iptr, &sz);
+        if (PMIX_SUCCESS == rc) {
+            // might include net and disk values
+            pmix_pstat_parse_ndstats(&op->ndstats, iptr, sz);
+            pmix_pstat_parse_netstats(&op->nets, &op->netstats, iptr, sz);
+            pmix_pstat_parse_dkstats(&op->disks, &op->dkstats, iptr, sz);
+            op->node = true;
+        }
+
+    } else if (PMIx_Check_key(monitor->key, PMIX_MONITOR_DISK_RESOURCE_USAGE)) {
+        rc = monitor_fields(monitor, &iptr, &sz);
+        if (PMIX_SUCCESS == rc) {
+            // any provided disk IDs and/or stat specifications
+            pmix_pstat_parse_dkstats(&op->disks, &op->dkstats, iptr, sz);
+        }
+
+    } else if (PMIx_Check_key(monitor->key, PMIX_MONITOR_NET_RESOURCE_USAGE)) {
+        rc = monitor_fields(monitor, &iptr, &sz);
+        if (PMIX_SUCCESS == rc) {
+            // any provided network IDs and/or stat specifications
+            pmix_pstat_parse_netstats(&op->nets, &op->netstats, iptr, sz);
+        }
+
+    } else {
+        // the monitor key matched none of the statistics we collect - say so
+        // rather than reporting a spurious success, so the caller can fall
+        // back to the host (or another framework)
+        rc = PMIX_ERR_NOT_SUPPORTED;
+    }
+    if (PMIX_SUCCESS != rc) {
+        PMIX_RELEASE(op);
+        return rc;
+    }
+    return pmix_pstat_base_start(op, collect, directives, ndirs, cbfunc, cbdata);
 }

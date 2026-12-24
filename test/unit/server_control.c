@@ -1453,6 +1453,9 @@ static void mon_release(void *cbdata)
 /* whether the host was asked, and for which code */
 static volatile bool mon_host_asked = false;
 static pmix_status_t mon_host_error = PMIX_SUCCESS;
+/* what it answers, and what its function returns */
+static pmix_status_t mon_host_answer = PMIX_SUCCESS;
+static pmix_status_t mon_host_return = PMIX_SUCCESS;
 
 static pmix_status_t stub_monitor(const pmix_proc_t *requestor, const pmix_info_t *monitor,
                                   pmix_status_t error, const pmix_info_t directives[],
@@ -1463,6 +1466,13 @@ static pmix_status_t stub_monitor(const pmix_proc_t *requestor, const pmix_info_
 
     mon_host_error = error;
     mon_host_asked = true;
+    if (PMIX_SUCCESS != mon_host_return) {
+        return mon_host_return;
+    }
+    if (PMIX_SUCCESS != mon_host_answer) {
+        cbfunc(mon_host_answer, NULL, 0, cbdata, NULL, NULL);
+        return PMIX_SUCCESS;
+    }
     PMIX_INFO_CREATE(mon_answer, 1);
     PMIX_INFO_LOAD(&mon_answer[0], CTLUT_MONKEY, &v, PMIX_UINT32);
     cbfunc(PMIX_SUCCESS, mon_answer, 1, cbdata, mon_release, NULL);
@@ -1592,6 +1602,122 @@ static void test_monitor_codes(void)
     report("monitor: one larger than the server may hold is refused",
            PMIX_ERR_OUT_OF_RESOURCE == rc && !mon_host_asked &&
                0 == standin()->info->nbytes);
+}
+
+/* A request that covers this node and another is answered from both. If the
+ * host has an error for its part, the requester is told that the answer is
+ * partial, and given ours */
+static void test_monitor_both(void)
+{
+    static const struct {
+        const char *what;
+        pmix_status_t ret, answer, expect;
+        bool theirs;
+    } cases[] = {
+        {"monitor: this node's part and the host's are put together",
+         PMIX_SUCCESS, PMIX_SUCCESS, PMIX_SUCCESS, true},
+        {"monitor: the host answers with an error, and ours is given as partial",
+         PMIX_SUCCESS, PMIX_ERR_UNREACH, PMIX_ERR_PARTIAL_SUCCESS, false},
+        {"monitor: the host refuses, and ours is given as partial",
+         PMIX_ERR_NOT_SUPPORTED, PMIX_SUCCESS, PMIX_ERR_PARTIAL_SUCCESS, false},
+        {"monitor: the host has nothing to add, and ours is the answer",
+         PMIX_OPERATION_SUCCEEDED, PMIX_SUCCESS, PMIX_SUCCESS, false}};
+    pmix_info_t monitor, dir, *results;
+    pmix_data_array_t da;
+    char *nodes[2] = {pmix_globals.hostname, "ctlut-elsewhere"};
+    pmix_status_t rc;
+    size_t n, m, nresults;
+    bool ours, theirs, ok;
+
+    PMIX_INFO_CONSTRUCT(&monitor);
+    PMIX_LOAD_KEY(monitor.key, PMIX_MONITOR_NODE_RESOURCE_USAGE);
+    da.type = PMIX_STRING;
+    da.size = 2;
+    da.array = nodes;
+    PMIX_INFO_LOAD(&dir, PMIX_MONITOR_TARGET_NODES, &da, PMIX_DATA_ARRAY);
+    for (n = 0; n < sizeof(cases) / sizeof(cases[0]); n++) {
+        mon_host_return = cases[n].ret;
+        mon_host_answer = cases[n].answer;
+        mon_host_asked = false;
+        results = NULL;
+        nresults = 0;
+        ours = false;
+        theirs = false;
+        rc = PMIx_Process_monitor(&monitor, PMIX_SUCCESS, &dir, 1, &results, &nresults);
+        for (m = 0; m < nresults; m++) {
+            ours |= PMIX_CHECK_KEY(&results[m], PMIX_NODE_RESOURCE_USAGE);
+            theirs |= PMIX_CHECK_KEY(&results[m], CTLUT_MONKEY);
+        }
+        ok = mon_host_asked && cases[n].expect == rc && ours && cases[n].theirs == theirs;
+        if (!ok) {
+            fprintf(stdout, "    %s, %lu results\n", PMIx_Error_string(rc),
+                    (unsigned long) nresults);
+        }
+        report(cases[n].what, ok);
+        if (NULL != results) {
+            PMIX_INFO_FREE(results, nresults);
+        }
+    }
+    mon_host_return = PMIX_SUCCESS;
+    mon_host_answer = PMIX_SUCCESS;
+    PMIX_INFO_DESTRUCT(&monitor);
+    PMIX_INFO_DESTRUCT(&dir);
+}
+
+/* The host is asked about named processes only if one is not ours */
+static void test_monitor_procs(void)
+{
+    static const struct {
+        const char *what;
+        pmix_rank_t ranks[2];
+        bool asked;
+    } cases[] = {
+        {"monitor: the host is not asked about our own clients", {0, 1}, false},
+        {"monitor: it is if one named is not ours", {0, 2}, true},
+        {"monitor: and if none is", {2, 3}, true},
+        {"monitor: and about all ranks of a job not known to be all here",
+         {0, PMIX_RANK_WILDCARD}, true}};
+    pmix_info_t monitor, dir, *results;
+    pmix_data_array_t da;
+    pmix_proc_t procs[2];
+    pmix_peer_t *ours[2];
+    size_t n, nresults;
+    int idx[2];
+
+    for (n = 0; n < 2; n++) {
+        ours[n] = PMIX_NEW(pmix_peer_t);
+        PMIX_RETAIN(pmix_globals.mypeer->nptr);
+        ours[n]->nptr = pmix_globals.mypeer->nptr;
+        ours[n]->info = PMIX_NEW(pmix_rank_info_t);
+        ours[n]->info->pname.nspace = strdup("ctlut-monjob");
+        ours[n]->info->pname.rank = (pmix_rank_t) n;
+        ours[n]->proc_type = pmix_globals.mypeer->proc_type;
+        idx[n] = pmix_pointer_array_add(&pmix_server_globals.clients, ours[n]);
+    }
+    PMIX_INFO_CONSTRUCT(&monitor);
+    PMIX_LOAD_KEY(monitor.key, PMIX_MONITOR_PROC_RESOURCE_USAGE);
+    for (n = 0; n < sizeof(cases) / sizeof(cases[0]); n++) {
+        PMIX_LOAD_PROCID(&procs[0], "ctlut-monjob", cases[n].ranks[0]);
+        PMIX_LOAD_PROCID(&procs[1], "ctlut-monjob", cases[n].ranks[1]);
+        da.type = PMIX_PROC;
+        da.size = 2;
+        da.array = procs;
+        PMIX_INFO_LOAD(&dir, PMIX_MONITOR_TARGET_PROCS, &da, PMIX_DATA_ARRAY);
+        mon_host_asked = false;
+        results = NULL;
+        nresults = 0;
+        (void) PMIx_Process_monitor(&monitor, PMIX_SUCCESS, &dir, 1, &results, &nresults);
+        report(cases[n].what, cases[n].asked == mon_host_asked);
+        if (NULL != results) {
+            PMIX_INFO_FREE(results, nresults);
+        }
+        PMIX_INFO_DESTRUCT(&dir);
+    }
+    PMIX_INFO_DESTRUCT(&monitor);
+    for (n = 0; n < 2; n++) {
+        pmix_pointer_array_set_item(&pmix_server_globals.clients, idx[n], NULL);
+        PMIX_RELEASE(ours[n]);
+    }
 }
 
 static void test_monitor_host_reply(void)
@@ -2698,6 +2824,8 @@ int main(int argc, char **argv)
     test_abort_upcall();
     test_monitor_host_reply();
     test_monitor_codes();
+    test_monitor_both();
+    test_monitor_procs();
     test_alloc_release();
 
     release_standin();

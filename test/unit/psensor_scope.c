@@ -365,6 +365,12 @@ static void test_cap(pmix_peer_t *me, pmix_peer_t *other, const char *path)
            PMIX_SUCCESS == start_one(me, path, PMIX_SUCCESS, 3600));
     stop_all(me);
     stop_all(other);
+
+    me->closed = true;
+    report("a process whose connection has closed may start none",
+           PMIX_ERR_LOST_CONNECTION == start_one(me, path, PMIX_SUCCESS, 3600) &&
+               PMIX_ERR_LOST_CONNECTION == start_one(me, NULL, PMIX_SUCCESS, 3600));
+    me->closed = false;
 }
 
 /* A stand-in for a stat() that does not return: it holds the monitor

@@ -202,7 +202,7 @@ cancelled). Both paths are driven by the same per-request state object,
 | `disks` / `nets` | argv of specific disk / network IDs to report (NULL ⇒ all) |
 | `pstats` / `dkstats` / `netstats` / `ndstats` | which individual fields to collect |
 | `uid` | the requester's user: on whose thread it is sampled |
-| `collect` | the component's collector |
+| `collect` / `readers` | the base's collector, and the component's readers that it calls |
 | `hostname` / `nodeid` | copies, for the collector |
 | `procs` / `node` | whether targets come from the directives, and whether the answer is a node's |
 | `sampling` / `ended` | a sample is outstanding; it was cancelled or its requester left |
@@ -251,15 +251,95 @@ Targets hold no server objects, so a client disconnecting cannot leave
 an op pointing at freed memory. What does end with a client is the
 periodic monitors it asked for: the connection teardown calls
 `pmix_pstat_base_peer_lost()`, which releases them once no other live
-connection under the requester's name remains.
+connection under the requester's name remains. A request looked at only
+after that is refused with `PMIX_ERR_LOST_CONNECTION` (`requester_left()`),
+since nothing would end its monitor.
+
+### `query` — request dispatch
+
+`pmix_pstat_base_query()` is the body of every component's `query`. Its
+shape:
+
+1. **Cancel fast-path.** If the monitor key is `PMIX_MONITOR_CANCEL`,
+   find the op by its `PMIX_MONITOR_ID` string in `pmix_pstat_base.ops`,
+   remove and release it, and return (unknown id ⇒ success).
+2. **Build an op.** `PMIX_NEW(pmix_pstat_op_t)`, copy in the `requestor`
+   and `eventcode`, and scan `directives` for `PMIX_MONITOR_ID` and
+   `PMIX_MONITOR_RESOURCE_RATE`.
+3. **Branch on the monitor key** — one arm each for
+   `PMIX_MONITOR_PROC_RESOURCE_USAGE`, `..._NODE_...`, `..._DISK_...`,
+   `..._NET_...`. Each arm:
+   - parses its requested fields out of `monitor->value` (a data array)
+     with the corresponding base helper;
+   - for processes, builds the **targets** with
+     `pmix_pstat_base_targets()` (see "Which processes a monitor
+     samples"). `plinux`'s reader opens
+     `/proc/<pid>` as a directory, refuses it unless its owner is the
+     target's, and reads `stat`, `status` and `smaps` relative to that
+     descriptor, so a process that exits and a pid that is reused both
+     fail the read rather than reaching another process;
+   - hands the op to `pmix_pstat_base_start()`, which has `collect()` run on
+     the requester's thread.
+
+The **node** arm is the interesting one: `PMIX_MONITOR_NODE_RESOURCE_USAGE`
+parses node, net, *and* disk specs from the same array, so a single node
+request can nest network and disk sub-arrays inside the returned
+`PMIX_NODE_RESOURCE_USAGE` data array. The base seeds such an answer with the
+hostname and nodeID (`op->node`), and returns success with no results if
+nothing was added to them.
+
+An empty sample is not an error. An empty first sample still arms a monitor
+given a rate: the request answers with no results, and each later tick
+reports whatever it finds.
+
+**Everything `query` reads out of `monitor` and `directives` is
+type-checked first.** For a client request both arrays came off the wire and
+nothing between `pmix_server_monitor()`'s unpack and here inspects them.
+`PMIx_Check_key` compares only the key, so the *type* has to be checked
+before the union is read: `monitor_fields()` is the one place that
+unwraps `monitor->value` into the field array (`PMIX_UNDEF` means "every
+field in this category", `PMIX_DATA_ARRAY` is the real list, anything
+else is `PMIX_ERR_BAD_PARAM`), and `PMIX_MONITOR_ID` is checked for both
+type and a `NULL` string before it is `strdup`ed. "Check a value's declared
+type before reading it", below, is the same rule applied one level down.
+
+### `collect` — the collection engine
+
+`collect()` runs on the thread of the requester's user, for the first sample
+and for each later one alike. See the framework guide for what it may touch;
+the Linux specifics:
+
+- It uses a zeroed spec struct + `memcmp` to decide whether each category
+  was requested before doing any file I/O.
+- A reader that returns `PMIX_ERR_NOT_FOUND` is reporting an absence, not
+  a failure — no `/proc/diskstats` on this kernel, no `/proc/net/dev`
+  inside this container, a client that exited between being selected and
+  being sampled. `collect()` skips that category (or, for a process, that
+  peer) and keeps the rest of the sample. Only a genuine error abandons
+  it.
+- The node path collects node stats into a sub-list and, when net/disk
+  were *also* requested as part of a node request, folds them into that
+  same sub-list (tracked by `nettaken` / `dktaken` so the standalone
+  net/disk blocks below don't double-collect).
+- Each reader converts its own sub-list with `PMIx_Info_list_convert()`
+  and then `PMIx_Info_list_add()`s the result as a `PMIX_DATA_ARRAY`.
+  That add **copies**, so every one of them destructs its array
+  afterwards; skipping it leaks a full sample per proc/disk/interface on
+  every tick.
+- `smaps` is read only for `PMIX_PROC_PSS`: the kernel walks the process's
+  page tables to produce it. Only the lines whose key is exactly `Pss` count;
+  `Pss_Anon`, `Pss_Dirty` and the like are parts of the same number.
 
 ### Where a sample is taken
 
 Reading statistics can be slow: a user may have many processes, and the
 kernel takes long to produce the memory map of a large one. So the progress
-thread never does it. A component's `query` fills in the op and gives it,
-with its `collect` function, to `pmix_pstat_base_start()`, and the base does
-the rest (end of [`base/pstat_base_fns.c`](base/pstat_base_fns.c)):
+thread never does it. A component's `query` is one call of
+`pmix_pstat_base_query()`, with the four functions that read this platform's
+statistics (`pmix_pstat_base_readers_t`): for a process, the node, the
+networks and the disks. The base does the rest: it parses the request into an
+op, or cancels an earlier one, and `pmix_pstat_base_start()` has it sampled
+([`base/pstat_base_fns.c`](base/pstat_base_fns.c)):
 
 1. The sample (`pmix_pstat_sample_t`) goes on the list of the requester's
    user (`pmix_pstat_user_t`). Each user has one sample under way at a time;
@@ -276,7 +356,8 @@ the rest (end of [`base/pstat_base_fns.c`](base/pstat_base_fns.c)):
 
 A timer that fires while its op's last sample is outstanding does nothing.
 
-**`collect` may use the op's description of the request and nothing else of
+**`collect`, and so a reader, may use the op's description of the request
+and nothing else of
 the library's** - no `pmix_globals`, no peers or namespaces, not the op's
 timer. The progress thread does not change those members once the first
 sample has been asked for. Several users' samples can run at once, so a
@@ -510,8 +591,8 @@ Two failure modes, and they are **not** treated alike:
 `query`, and everything in the base but `take_sample()`, runs on the progress
 thread. `query` is reached only through the thread-shift already performed by
 the monitor API (`PMIX_THREADSHIFT(cb, pmix_monitor_processing)`), so do
-**not** call `pmix_pstat.query` from another thread. A component's `collect`,
-and the readers it calls, run on the thread of the requester's user - see
+**not** call `pmix_pstat.query` from another thread. `collect`, and the component's
+readers it calls, run on the thread of the requester's user - see
 "Where a sample is taken".
 
 The modules build their result arrays with the public `PMIx_Info_list_*`
@@ -552,12 +633,10 @@ Remember the top-level golden rules that bite here:
 - Provide a `pmix_mca_query_component` that hands back your
   `pmix_pstat_base_module_t` and a priority. Return no module / a failure
   when the component cannot run in this environment.
-- Implement `query` following the established shape: parse the request
-  into a `pmix_pstat_op_t` with the base helpers, set `procs` or `node`
-  where that applies, and hand the op to `pmix_pstat_base_start()` with a
-  `collect` function. That one samples processes with
-  `pmix_pstat_base_sample_targets()` and a per-process reader that checks
-  each target's owner. Honor `PMIX_MONITOR_CANCEL`.
+- Write the four readers, and a `query` that passes them to
+  `pmix_pstat_base_query()`. The per-process reader checks each target's
+  owner. Request handling - keys, directives, the cancel - belongs in the
+  base, not in a component.
 - Return each result value under the correct published attribute
   (`PMIX_PROC_RESOURCE_USAGE`, `PMIX_NODE_RESOURCE_USAGE`,
   `PMIX_DISK_RESOURCE_USAGE`, `PMIX_NETWORK_RESOURCE_USAGE`, each a

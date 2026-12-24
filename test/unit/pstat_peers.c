@@ -790,6 +790,14 @@ static void test_limit(pmix_peer_t *me)
     pmix_pstat_base.max_per_peer = saved;
 }
 
+static pmix_status_t start_as(const pmix_peer_t *peer)
+{
+    pmix_proc_t name;
+
+    PMIX_LOAD_PROCID(&name, peer->info->pname.nspace, peer->info->pname.rank);
+    return start_periodic(&name);
+}
+
 static void test_departure(pmix_peer_t *me)
 {
     pmix_peer_t *clone;
@@ -807,6 +815,17 @@ static void test_departure(pmix_peer_t *me)
     on_progress(lost, me);
     report("a monitor ends when its requester leaves",
            0 == pmix_list_get_size(&pmix_pstat_base.ops));
+
+    /* a request looked at only after its requester left */
+    me->closed = true;
+    report("a requester whose connection has closed is refused",
+           PMIX_ERR_LOST_CONNECTION == start_as(me));
+    clone = make_peer(NS_MINE, me->info->pname.rank, me->info->uid, me->info->gid);
+    report("...but not while a clone is connected", PMIX_SUCCESS == start_as(me));
+    drop_peer(clone);
+    on_progress(lost, me);
+    me->closed = false;
+    report("and nothing is left of either", 0 == pmix_list_get_size(&pmix_pstat_base.ops));
 }
 
 /* A periodic monitor whose first sample finds nothing is still a

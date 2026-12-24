@@ -24,7 +24,7 @@ to `test`.
 |------|----------|
 | `pstat_test.h` | Declares the component and module symbols. |
 | `pstat_test_component.c` | Component struct + `pstat_test_component_query`. |
-| `pstat_test.c` | The module: `query`, `collect`, and the four canned `*_stat` readers. |
+| `pstat_test.c` | The module: its `query`, and the four canned `*_stat` readers. |
 
 There is **no `configure.m4`**: `test` has no OS dependency and is always
 built, so it is available as a fallback on every platform.
@@ -48,41 +48,10 @@ numbers) on non-Linux systems.
 
 ## Module (`pstat_test.c`)
 
-The module is a near-exact structural clone of `plinux`'s module, and
-this is deliberate: keeping the two in lock-step means the `test`
-component genuinely exercises the same request-dispatch, op-lifecycle,
-and `collect()` duality that `plinux` uses — only the leaf `*_stat`
-readers differ. Concretely:
-
-- **`query`**, **`monitor_fields`** and **`collect`** are the *same code*
-  as `plinux`'s — not merely the same shape. Same cancel fast-path, same
-  op construction, same `PMIX_MONITOR_ID` / `PMIX_MONITOR_RESOURCE_RATE`
-  parsing and validation, same four monitor-key branches, same target
-  resolution through `pmix_pstat_base_targets()`, same
-  collection and error reporting, same periodic
-  timer arming, and the same `PMIX_RANGE_CUSTOM` notification targeted at
-  the requestor.
-
-  A `diff` of the two, ignoring whitespace, should come back empty; that
-  is the check to run after touching either. They used to differ, and
-  every difference turned out to be a defect rather than a deliberate
-  choice — including the one that looked most like a choice. `test` did
-  not record the requestor in the op and notified at `PMIX_RANGE_LOCAL`
-  without the `PMIX_EVENT_NON_DEFAULT` and `PMIX_EVENT_CUSTOM_RANGE`
-  directives, so a periodic monitor's samples went to every event handler
-  on the node instead of to the one process that asked for them. A test
-  double that answers a different set of processes than the component it
-  stands in for is not testing the thing it is standing in for.
-
-  The rules this shared code encodes — type-checking the monitor value,
-  who owns the answer list, why a reader's
-  `PMIX_ERR_NOT_FOUND` is skipped rather than fatal, why every
-  `PMIx_Info_list_convert()` result is destructed after it is added, and
-  why a refused `PMIx_Notify_event` releases its own caddy — are written
-  up in the [framework guide](../AGENTS.md) and
-  [`plinux/AGENTS.md`](../plinux/AGENTS.md). The canned readers never
-  return `PMIX_ERR_NOT_FOUND`, so that branch is unreachable here; it
-  stays because divergence is the thing being guarded against.
+`query` hands its four canned readers to `pmix_pstat_base_query()`, as every
+component's does, so selecting `test` exercises the same request dispatch, op
+lifecycle and collection as the real components - only the leaf `*_stat`
+readers differ.
 
 ### The canned readers
 
@@ -124,12 +93,9 @@ on a developer laptop.
 
 ## When modifying `test`
 
-- **Keep it in sync with `plinux`.** Its value as a test double comes
-  from executing the *same* control flow, and `query`/`collect` are
-  currently identical text. If you add a monitor key, a directive, or
-  change the op lifecycle in `plinux`, mirror it here — and in `pmacos`,
-  which is the third copy — so CI keeps covering the new path. All three
-  drifting apart is how the same bug came to be fixed three times.
+- **Request handling belongs in the base.** A new monitor key, directive or
+  change to the op lifecycle goes in `pstat_base_fns.c`, for every component
+  at once.
 - **`test/unit/pstat_query` asserts the query contract against whichever
   component the host selects.** Run it under each one
   (`PMIX_MCA_pstat=test ./pstat_query`) after changing any of them; a
