@@ -2096,6 +2096,38 @@ bool pmix_notify_check_affected(pmix_proc_t *interested, size_t ninterested, pmi
     return false;
 }
 
+void pmix_event_hold_chain(pmix_event_chain_t *ch, const struct timeval *window)
+{
+    struct timeval now, left, tv = *window;
+    struct timespec ts;
+    int n;
+
+    (void) clock_gettime(CLOCK_MONOTONIC, &ts);
+    now.tv_sec = ts.tv_sec;
+    now.tv_usec = ts.tv_nsec / 1000;
+    if (ch->timer_active) {
+        pmix_event_del(&ch->ev);
+        /* how long until it has been held for as long as it may be */
+        left = ch->opened;
+        for (n = 0; n < PMIX_EVENT_MAX_WINDOWS; n++) {
+            timeradd(&left, &pmix_globals.event_window, &left);
+        }
+        if (timercmp(&left, &now, >)) {
+            timersub(&left, &now, &left);
+        } else {
+            timerclear(&left);
+        }
+        if (timercmp(&left, &tv, <)) {
+            tv = left;
+        }
+    } else {
+        ch->opened = now;
+    }
+    ch->timer_active = true;
+    PMIX_POST_OBJECT(ch);
+    pmix_event_add(&ch->ev, &tv);
+}
+
 void pmix_event_timeout_cb(int fd, short flags, void *arg)
 {
     (void) fd;
@@ -2345,6 +2377,7 @@ static void chcon(pmix_event_chain_t *p)
 {
     p->status = PMIX_SUCCESS;
     p->timer_active = false;
+    timerclear(&p->opened);
     memset(p->source.nspace, 0, PMIX_MAX_NSLEN + 1);
     p->source.rank = PMIX_RANK_UNDEF;
     p->nondefault = false;

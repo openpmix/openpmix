@@ -222,6 +222,9 @@ typedef struct pmix_event_chain_t {
     pmix_status_t status;
     pmix_event_t ev;
     bool timer_active;
+    /* PMIX_REPORT_EVENT_WINDOW's: when it was opened, by the monotonic
+     * clock */
+    struct timeval opened;
     bool nondefault;
     bool endchain;
     bool cached;
@@ -436,6 +439,10 @@ PMIX_EXPORT pmix_status_t pmix_notify_server_of_event(pmix_status_t status, cons
 
 PMIX_EXPORT void pmix_event_timeout_cb(int sd, short args, void *cbdata);
 
+/* Start, or start again, the timer of a chain being held for others to
+ * join - see PMIX_REPORT_EVENT_WINDOW */
+PMIX_EXPORT void pmix_event_hold_chain(pmix_event_chain_t *ch, const struct timeval *window);
+
 PMIX_EXPORT void pmix_internal_notify_event(int sd, short args, void *cbdata);
 
 PMIX_EXPORT void pmix_internal_reg_event_hdlr(int sd, short args, void *cbdata);
@@ -457,7 +464,10 @@ PMIX_EXPORT void pmix_internal_dereg_event_hdlr(int sd, short args, void *cbdata
  * job that dies takes its peers with it, and one event naming all of them
  * beats a cascade of identical events naming one each.  Pass
  * &pmix_globals.event_window for that - PMIX_REPORT_EVENT below is the
- * shorthand, and is what almost every report wants.
+ * shorthand, and is what almost every report wants.  Each source that joins
+ * starts the window again, but the chain is reported no later than
+ * PMIX_EVENT_MAX_WINDOWS times pmix_globals.event_window after it was
+ * opened, however many keep coming.
  *
  * Pass a zero window where the report has nothing it could ever aggregate
  * with, because there the wait is pure latency bought with nothing.  Note
@@ -466,6 +476,8 @@ PMIX_EXPORT void pmix_internal_dereg_event_hdlr(int sd, short args, void *cbdata
  * merely reported sooner, and a report urgent enough to skip the window is
  * urgent enough to take the others with it.
  */
+#define PMIX_EVENT_MAX_WINDOWS 5
+
 #define PMIX_REPORT_EVENT_WINDOW(e, p, r, f, w)                                                \
     do {                                                                                       \
         pmix_event_chain_t *ch, *cp;                                                           \
@@ -508,10 +520,7 @@ PMIX_EXPORT void pmix_internal_dereg_event_hdlr(int sd, short args, void *cbdata
             ch->final_cbdata = ch;                                                             \
             /* cache it */                                                                     \
             pmix_list_append(&pmix_globals.cached_events, &ch->super);                         \
-            ch->timer_active = true;                                                           \
             pmix_event_assign(&ch->ev, pmix_globals.evbase, -1, 0, pmix_event_timeout_cb, ch); \
-            PMIX_POST_OBJECT(ch);                                                              \
-            pmix_event_add(&ch->ev, (w));                                                      \
         } else {                                                                               \
             /* add this peer to the array of sources */                                        \
             pmix_proc_t proc_tmp;                                                              \
@@ -530,14 +539,8 @@ PMIX_EXPORT void pmix_internal_dereg_event_hdlr(int sd, short args, void *cbdata
             ch->nallocated = ninfo_tmp;                                                        \
             ch->info = info_tmp;                                                               \
             ch->ninfo = ninfo_tmp - 2;                                                         \
-            /* reset the timer */                                                              \
-            if (ch->timer_active) {                                                            \
-                pmix_event_del(&ch->ev);                                                       \
-            }                                                                                  \
-            PMIX_POST_OBJECT(ch);                                                              \
-            ch->timer_active = true;                                                           \
-            pmix_event_add(&ch->ev, (w));                                                      \
         }                                                                                      \
+        pmix_event_hold_chain(ch, (w));                                                        \
     } while (0)
 
 /* Report an event over the standard aggregation window. */
