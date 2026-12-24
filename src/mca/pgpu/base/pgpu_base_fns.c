@@ -43,8 +43,9 @@ pmix_status_t pmix_pgpu_base_allocate(char *nspace, pmix_info_t info[], size_t n
 
     pmix_output_verbose(2, pmix_pgpu_base_framework.framework_output, "pgpu:allocate called");
 
-    /* protect against bozo inputs */
-    if (NULL == nspace || NULL == ilist) {
+    /* protect against bozo inputs. An empty nspace is one: the lookups of
+     * our cache use PMIX_CHECK_NSPACE, which matches it with any job */
+    if (PMIX_NSPACE_INVALID(nspace) || NULL == ilist) {
         return PMIX_ERR_BAD_PARAM;
     }
 
@@ -105,8 +106,9 @@ pmix_status_t pmix_pgpu_base_setup_local(char *nspace, pmix_info_t info[], size_
     pmix_output_verbose(2, pmix_pgpu_base_framework.framework_output,
                         "pgpu: setup_local_network called");
 
-    /* protect against bozo inputs */
-    if (NULL == nspace) {
+    /* protect against bozo inputs - see pmix_pgpu_base_allocate on why an
+     * empty nspace is one */
+    if (PMIX_NSPACE_INVALID(nspace)) {
         return PMIX_ERR_BAD_PARAM;
     }
 
@@ -175,8 +177,9 @@ pmix_status_t pmix_pgpu_base_setup_fork(const pmix_proc_t *proc, char ***env)
 
     pmix_output_verbose(2, pmix_pgpu_base_framework.framework_output, "pgpu: setup_fork called");
 
-    /* protect against bozo inputs */
-    if (NULL == proc || NULL == env) {
+    /* protect against bozo inputs - see pmix_pgpu_base_allocate on why an
+     * empty nspace is one */
+    if (NULL == proc || PMIX_NSPACE_INVALID(proc->nspace) || NULL == env) {
         return PMIX_ERR_BAD_PARAM;
     }
 
@@ -471,8 +474,9 @@ void pmix_pgpu_base_deregister_nspace(char *nspace)
     pmix_output_verbose(2, pmix_pgpu_base_framework.framework_output,
                         "pgpu: deregister_nspace called");
 
-    /* protect against bozo inputs */
-    if (NULL == nspace) {
+    /* protect against bozo inputs - see pmix_pgpu_base_allocate on why an
+     * empty nspace is one */
+    if (PMIX_NSPACE_INVALID(nspace)) {
         return;
     }
 

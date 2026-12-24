@@ -779,6 +779,10 @@ static pmix_status_t setup_local_network(pmix_nspace_env_cache_t *nptr, pmix_inf
         if (0 != strncmp(info[n].key, PMIX_TCP_SETUP_APP_KEY, PMIX_MAX_KEYLEN)) {
             continue;
         }
+        if (PMIX_BYTE_OBJECT != info[n].value.type) {
+            PMIX_ERROR_LOG(PMIX_ERR_TYPE_MISMATCH);
+            return PMIX_ERR_TYPE_MISMATCH;
+        }
         /* the blob belongs to our caller, who hands the same array to
          * every active module in turn - so read it in place instead of
          * taking ownership of the bytes */
