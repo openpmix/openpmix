@@ -248,6 +248,13 @@ int main(int argc, char **argv)
     ok(PMIX_SUCCESS != rc, "a blob that cannot be decompressed is refused");
     PMIX_INFO_FREE(blob, nblob);
 
+    /* nor is something under our key that is not a blob */
+    PMIX_INFO_CREATE(blob, 1);
+    PMIX_INFO_LOAD(&blob[0], PMIX_PNET_NVD_BLOB, "a string", PMIX_STRING);
+    rc = pmix_pnet.setup_local_network(TESTNS "-string", blob, 1);
+    ok(PMIX_ERR_TYPE_MISMATCH == rc, "a value that is not a blob is refused");
+    PMIX_INFO_FREE(blob, 1);
+
     PMIx_server_finalize();
     fprintf(stderr, "%s: %d checks, %d failures\n",
             (0 == failures) ? "PASS" : "FAIL", checks, failures);

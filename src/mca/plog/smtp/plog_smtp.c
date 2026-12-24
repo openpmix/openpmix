@@ -564,9 +564,6 @@ error:
         free(ms.prev_string);
         ms.prev_string = NULL;
     }
-    if (NULL != session) {
-        smtp_destroy_session(session);
-    }
     /* Restore the SIGPIPE handler */
     if (set_oldsig) {
         sigaction(SIGPIPE, &oldsig, NULL);
@@ -592,6 +589,10 @@ error:
         }
         pmix_show_help("help-pmix-plog.txt", "smtp:send_email failed", true,
                        "libesmtp library call failed", errmsg, em, e, msg);
+    }
+    /* after the report: the server's reply belongs to the session */
+    if (NULL != session) {
+        smtp_destroy_session(session);
     }
     return err;
 }

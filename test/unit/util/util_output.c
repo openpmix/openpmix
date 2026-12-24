@@ -321,6 +321,35 @@ static void test_output_file_not_through_link(void)
         }
     }
 
+    /* an appending stream adds to what is there, and leaves alone what
+     * another writer adds meanwhile */
+    unlink(link);
+    fp = fopen(link, "a");
+    if (NULL != fp) {
+        chmod(link, 0600);
+        fputs("ONE\n", fp);
+        fflush(fp);
+        PMIX_CONSTRUCT(&lds, pmix_output_stream_t);
+        lds.lds_want_file = true;
+        lds.lds_want_file_append = true;
+        lds.lds_file_suffix = strdup("link.txt");
+        id = pmix_output_open(&lds);
+        PMIX_DESTRUCT(&lds);
+        pmix_output(id, "TWO");
+        fputs("THREE\n", fp);
+        fclose(fp);
+        pmix_output(id, "FOUR");
+        pmix_output_close(id);
+    }
+    memset(buf, 0, sizeof(buf));
+    fd = open(link, O_RDONLY);
+    n = (0 <= fd) ? read(fd, buf, sizeof(buf) - 1) : -1;
+    if (0 <= fd) {
+        close(fd);
+    }
+    report("output_file_link: an appending stream appends",
+           0 < n && 0 == strcmp(buf, "ONE\nTWO\nTHREE\nFOUR\n"));
+
     unlink(link);
     unlink(target);
     rmdir(dir);

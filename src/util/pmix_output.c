@@ -737,7 +737,7 @@ static int open_file(int i)
             pmix_output_info[i].ldi_fd = pmix_os_dirpath_create_file(filename, O_RDWR, 0600,
                                                                      NULL, NULL);
         } else {
-            flags = O_CREAT | O_RDWR;
+            flags = O_CREAT | O_RDWR | O_APPEND;
             pmix_output_info[i].ldi_fd = pmix_os_dirpath_open_file(filename, flags, 0600);
             if (0 <= pmix_output_info[i].ldi_fd) {
                 struct stat st;
