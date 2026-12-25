@@ -667,7 +667,14 @@ query
 results through a ``pmix_info_cbfunc_t``. ``proct`` is the process that asked,
 and each query's qualifiers carry its ``PMIX_USERID`` and ``PMIX_GRPID`` (see
 *The requester's identity* above). A query that names no namespace is about
-the requester's own job. The same entry point services the queries behind
+the requester's own job. Return the answers as one array, each under the key
+that was asked for. When several queries of a request ask for the same key with
+different qualifiers, the library passes each of those with qualifiers to the
+host in a call of its own, holding only such keys, and adds the qualifiers to the
+answers itself (see
+:ref:`PMIx_Query_info(3) <man3-PMIx_Query_info-results>`); a client or tool of an
+earlier release passes them all in one call. The same entry point services the
+queries behind
 :ref:`PMIx_Resolve_peers(3) <man3-PMIx_Resolve_peers>` and
 :ref:`PMIx_Resolve_nodes(3) <man3-PMIx_Resolve_nodes>`.
 

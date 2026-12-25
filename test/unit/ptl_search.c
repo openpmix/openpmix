@@ -1248,6 +1248,102 @@ static void test_query_foreign_owner(void)
     (void) unlink(path);
 }
 
+/* A request for the servers is answered in full: whatever else it asks
+ * for, before the servers and after, is answered too. The servers are
+ * listed once however many times it asks for them */
+static void test_query_servers_and_more(void)
+{
+    pmix_query_t *q;
+    pmix_info_t *results = NULL;
+    size_t nresults = 0, n, nservers = 0, nstable = 0, nprov = 0;
+    int msecs;
+    pmix_status_t rc;
+
+    PMIX_QUERY_CREATE(q, 2);
+    PMIx_Argv_append_nosize(&q[0].keys, PMIX_QUERY_STABLE_ABI_VERSION);
+    PMIx_Argv_append_nosize(&q[0].keys, PMIX_QUERY_AVAIL_SERVERS);
+    PMIx_Argv_append_nosize(&q[1].keys, PMIX_QUERY_AVAIL_SERVERS);
+    PMIx_Argv_append_nosize(&q[1].keys, PMIX_QUERY_PROVISIONAL_ABI_VERSION);
+    rc = PMIx_Query_info(q, 2, &results, &nresults);
+    for (n = 0; n < nresults; n++) {
+        if (PMIX_CHECK_KEY(&results[n], PMIX_SERVER_INFO_ARRAY)) {
+            ++nservers;
+        } else if (PMIX_CHECK_KEY(&results[n], PMIX_QUERY_STABLE_ABI_VERSION)) {
+            ++nstable;
+        } else if (PMIX_CHECK_KEY(&results[n], PMIX_QUERY_PROVISIONAL_ABI_VERSION)) {
+            ++nprov;
+        }
+    }
+    report("query avail servers: a request for more than the servers succeeds",
+           PMIX_SUCCESS == rc, PMIx_Error_string(rc));
+    report("query avail servers: the server is listed, once", 1 == nservers,
+           "wrong number of servers");
+    report("query avail servers: what is asked before them is answered", 1 == nstable,
+           "not answered");
+    report("query avail servers: and what is asked after them", 1 == nprov, "not answered");
+    if (NULL != results) {
+        PMIX_INFO_FREE(results, nresults);
+    }
+
+    /* and one key nobody can answer does not lose the servers */
+    results = NULL;
+    nresults = 0;
+    nservers = 0;
+    PMIx_Argv_append_nosize(&q[1].keys, "ptl.search.nobody.knows");
+    rc = PMIx_Query_info(q, 2, &results, &nresults);
+    for (n = 0; n < nresults; n++) {
+        if (PMIX_CHECK_KEY(&results[n], PMIX_SERVER_INFO_ARRAY)) {
+            ++nservers;
+        }
+    }
+    report("query avail servers: a key not found is a partial success",
+           PMIX_ERR_PARTIAL_SUCCESS == rc && 1 == nservers, PMIx_Error_string(rc));
+    if (NULL != results) {
+        PMIX_INFO_FREE(results, nresults);
+    }
+    PMIX_QUERY_FREE(q, 2);
+
+    /* qualifiers mean nothing to it, so different ones change nothing */
+    PMIX_QUERY_CREATE(q, 2);
+    for (n = 0; n < 2; n++) {
+        PMIx_Argv_append_nosize(&q[n].keys, PMIX_QUERY_AVAIL_SERVERS);
+        PMIX_QUERY_QUALIFIERS_CREATE(&q[n], 1);
+        PMIX_INFO_LOAD(&q[n].qualifiers[0], PMIX_HOSTNAME, (0 == n) ? "a" : "b", PMIX_STRING);
+    }
+    results = NULL;
+    nresults = 0;
+    rc = PMIx_Query_info(q, 2, &results, &nresults);
+    report("query avail servers: the server is listed once whatever the qualifiers",
+           PMIX_SUCCESS == rc && 1 == nresults &&
+               PMIX_CHECK_KEY(&results[0], PMIX_SERVER_INFO_ARRAY),
+           PMIx_Error_string(rc));
+    if (NULL != results) {
+        PMIX_INFO_FREE(results, nresults);
+    }
+    PMIX_QUERY_FREE(q, 2);
+
+    /* a search that finds none - it has no time to - is not found, or a
+     * partial success beside something that was */
+    msecs = pmix_ptl_base.search_max_msecs;
+    pmix_ptl_base.search_max_msecs = 0;
+    PMIX_QUERY_CREATE(q, 1);
+    PMIx_Argv_append_nosize(&q[0].keys, PMIX_QUERY_AVAIL_SERVERS);
+    results = NULL;
+    nresults = 0;
+    rc = PMIx_Query_info(q, 1, &results, &nresults);
+    report("query avail servers: none is not found", PMIX_ERR_NOT_FOUND == rc && 0 == nresults,
+           PMIx_Error_string(rc));
+    PMIx_Argv_append_nosize(&q[0].keys, PMIX_QUERY_STABLE_ABI_VERSION);
+    rc = PMIx_Query_info(q, 1, &results, &nresults);
+    report("query avail servers: none, beside another key, is a partial success",
+           PMIX_ERR_PARTIAL_SUCCESS == rc && 1 == nresults, PMIx_Error_string(rc));
+    if (NULL != results) {
+        PMIX_INFO_FREE(results, nresults);
+    }
+    PMIX_QUERY_FREE(q, 1);
+    pmix_ptl_base.search_max_msecs = msecs;
+}
+
 /* the servers a query for them lists - all, and those of `prefix` */
 static size_t count_queried(const char *prefix)
 {
@@ -1666,6 +1762,7 @@ int main(int argc, char **argv)
     test_df_search_depth();
     test_search_owner();
     test_query_servers();
+    test_query_servers_and_more();
     test_query_foreign_owner();
     test_limits();
     test_df_search_empty();

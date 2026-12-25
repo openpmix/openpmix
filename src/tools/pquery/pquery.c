@@ -103,6 +103,73 @@ static void querycbfunc(pmix_status_t status, pmix_info_t *info, size_t ninfo, v
     PMIX_WAKEUP_THREAD(&mq->lock);
 }
 
+/* the name of an attribute, or its string if we do not know it */
+static void print_key(FILE *fp, const char *key)
+{
+    const char *attr;
+    char *shown;
+
+    if (NULL != (attr = pmix_attributes_reverse_lookup(key))) {
+        fprintf(fp, "%s", attr);
+        return;
+    }
+    /* the server's to supply - see pmix_util_printable() */
+    shown = pmix_util_printable(key);
+    fprintf(fp, "%s", (NULL == shown) ? "?" : shown);
+    free(shown);
+}
+
+/* print one answer. That to a key given more than once, with different
+ * qualifiers, comes with them, and is headed as it was asked for:
+ * key[qual=foo;qual=bar] */
+static void print_answer(pmix_info_t *info)
+{
+    pmix_info_t *iptr = info, *quals = NULL;
+    size_t n, nquals = 0;
+    char **ans, *result, *shown;
+
+    if (PMIx_Check_key(info->key, PMIX_QUALIFIED_VALUE) &&
+        PMIX_DATA_ARRAY == info->value.type && NULL != info->value.data.darray &&
+        PMIX_INFO == info->value.data.darray->type && 0 < info->value.data.darray->size &&
+        NULL != info->value.data.darray->array) {
+        iptr = (pmix_info_t *) info->value.data.darray->array;
+        quals = &iptr[1];
+        nquals = info->value.data.darray->size - 1;
+    }
+
+    print_key(stdout, iptr->key);
+    for (n = 0; n < nquals; n++) {
+        fprintf(stdout, "%s", (0 == n) ? "[" : ";");
+        print_key(stdout, quals[n].key);
+        if (PMIX_STRING == quals[n].value.type) {
+            shown = pmix_util_printable(quals[n].value.data.string);
+        } else {
+            result = PMIx_Value_string(&quals[n].value);
+            shown = pmix_util_printable(result);
+            free(result);
+        }
+        fprintf(stdout, "=%s", (NULL == shown) ? "NULL" : shown);
+        free(shown);
+    }
+    fprintf(stdout, "%s: \n", (0 < nquals) ? "]" : "");
+
+    if (PMIX_STRING == iptr->value.type) {
+        ans = PMIx_Argv_split(iptr->value.data.string, ',');
+        for (n = 0; NULL != ans && NULL != ans[n]; n++) {
+            fprintf(stdout, "    ");
+            print_key(stdout, ans[n]);
+            fprintf(stdout, "\n");
+        }
+        PMIx_Argv_free(ans);
+    } else {
+        result = PMIx_Value_string(&iptr->value);
+        shown = pmix_util_printable(result);
+        fprintf(stdout, "  %s\n", (NULL == shown) ? "NULL" : shown);
+        free(shown);
+        free(result);
+    }
+}
+
 /* this is the event notification function we pass down below
  * when registering for general events - i.e.,, the default
  * handler. We don't technically need to register one, but it
@@ -180,7 +247,7 @@ int main(int argc, char **argv)
     char **qprs;
     char *strt, *endp, *kptr;
     pmix_infolist_t *iptr;
-    char *str, *result, **ans, *shown;
+    char *str;
     pmix_query_t *queries;
     pmix_rank_t rank = 0;
     char hostname[PMIX_PATH_MAX];
@@ -430,42 +497,13 @@ int main(int argc, char **argv)
     if (PMIX_SUCCESS != mq.status) {
         fprintf(stderr, "PMIx_Query_info returned: %s\n", PMIx_Error_string(mq.status));
         rc = mq.status;
-    } else {
-        if (0 == mq.ninfo) {
-            fprintf(stderr, "Query returned zero results\n");
-            goto done;
-        }
-        /* print out the returned value(s) */
-        for (n = 0; n < mq.ninfo; n++) {
-            if (NULL == (attr = pmix_attributes_reverse_lookup(mq.info[n].key))) {
-                /* the server's to supply - see pmix_util_printable() */
-                shown = pmix_util_printable(mq.info[n].key);
-                fprintf(stdout, "%s: ", (NULL == shown) ? "?" : shown);
-                free(shown);
-            } else {
-                fprintf(stdout, "%s: ", attr);
-            }
-            fprintf(stdout, "\n");
-            if (PMIX_STRING == mq.info[n].value.type) {
-                ans = PMIx_Argv_split(mq.info[n].value.data.string, ',');
-                for (m=0; NULL != ans && NULL != ans[m]; m++) {
-                    if (NULL == (attr = pmix_attributes_reverse_lookup(ans[m]))) {
-                        shown = pmix_util_printable(ans[m]);
-                        fprintf(stdout, "    %s\n", (NULL == shown) ? "?" : shown);
-                        free(shown);
-                    } else {
-                        fprintf(stdout, "    %s\n", attr);
-                    }
-                }
-                PMIx_Argv_free(ans);
-            } else {
-                result = PMIx_Value_string(&mq.info[n].value);
-                shown = pmix_util_printable(result);
-                fprintf(stderr, "  %s\n", (NULL == shown) ? "NULL" : shown);
-                free(shown);
-                free(result);
-            }
-        }
+    } else if (0 == mq.ninfo) {
+        fprintf(stderr, "Query returned zero results\n");
+    }
+    /* print out the returned value(s) - there are some with a partial
+     * success, too */
+    for (n = 0; n < mq.ninfo; n++) {
+        print_answer(&mq.info[n]);
     }
 
 done:

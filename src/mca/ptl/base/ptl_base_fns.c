@@ -4676,30 +4676,18 @@ static void query_servers(const char *dirname, const char *prefix, pmix_list_t *
     (void) search_files(dirname, prefix, false, depth, query_found, servers);
 }
 
-static void _local_relcb(void *cbdata)
+pmix_status_t pmix_ptl_base_query_servers(pmix_list_t *results)
 {
-    pmix_query_caddy_t *cd = (pmix_query_caddy_t *) cbdata;
-
-    if (NULL != cd->info) {
-        PMIX_INFO_FREE(cd->info, cd->ninfo);
-    }
-    PMIX_RELEASE(cd);
-}
-
-void pmix_ptl_base_query_servers(int sd, short args, void *cbdata)
-{
-    pmix_query_caddy_t *cd = (pmix_query_caddy_t *) cbdata;
     pmix_list_t servers;
     size_t n, len;
     pmix_infolist_t *iptr;
-    pmix_status_t rc;
+    pmix_kval_t *kv;
+    pmix_status_t rc = PMIX_ERR_NOT_FOUND;
     char **dirs, **more, *kpath;
     const char *kinds[] = {PMIX_PTL_RNDZ_SESSION_DIR, PMIX_PTL_RNDZ_PID_DIR,
                            PMIX_PTL_RNDZ_NSPACE_DIR, NULL};
     size_t k;
     bool legacy;
-
-    PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
     PMIX_CONSTRUCT(&servers, pmix_list_t);
 
@@ -4739,35 +4727,23 @@ void pmix_ptl_base_query_servers(int sd, short args, void *cbdata)
     }
     PMIx_Argv_free(dirs);
 
-    /* convert the list to an array of pmix_info_t */
-    cd->ninfo = pmix_list_get_size(&servers);
-    if (0 == cd->ninfo) {
-        rc = PMIX_ERR_NOT_FOUND;
-    } else {
-        PMIX_INFO_CREATE(cd->info, cd->ninfo);
-        if (NULL == cd->info) {
-            cd->ninfo = 0;
+    PMIX_LIST_FOREACH (iptr, &servers, pmix_infolist_t) {
+        PMIX_KVAL_NEW(kv, iptr->info.key);
+        if (NULL == kv || NULL == kv->value) {
             rc = PMIX_ERR_NOMEM;
         } else {
-            n = 0;
-            PMIX_LIST_FOREACH (iptr, &servers, pmix_infolist_t) {
-                PMIX_INFO_XFER(&cd->info[n], &iptr->info);
-                ++n;
-            }
-            rc = PMIX_SUCCESS;
+            rc = PMIx_Value_xfer(kv->value, &iptr->info.value);
         }
+        if (PMIX_SUCCESS != rc) {
+            if (NULL != kv) {
+                PMIX_RELEASE(kv);
+            }
+            break;
+        }
+        pmix_list_append(results, &kv->super);
     }
     PMIX_LIST_DESTRUCT(&servers);
-
-    /* execute the callback function. PMIx_Query_info_nb accepts a NULL
-     * callback - every other completion path in pmix_query.c checks for
-     * one - so there may be nobody to hand the answer to, in which case
-     * we still have to release what we built */
-    if (NULL != cd->cbfunc) {
-        cd->cbfunc(rc, cd->info, cd->ninfo, cd->cbdata, _local_relcb, cd);
-    } else {
-        _local_relcb(cd);
-    }
+    return rc;
 }
 
 static void timeout(int sd, short args, void *cbdata)

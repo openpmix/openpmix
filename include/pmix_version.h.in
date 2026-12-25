@@ -387,6 +387,13 @@
  * nothing is checked */
 #define PMIX_CAP_SESSION_ACCESS  66
 
+/* When several queries of one PMIx_Query_info request ask for the same key
+ * with different qualifiers, each answer is returned as a
+ * PMIX_QUALIFIED_VALUE: the key and its value, followed by the qualifiers
+ * of the query it answers. Without it, those answers are all returned
+ * under the key alone, and cannot be told apart */
+#define PMIX_CAP_QUERY_QUALIFIED 67
+
 /* Defined when PMIx was configured with --enable-legacy-clients (or
  * --enable-legacy-peers): a server can take clients and tools of
  * releases before v7.0, which it then does only when
