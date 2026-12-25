@@ -859,6 +859,7 @@ static void qcon(pmix_query_caddy_t *p)
     /* every field gets a value here - see the note in scon() */
     p->status = PMIX_SUCCESS;
     p->host_called = false;
+    p->incomplete = false;
     p->queries = NULL;
     p->nqueries = 0;
     p->targets = NULL;

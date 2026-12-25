@@ -49,7 +49,10 @@ DESCRIPTION
 A PMIx query structure is composed of one or more keys and a list of qualifiers
 which provide additional information to describe the query. Keys which use the
 same qualifiers can be placed in the same query for compactness, though it is
-permissible to put each key in its own query.
+permissible to put each key in its own query. When several queries of a request
+ask for the same key with different qualifiers, the answers are returned with
+their qualifiers |mdash| see :ref:`PMIx_Query_info(3)
+<man3-PMIx_Query_info-results>`.
 
 The `pmix_query_t` structure is used by the
 :ref:`PMIx_Query_info(3) <man3-PMIx_Query_info>` API to describe a single query

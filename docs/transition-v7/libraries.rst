@@ -163,6 +163,18 @@ Data access
   what was there and reported success with the count lowered. Values
   packed one call at a time must be unpacked one call at a time. See
   :ref:`PMIx_Data_unpack(3) <man3-PMIx_Data_unpack>`.
+* ``PMIx_Query_info`` **qualifies the answers to a repeated key.** When
+  several queries of one call ask for the same key with different
+  qualifiers, the answer to each query that has any is now a
+  ``PMIX_QUALIFIED_VALUE`` holding the key and its value and then the
+  qualifiers of its query. Earlier releases returned them all under the
+  key, with nothing to tell them apart. All other answers are returned as
+  they were. See :ref:`PMIx_Query_info(3) <man3-PMIx_Query_info-results>`.
+* ``PMIx_Query_info`` **returns what it found in more cases.** A call that
+  asks for ``PMIX_QUERY_AVAIL_SERVERS`` and other keys is answered for all
+  of them, where earlier releases returned the servers alone. When the
+  server reports an error, or is lost, and some keys were answered without
+  it, the status is ``PMIX_ERR_PARTIAL_SUCCESS``.
 
 
 Callbacks and threads

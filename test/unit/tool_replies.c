@@ -95,6 +95,33 @@ static void load_bytes(pmix_info_t *info, const char *key)
     PMIX_DATA_ARRAY_DESTRUCT(&darray);
 }
 
+/* the "members" of a process set: a number that depends on its name. There
+ * is no set of any other name */
+static pmix_status_t pset_answer(pmix_query_t *query, pmix_info_cbfunc_t cbfunc, void *cbdata)
+{
+    pmix_info_t *info;
+    uint32_t members = 0;
+    size_t n;
+
+    for (n = 0; n < query->nqual; n++) {
+        if (PMIX_CHECK_KEY(&query->qualifiers[n], PMIX_PSET_NAME) &&
+            PMIX_STRING == query->qualifiers[n].value.type) {
+            if (0 == strcmp("setA", query->qualifiers[n].value.data.string)) {
+                members = 1111;
+            } else if (0 == strcmp("setB", query->qualifiers[n].value.data.string)) {
+                members = 2222;
+            }
+        }
+    }
+    if (0 == members) {
+        return PMIX_ERR_NOT_FOUND;
+    }
+    PMIX_INFO_CREATE(info, 1);
+    PMIX_INFO_LOAD(info, PMIX_QUERY_PSET_MEMBERSHIP, &members, PMIX_UINT32);
+    cbfunc(PMIX_SUCCESS, info, 1, cbdata, release_answer, info);
+    return PMIX_SUCCESS;
+}
+
 static pmix_status_t query_fn(pmix_proc_t *proct, pmix_query_t *queries, size_t nqueries,
                               pmix_info_cbfunc_t cbfunc, void *cbdata)
 {
@@ -106,6 +133,9 @@ static pmix_status_t query_fn(pmix_proc_t *proct, pmix_query_t *queries, size_t 
         return PMIX_ERR_BAD_PARAM;
     }
     key = queries[0].keys[0];
+    if (0 == strcmp(key, PMIX_QUERY_PSET_MEMBERSHIP)) {
+        return pset_answer(&queries[0], cbfunc, cbdata);
+    }
     PMIX_INFO_CREATE(info, 1);
 
     if (0 == strcmp(key, PMIX_QUERY_NAMESPACES)) {
@@ -176,8 +206,10 @@ static void run_tool(const char *label, const char *uri, const char *tool,
     }
 }
 
-/* run one tool against us, keeping what it writes in buf */
-static bool run_tool_capture(const char *uri, const char *tool, char *buf, size_t size)
+/* run one tool against us, keeping what it writes to its standard output,
+ * and what to its standard error unless told not to, in buf */
+static bool run_tool_capture(const char *uri, const char *tool, bool errors, const char *arg1,
+                             const char *arg2, const char *arg3, char *buf, size_t size)
 {
     char path[1024], out[] = "/tmp/pmix-tool-replies-XXXXXX";
     pid_t pid;
@@ -196,8 +228,8 @@ static bool run_tool_capture(const char *uri, const char *tool, char *buf, size_
     }
     if (0 == pid) {
         dup2(fd, STDOUT_FILENO);
-        dup2(fd, STDERR_FILENO);
-        execl(path, tool, "--uri", uri, (char *) NULL);
+        dup2(errors ? fd : open("/dev/null", O_WRONLY), STDERR_FILENO);
+        execl(path, tool, "--uri", uri, arg1, arg2, arg3, (char *) NULL);
         _exit(126);
     }
     for (i = 0; i < 600 && pid != waitpid(pid, &status, WNOHANG); i++) {
@@ -255,13 +287,37 @@ int main(int argc, char **argv)
         static char outbuf[16384];
 
         nspace_answer = "tool-replies\x1b[2Jjob";
-        if (run_tool_capture(uri, "pps", outbuf, sizeof(outbuf))) {
+        if (run_tool_capture(uri, "pps", true, NULL, NULL, NULL, outbuf, sizeof(outbuf))) {
             report("pps shows a namespace name's escape character as text",
                    NULL == strchr(outbuf, '\x1b') && NULL != strstr(outbuf, "\\x1b[2Jjob"),
                    "raw escape character in the output");
         } else {
             report("pps shows a namespace name's escape character as text", 0,
                    "could not run pps");
+        }
+    }
+
+    /* the same key for two sets, and for one that does not exist: each
+     * value is printed below its own set's name, with the values that were
+     * found printed although one was not */
+    {
+        static char outbuf[16384];
+        const char *a, *b;
+
+        if (!run_tool_capture(uri, "pquery", false, PMIX_QUERY_PSET_MEMBERSHIP "[pmix.pset.nm=setA]",
+                              PMIX_QUERY_PSET_MEMBERSHIP "[pmix.pset.nm=none]",
+                              PMIX_QUERY_PSET_MEMBERSHIP "[pmix.pset.nm=setB]", outbuf,
+                              sizeof(outbuf))) {
+            report("pquery prints a repeated key with its qualifiers", 0, "could not run pquery");
+        } else {
+            a = strstr(outbuf, "PMIX_QUERY_PSET_MEMBERSHIP[PMIX_PSET_NAME=setA]:");
+            b = strstr(outbuf, "PMIX_QUERY_PSET_MEMBERSHIP[PMIX_PSET_NAME=setB]:");
+            report("pquery prints a repeated key with its qualifiers", NULL != a && NULL != b,
+                   outbuf);
+            report("pquery prints each value to standard output, below its key",
+                   NULL != a && NULL != b && NULL != strstr(a, "1111") &&
+                       strstr(a, "1111") < b && NULL != strstr(b, "2222"),
+                   outbuf);
         }
     }
 
