@@ -96,7 +96,9 @@ pmix_info_cbfunc_t
 
 Returns an array of ``ninfo`` :ref:`pmix_info_t(5) <man5-pmix_info_t>`
 key/value pairs in ``info``. Used to deliver the results of queries such as
-:ref:`PMIx_Query_info(3) <man3-PMIx_Query_info>`. The ``info`` array is owned
+:ref:`PMIx_Query_info(3) <man3-PMIx_Query_info>`, whose man page describes how
+they are arranged (see :ref:`its results <man3-PMIx_Query_info-results>`). The
+``info`` array is owned
 by the library; if ``release_fn`` is non-``NULL`` the recipient may retain the
 array and must call ``release_fn(release_cbdata)`` when done, otherwise it must
 copy any values it needs before returning.

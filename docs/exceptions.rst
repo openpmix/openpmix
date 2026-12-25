@@ -71,6 +71,24 @@ Qualified Values
 OpenPMIx has introduced the concept of ``qualified values`` to allow users to specify a value combined with one or more qualifiers.
 
 
+Layout of query results
+-----------------------
+
+The Standard's text, from its v4.0 release on, has ``PMIx_Query_info`` return
+one ``PMIX_QUERY_RESULTS`` array for each query it is given, beginning with a
+``PMIX_QUERY_QUALIFIERS`` entry if the query had qualifiers. OpenPMIx has never
+done so. Since its first release with a query API (v2.0.0), it has returned one
+array holding the answers to all the queries, each under the key that was asked
+for, and programs and host environments are written to that. OpenPMIx therefore
+keeps that layout, and never returns the two attributes, which remain defined.
+
+What the Standard's layout adds is a way to tell apart the answers to one key
+that several queries ask for with different qualifiers. OpenPMIx returns each of
+those as a ``PMIX_QUALIFIED_VALUE``: the key and its value, followed by the
+qualifiers of the query it answers. See :ref:`PMIx_Query_info(3)
+<man3-PMIx_Query_info-results>`.
+
+
 Scheduler Integration APIs
 --------------------------
 
@@ -1156,7 +1174,9 @@ Attributes
        followed by one or more key-value
        qualifiers to be used when
        subsequently retrieving the primary
-       value
+       value. Also returned by
+       ``PMIx_Query_info`` - see `Layout of
+       query results`_
          
    * - ``PMIX_WDIR_USER_SPECIFIED`` ``pmix.wdir.user``
      - ``(bool)``

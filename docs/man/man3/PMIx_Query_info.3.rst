@@ -124,6 +124,96 @@ As with all non-blocking PMIx APIs, callers of ``PMIx_Query_info_nb`` **must** k
 the ``queries`` array valid until ``cbfunc`` is invoked.
 
 
+.. _man3-PMIx_Query_info-results:
+
+RESULTS
+-------
+
+The answers to all the queries are returned in one array, normally with one
+``pmix_info_t`` per answer: its key is the key that was asked for, and its value
+is the answer. (The description of a key says so where its answer has another
+key, as that of ``PMIX_QUERY_AVAIL_SERVERS`` does.) Find an answer by looking for
+its key. The order of the answers is not specified, and a key that was not found
+has none, so the position of an answer in the array says nothing about which
+query it belongs to.
+
+If two or more queries of one request ask for the same key with **different
+qualifiers**, the key alone would not say which of them an answer belongs to.
+Each answer to such a query is then returned under the key
+``PMIX_QUALIFIED_VALUE``. Its value is a :ref:`pmix_data_array_t(5)
+<man5-pmix_data_array_t>` of ``pmix_info_t``, holding:
+
+* first, the key that was asked for and its value;
+* then the qualifiers of the query, as the caller gave them.
+
+For example, a request with these three queries:
+
+.. code-block:: c
+
+   PMIX_QUERY_CREATE(queries, 3);
+
+   PMIx_Argv_append_nosize(&queries[0].keys, PMIX_QUERY_PSET_MEMBERSHIP);
+   PMIX_QUERY_QUALIFIERS_CREATE(&queries[0], 1);
+   PMIx_Info_load(&queries[0].qualifiers[0], PMIX_PSET_NAME, "A", PMIX_STRING);
+
+   PMIx_Argv_append_nosize(&queries[1].keys, PMIX_QUERY_PSET_MEMBERSHIP);
+   PMIX_QUERY_QUALIFIERS_CREATE(&queries[1], 1);
+   PMIx_Info_load(&queries[1].qualifiers[0], PMIX_PSET_NAME, "B", PMIX_STRING);
+
+   PMIx_Argv_append_nosize(&queries[2].keys, PMIX_QUERY_NUM_PSETS);
+
+returns, in some order:
+
+.. code-block:: text
+
+   PMIX_QUALIFIED_VALUE: { PMIX_QUERY_PSET_MEMBERSHIP: <members of A>,
+                           PMIX_PSET_NAME: "A" }
+   PMIX_QUALIFIED_VALUE: { PMIX_QUERY_PSET_MEMBERSHIP: <members of B>,
+                           PMIX_PSET_NAME: "B" }
+   PMIX_QUERY_NUM_PSETS: 2
+
+and its answers can be read like this:
+
+.. code-block:: c
+
+   for (n = 0; n < nresults; n++) {
+       if (PMIx_Check_key(results[n].key, PMIX_QUALIFIED_VALUE)) {
+           pmix_data_array_t *array = results[n].value.data.darray;
+           pmix_info_t *answer = (pmix_info_t *) array->array;
+           /* answer[0] is the key that was asked for, and its value */
+           for (m = 1; m < array->size; m++) {
+               /* answer[m] is a qualifier of the query: here, the
+                * PMIX_PSET_NAME of the process set */
+           }
+       } else if (PMIx_Check_key(results[n].key, PMIX_QUERY_NUM_PSETS)) {
+           /* results[n].value is the answer */
+       }
+   }
+
+Releasing ``results`` releases the qualified values in it. Each qualifier in one is
+marked as such (see ``PMIx_Info_is_qualifier``).
+
+Every other answer is returned under its own key, including:
+
+* the answer to a key only one query asks for, whatever that query's qualifiers;
+* the answers to a key when all the queries that ask for it have the same
+  qualifiers, in whatever order they are given;
+* the answer to a query with no qualifiers, even if another query asks for the
+  same key with some;
+* the answers to ``PMIX_QUERY_ATTRIBUTE_SUPPORT`` and
+  ``PMIX_QUERY_AVAIL_SERVERS``, which name the functions and servers they are
+  about, and are each given once however many queries ask for them.
+
+Each query whose answers need qualifiers is sent to the server or the host
+environment by itself, with only the keys that need them, one after another, so a request with many of them takes
+that many exchanges to complete.
+
+A program can test at compile time that ``PMIX_CAP_QUERY_QUALIFIED`` is defined
+in ``pmix_version.h``. Releases without it return all of these answers under
+their keys alone. A program that must run with such a release can put the queries
+in separate calls to ``PMIx_Query_info``.
+
+
 DIRECTIVES
 ----------
 
@@ -325,15 +415,11 @@ particular system, selected with a ``PMIX_STORAGE_ID`` qualifier:
 The bandwidth, IOPS, and suggested-transfer-size keys may be further qualified by
 ``PMIX_STORAGE_ACCESS_TYPE`` to select read, write, or read/write access.
 
-The following two keys appear only in returned results and **cannot** be used as
-input to ``PMIx_Query_info`` or ``PMIx_Get``:
-
-* ``PMIX_QUERY_RESULTS`` (pmix_data_array_t*) |mdash| the array of results produced
-  for a given ``pmix_query_t``. When the query carried qualifiers, the first element
-  is a ``PMIX_QUERY_QUALIFIERS`` entry; each remaining element is a ``pmix_info_t``
-  pairing a queried key with its returned value.
-* ``PMIX_QUERY_QUALIFIERS`` (pmix_data_array_t*) |mdash| the qualifiers that were
-  included in the query that produced the accompanying results.
+The PMIx Standard also defines ``PMIX_QUERY_RESULTS`` and
+``PMIX_QUERY_QUALIFIERS``, for grouping the results by query. OpenPMIx has never
+returned either of them; see `RESULTS`_ for what it returns, and
+:doc:`/exceptions`. They **cannot** be used as input to ``PMIx_Query_info`` or
+``PMIx_Get``.
 
 Commonly used **qualifiers**:
 
@@ -389,7 +475,7 @@ delivered to ``cbfunc``. In both cases the possible completion statuses include:
 
 * ``PMIX_SUCCESS`` |mdash| all requested data was found and returned.
 * ``PMIX_ERR_PARTIAL_SUCCESS`` |mdash| only some of the requested data was found;
-  the result array contains an element for each key that returned a value.
+  the result array contains an element for each answer that was found.
 * ``PMIX_ERR_NOT_FOUND`` |mdash| none of the requested data was available.
 * ``PMIX_ERR_NOT_SUPPORTED`` |mdash| the host environment does not support this
   operation.

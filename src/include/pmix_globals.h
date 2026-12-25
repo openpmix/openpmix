@@ -943,6 +943,8 @@ typedef struct {
     pmix_event_t ev;
     pmix_lock_t lock;
     bool host_called;
+    /* something asked for was looked for here, and not found */
+    bool incomplete;
     pmix_status_t status;
     pmix_query_t *queries;
     size_t nqueries;
