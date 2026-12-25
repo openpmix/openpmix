@@ -1083,7 +1083,9 @@ PMIX_EXPORT extern unsigned int pmix_ptl_base_owner_search_test_delay;
 PMIX_EXPORT pmix_status_t pmix_ptl_base_setup_listener(pmix_info_t info[], size_t ninfo);
 PMIX_EXPORT bool pmix_ptl_base_peer_is_earlier(pmix_peer_t *peer, uint8_t major, uint8_t minor,
                                                uint8_t release);
-PMIX_EXPORT void pmix_ptl_base_query_servers(int sd, short args, void *cbdata);
+/* add a PMIX_SERVER_INFO_ARRAY to a list of pmix_kval_t for each server on
+ * this node the caller might connect to. PMIX_ERR_NOT_FOUND if there are none */
+PMIX_EXPORT pmix_status_t pmix_ptl_base_query_servers(pmix_list_t *results);
 PMIX_EXPORT pmix_status_t pmix_ptl_base_parse_uri(const char *evar, char **nspace,
                                                   pmix_rank_t *rank, char **suri);
 /* Split a version string into major, minor and release: each from 0 to

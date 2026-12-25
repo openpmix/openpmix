@@ -63,12 +63,15 @@ individual qualifiers delimited by semi-colons. For example:
 
     $ pquery "PMIX_STORAGE_XFER_SIZE[PMIX_STORAGE_ID=lustre1,lustre2;PMIX_STORAGE_PATH=foo]""
 
+Each value is printed below its key. When the same key is given more than once with
+different qualifiers, the qualifiers are printed with it, in the same form.
+
 
 EXIT STATUS
 -----------
 
 Returns 0 for success, or a non-zero value otherwise. Values returned by the query
-are printed to stdout.
+are printed to stdout, including those returned when others could not be found.
 
 
 EXAMPLES

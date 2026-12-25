@@ -52,6 +52,17 @@ static void relcbfunc(void *cbdata)
     PMIX_RELEASE(cd);
 }
 
+/* the status of a request answered in full by whoever was asked last, if
+ * something it asked for here was not found */
+static pmix_status_t found_status(pmix_query_caddy_t *cd, pmix_status_t status)
+{
+    if (PMIX_SUCCESS != status || !cd->incomplete) {
+        return status;
+    }
+    return (0 < pmix_list_get_size(&cd->results)) ? PMIX_ERR_PARTIAL_SUCCESS
+                                                  : PMIX_ERR_NOT_FOUND;
+}
+
 static void query_cbfunc(struct pmix_peer_t *peer, pmix_ptl_hdr_t *hdr,
                          pmix_buffer_t *buf, void *cbdata)
 {
@@ -72,6 +83,11 @@ static void query_cbfunc(struct pmix_peer_t *peer, pmix_ptl_hdr_t *hdr,
      * leaks the caddy and leaves a blocking caller waiting forever
      * on a wakeup that will never come */
     if (PMIX_BUFFER_IS_EMPTY(buf)) {
+        if (0 < pmix_list_get_size(&cd->results)) {
+            /* some of it was found here */
+            status = PMIX_ERR_PARTIAL_SUCCESS;
+            goto complete;
+        }
         if (NULL != cd->cbfunc) {
             cd->cbfunc(PMIX_ERR_COMM_FAILURE, NULL, 0, cd->cbdata, NULL, NULL);
         }
@@ -88,7 +104,10 @@ static void query_cbfunc(struct pmix_peer_t *peer, pmix_ptl_hdr_t *hdr,
     }
     if (PMIX_SUCCESS != status &&
         PMIX_ERR_PARTIAL_SUCCESS != status) {
-        rc = status;
+        /* it is not the whole answer if some of it was found here */
+        if (0 < pmix_list_get_size(&cd->results)) {
+            status = PMIX_ERR_PARTIAL_SUCCESS;
+        }
         goto complete;
     }
 
@@ -123,6 +142,7 @@ static void query_cbfunc(struct pmix_peer_t *peer, pmix_ptl_hdr_t *hdr,
         }
         PMIX_INFO_FREE(info, ninfo);
     }
+    status = found_status(cd, status);
 
 complete:
     pmix_output_verbose(2, pmix_globals.debug_output,
@@ -227,6 +247,7 @@ static void finalstep(pmix_status_t status, pmix_info_t info[], size_t ninfo, vo
          0 < pmix_list_get_size(&cd->results))) {
         lstat = PMIX_ERR_PARTIAL_SUCCESS;
     }
+    lstat = found_status(cd, lstat);
 
     /* construct the final response */
     if (NULL != cd->cbfunc) {
@@ -331,7 +352,7 @@ void pmix_parse_localquery(int sd, short args, void *cbdata)
     pmix_list_t unresolved;
     pmix_kval_t *kv, *kvnxt;
     pmix_proc_t proc;
-    bool rank_given, nocopy;
+    bool rank_given, nocopy, searched = false;
     pmix_querylist_t *qry;
     /* a server answering for one of its peers answers about that peer */
     pmix_proc_t *me = (NULL != cd->requestor) ? cd->requestor : &pmix_globals.myid;
@@ -453,14 +474,14 @@ void pmix_parse_localquery(int sd, short args, void *cbdata)
             /* check for request to scan the local node for available
              * servers the caller could connect to */
             } else if (0 == strcmp(queries[n].keys[p], PMIX_QUERY_AVAIL_SERVERS)) {
-                /* that handler takes the caddy from here - discard the
-                 * scratch state we built before handing it off, or the
-                 * fetched values and unresolved queries are leaked */
-                cb.key = NULL;
-                PMIX_DESTRUCT(&cb);
-                PMIX_LIST_DESTRUCT(&unresolved);
-                PMIX_THREADSHIFT(cd, pmix_ptl_base_query_servers);
-                return;
+                /* one search answers for the request, however many times
+                 * it asks */
+                if (!searched) {
+                    searched = true;
+                    if (PMIX_SUCCESS != pmix_ptl_base_query_servers(&cd->results)) {
+                        cd->incomplete = true;
+                    }
+                }
 
             } else {
                 rc = PMIX_ERR_NOT_FOUND;
@@ -506,7 +527,7 @@ void pmix_parse_localquery(int sd, short args, void *cbdata)
     if (0 == pmix_list_get_size(&unresolved)) {
         /* if we get here, then all queries were locally
          * resolved, so construct the results for return */
-        cd->status = PMIX_SUCCESS;
+        cd->status = found_status(cd, PMIX_SUCCESS);
         cd->ninfo = pmix_list_get_size(&cd->results);
         if (0 < cd->ninfo) {
             PMIX_INFO_CREATE(cd->info, cd->ninfo);
@@ -666,6 +687,448 @@ static pmix_status_t query_abi_pre_init(pmix_query_t queries[], size_t nqueries,
     return PMIX_SUCCESS;
 }
 
+/* A request in which several queries ask for the same key, each with
+ * qualifiers of its own. The answers come back as a list of key-value
+ * pairs with nothing in it to say which query each belongs to - neither a
+ * host nor a server names the query it is answering - so those queries are
+ * asked apart, one after another, and each answer is returned with the
+ * qualifiers of its query as a PMIX_QUALIFIED_VALUE. Everything else in
+ * the request is asked together, and its answers are returned as they
+ * are. Only one of them is outstanding at a time, so nothing here is
+ * touched by two threads at once */
+typedef struct {
+    pmix_object_t super;
+    /* what is asked together - given to its request, and then NULL */
+    pmix_query_t *together;
+    size_t ntogether;
+    /* what is asked apart, and the next of it to ask */
+    pmix_query_t *apart;
+    size_t napart;
+    size_t next;
+    /* the query being answered - NULL while it is those asked together */
+    pmix_query_t *asked;
+    /* the first error returned */
+    pmix_status_t status;
+    pmix_list_t results;
+    pmix_info_t *info;
+    size_t ninfo;
+    pmix_info_cbfunc_t cbfunc;
+    void *cbdata;
+} pmix_query_split_t;
+
+static void spcon(pmix_query_split_t *p)
+{
+    p->together = NULL;
+    p->ntogether = 0;
+    p->apart = NULL;
+    p->napart = 0;
+    p->next = 0;
+    p->asked = NULL;
+    p->status = PMIX_SUCCESS;
+    PMIX_CONSTRUCT(&p->results, pmix_list_t);
+    p->info = NULL;
+    p->ninfo = 0;
+    p->cbfunc = NULL;
+    p->cbdata = NULL;
+}
+/* PMIX_QUERY_FREE leaves an array holding no queries allocated */
+static void free_queries(pmix_query_t *queries, size_t nqueries)
+{
+    size_t n;
+
+    for (n = 0; NULL != queries && n < nqueries; n++) {
+        PMIX_QUERY_DESTRUCT(&queries[n]);
+    }
+    free(queries);
+}
+static void spdes(pmix_query_split_t *p)
+{
+    free_queries(p->together, p->ntogether);
+    free_queries(p->apart, p->napart);
+    PMIX_LIST_DESTRUCT(&p->results);
+    PMIX_INFO_FREE(p->info, p->ninfo);
+}
+static PMIX_CLASS_INSTANCE(pmix_query_split_t, pmix_object_t, spcon, spdes);
+
+/* one key of one query */
+typedef struct {
+    const char *key;
+    size_t query;
+    size_t pos;     // among all the keys of the request
+} asked_key_t;
+
+static int cmp_asked(const void *a, const void *b)
+{
+    return strcmp(((const asked_key_t *) a)->key, ((const asked_key_t *) b)->key);
+}
+
+static bool holds_quals(const pmix_query_t *a, const pmix_query_t *b)
+{
+    size_t n, m;
+
+    for (n = 0; n < b->nqual; n++) {
+        for (m = 0; m < a->nqual; m++) {
+            if (PMIx_Check_key(a->qualifiers[m].key, b->qualifiers[n].key) &&
+                PMIX_EQUAL == PMIx_Value_compare(&a->qualifiers[m].value,
+                                                 &b->qualifiers[n].value)) {
+                break;
+            }
+        }
+        if (m == a->nqual) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* the same qualifiers, in whatever order */
+static bool same_quals(const pmix_query_t *a, const pmix_query_t *b)
+{
+    return a->nqual == b->nqual && holds_quals(a, b) && holds_quals(b, a);
+}
+
+/* Find the keys to be asked apart: those of a query with qualifiers that
+ * another query asks for with different ones, or with none. Returns NULL
+ * if there are none, else a flag for each key of the request, in order.
+ *
+ * Two keys never are, for a request is given each of their answers once
+ * however many of its queries ask, and each says what it is about:
+ * PMIX_QUERY_ATTRIBUTE_SUPPORT, whose answers name the functions they
+ * describe, and PMIX_QUERY_AVAIL_SERVERS, which takes no qualifiers and
+ * whose answers each name a server */
+static bool answers_once(const char *key)
+{
+    return 0 == strcmp(key, PMIX_QUERY_ATTRIBUTE_SUPPORT) ||
+           0 == strcmp(key, PMIX_QUERY_AVAIL_SERVERS);
+}
+
+static bool *find_apart(const pmix_query_t *queries, size_t nqueries, pmix_status_t *status)
+{
+    asked_key_t *asked;
+    bool *apart, any = false, differ;
+    size_t n, m, p, nkeys = 0;
+
+    *status = PMIX_SUCCESS;
+    if (1 == nqueries) {
+        return NULL;
+    }
+    for (n = 0; n < nqueries; n++) {
+        nkeys += PMIx_Argv_count(queries[n].keys);
+    }
+    asked = (asked_key_t *) calloc(nkeys, sizeof(asked_key_t));
+    apart = (bool *) calloc(nkeys, sizeof(bool));
+    if (NULL == asked || NULL == apart) {
+        free(asked);
+        free(apart);
+        *status = PMIX_ERR_NOMEM;
+        return NULL;
+    }
+    m = 0;
+    for (n = 0; n < nqueries; n++) {
+        for (p = 0; NULL != queries[n].keys[p]; p++) {
+            asked[m].key = queries[n].keys[p];
+            asked[m].query = n;
+            asked[m].pos = m;
+            ++m;
+        }
+    }
+    /* bring the requests for each key together */
+    qsort(asked, nkeys, sizeof(asked_key_t), cmp_asked);
+    for (n = 0; n < nkeys; n = m) {
+        differ = false;
+        for (m = n + 1; m < nkeys && 0 == strcmp(asked[n].key, asked[m].key); m++) {
+            if (!differ && !same_quals(&queries[asked[n].query], &queries[asked[m].query])) {
+                differ = true;
+            }
+        }
+        if (!differ || answers_once(asked[n].key)) {
+            continue;
+        }
+        for (p = n; p < m; p++) {
+            if (0 < queries[asked[p].query].nqual) {
+                apart[asked[p].pos] = true;
+                any = true;
+            }
+        }
+    }
+    free(asked);
+    if (!any) {
+        free(apart);
+        return NULL;
+    }
+    return apart;
+}
+
+/* add a query of these keys, with the qualifiers of the one they are from */
+static pmix_status_t add_query(pmix_query_t *array, size_t *num, const pmix_query_t *src,
+                               const bool *apart, bool want)
+{
+    pmix_query_t *q = &array[*num];
+    pmix_status_t rc;
+    size_t n;
+
+    for (n = 0; NULL != src->keys[n]; n++) {
+        if (NULL != apart && want != apart[n]) {
+            continue;
+        }
+        rc = PMIx_Argv_append_nosize(&q->keys, src->keys[n]);
+        if (PMIX_SUCCESS != rc) {
+            PMIx_Argv_free(q->keys);
+            q->keys = NULL;
+            return rc;
+        }
+    }
+    if (NULL == q->keys) {
+        return PMIX_SUCCESS;
+    }
+    /* it is in the array from here on, and released with it */
+    ++(*num);
+    if (0 < src->nqual) {
+        PMIX_INFO_CREATE(q->qualifiers, src->nqual);
+        if (NULL == q->qualifiers) {
+            return PMIX_ERR_NOMEM;
+        }
+        q->nqual = src->nqual;
+        for (n = 0; n < src->nqual; n++) {
+            rc = PMIx_Info_xfer(&q->qualifiers[n], &src->qualifiers[n]);
+            if (PMIX_SUCCESS != rc) {
+                return rc;
+            }
+        }
+    }
+    return PMIX_SUCCESS;
+}
+
+/* add the answer to a query asked apart, with the query's qualifiers. One
+ * the host qualified itself is left as the host gave it */
+static pmix_status_t add_answer(pmix_query_split_t *sp, const pmix_info_t *info)
+{
+    pmix_data_array_t *darray;
+    pmix_info_t *iptr;
+    pmix_kval_t *kv;
+    pmix_status_t rc;
+    size_t n;
+
+    if (NULL == sp->asked || PMIx_Check_key(info->key, PMIX_QUALIFIED_VALUE)) {
+        PMIX_KVAL_NEW(kv, info->key);
+        if (NULL == kv || NULL == kv->value) {
+            rc = PMIX_ERR_NOMEM;
+            goto error;
+        }
+        rc = PMIx_Value_xfer(kv->value, &info->value);
+        if (PMIX_SUCCESS != rc) {
+            goto error;
+        }
+        pmix_list_append(&sp->results, &kv->super);
+        return PMIX_SUCCESS;
+    }
+
+    PMIX_KVAL_NEW(kv, PMIX_QUALIFIED_VALUE);
+    if (NULL == kv || NULL == kv->value) {
+        rc = PMIX_ERR_NOMEM;
+        goto error;
+    }
+    PMIX_DATA_ARRAY_CREATE(darray, 1 + sp->asked->nqual, PMIX_INFO);
+    if (NULL == darray || NULL == darray->array) {
+        PMIX_DATA_ARRAY_FREE(darray);
+        rc = PMIX_ERR_NOMEM;
+        goto error;
+    }
+    kv->value->type = PMIX_DATA_ARRAY;
+    kv->value->data.darray = darray;
+    iptr = (pmix_info_t *) darray->array;
+    rc = PMIx_Info_xfer(&iptr[0], info);
+    for (n = 0; PMIX_SUCCESS == rc && n < sp->asked->nqual; n++) {
+        /* the value is copied, and not the caller's flags: an info marked
+         * persistent only points at the caller's data, which need not
+         * outlive the call */
+        PMIX_LOAD_KEY(iptr[n + 1].key, sp->asked->qualifiers[n].key);
+        rc = PMIx_Value_xfer(&iptr[n + 1].value, &sp->asked->qualifiers[n].value);
+        PMIX_INFO_SET_QUALIFIER(&iptr[n + 1]);
+    }
+    if (PMIX_SUCCESS != rc) {
+        goto error;
+    }
+    pmix_list_append(&sp->results, &kv->super);
+    return PMIX_SUCCESS;
+
+error:
+    if (NULL != kv) {
+        PMIX_RELEASE(kv);
+    }
+    return rc;
+}
+
+static void split_relcb(void *cbdata)
+{
+    pmix_query_split_t *sp = (pmix_query_split_t *) cbdata;
+
+    PMIX_RELEASE(sp);
+}
+
+/* everything has been asked - return what was found. As for a request
+ * asked whole, an error is the answer only if nothing was */
+static void split_complete(pmix_query_split_t *sp)
+{
+    pmix_status_t rc, status = sp->status;
+    pmix_kval_t *kv;
+    size_t n = 0;
+
+    if (NULL == sp->cbfunc) {
+        PMIX_RELEASE(sp);
+        return;
+    }
+    sp->ninfo = pmix_list_get_size(&sp->results);
+    if (0 < sp->ninfo) {
+        if (PMIX_SUCCESS != status) {
+            status = PMIX_ERR_PARTIAL_SUCCESS;
+        }
+        PMIX_INFO_CREATE(sp->info, sp->ninfo);
+        if (NULL == sp->info) {
+            sp->ninfo = 0;
+            status = PMIX_ERR_NOMEM;
+        } else {
+            PMIX_LIST_FOREACH(kv, &sp->results, pmix_kval_t) {
+                PMIX_LOAD_KEY(sp->info[n].key, kv->key);
+                rc = PMIx_Value_xfer(&sp->info[n].value, kv->value);
+                if (PMIX_SUCCESS != rc) {
+                    PMIX_INFO_FREE(sp->info, sp->ninfo);
+                    sp->ninfo = 0;
+                    status = rc;
+                    break;
+                }
+                ++n;
+            }
+        }
+    }
+    sp->cbfunc(status, sp->info, sp->ninfo, sp->cbdata, split_relcb, sp);
+}
+
+static void split_answered(pmix_status_t status, pmix_info_t info[], size_t ninfo, void *cbdata,
+                           pmix_release_cbfunc_t release_fn, void *release_cbdata);
+
+/* ask the next of them. Returns false if there is nothing more to ask */
+static bool ask_next(pmix_query_split_t *sp)
+{
+    pmix_query_caddy_t *cd;
+    pmix_status_t rc;
+
+    if (NULL == sp->together && sp->next == sp->napart) {
+        return false;
+    }
+    if (pmix_atomic_check_bool(&pmix_globals.progress_thread_stopped)) {
+        rc = PMIX_ERR_NOT_AVAILABLE;
+        goto error;
+    }
+    cd = PMIX_NEW(pmix_query_caddy_t);
+    if (NULL == cd) {
+        rc = PMIX_ERR_NOMEM;
+        goto error;
+    }
+    if (NULL != sp->together) {
+        cd->queries = sp->together;
+        cd->nqueries = sp->ntogether;
+        sp->together = NULL;
+        sp->ntogether = 0;
+        sp->asked = NULL;
+    } else {
+        /* the parser changes the queries it is given, and this one's
+         * qualifiers are needed for its answers */
+        sp->asked = &sp->apart[sp->next];
+        ++sp->next;
+        PMIX_QUERY_CREATE(cd->queries, 1);
+        if (NULL == cd->queries) {
+            rc = PMIX_ERR_NOMEM;
+        } else {
+            rc = add_query(cd->queries, &cd->nqueries, sp->asked, NULL, true);
+            /* it is one query whether or not it could be filled */
+            cd->nqueries = 1;
+        }
+        if (PMIX_SUCCESS != rc) {
+            PMIX_RELEASE(cd);
+            goto error;
+        }
+    }
+    cd->cbfunc = split_answered;
+    cd->cbdata = sp;
+    PMIX_THREADSHIFT(cd, pmix_parse_localquery);
+    return true;
+
+error:
+    /* the rest would fare no better */
+    if (PMIX_SUCCESS == sp->status) {
+        sp->status = rc;
+    }
+    return false;
+}
+
+static void split_answered(pmix_status_t status, pmix_info_t info[], size_t ninfo, void *cbdata,
+                           pmix_release_cbfunc_t release_fn, void *release_cbdata)
+{
+    pmix_query_split_t *sp = (pmix_query_split_t *) cbdata;
+    pmix_status_t rc;
+    size_t n;
+
+    PMIX_ACQUIRE_OBJECT(sp);
+    if (PMIX_SUCCESS == sp->status) {
+        sp->status = status;
+    }
+    for (n = 0; n < ninfo; n++) {
+        rc = add_answer(sp, &info[n]);
+        if (PMIX_SUCCESS != rc && PMIX_SUCCESS == sp->status) {
+            sp->status = rc;
+        }
+    }
+    if (NULL != release_fn) {
+        release_fn(release_cbdata);
+    }
+    if (!ask_next(sp)) {
+        split_complete(sp);
+    }
+}
+
+/* Ask a request in parts - see pmix_query_split_t */
+static pmix_status_t ask_split(const pmix_query_t *queries, size_t nqueries, const bool *apart,
+                               pmix_info_cbfunc_t cbfunc, void *cbdata)
+{
+    pmix_query_split_t *sp;
+    pmix_status_t rc = PMIX_SUCCESS;
+    size_t n, pos = 0;
+
+    sp = PMIX_NEW(pmix_query_split_t);
+    if (NULL == sp) {
+        return PMIX_ERR_NOMEM;
+    }
+    PMIX_QUERY_CREATE(sp->together, nqueries);
+    PMIX_QUERY_CREATE(sp->apart, nqueries);
+    if (NULL == sp->together || NULL == sp->apart) {
+        rc = PMIX_ERR_NOMEM;
+    }
+    for (n = 0; PMIX_SUCCESS == rc && n < nqueries; n++) {
+        rc = add_query(sp->together, &sp->ntogether, &queries[n], &apart[pos], false);
+        if (PMIX_SUCCESS == rc) {
+            rc = add_query(sp->apart, &sp->napart, &queries[n], &apart[pos], true);
+        }
+        pos += PMIx_Argv_count(queries[n].keys);
+    }
+    if (PMIX_SUCCESS != rc) {
+        PMIX_RELEASE(sp);
+        return rc;
+    }
+    if (0 == sp->ntogether) {
+        free_queries(sp->together, 0);
+        sp->together = NULL;
+    }
+    sp->cbfunc = cbfunc;
+    sp->cbdata = cbdata;
+    if (!ask_next(sp)) {
+        /* nothing was asked, so nobody is called back */
+        rc = sp->status;
+        PMIX_RELEASE(sp);
+    }
+    return rc;
+}
+
 PMIX_EXPORT pmix_status_t PMIx_Query_info(pmix_query_t queries[], size_t nqueries,
                                           pmix_info_t **results, size_t *nresults)
 {
@@ -724,6 +1187,8 @@ PMIX_EXPORT pmix_status_t PMIx_Query_info_nb(pmix_query_t queries[], size_t nque
 
 {
     pmix_query_caddy_t *cd;
+    pmix_status_t rc;
+    bool *apart;
     size_t n, p;
 
     pmix_output_verbose(2, pmix_globals.debug_output,
@@ -779,6 +1244,18 @@ PMIX_EXPORT pmix_status_t PMIx_Query_info_nb(pmix_query_t queries[], size_t nque
                 }
             }
         }
+    }
+
+    /* a key several queries ask for, each with its own qualifiers, has
+     * its answers returned as qualified values */
+    apart = find_apart(queries, nqueries, &rc);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    if (NULL != apart) {
+        rc = ask_split(queries, nqueries, apart, cbfunc, cbdata);
+        free(apart);
+        return rc;
     }
 
     /* we get here if a refresh isn't required - need to
