@@ -46,7 +46,10 @@ typedef pmix_status_t (*pmix_pstat_base_module_init_fn_t)(void);
 
 /* The answer to a query, on the progress thread. The results belong to
  * the function, and there may be none. PMIX_ERR_PARTIAL_SUCCESS comes with
- * results, and says there was more to report than one answer may hold */
+ * results, and says there was more to report than one answer may hold.
+ * PMIX_OPERATION_SUCCEEDED comes with the first sample of a repeating
+ * monitor that was cancelled, or whose requester left, while it was taken:
+ * there will be no more */
 typedef void (*pmix_pstat_base_cbfunc_t)(pmix_status_t status, pmix_info_t *results,
                                          size_t nresults, void *cbdata);
 
