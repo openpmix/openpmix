@@ -490,7 +490,7 @@ pmix_status_t pmix_ptl_base_connect(struct sockaddr_storage *addr,
     /* the reason a failure here gives - none yet */
     pmix_ptl_base.last_connect_errno = 0;
     bounded = pmix_ptl_base_connect_left(&limit);
-    gettimeofday(&start, NULL);
+    pmix_ptl_base_monotime(&start);
 
     /* Create the new socket */
     sd = socket(addr->ss_family, SOCK_STREAM | PMIX_SOCK_CLOEXEC, 0);
@@ -528,7 +528,7 @@ pmix_status_t pmix_ptl_base_connect(struct sockaddr_storage *addr,
                 /* the server is there but busy: give it a moment - within
                  * the connect's bound */
                 pmix_ptl_base_connect_backoff(retries + 1, &tv);
-                gettimeofday(&now, NULL);
+                pmix_ptl_base_monotime(&now);
                 elapsed_ms = (now.tv_sec - start.tv_sec) * 1000L +
                              (now.tv_usec - start.tv_usec) / 1000L;
                 if (bounded && elapsed_ms + tv.tv_sec * 1000L + tv.tv_usec / 1000L >=
