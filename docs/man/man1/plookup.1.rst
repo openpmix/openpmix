@@ -11,7 +11,7 @@ plookup |mdash| lookup the value of keys posted using the ``PMIx_Publish`` API
 SYNOPSIS
 --------
 
-``plookup [options] <KEY1>,<KEY2>,...``
+``plookup [options] <KEY1> <KEY2> ...``
 
 
 DESCRIPTION
@@ -50,7 +50,7 @@ OPTIONS
 EXIT STATUS
 -----------
 
-Returns 0 upon success, or else a non-zero error code. Prints any returned values to stdout.
+Returns 0 upon success, or else a non-zero error code. Prints any returned values to stderr.
 
 
 EXAMPLES

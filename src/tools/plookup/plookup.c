@@ -98,7 +98,7 @@ static struct option plkoptions[] = {
 
     PMIX_OPTION_DEFINE(PMIX_CLI_PID, PMIX_ARG_REQD),
     PMIX_OPTION_DEFINE(PMIX_CLI_TMPDIR, PMIX_ARG_REQD),
-    PMIX_OPTION_DEFINE(PMIX_CLI_WAIT, PMIX_ARG_REQD),
+    PMIX_OPTION_DEFINE(PMIX_CLI_WAIT, PMIX_ARG_NONE),
     PMIX_OPTION_DEFINE(PMIX_CLI_TIMEOUT, PMIX_ARG_REQD),
 
     PMIX_OPTION_END
@@ -113,7 +113,7 @@ int main(int argc, char **argv)
     mylock_t mylock;
     pmix_pdata_t *pdata = NULL;
     size_t ndata;
-    int count, timeout;
+    int count, timeout, nwait;
     pmix_cli_result_t results;
     pmix_cli_item_t *opt;
     char *ans, *shown;
@@ -288,7 +288,9 @@ int main(int argc, char **argv)
     /* setup any info for the lookup */
     if (0 < ninfo) {
         PMIX_INFO_CREATE(info, ninfo);
-        PMIX_INFO_LOAD(&info[0], PMIX_WAIT, NULL, PMIX_BOOL);
+        /* the number of keys to wait for - zero is all of them */
+        nwait = 0;
+        PMIX_INFO_LOAD(&info[0], PMIX_WAIT, &nwait, PMIX_INT);
         if (1 < ninfo) {
             opt = pmix_cmd_line_get_param(&results, PMIX_CLI_TIMEOUT);
             timeout = strtoul(opt->values[0], NULL, 10);

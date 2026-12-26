@@ -54,7 +54,10 @@ OPTIONS
 
 * ``--tmpdir <arg0>``: Set the root for the session directory tree
 
-* ``--range <arg0>``: Range of event to be sent. If not provided, the request will default to the ``PMIX_GLOBAL`` range
+* ``--range <arg0>``: Range of event to be sent, given as the numerical value of a
+  :ref:`pmix_data_range_t(5) <man5-pmix_data_range_t>` constant. If not provided,
+  the event is sent with the ``PMIX_RANGE_GLOBAL`` range. Anything else is an
+  error, and no event is sent
 
 
 EXIT STATUS
