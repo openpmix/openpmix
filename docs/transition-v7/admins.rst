@@ -34,7 +34,8 @@ must be built against the PMIx release it runs with.
 
 **Build requirements changed:**
 
-* hwloc 2.1.0 or later (v5.0 took 1.11);
+* hwloc 2.1.0 or later (v5.0 took 1.11). 2.14.0 or later is
+  recommended: it fixes a crash in reading some topology XML files;
 * libevent only - support for libev is gone, along with
   ``--with-libev``;
 * a C11 compiler with atomics; ``--enable-c11-atomics`` and
@@ -334,8 +335,9 @@ New and changed parameters
        lacks a direction: it asks for nothing the build does not have.
    * - ``ptl_base_server_access``
      - none
-     - Servers besides one's own user's and root's that a client or
-       tool will talk to.
+     - Servers besides one's own user's that a client or tool will
+       talk to. Root's are among them only if this names root, or
+       ``PMIX_SERVER_UID`` names uid 0.
    * - ``ptl_base_tmpdir_check``
      - ``refuse``
      - What a server does with a temporary directory - or, as root, a
