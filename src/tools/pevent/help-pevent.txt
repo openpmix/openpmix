@@ -53,7 +53,8 @@ Inject PMIx events
    --num-connect-retries <arg0>      Max number of times to try to connect
    --tmpdir <arg0>                   Set the root for the session directory tree
 
-   --range <arg0>                    Range of event to be sent
+   --range <arg0>                    Range of event to be sent, as the number of a pmix_data_range_t
+                                     constant (default: PMIX_RANGE_GLOBAL)
 
 The provided event can be either an integer status code (e.g., -31) or
 the string name of a status code (e.g., "PMIX_EVENT_NODE_DOWN")
@@ -73,7 +74,8 @@ PID of the daemon to which we should connect (int => PID or file:<file>
 for file containing the PID
 #
 [range]
-Range (pmix_range_t) of event to be sent
+Range of event to be sent, as the number of a pmix_data_range_t constant.
+The default is PMIX_RANGE_GLOBAL
 #
 [tmpdir]
 Set the root for the session directory tree
