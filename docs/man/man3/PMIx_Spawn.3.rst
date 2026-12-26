@@ -94,8 +94,8 @@ OUTPUT PARAMETERS
 
 * ``nspace`` (blocking form): A ``pmix_nspace_t`` (a fixed-size character array of
   at least ``PMIX_MAX_NSLEN + 1`` bytes) into which the namespace of the spawned
-  processes is copied on success. The buffer is cleared on entry, so it is empty
-  on any error return. The library does not allocate this storage: a caller that
+  job is copied on success. The buffer is cleared on entry, so it is empty on
+  any error return. The library does not allocate this storage: a caller that
   wants the namespace supplies the buffer. A ``NULL`` value indicates that the
   caller does not wish to have the namespace returned.
 
