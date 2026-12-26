@@ -30,7 +30,7 @@
 [usage]
 %s (%s) %s
 
-Usage: %s [OPTION] <KEY1>,<KEY2>,...
+Usage: %s [OPTION] <KEY1> <KEY2> ...
 PMIx Lookup tool
 
 

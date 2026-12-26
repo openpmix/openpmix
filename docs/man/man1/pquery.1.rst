@@ -11,7 +11,7 @@ pquery |mdash| query information from the host environment
 SYNOPSIS
 --------
 
-``pquery [options] <KEY1>,<KEY2>,...``
+``pquery [options] <KEY1> <KEY2> ...``
 
 
 DESCRIPTION

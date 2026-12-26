@@ -73,6 +73,7 @@ my %bin = (
     pquery    => "$tdir/pquery/pquery",
     palloc    => "$tdir/palloc/palloc",
     pctrl     => "$tdir/pctrl/pctrl",
+    pevent    => "$tdir/pevent/pevent",
 );
 foreach my $name (sort keys %bin) {
     unless (-x $bin{$name}) {
@@ -169,6 +170,13 @@ foreach my $rank ("", "x", "1x", "-1", " 1", "**", "99999999999") {
     $fails += run("pctrl --targets with rank \"$rank\"",
                   [$bin{pctrl}, "--pset", "ocean", "--targets", "job:$rank"],
                   1, qr/is not a rank/);
+}
+
+# a range is the number of one, and is checked before pevent connects
+foreach my $range ("x", "5x", "-1", "8", "261") {
+    $fails += run("pevent --range \"$range\"",
+                  [$bin{pevent}, "--range", $range, "PMIX_EVENT_NODE_DOWN"],
+                  1, qr/is not the number of a pmix_data_range_t/);
 }
 
 # palloc checks its options before it connects to anything. There is no
