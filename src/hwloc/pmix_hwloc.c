@@ -1258,16 +1258,123 @@ static bool xml_type_is_indexed(const char *p, const char *end)
             0 == strncasecmp(p, "nu", 2) || 0 == strncasecmp(p, "no", 2));
 }
 
+/* Whether a type attribute is that of an I/O or Misc object, as hwloc writes
+ * it. Those have no sets of CPUs and nodes; every other object does. */
+static bool xml_type_has_no_sets(const char *p, const char *end)
+{
+    static const char *const types[] = {"Misc", "Bridge", "PCIDev", "OSDev"};
+    size_t n, len = end - p;
+
+    for (n = 0; n < sizeof(types) / sizeof(types[0]); n++) {
+        if (len == strlen(types[n]) && 0 == strncmp(p, types[n], len)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The name of an attribute as hwloc's own reader takes it: lower-case
+ * letters and underscores, with the '=' and the quote right behind. p is
+ * where the previous attribute ended. Returns NULL for any other form, at
+ * which that reader stops and leaves out the rest of the element's
+ * attributes. */
+static const char *xml_plain_name(const char *p, const char *quote)
+{
+    size_t len;
+
+    while (xml_space(*p)) {
+        ++p;
+    }
+    len = strspn(p, "abcdefghijklmnopqrstuvwxyz_");
+    return ('=' == p[len] && quote == p + len + 1) ? p : NULL;
+}
+
+/* Whether hwloc's own reader knows every character reference in a value. It
+ * stops at one it does not know, as above. */
+static bool xml_plain_value(const char *p, const char *end)
+{
+    static const char *const refs[] = {"&#10;", "&#13;", "&#9;", "&quot;", "&lt;", "&gt;", "&amp;"};
+    size_t n;
+
+    while (NULL != (p = memchr(p, '&', end - p))) {
+        for (n = 0; n < sizeof(refs) / sizeof(refs[0]); n++) {
+            if (0 == strncmp(p, refs[n], strlen(refs[n]))) {
+                break;
+            }
+        }
+        if (sizeof(refs) / sizeof(refs[0]) == n) {
+            return false;
+        }
+        ++p;
+    }
+    return true;
+}
+
+/* The attributes an object can be required to have */
+#define PMIX_XML_OS_INDEX         0x01
+#define PMIX_XML_CPUSET           0x02
+#define PMIX_XML_COMPLETE_CPUSET  0x04
+#define PMIX_XML_NODESET          0x08
+#define PMIX_XML_COMPLETE_NODESET 0x10
+
+static unsigned int xml_required_attr(const char *name, size_t len)
+{
+    static const struct {
+        const char *name;
+        unsigned int flag;
+    } attrs[] = {{"os_index", PMIX_XML_OS_INDEX},
+                 {"cpuset", PMIX_XML_CPUSET},
+                 {"complete_cpuset", PMIX_XML_COMPLETE_CPUSET},
+                 {"nodeset", PMIX_XML_NODESET},
+                 {"complete_nodeset", PMIX_XML_COMPLETE_NODESET}};
+    size_t n;
+
+    for (n = 0; n < sizeof(attrs) / sizeof(attrs[0]); n++) {
+        if (len == strlen(attrs[n].name) && 0 == strncmp(name, attrs[n].name, len)) {
+            return attrs[n].flag;
+        }
+    }
+    return 0;
+}
+
+/* Whether an object has the attributes hwloc gives it on export. The index
+ * of a PU or a NUMA node sizes the topology's sets. Every object but an I/O
+ * or Misc one has a cpuset, and a NUMA node or a memory-side cache a
+ * nodeset. A set comes with its complete one, and a nodeset with a cpuset. */
+static bool xml_object_ok(unsigned int has, bool indexed, bool memory, bool no_sets)
+{
+    if (indexed && !(has & PMIX_XML_OS_INDEX)) {
+        return false;
+    }
+    if (!(has & PMIX_XML_CPUSET) != !(has & PMIX_XML_COMPLETE_CPUSET) ||
+        !(has & PMIX_XML_NODESET) != !(has & PMIX_XML_COMPLETE_NODESET)) {
+        return false;
+    }
+    if (!(has & PMIX_XML_CPUSET)) {
+        return (no_sets && !(has & PMIX_XML_NODESET));
+    }
+    return (!memory || (has & PMIX_XML_NODESET));
+}
+
 /* An element, from the character after its '<' to its '>'. Only a double
  * quote can begin a value, as hwloc's own reader has it. The object count
  * of a distances section is a plain number in range, and so is the index
- * of a PU or a NUMA node, which has to be there: the topology's sets are
- * as large as those indices. */
+ * of a PU or a NUMA node: the topology's sets are as large as those
+ * indices. An object also has the attributes hwloc gives it, where both
+ * of hwloc's readers see them; the one that uses libxml2 passes over an
+ * empty value. */
 static bool xml_attributes_ok(const char *start, const char *end)
 {
-    const char *p = start, *name, *value;
-    bool indexed = false, index_ok = true, has_index = false;
+    const char *p, *name, *value, *prev, *plain;
+    bool indexed = false, memory = false, index_ok = true, typed = false, no_sets = true;
+    bool readable = true;
+    unsigned int has = 0;
 
+    /* past the element's name; one that begins with a quote or '=' has none */
+    for (prev = start; prev < end && !xml_space(*prev) && '"' != *prev && '=' != *prev; prev++) {
+        continue;
+    }
+    p = start;
     while (p < end) {
         if ('"' != *p) {
             if ('\'' == *p) {
@@ -1276,12 +1383,13 @@ static bool xml_attributes_ok(const char *start, const char *end)
             ++p;
             continue;
         }
+        plain = xml_plain_name(prev, p);
         /* back from the quote to the end of the name */
         name = p;
         while (name > start && xml_space(name[-1])) {
             --name;
         }
-        if ('=' != name[-1]) {
+        if (name == start || '=' != name[-1]) {
             return false;
         }
         --name;
@@ -1298,21 +1406,34 @@ static bool xml_attributes_ok(const char *start, const char *end)
                 return false;
             }
         } else if (xml_name_is(start, name, "os_index")) {
-            has_index = true;
             index_ok = index_ok && xml_number_ok(value, p, max_cpu_index);
         } else if (xml_name_is(start, name, "type")) {
-            indexed = indexed || xml_type_is_indexed(value, p);
+            typed = true;
+            no_sets = no_sets && xml_type_has_no_sets(value, p);
+            if (xml_type_is_indexed(value, p)) {
+                indexed = true;
+                memory = memory || 0 != strncasecmp(value, "pu", 2);
+            } else if (0 == strncasecmp(value, "me", 2)) {
+                memory = true;
+            }
         }
-        ++p;
+        readable = readable && NULL != plain && xml_plain_value(value, p);
+        if (readable && p > value) {
+            has |= xml_required_attr(plain, name - plain);
+        }
+        prev = ++p;
     }
-    if (!indexed) {
-        return true;
+    if (indexed && !index_ok) {
+        return false;
     }
-    /* other elements name a type with no index, a distances section one */
+    /* other elements name a type too, a distances section one */
     for (name = start; name < end && !xml_space(*name); name++) {
         continue;
     }
-    return (index_ok && (has_index || !xml_name_is(start, name, "object")));
+    if (!xml_name_is(start, name, "object")) {
+        return true;
+    }
+    return xml_object_ok(has, indexed, memory, typed && no_sets);
 }
 
 bool pmix_hwloc_xml_ok(const char *xml, size_t len)
