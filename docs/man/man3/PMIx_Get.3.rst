@@ -287,6 +287,18 @@ for it, subject to ``PMIX_TIMEOUT``, unless ``PMIX_OPTIONAL`` or
 only, and a key posted with ``PMIx_Put`` is never found that way.
 
 
+MEMBERS OF A GROUP
+------------------
+
+A member of a group may name another member by the group: the group identifier as
+the namespace of ``proc``, and as its rank the member's position in the group's
+membership, counting from zero (see
+:ref:`PMIx_Group_construct(3) <man3-PMIx_Group_construct>`). The data returned is
+that member's. Only a member may do so; any other process is refused with
+``PMIX_ERR_NOT_A_MEMBER``. ``proc`` must name one member:
+``PMIX_RANK_WILDCARD`` cannot be used with a group identifier here.
+
+
 RESERVED KEYS
 -------------
 
@@ -368,7 +380,10 @@ available:
   domain-name hostnames are being retained.
 * ``PMIX_NODEID`` (uint32_t) |mdash| node identifier where the specified process
   is located. Asked with ``PMIX_RANK_WILDCARD``, or with a ``NULL`` ``proc``, it
-  returns the caller's own node identifier.
+  returns the caller's own node identifier. With ``PMIX_HOSTNAME`` in the
+  ``info`` array it returns the identifier of the node of that name; likewise,
+  ``PMIX_HOSTNAME`` asked for with ``PMIX_NODEID`` in the ``info`` array returns
+  the name of that node.
 * ``PMIX_CLUSTER_ID`` (char*) |mdash| string name of the cluster on which the
   process is executing.
 * ``PMIX_NODE_LIST`` (char*) |mdash| comma-delimited list of nodes running
@@ -410,6 +425,8 @@ available:
   directory assigned to the namespace.
 * ``PMIX_PROCDIR`` (char*) |mdash| sub-directory of the namespace directory
   assigned to the process.
+* ``PMIX_TDIR_RMCLEAN`` (bool) |mdash| true if the resource manager will remove
+  any directories or files it creates in ``PMIX_TMPDIR``.
 
 **Process state and launch**
 
@@ -501,6 +518,8 @@ final status and value are delivered to ``cbfunc``.
   library cannot tell which value the caller may see (see `DATA SCOPE`_).
 * ``PMIX_ERR_NO_PERMISSIONS`` |mdash| the caller's user may not access the job
   the data belongs to, or the session named by ``PMIX_SESSION_ID``. See :doc:`/hosts/access-control`.
+* ``PMIX_ERR_NOT_A_MEMBER`` |mdash| ``proc`` names a member of a group the
+  caller does not belong to (see `MEMBERS OF A GROUP`_).
 * ``PMIX_ERR_BAD_PARAM`` |mdash| an invalid argument was supplied |mdash| for
   example, an over-length key, or the ``PMIX_GET_STATIC_VALUES`` directive with a
   ``NULL`` storage location.

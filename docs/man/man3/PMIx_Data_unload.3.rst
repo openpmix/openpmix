@@ -85,6 +85,8 @@ a PMIx error constant is returned, including:
 
 * ``PMIX_ERR_BAD_PARAM`` |mdash| the ``buffer`` and/or ``payload`` pointer is
   ``NULL``.
+* ``PMIX_ERR_NOMEM`` |mdash| the memory for a copy of the remaining region could
+  not be allocated. The ``payload`` is empty and the ``buffer`` is unchanged.
 * ``PMIX_ERR_INIT`` |mdash| the PMIx library has not been initialized.
 
 Any other negative value indicates an appropriate error condition. PMIx error

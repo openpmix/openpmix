@@ -226,7 +226,8 @@ behalf using ``PMIx_Log``:
 * ``PMIX_LOG_JOB_EVENTS`` (bool) |mdash| log the ``PMIX_EVENT_JOB_START``, ``PMIX_LAUNCH_COMPLETE``,
   and ``PMIX_EVENT_JOB_END`` events.
 * ``PMIX_LOG_COMPLETION`` (bool) |mdash| log the ``PMIX_EVENT_JOB_END`` event for the normal or
-  abnormal termination of the spawned job, including the returned status code.
+  abnormal termination of the spawned job, including the status it ended with
+  (``PMIX_JOB_TERM_STATUS``, pmix_status_t).
 * ``PMIX_LOG_PROC_TERMINATION`` (bool) |mdash| log the ``PMIX_EVENT_PROC_TERMINATED`` event whenever
   a process terminates, whether normally or abnormally.
 * ``PMIX_LOG_PROC_ABNORMAL_TERMINATION`` (bool) |mdash| log the ``PMIX_EVENT_PROC_TERMINATED`` event

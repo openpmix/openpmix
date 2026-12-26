@@ -116,8 +116,8 @@ conditions.
 
 An acceptance also carries this process's own endpoint data to the leader
 |mdash| exactly the values it posted with :ref:`PMIx_Put(3) <man3-PMIx_Put>` at
-``PMIX_REMOTE`` or ``PMIX_GLOBAL`` scope, less any reserved key. The leader
-assembles the contributions of all the accepting members and returns them in
+``PMIX_REMOTE`` or ``PMIX_GLOBAL`` scope, less any reserved key. The leader's
+server assembles the contributions of all the accepting members and returns them in
 the ``PMIX_GROUP_CONSTRUCT_COMPLETE`` event, where each member absorbs them
 into its local store; a subsequent :ref:`PMIx_Get(3) <man3-PMIx_Get>` against
 another member is then satisfied without leaving the process. This is the same
@@ -188,11 +188,28 @@ that event carries an error value so participants can take appropriate action.
 
 Any participant that returns ``PMIX_GROUP_CONSTRUCT_ABORT`` from the leader-failed
 event handler causes all participants to receive an event notifying them of that
-status. Similarly, the leader may elect to abort the procedure |mdash| either by
+status. Similarly, the leader may elect to abort the procedure by
 returning ``PMIX_GROUP_CONSTRUCT_ABORT`` from the handler assigned to the
-``PMIX_GROUP_INVITE_ACCEPTED`` or ``PMIX_GROUP_INVITE_DECLINED`` codes, or by
-generating an event for the abort code. Abort events are sent to all invited
-participants.
+``PMIX_GROUP_INVITE_ACCEPTED`` or ``PMIX_GROUP_INVITE_DECLINED`` codes. Abort
+events are sent to all invited participants. They come from the leader's server:
+a process cannot raise one itself (see
+:ref:`PMIx_Notify_event(3) <man3-PMIx_Notify_event>`).
+
+.. note::
+
+   Two of the features described here have not been implemented. They are under
+   consideration, and may or may not be added:
+
+   * ending the construct by returning ``PMIX_GROUP_CONSTRUCT_ABORT`` from an event
+     handler; and
+   * naming a new leader by returning ``PMIX_GROUP_LEADER`` from one.
+
+   Nothing a handler returns currently changes the course of a construct.
+
+   The library does not itself raise the ``PMIX_GROUP_LEADER_SELECTED`` event: an
+   application that wants a new leader has to agree on it by its own means, and
+   can then announce the choice by raising that event with
+   :ref:`PMIx_Notify_event(3) <man3-PMIx_Notify_event>`.
 
 
 RETURN VALUE
@@ -208,8 +225,10 @@ and the callback is not invoked if any other value is returned.
 * ``PMIX_GROUP_CONSTRUCT_ABORT`` |mdash| construction of the group was aborted.
 * ``PMIX_GROUP_LEADER_FAILED`` |mdash| the leader was lost before the construct
   resolved, so it never will.
-* ``PMIX_ERR_BAD_PARAM`` |mdash| a required argument was invalid (e.g., a ``NULL``
-  or over-length group identifier).
+* ``PMIX_ERR_BAD_PARAM`` |mdash| a required argument was invalid (e.g., a ``NULL``,
+  empty, or over-length group identifier).
+* ``PMIX_ERR_UNREACH`` |mdash| the connection to the server was lost before the
+  construct resolved.
 * ``PMIX_ERR_NOT_SUPPORTED`` |mdash| the host environment does not support group
   operations.
 * ``PMIX_ERR_INIT`` |mdash| the PMIx library has not been initialized.

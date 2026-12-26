@@ -42,7 +42,17 @@ Compare the type and payload of two :ref:`pmix_value_t(5)
 <man5-pmix_value_t>` structures and report the relationship between them.
 The comparison first considers the values' ``type`` fields; values of
 different types are reported as different rather than ordered. For matching
-types, the payloads are compared according to that type's semantics.
+types, the payloads are compared according to that type's semantics:
+
+* strings are ordered as by ``strcmp``;
+* process identifiers are ordered by namespace, then by rank;
+* data arrays holding different types are reported as different. Of two holding
+  the same type, the one with more elements is the greater. Arrays of the same
+  size are compared element by element, and the first two elements that differ
+  decide.
+
+Two values of a type held by pointer that both carry no object are equal. No
+comparison is available between one that carries an object and one that does not.
 
 Neither input value is modified.
 

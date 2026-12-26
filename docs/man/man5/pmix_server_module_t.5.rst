@@ -901,6 +901,8 @@ The array carries:
   every up-call made for a requester. Absent when ``PMIX_PROC_PID`` is.
 * ``PMIX_REALUID`` and ``PMIX_REALGID`` - the client's real (as opposed to
   effective) user and group IDs, as the client's PMIx library sent them.
+* ``PMIX_VERSION_INFO`` (char*) - the version of the client's PMIx library. Given
+  only for a client of an earlier major release than the server's.
 * ``PMIX_TIMEOUT`` - the seconds the host is asked to answer within: what the
   client has left of the time it waits for this reply - the server's
   ``ptl_base_handshake_wait_time``, less what it has waited already. Absent
@@ -951,6 +953,7 @@ The info array is what the tool sent, with ``PMIX_USERID``, ``PMIX_GRPID``,
 one - ``PMIX_PROC_PID``
 replaced by the values the server established for the connection, as for
 ``client_connected2``, and ``PMIX_TIMEOUT`` set as for ``client_connected2``.
+``PMIX_VERSION_INFO`` is always given: the version of the tool's PMIx library.
 ``PMIX_REQUESTOR_PID`` is the same kernel pid, present only where the kernel
 reports one; any ``PMIX_REQUESTOR_PID``, ``PMIX_REQUESTED_GRPID`` or
 ``PMIX_REQUESTOR`` the tool sent is removed (see *The

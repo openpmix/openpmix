@@ -16,7 +16,7 @@ SYNOPSIS
 
    pmix_status_t PMIx_Value_get_number(const pmix_value_t *val,
                                        void *dest,
-                                       pmix_data_type_t type;
+                                       pmix_data_type_t type);
 
 Python Syntax
 ^^^^^^^^^^^^^
@@ -32,9 +32,14 @@ INPUT PARAMETERS
 * ``val``: Pointer to a :ref:`pmix_value_t(5) <man5-pmix_value_t>` struct containing the
   numerical value to be extracted. Note that the provided struct will not
   be altered in any way
-* ``data``: Pointer to the location where the data value is to be
-  returned
 * ``type``: Expected PMIx datatype of the extracted value
+
+
+OUTPUT PARAMETERS
+-----------------
+
+* ``dest``: Pointer to the location where the data value is to be
+  returned
 
 
 DESCRIPTION
@@ -47,7 +52,7 @@ the datatype found in the given `val`, taking one of the following actions:
   not numeric, then a ``PMIX_ERR_BAD_PARAM`` error will be returned.
 
 * If the two datatypes match, then the value stored in the ``pmix_value_t`` will be
-  returned in the storage pointed to by `data`.
+  returned in the storage pointed to by `dest`.
 
 * If the data stored in `val` is numeric but of a different datatype than
   the one given, then:
@@ -60,7 +65,8 @@ the datatype found in the given `val`, taking one of the following actions:
       the data shall be returned. For example, if the datatype in `val` is
       ``PMIX_INT32`` but the datatype provided by the caller is ``PMIX_INT8``,
       the value will be returned if the numeric value is within the range
-      of an 8-bit integer
+      of an 8-bit integer. If it is not, then the ``PMIX_ERR_LOST_PRECISION``
+      error will be returned
     * if the data in `val` is a floating point (either `float` or `double`) value,
       but the caller specifies a non-floating point datatype,
       the value will be returned in the caller's  storage
@@ -114,7 +120,14 @@ RETURN VALUE
 ------------
 
 Returns ``PMIX_SUCCESS`` on success. On error, a negative value
-corresponding to a PMIx ``errno`` is returned.
+corresponding to a PMIx error constant is returned:
+
+* ``PMIX_ERR_BAD_PARAM`` |mdash| ``val`` or ``dest`` is ``NULL``, one of the two
+  datatypes is not numeric, or they are two different named types.
+* ``PMIX_ERR_CHANGE_SIGN`` |mdash| the value is negative and the datatype asked
+  for is unsigned.
+* ``PMIX_ERR_LOST_PRECISION`` |mdash| the value does not fit the datatype asked
+  for.
 
 EXAMPLES
 --------

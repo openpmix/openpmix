@@ -168,8 +168,10 @@ directives; the fully asynchronous *invite* method is handled by the separate
 
 * **Collective method.** Every leader knows the process IDs of all other leaders
   and calls ``PMIx_Group_construct`` with the full array of leader process IDs.
-  All leaders must call the API, but the ``procs`` array need not be ordered
-  identically across leaders. This is the traditional form of the operation.
+  All leaders must call the API, and each must name the same processes, though not
+  necessarily in the same order. A process named twice counts once, and
+  ``PMIX_RANK_WILDCARD`` is the same as naming every process of that namespace.
+  This is the traditional form of the operation.
 
 * **Bootstrap method.** Each leader knows only *how many* leaders will participate,
   not their identities |mdash| the common case when two or more collections of
@@ -211,6 +213,14 @@ construct of that group ID is refused with ``PMIX_ERR_EXISTS``: a call naming
 other leaders, a call of the collective method, and a bootstrap call. Every
 leader on a server must therefore name the same set of leaders.
 
+**One group ID is constructed by one method.** While a construct of the
+collective method is waiting on a server for the rest of its callers, a call for
+the same group ID joins it only if the caller is one of the processes the first
+call named (``PMIX_ERR_NOT_A_MEMBER`` otherwise), and it names the same processes
+as the first call did (``PMIX_ERR_BAD_PARAM`` otherwise). A leader that gives
+``PMIX_GROUP_ADD_MEMBERS`` for that group ID is refused with
+``PMIX_ERR_BAD_PARAM``.
+
 The bootstrap and add-members methods are checked only this far. Their
 ``procs`` arrays list some of the participants, not all of them, and the
 added members are named across leaders, some of them on other nodes. So the
@@ -243,9 +253,9 @@ The decision to proceed with a smaller group is communicated back to the PMIx
 library in the results array returned at the end of the event handler, allowing
 PMIx to adjust its accounting for completion of the procedure.
 
-When construct is complete, the participating PMIx servers are alerted to any
-change in participants, and each group member that registered for the
-``PMIX_GROUP_MEMBERSHIP_UPDATE`` event receives it with the final membership.
+When construct is complete, each participant is given the final membership in the
+results it returns (see ``PMIX_GROUP_MEMBERSHIP`` in `DIRECTIVES`_). No event
+reports it.
 
 Failure of the leader at any time causes a ``PMIX_GROUP_LEADER_FAILED`` event to
 be delivered to all participants so they can optionally declare a new leader. A
@@ -259,6 +269,30 @@ Any participant that returns ``PMIX_GROUP_CONSTRUCT_ABORT`` from the leader-fail
 event handler aborts the construct procedure. Processes engaged in the blocking
 form return with the ``PMIX_GROUP_CONSTRUCT_ABORT`` status; non-blocking
 participants have their callback function invoked with that status.
+
+.. note::
+
+   Two of the features described here have not been implemented. They are under
+   consideration, and may or may not be added:
+
+   * ending the construct by returning ``PMIX_GROUP_CONSTRUCT_ABORT`` from an event
+     handler; and
+   * naming a new leader by returning ``PMIX_GROUP_LEADER`` from one.
+
+   Two more are under construction. They will be added, but are not in this
+   release:
+
+   * choosing, by what a handler returns, to proceed with a smaller group; and
+   * replacing a process that failed, or did not join, with another.
+
+   Nothing a handler returns currently changes the course of a construct. Whether
+   it proceeds with a smaller group is decided by the directives it was given:
+   ``PMIX_GROUP_FT_COLLECTIVE``.
+
+   The library does not itself raise the ``PMIX_GROUP_LEADER_SELECTED`` event: an
+   application that wants a new leader has to agree on it by its own means, and
+   can then announce the choice by raising that event with
+   :ref:`PMIx_Notify_event(3) <man3-PMIx_Notify_event>`.
 
 
 DIRECTIVES
@@ -322,11 +356,10 @@ non-blocking callback):
   the group by the resource manager, returned when ``PMIX_GROUP_ASSIGN_CONTEXT_ID``
   was requested.
 * ``PMIX_GROUP_MEMBERSHIP`` (pmix_data_array_t\*) |mdash| an array of
-  ``pmix_proc_t`` giving the final membership of the constructed group. This is
-  also carried by the ``PMIX_GROUP_MEMBERSHIP_UPDATE`` event. The library does
-  not reorder the membership the host returns, and a group rank - the group
-  ID used as a namespace, with a rank - counts across this array in the order
-  given. PRRTE, for example, returns the members in the order the participants
+  ``pmix_proc_t`` giving the final membership of the constructed group. The
+  library does not reorder the membership the host returns, and a group rank -
+  the group ID used as a namespace, with a rank - counts across this array in
+  the order given. PRRTE, for example, returns the members in the order the participants
   listed them in their ``procs`` arrays.
 
 
@@ -345,13 +378,18 @@ was successfully accepted for processing; the final status is delivered to
 * ``PMIX_ERR_NOT_A_MEMBER`` |mdash| the caller named processes in ``procs`` but
   is not itself among them. This applies to a leader of any method, including a
   bootstrap leader that did not pass its own ID. It is never returned to an
-  added member, which passes ``NULL``.
+  added member, which passes ``NULL``. Also returned when the construct already
+  under way for this group ID does not name the caller.
 * ``PMIX_ERR_EXISTS`` |mdash| the group identifier is in use: by a group
   the server holds, as the name of a job the server knows, or by an
   add-members construct being built on the server, unless the caller is an
   add-members leader naming the same leaders.
-* ``PMIX_ERR_BAD_PARAM`` |mdash| a required argument was invalid (e.g., a ``NULL``
-  or over-length group identifier).
+* ``PMIX_ERR_BAD_PARAM`` |mdash| a required argument was invalid (e.g., a ``NULL``,
+  empty, or over-length group identifier), or the call does not match the
+  construct already under way for this group ID: it names other processes, or
+  uses another method.
+* ``PMIX_ERR_TIMEOUT`` |mdash| the group did not assemble within the time given
+  by ``PMIX_TIMEOUT``, or the call came after that time had passed.
 * ``PMIX_ERR_OUT_OF_RESOURCE`` |mdash| the caller already has as many group
   operations waiting to complete as the server allows one connection (1024), or
   a participant is in as many groups as it allows one process (65536).

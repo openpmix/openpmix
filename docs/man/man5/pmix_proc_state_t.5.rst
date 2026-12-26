@@ -53,6 +53,7 @@ C Syntax
    #define PMIX_PROC_STATE_CANNOT_RESTART          (PMIX_PROC_STATE_ERROR + 11)  /* process failed and cannot be restarted */
    #define PMIX_PROC_STATE_TERM_NON_ZERO           (PMIX_PROC_STATE_ERROR + 12)  /* process exited with a non-zero status, indicating abnormal */
    #define PMIX_PROC_STATE_FAILED_TO_LAUNCH        (PMIX_PROC_STATE_ERROR + 13)  /* unable to launch process */
+   #define PMIX_PROC_STATE_KILLED_BY_RELEASE       (PMIX_PROC_STATE_ERROR + 14)  /* the node the process ran on was released */
 
 
 Python Syntax
@@ -153,6 +154,9 @@ a process that terminated abnormally. Defined values include:
    * - `PMIX_PROC_STATE_FAILED_TO_LAUNCH`
      - PMIX_PROC_STATE_ERROR + 13 (63)
      - The process was unable to be launched.
+   * - `PMIX_PROC_STATE_KILLED_BY_RELEASE`
+     - PMIX_PROC_STATE_ERROR + 14 (64)
+     - The node the process ran on was released from the allocation.
 
 
 ERRORS

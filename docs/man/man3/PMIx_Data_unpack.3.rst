@@ -125,6 +125,10 @@ source must therefore be known before unpacking; because all processes in a
 namespace use the same PMIx version, the caller need only know one process from the
 source's namespace. Passing ``NULL`` selects the caller's own version.
 
+A pointer has no meaning outside the process that packed it, so its value is not
+carried. A ``PMIX_POINTER`` held in a value is unpacked as ``NULL``, and a data
+array of ``PMIX_POINTER`` as one with no elements.
+
 Data that was packed using a type that does not explicitly specify its size may lose
 precision when unpacked by a non-homogeneous recipient. PMIx will do its best to
 manage heterogeneity between the packer and unpacker. A value larger than the
@@ -149,12 +153,17 @@ a PMIx error constant is returned, including:
   this implementation, or does not match the next item in the buffer.
 * ``PMIX_ERR_UNPACK_FAILURE`` |mdash| the buffer holds fewer values of the
   requested type than ``*max_num_values``, or none; nothing was unpacked. Also
-  returned when the count stored in the buffer is malformed.
+  returned when the count stored in the buffer is malformed, or when arrays are
+  nested inside one another more deeply than the ``bfrops_base_max_array_depth``
+  MCA parameter allows (100 levels by default).
 * ``PMIX_ERR_UNPACK_INADEQUATE_SPACE`` |mdash| the buffer holds more values than
   ``*max_num_values``; that many were unpacked and the buffer cannot be unpacked
   further.
 * ``PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER`` |mdash| the unpack attempted to read
-  beyond the end of the data stored in the buffer.
+  beyond the end of the data stored in the buffer. Also returned when an array in
+  the buffer claims more elements than the remaining data could hold, or would
+  take more memory than the ``bfrops_base_max_unpack_size`` MCA parameter allows
+  one call (no limit by default).
 * ``PMIX_ERR_OUT_OF_RESOURCE`` |mdash| insufficient memory to complete the
   operation.
 * ``PMIX_ERR_NOT_FOUND`` |mdash| the ``source`` namespace could not be resolved,
