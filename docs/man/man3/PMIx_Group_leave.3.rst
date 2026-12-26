@@ -123,6 +123,9 @@ invoked if any other value is returned.
 * ``PMIX_SUCCESS`` |mdash| the departure was successfully processed.
 * ``PMIX_ERR_BAD_PARAM`` |mdash| a required argument was invalid (e.g., a ``NULL``
   or over-length group identifier).
+* ``PMIX_ERR_NOT_FOUND`` |mdash| no group by that name is known.
+* ``PMIX_ERR_NOT_A_MEMBER`` |mdash| the calling process is not a member of the
+  group.
 * ``PMIX_ERR_NOT_SUPPORTED`` |mdash| the host environment does not support group
   operations.
 * ``PMIX_ERR_INIT`` |mdash| the PMIx library has not been initialized.

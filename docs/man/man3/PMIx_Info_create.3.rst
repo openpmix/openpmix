@@ -15,11 +15,7 @@ SYNOPSIS
 
    #include <pmix.h>
 
-   pmix_info_t *info;
-   size_t sz;
-
-   sz = 5;
-   info = PMIx_Info_create(sz);
+   pmix_info_t* PMIx_Info_create(size_t sz);
 
 Python Syntax
 ^^^^^^^^^^^^^

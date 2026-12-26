@@ -165,6 +165,12 @@ negative value corresponding to a PMIx error constant is returned, including:
 * ``PMIX_ERR_BAD_PARAM`` |mdash| the ``info`` array was ``NULL`` or ``ninfo`` was
   zero, so no target server was specified.
 * ``PMIX_ERR_UNREACH`` |mdash| the specified server could not be reached.
+* ``PMIX_ERR_TIMEOUT`` |mdash| the server did not answer a step of the connection
+  in time (see :ref:`PMIx_tool_init(3) <man3-PMIx_tool_init>`).
+* ``PMIX_ERR_OUTDATED`` |mdash| the server uses a version of the PMIx library
+  older than this one can connect to (v3.2).
+* ``PMIX_ERR_LOCAL_URI_REQUIRED`` |mdash| the tool was given the TCP address of a
+  server of v7.0 or later. Pass the ``usock://`` URI the server reports instead.
 * ``PMIX_ERR_INVALID_CRED`` |mdash| the server reached is not one the tool may
   talk to: it runs as a user other than the one expected
   (``PMIX_SERVER_UID``, for one), or the kernel cannot say who runs it.

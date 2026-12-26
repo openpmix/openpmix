@@ -495,6 +495,30 @@ appropriate action. Any participant may instead force the whole procedure to
 end by returning ``PMIX_GROUP_CONSTRUCT_ABORT`` from the handler, which
 causes all participants to be notified of the abort.
 
+.. note::
+
+   Two of the features described here have not been implemented. They are under
+   consideration, and may or may not be added:
+
+   * ending the construct by returning ``PMIX_GROUP_CONSTRUCT_ABORT`` from an event
+     handler; and
+   * naming a new leader by returning ``PMIX_GROUP_LEADER`` from one.
+
+   Two more are under construction. They will be added, but are not in this
+   release:
+
+   * choosing, by what a handler returns, to proceed with a smaller group; and
+   * replacing a process that failed, or did not join, with another.
+
+   Nothing a handler returns currently changes the course of a construct. Whether
+   it proceeds with a smaller group is decided by the directives it was given:
+   ``PMIX_GROUP_FT_COLLECTIVE``, or ``PMIX_GROUP_OPTIONAL`` for an invitation.
+
+   The library does not itself raise the ``PMIX_GROUP_LEADER_SELECTED`` event: an
+   application that wants a new leader has to agree on it by its own means, and
+   can then announce the choice by raising that event with
+   ``PMIx_Notify_event``.
+
 
 Invitation failures
 ^^^^^^^^^^^^^^^^^^^^^
@@ -527,7 +551,7 @@ API due to hanging" scenario. For the collective and bootstrap methods the
 server enforces the timeout over the local phase: if the timer expires before
 every expected local participant has contributed, the construct completes
 with ``PMIX_ERR_TIMEOUT`` instead of hanging. For the invite method the
-leader's library arms the timeout over the invitation responses. The host
+leader's server arms the timeout over the invitation responses. The host
 environment remains responsible for any cross-node (global) timeout.
 
 

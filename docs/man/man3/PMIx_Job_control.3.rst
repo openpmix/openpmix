@@ -152,6 +152,9 @@ Required of supporting host environments:
 * ``PMIX_CLEANUP_LEAVE_TOPDIR`` (bool) |mdash| when recursively cleaning
   subdirectories, do not remove the top-level directory.
 
+The PMIx server handles the cleanup directives itself. A request that holds
+nothing else is not passed to the host environment.
+
 The cleanup is done with the permissions of the process that asked for it.
 What a process registers for itself is removed before its call to
 ``PMIx_Finalize`` returns, unless that takes longer than the server's
@@ -218,6 +221,9 @@ for processing and the final status will be delivered to ``cbfunc``.
   for the non-blocking form).
 * ``PMIX_OPERATION_SUCCEEDED`` |mdash| (non-blocking form) the request was
   processed immediately and returned success; ``cbfunc`` will **not** be called.
+* ``PMIX_ERR_BAD_PARAM`` |mdash| an invalid argument was supplied |mdash| for
+  example, a target that does not name a namespace, or a cleanup directive that
+  names no path.
 * ``PMIX_ERR_CONFLICTING_CLEANUP_DIRECTIVES`` |mdash| conflicting directives were
   given for job or process cleanup.
 * ``PMIX_ERR_OUT_OF_RESOURCE`` |mdash| the request would give the caller more

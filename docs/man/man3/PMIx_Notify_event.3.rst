@@ -161,6 +161,15 @@ itself still succeeds. ``PMIX_DEBUGGER_RELEASE`` is the exception: it is
 refused with ``PMIX_ERR_NO_PERMISSIONS`` unless the raiser may access
 every job it could reach.
 
+Some group events report what a server has decided or seen, so only a server
+raises them. One from a client or tool is refused with
+``PMIX_ERR_NO_PERMISSIONS``: ``PMIX_GROUP_INVITED``,
+``PMIX_GROUP_INVITE_ACCEPTED``, ``PMIX_GROUP_INVITE_DECLINED``,
+``PMIX_GROUP_INVITE_FAILED``, ``PMIX_GROUP_MEMBERSHIP_UPDATE``,
+``PMIX_GROUP_CONSTRUCT_COMPLETE``, ``PMIX_GROUP_CONSTRUCT_ABORT``,
+``PMIX_GROUP_LEADER_FAILED`` and ``PMIX_GROUP_MEMBER_FAILED``. A client or tool
+may raise ``PMIX_GROUP_LEFT`` only for itself.
+
 
 DIRECTIVES
 ----------
@@ -172,7 +181,7 @@ will be passed, when relevant, to all invoked handlers:
   default event handlers, only to those that explicitly registered for it.
 * ``PMIX_EVENT_CUSTOM_RANGE`` (pmix_data_array_t*) |mdash| array of
   ``pmix_proc_t`` identifying the processes that are to receive the notification
-  when a ``range`` of ``PMIX_RANGE_CUSTOM`` is specified.
+  when a ``range`` of ``PMIX_RANGE_CUSTOM`` is specified. May be given once.
 * ``PMIX_EVENT_DO_NOT_CACHE`` (bool) |mdash| instruct the PMIx server not to cache
   the event for later delivery to processes that have not yet started.
 * ``PMIX_EVENT_PROXY`` (pmix_proc_t*) |mdash| the process that relayed the event on
@@ -232,9 +241,12 @@ returned status reflects the result of the local operation.
 * ``PMIX_ERR_NOMEM`` |mdash| the library was unable to allocate memory to process
   the request.
 * ``PMIX_ERR_NO_PERMISSIONS`` |mdash| a ``PMIX_DEBUGGER_RELEASE`` could reach a job
-  the caller's user may not access.
+  the caller's user may not access; or the event is a group event only a server
+  raises, or a ``PMIX_GROUP_LEFT`` naming another process (see `RANGE`_).
 * ``PMIX_ERR_BAD_PARAM`` |mdash| an event handed to a server by its host carries a
-  ``PMIX_USERID`` or ``PMIX_GRPID`` that is not a number, or carries one twice.
+  ``PMIX_USERID`` or ``PMIX_GRPID`` that is not a number, or carries one twice; or
+  the event gives ``PMIX_EVENT_CUSTOM_RANGE`` more than once, or a directive whose
+  value is not of its type.
 
 Note that a successful return does **not** reflect the success or failure of
 delivering the event to any recipient. Any other negative value indicates an

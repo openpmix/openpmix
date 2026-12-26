@@ -158,7 +158,8 @@ The ``monitor`` argument may carry any of the following actions:
   provided array for processes, nodes, disks, or network interfaces respectively.
 * ``PMIX_MONITOR_CANCEL`` (char*) |mdash| cancel a previously requested monitoring
   action, identified by the string supplied via ``PMIX_MONITOR_ID`` (``NULL``
-  cancels all).
+  cancels all). Only monitors the calling process itself requested are
+  cancelled; an identifier that matches none of them is not an error.
 
 Action-specific directives (placed in the ``directives`` array) include:
 
@@ -322,7 +323,7 @@ associated with the ``PMIX_MONITOR_PROC_RESOURCE_USAGE``,
 (as keys, with their values ignored) in the array accompanying a
 ``*_RESOURCE_USAGE`` action, they select which specific statistics are to be
 reported; they then label the corresponding values in the returned data. If the
-accompanying array is ``NULL``, all available statistics are reported. The
+accompanying array is ``NULL`` or empty, all available statistics are reported. The
 availability of any given statistic varies across implementations and operating
 systems. Each per-sample container places its subject identifier in the first
 element of the array; the ordering of the remaining elements is arbitrary.
@@ -456,7 +457,8 @@ was accepted for processing; the final status and any data are delivered to
   resource-usage requests of the caller's user are waiting on the server, or
   what the caller has sent, and the server is holding, takes more than 1 GiB.
 * ``PMIX_ERR_NOT_SUPPORTED`` |mdash| the request involves other nodes but the host
-  environment provides no monitoring support.
+  environment provides no monitoring support, or the key of ``monitor`` is not a
+  monitoring action.
 * ``PMIX_ERR_UNREACH`` |mdash| the caller is not a server and its local PMIx server
   could not be reached.
 * ``PMIX_ERR_NOT_AVAILABLE`` |mdash| the operation cannot be serviced because the

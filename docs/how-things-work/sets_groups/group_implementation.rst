@@ -215,9 +215,20 @@ resolves, the handler emits ``PMIX_GROUP_LEADER_FAILED`` to this process's own
 handlers via **non-blocking** ``PMIx_Notify_event`` (the blocking form would
 deadlock on the progress thread) and tears itself down. It always returns
 ``PMIX_EVENT_NO_ACTION_TAKEN`` so it never swallows the events the application
-registered to see. Reselection is entirely application-driven: a process
-nominates itself by returning ``PMIX_GROUP_LEADER`` in its handler's results,
-and the outcome is announced with ``PMIX_GROUP_LEADER_SELECTED``.
+registered to see. Reselection is entirely application-driven: the processes
+agree on a new leader by their own means, and one of them can announce it by
+raising ``PMIX_GROUP_LEADER_SELECTED``, which the library delivers and does not
+act on.
+
+.. note::
+
+   Naming a new leader by returning ``PMIX_GROUP_LEADER`` in a handler's
+   results, and ending the construct by returning ``PMIX_GROUP_CONSTRUCT_ABORT``
+   from one, have not been implemented. They are under consideration, and may or
+   may not be added. Choosing there to proceed with a smaller group, and
+   replacing a process that failed or did not join, are under construction: they
+   will be added, but are not in this release. Nothing a handler returns changes
+   the course of a construct.
 
 
 Server side
@@ -535,7 +546,7 @@ Event                                         Value   Role
 ``PMIX_GROUP_INVITE_ACCEPTED``                -161    Invitee → leader (``PMIx_Group_join`` accept)
 ``PMIX_GROUP_INVITE_DECLINED``                -162    Invitee → leader (``PMIx_Group_join`` decline)
 ``PMIX_GROUP_INVITE_FAILED``                  -163    Leader-local report of a non-accepter
-``PMIX_GROUP_MEMBERSHIP_UPDATE``              -164    Membership change notification
+``PMIX_GROUP_MEMBERSHIP_UPDATE``              -164    Not raised: a construct returns the final membership
 ``PMIX_GROUP_CONSTRUCT_ABORT``                -165    Construct aborted; all participants notified
 ``PMIX_GROUP_CONSTRUCT_COMPLETE``             -166    Group formed; carries final ``PMIX_GROUP_MEMBERSHIP``
 ``PMIX_GROUP_LEADER_SELECTED``                -167    App-driven reselection result
@@ -551,8 +562,8 @@ Key attributes / status codes:
   for the invite method.
 * ``PMIX_GROUP_NOTIFY_TERMINATION`` (bool) — report vs. error a member lost
   mid-destruct.
-* ``PMIX_GROUP_LEADER`` (bool) — declares the construct leader; also returned
-  from a leader-failed handler to nominate a replacement.
+* ``PMIX_GROUP_LEADER`` (bool) — declares the construct leader. Returning it
+  from a leader-failed handler to nominate a replacement is not implemented.
 * ``PMIX_LOCAL_COLLECTIVE_STATUS`` (``pmix_status_t``) — the per-tracker
   health slot the fault machinery updates by key.
 * ``PMIX_ERR_NOT_A_MEMBER`` — returned when the caller is not among the

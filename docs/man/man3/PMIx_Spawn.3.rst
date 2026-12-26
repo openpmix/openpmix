@@ -619,6 +619,10 @@ processing; the final status and assigned namespace are delivered to ``cbfunc``.
   found.
 * ``PMIX_ERR_BAD_PARAM`` |mdash| an invalid argument was supplied |mdash| for
   example, an ``apps`` element supplying neither a ``cmd`` nor an ``argv``.
+* ``PMIX_ERR_NO_PERMISSIONS`` |mdash| the output files the job names would be
+  written by a tool of another user (see above); or the server is a launcher with
+  no host environment, which starts the processes itself, and the caller runs as a
+  different user; or the host environment refused the request.
 * ``PMIX_ERR_NOT_SUPPORTED`` |mdash| the PMIx server has no host environment
   capable of servicing the spawn request.
 * ``PMIX_ERR_UNREACH`` |mdash| the caller is a tool or client that is not connected
@@ -645,7 +649,9 @@ host, which records it with the job. See :doc:`/hosts/access-control`.
 A launcher process (such as an intermediate launcher started by a tool) that is
 not connected to a PMIx server defaults to launching the applications via a local
 fork/exec, allowing tools to maintain a single code path for both the connected
-and disconnected cases. A tool or client that is not so privileged and cannot
+and disconnected cases. The namespace of such a job is the launcher's own followed by a
+colon and a number; the spawn fails with ``PMIX_ERR_BAD_PARAM`` if that is longer
+than ``PMIX_MAX_NSLEN``. A tool or client that is not so privileged and cannot
 reach a server receives ``PMIX_ERR_UNREACH``.
 
 ``PMIx_Spawn_nb`` never returns ``PMIX_OPERATION_SUCCEEDED``, and callers need no
