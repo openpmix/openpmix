@@ -15,7 +15,10 @@
 # server must complete the construct on the survivors AND notify each of them
 # with a PMIX_GROUP_MEMBER_FAILED event naming the departing rank. A regression that
 # fails to synthesize the event (or hangs the construct) makes a client exit
-# non-zero, or wedges the run until the timeout fires. See
+# non-zero, or wedges the run until the timeout fires.
+#
+# It is run a second time with rank 0 declared the leader of the construct, when
+# the event is to reach that rank and no other survivor. See
 # src/server/pmix_server_group.c and docs/how-things-work/collectives.
 
 use strict;
@@ -59,66 +62,76 @@ foreach my $p (@paths) {
     }
 }
 
-# Prefix the external timeout(1)/gtimeout(1) when we found one; otherwise
-# arm a Perl alarm so a wedged run can never hang "make check" forever.
-my @cmd = ("./simptest", "-n", "4", "-e", "./simpgrpdie");
-my $use_alarm = 0;
-if ("" ne $timeout_cmd) {
-    unshift(@cmd, split(' ', $timeout_cmd));
-} else {
-    $use_alarm = 1;
-}
-print "@cmd\n";
+sub run_case
+{
+    my ($what, $nsaw, @args) = @_;
 
-# Run the server in a child we control, merging stderr into stdout, and
-# slurp the output. The alarm (when armed) bounds the wait.
-my $pid = open(my $fh, "-|");
-defined($pid) or die "cannot fork: $!";
-if (0 == $pid) {
-    open(STDERR, ">&", \*STDOUT) or die "cannot redirect stderr: $!";
-    exec(@cmd) or die "cannot exec simptest: $!";
-}
-my $output = "";
-my $timed_out = 0;
-eval {
-    local $SIG{ALRM} = sub { die "alarm\n"; };
-    alarm(600) if $use_alarm;
-    local $/;            # slurp the whole stream
-    $output = <$fh>;
-    alarm(0);
-};
-if ($@) {
-    $timed_out = 1;
-    kill('KILL', $pid);
-}
-close($fh);
-$output = "" unless defined($output);
-my $status = $timed_out ? 1 : ($? >> 8);
-if ($timed_out) {
-    $output .= "\nFAIL: simptest exceeded the 600s time limit\n";
-}
-print $output . "\n";
-print "CODE $status\n";
+    # Prefix the external timeout(1)/gtimeout(1) when we found one; otherwise
+    # arm a Perl alarm so a wedged run can never hang "make check" forever.
+    my @cmd = ("./simptest", "-n", "4", "-e", "./simpgrpdie", @args);
+    my $use_alarm = 0;
+    if ("" ne $timeout_cmd) {
+        unshift(@cmd, split(' ', $timeout_cmd));
+    } else {
+        $use_alarm = 1;
+    }
+    print "@cmd\n";
 
-# The server must exit 0: a client that failed an assertion (or could not
-# connect/finalize) drives a non-zero exit.
-if (0 != $status) {
-    print "FAIL: simptest did not complete (exit $status)\n";
-    exit($status == 0 ? 1 : $status);
+    # Run the server in a child we control, merging stderr into stdout, and
+    # slurp the output. The alarm (when armed) bounds the wait.
+    my $pid = open(my $fh, "-|");
+    defined($pid) or die "cannot fork: $!";
+    if (0 == $pid) {
+        open(STDERR, ">&", \*STDOUT) or die "cannot redirect stderr: $!";
+        exec(@cmd) or die "cannot exec simptest: $!";
+    }
+    my $output = "";
+    my $timed_out = 0;
+    eval {
+        local $SIG{ALRM} = sub { die "alarm\n"; };
+        alarm(600) if $use_alarm;
+        local $/;            # slurp the whole stream
+        $output = <$fh>;
+        alarm(0);
+    };
+    if ($@) {
+        $timed_out = 1;
+        kill('KILL', $pid);
+    }
+    close($fh);
+    $output = "" unless defined($output);
+    my $status = $timed_out ? 1 : ($? >> 8);
+    if ($timed_out) {
+        $output .= "\nFAIL: simptest exceeded the 600s time limit\n";
+    }
+    print $output . "\n";
+    print "CODE $status\n";
+
+    # The server must exit 0: a client that failed an assertion (or could not
+    # connect/finalize) drives a non-zero exit.
+    if (0 != $status) {
+        print "FAIL: simptest did not complete (exit $status)\n";
+        exit($status == 0 ? 1 : $status);
+    }
+
+    # Confirm the run actually exercised the path: every survivor prints the
+    # "saw member-failed" line only after receiving PMIX_GROUP_MEMBER_FAILED for
+    # the departing rank, and simptest prints its own line after all clients are gone.
+    my @saw = ($output =~ /saw member-failed for departing rank/g);
+    my @left = ($output =~ /left member-failed to the leader OK/g);
+    my $server_done = ($output =~ /Test finished OK!/);
+    if ($nsaw != scalar(@saw) || 3 - $nsaw != scalar(@left)) {
+        printf("FAIL: expected %d of 3 survivors to see member-failed, saw %d, and %d did not\n",
+               $nsaw, scalar(@saw), scalar(@left));
+        exit(1);
+    }
+    if (!$server_done) {
+        print "FAIL: server did not finish cleanly after the clients ran\n";
+        exit(1);
+    }
+    print "PASS: $what\n";
 }
 
-# Confirm the run actually exercised the path: every survivor prints the
-# "saw member-failed" line only after receiving PMIX_GROUP_MEMBER_FAILED for
-# the departing rank, and simptest prints its own line after all clients are gone.
-my @saw = ($output =~ /saw member-failed for departing rank/g);
-my $server_done = ($output =~ /Test finished OK!/);
-if (3 != scalar(@saw)) {
-    printf("FAIL: expected 3 survivors to see member-failed, saw %d\n", scalar(@saw));
-    exit(1);
-}
-if (!$server_done) {
-    print "FAIL: server did not finish cleanly after the clients ran\n";
-    exit(1);
-}
-print "PASS: all survivors received PMIX_GROUP_MEMBER_FAILED for the departing rank\n";
+run_case("all survivors received PMIX_GROUP_MEMBER_FAILED for the departing rank", 3);
+run_case("only the declared leader received PMIX_GROUP_MEMBER_FAILED", 1, "--leader");
 exit(0);
