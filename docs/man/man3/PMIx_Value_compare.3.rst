@@ -44,6 +44,10 @@ The comparison first considers the values' ``type`` fields; values of
 different types are reported as different rather than ordered. For matching
 types, the payloads are compared according to that type's semantics:
 
+* numbers are ordered by value. This covers the integer, floating point, time,
+  rank and status types, and those that hold a constant or a set of flags. Two
+  floating point values are equal only if they are bit-for-bit the same: a
+  negative zero is less than a positive one, and a NaN is greater than any number;
 * strings are ordered as by ``strcmp``;
 * process identifiers are ordered by namespace, then by rank;
 * data arrays holding different types are reported as different. Of two holding
