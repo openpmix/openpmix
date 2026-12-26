@@ -9,7 +9,8 @@
  * Comparing, copying, printing and converting values:
  *
  *   compare -> every field counts: an envar's separator, a process's
- *              state, the number of dimensions of a coordinate
+ *              state, the number of dimensions of a coordinate - and
+ *              numbers are ordered by value, whatever their bytes
  *   copy    -> a double, a data type, a query with several qualifiers and
  *              a kval are copied whole
  *   print   -> a device type prints its value, and a time too far off to
@@ -21,6 +22,8 @@
 #include "src/include/pmix_config.h"
 
 #include <inttypes.h>
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,6 +93,111 @@ static void test_compare(void)
     c2.coord = three;
     c2.dims = 3;
     report("coordinates differ by dimensions", ordered(&a, &b));
+}
+
+/* Numbers are ordered by value. Each pair is one that comparing bytes
+ * gets wrong on a little-endian machine: the smaller has the larger
+ * first byte, or is negative */
+#define ORDER(t, field, lo, hi)                                       \
+do {                                                                  \
+    pmix_value_t _a, _b;                                              \
+    memset(&_a, 0, sizeof(_a));                                       \
+    memset(&_b, 0, sizeof(_b));                                       \
+    _a.type = _b.type = t;                                            \
+    _a.data.field = lo;                                               \
+    _b.data.field = hi;                                               \
+    report("numbers in order: " #t " " #lo " < " #hi, ordered(&_a, &_b)); \
+} while (0)
+
+#define ORDER_ARRAY(t, ctype, lo, hi)                                 \
+do {                                                                  \
+    pmix_value_t _a, _b;                                              \
+    ctype _x[2];                                                      \
+    ctype _y[2];                                                      \
+    pmix_data_array_t _dx, _dy;                                       \
+    memset(&_a, 0, sizeof(_a));                                       \
+    memset(&_b, 0, sizeof(_b));                                       \
+    _x[0] = _y[0] = hi;                                               \
+    _x[1] = lo;                                                       \
+    _y[1] = hi;                                                       \
+    _dx.type = _dy.type = t;                                          \
+    _dx.size = _dy.size = 2;                                          \
+    _dx.array = _x;                                                   \
+    _dy.array = _y;                                                   \
+    _a.type = _b.type = PMIX_DATA_ARRAY;                              \
+    _a.data.darray = &_dx;                                            \
+    _b.data.darray = &_dy;                                            \
+    report("arrays in order: " #t " " #lo " < " #hi, ordered(&_a, &_b)); \
+} while (0)
+
+static void test_compare_numbers(void)
+{
+    pmix_value_t a, b;
+    pmix_coord_t c1, c2;
+    uint32_t low[2] = {1, 255}, high[2] = {1, 256};
+
+    ORDER(PMIX_SIZE, size, 255, 256);
+    ORDER(PMIX_PID, pid, 255, 256);
+    ORDER(PMIX_INT, integer, 255, 256);
+    ORDER(PMIX_INT, integer, -1, 1);
+    ORDER(PMIX_INT8, int8, -1, 1);
+    ORDER(PMIX_INT16, int16, 255, 256);
+    ORDER(PMIX_INT16, int16, -1, 1);
+    ORDER(PMIX_INT32, int32, 255, 256);
+    ORDER(PMIX_INT32, int32, -1, 1);
+    ORDER(PMIX_INT64, int64, 255, 256);
+    ORDER(PMIX_INT64, int64, -1, 1);
+    /* the same bits are a large number when unsigned */
+    ORDER(PMIX_UINT, uint, 1, UINT_MAX);
+    ORDER(PMIX_UINT8, uint8, 1, UINT8_MAX);
+    ORDER(PMIX_UINT16, uint16, 255, 256);
+    ORDER(PMIX_UINT16, uint16, 1, UINT16_MAX);
+    ORDER(PMIX_UINT32, uint32, 255, 256);
+    ORDER(PMIX_UINT32, uint32, 1, UINT32_MAX);
+    ORDER(PMIX_UINT64, uint64, 255, 256);
+    ORDER(PMIX_UINT64, uint64, 1, UINT64_MAX);
+    ORDER(PMIX_TIME, time, 255, 256);
+    ORDER(PMIX_STATUS, status, PMIX_ERR_BAD_PARAM, PMIX_SUCCESS);
+    ORDER(PMIX_PROC_RANK, rank, 255, 256);
+    ORDER(PMIX_INFO_DIRECTIVES, infodirs, 255, 256);
+    ORDER(PMIX_DATA_TYPE, dtype, 255, 256);
+    ORDER(PMIX_IOF_CHANNEL, channel, 255, 256);
+    ORDER(PMIX_LOCTYPE, locality, 255, 256);
+    ORDER(PMIX_DEVTYPE, devtype, 255, 256);
+    ORDER(PMIX_BOOL, flag, false, true);
+
+    ORDER(PMIX_FLOAT, fval, 1.1f, 2.0f);
+    ORDER(PMIX_FLOAT, fval, -2.0f, -1.1f);
+    ORDER(PMIX_DOUBLE, dval, 1.1, 2.0);
+    ORDER(PMIX_DOUBLE, dval, -1.0, 1.0);
+    ORDER(PMIX_DOUBLE, dval, -0.0, 0.0);
+    ORDER(PMIX_DOUBLE, dval, INFINITY, NAN);
+    ORDER(PMIX_FLOAT, fval, -INFINITY, NAN);
+
+    ORDER_ARRAY(PMIX_SIZE, size_t, 255, 256);
+    ORDER_ARRAY(PMIX_INT, int, -1, 1);
+    ORDER_ARRAY(PMIX_UINT, unsigned int, 1, UINT_MAX);
+    ORDER_ARRAY(PMIX_INT8, int8_t, -1, 1);
+    ORDER_ARRAY(PMIX_UINT16, uint16_t, 255, 256);
+    ORDER_ARRAY(PMIX_INT64, int64_t, -1, 1);
+    ORDER_ARRAY(PMIX_PROC_RANK, pmix_rank_t, 255, 256);
+    ORDER_ARRAY(PMIX_STATUS, pmix_status_t, PMIX_ERR_BAD_PARAM, PMIX_SUCCESS);
+    ORDER_ARRAY(PMIX_FLOAT, float, 1.1f, 2.0f);
+    ORDER_ARRAY(PMIX_DOUBLE, double, INFINITY, NAN);
+    ORDER_ARRAY(PMIX_POINTER, void *, (void *) 255, (void *) 256);
+
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    memset(&c1, 0, sizeof(c1));
+    c1.view = PMIX_COORD_LOGICAL_VIEW;
+    c1.dims = 2;
+    c2 = c1;
+    c1.coord = low;
+    c2.coord = high;
+    a.type = b.type = PMIX_COORD;
+    a.data.coord = &c1;
+    b.data.coord = &c2;
+    report("coordinates in order", ordered(&a, &b));
 }
 
 static void test_copy(void)
@@ -232,6 +340,7 @@ int main(int argc, char **argv)
         return 1;
     }
     test_compare();
+    test_compare_numbers();
     test_copy();
     test_print();
     test_convert();
