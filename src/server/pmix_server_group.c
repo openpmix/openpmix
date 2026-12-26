@@ -903,6 +903,59 @@ pmix_status_t pmix_server_process_grpinfo(size_t ctxid,
     return PMIX_SUCCESS;
 }
 
+/* The participants on this node that declared themselves the leader of this
+ * construct with PMIX_GROUP_LEADER, in *leaders, and how many there are. A
+ * destruct has no leader. Only our own participants are looked at: a leader
+ * on another node made its declaration to that node's server */
+static size_t local_leaders(grp_block_t *blk, pmix_proc_t **leaders)
+{
+    grp_trk_t *trk;
+    pmix_server_caddy_t *scd;
+    pmix_proc_t *procs;
+    size_t n, nprocs = 0;
+    bool leader;
+
+    *leaders = NULL;
+    if (PMIX_GROUP_CONSTRUCT != blk->grpop) {
+        return 0;
+    }
+    PMIX_LIST_FOREACH (trk, &blk->mbrs, grp_trk_t) {
+        nprocs += pmix_list_get_size(&trk->local_cbs);
+    }
+    if (0 == nprocs) {
+        return 0;
+    }
+    PMIX_PROC_CREATE(procs, nprocs);
+    if (NULL == procs) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        return 0;
+    }
+    nprocs = 0;
+    PMIX_LIST_FOREACH (trk, &blk->mbrs, grp_trk_t) {
+        leader = false;
+        for (n = 0; n < trk->ninfo; n++) {
+            if (PMIX_CHECK_KEY(&trk->info[n], PMIX_GROUP_LEADER)) {
+                leader = PMIX_INFO_TRUE(&trk->info[n]);
+                break;
+            }
+        }
+        if (!leader) {
+            continue;
+        }
+        PMIX_LIST_FOREACH (scd, &trk->local_cbs, pmix_server_caddy_t) {
+            PMIX_LOAD_PROCID(&procs[nprocs], scd->peer->info->pname.nspace,
+                             scd->peer->info->pname.rank);
+            ++nprocs;
+        }
+    }
+    if (0 == nprocs) {
+        PMIX_PROC_FREE(procs, 1);
+        return 0;
+    }
+    *leaders = procs;
+    return nprocs;
+}
+
 /* Synthesize a PMIX_GROUP_MEMBER_FAILED event for each member that was lost
  * before contributing to this group operation (a surviving construct or a
  * destruct that requested PMIX_GROUP_NOTIFY_TERMINATION). This is done entirely
@@ -910,30 +963,53 @@ pmix_status_t pmix_server_process_grpinfo(size_t ctxid,
  * that knows how to generate the event: the loss is recorded in blk->departed by
  * the server's own lost-connection / voluntary-leave accounting (see
  * account_departed), so the event is produced the same way regardless of which
- * host runs the collective. It is delivered to the surviving local group
- * members registered for the event; members on other nodes are notified by
- * their own local server, which performs the identical accounting on its half
- * of the collective. Runs on the progress thread, so it uses the internal
+ * host runs the collective. It is delivered to the leader of the construct if
+ * one of our participants declared itself that, and otherwise to the surviving
+ * local group members registered for the event; members on other nodes are
+ * notified by their own local server, which performs the identical accounting
+ * on its half of the collective. Runs on the progress thread, so it uses the internal
  * notification path (pmix_server_notify_client_of_event thread-shifts) and
  * never the public PMIx_Notify_event, which cannot be called from the progress
  * thread. */
 static void notify_local_members_of_loss(grp_block_t *blk)
 {
     pmix_proclist_t *dp;
-    pmix_info_t info[2];
+    pmix_info_t info[4];
+    pmix_proc_t *leaders;
+    pmix_data_array_t darray;
+    size_t nleaders, n, ninfo = 2;
+    pmix_data_range_t range = PMIX_RANGE_LOCAL;
     pmix_status_t rc;
+
+    nleaders = local_leaders(blk, &leaders);
+    if (0 < nleaders) {
+        range = PMIX_RANGE_CUSTOM;
+        ninfo = 4;
+        darray.type = PMIX_PROC;
+        darray.array = leaders;
+        darray.size = nleaders;
+    }
 
     PMIX_LIST_FOREACH (dp, &blk->departed, pmix_proclist_t) {
         PMIX_INFO_LOAD(&info[0], PMIX_EVENT_AFFECTED_PROC, &dp->proc, PMIX_PROC);
         PMIX_INFO_LOAD(&info[1], PMIX_GROUP_ID, blk->id, PMIX_STRING);
+        if (0 < nleaders) {
+            PMIX_INFO_LOAD(&info[2], PMIX_EVENT_CUSTOM_RANGE, &darray, PMIX_DATA_ARRAY);
+            /* a custom range is otherwise passed up to the host */
+            PMIX_INFO_LOAD(&info[3], PMIX_EVENT_STAYS_LOCAL, NULL, PMIX_BOOL);
+        }
         rc = pmix_server_notify_client_of_event(PMIX_GROUP_MEMBER_FAILED,
-                                                &pmix_globals.myid, PMIX_RANGE_LOCAL,
-                                                info, 2, NULL, NULL);
-        PMIX_INFO_DESTRUCT(&info[0]);
-        PMIX_INFO_DESTRUCT(&info[1]);
+                                                &pmix_globals.myid, range,
+                                                info, ninfo, NULL, NULL);
+        for (n = 0; n < ninfo; n++) {
+            PMIX_INFO_DESTRUCT(&info[n]);
+        }
         if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
             PMIX_ERROR_LOG(rc);
         }
+    }
+    if (NULL != leaders) {
+        PMIX_PROC_FREE(leaders, nleaders);
     }
 }
 

@@ -2339,7 +2339,9 @@ records members lost before contributing. Completion runs through
 `grpcbfunc` → thread-shift → `_grpcbfunc`, which stores any group info
 (tagged with the context id assigned by the *host*, not here), replies to
 every participant caddy, optionally synthesizes `PMIX_GROUP_MEMBER_FAILED`
-events for departed members, then unlinks and releases the block. The
+events for departed members - for the leader alone, when one of our own
+participants declared itself that in a construct (`local_leaders`) - then
+unlinks and releases the block. The
 fault paths `pmix_server_grp_peer_lost` (connection dropped) and
 `pmix_server_grp_member_left` (voluntary `PMIx_Group_leave`) both funnel
 to `account_departed`.
@@ -2734,7 +2736,7 @@ unlike the dmodex tracker above — because `host_called` is set before
 the up-call and `account_departed` skips any block carrying it, so
 `_grpcbfunc` is the only code that frees a block (`awaiting_host` above
 is what keeps that true when several blocks share an id). And
-`notify_local_members_of_loss` hands a stack `pmix_info_t[2]` to
+`notify_local_members_of_loss` hands a stack `pmix_info_t` array to
 `pmix_server_notify_client_of_event` and destructs it on the next line:
 that entry point deep-copies the array into its own caddy *before*
 thread-shifting, so nothing is borrowed across the shift.

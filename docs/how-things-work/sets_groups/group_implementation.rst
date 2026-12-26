@@ -451,7 +451,13 @@ Synthesizing ``PMIX_GROUP_MEMBER_FAILED``
 
 On the *survive* path, ``notify_local_members_of_loss()`` emits, for each
 departed process, a ``PMIX_GROUP_MEMBER_FAILED`` event carrying
-``PMIX_EVENT_AFFECTED_PROC`` (the lost member) and ``PMIX_GROUP_ID``. It is
+``PMIX_EVENT_AFFECTED_PROC`` (the lost member) and ``PMIX_GROUP_ID``. If a
+participant on this node declared itself the leader of the construct
+(``PMIX_GROUP_LEADER``), the event is given a custom range naming that process,
+marked to stay on this node, and no other survivor receives it. A server knows
+only of a leader among its own clients: the directive says "this process", and
+is passed to the host without saying which process gave it. A destruct has no
+leader. The event is
 delivered through the internal, progress-thread-safe
 ``pmix_server_notify_client_of_event`` — never the public ``PMIx_Notify_event``.
 Because each server does this accounting for its own local survivors, a member

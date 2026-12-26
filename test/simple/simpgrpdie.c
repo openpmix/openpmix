@@ -31,6 +31,10 @@
  * PMIX_GROUP_MEMBER_FAILED event naming the departing rank. Each survivor verifies it
  * received that event for the departing rank and prints a distinctive success line.
  *
+ * With "--leader", rank 0 declares itself the leader of the construct. It is then
+ * the only one the server is to notify: the other survivors verify that the event
+ * does not reach them.
+ *
  * See src/server/pmix_server_group.c (notify_local_members_of_loss) and
  * docs/how-things-work/collectives.
  */
@@ -87,7 +91,8 @@ int main(int argc, char **argv)
     size_t nresults = 0;
     pmix_status_t code = PMIX_GROUP_MEMBER_FAILED;
     int i;
-    PMIX_HIDE_UNUSED_PARAMS(argc, argv);
+    size_t ninfo = 2;
+    bool leader = (1 < argc && 0 == strcmp(argv[1], "--leader"));
 
     if (PMIX_SUCCESS != (rc = PMIx_Init(&myproc, NULL, 0))) {
         fprintf(stderr, "Client PMIx_Init failed: %s\n", PMIx_Error_string(rc));
@@ -149,21 +154,48 @@ int main(int argc, char **argv)
      * the survivors (and each learns of the loss via PMIX_GROUP_MEMBER_FAILED)
      * when the departing rank drops before contributing. Without this flag the construct
      * would instead abort - see simpgrpcabort. */
-    PMIX_INFO_CREATE(info, 2);
+    PMIX_INFO_CREATE(info, 3);
     PMIX_INFO_LOAD(&info[0], PMIX_GROUP_ASSIGN_CONTEXT_ID, NULL, PMIX_BOOL);
     PMIX_INFO_LOAD(&info[1], PMIX_GROUP_FT_COLLECTIVE, NULL, PMIX_BOOL);
+    if (leader && 0 == myproc.rank) {
+        PMIX_INFO_LOAD(&info[2], PMIX_GROUP_LEADER, NULL, PMIX_BOOL);
+        ninfo = 3;
+    }
 
-    rc = PMIx_Group_construct("diegroup", procs, nprocs, info, 2, &results, &nresults);
+    rc = PMIx_Group_construct("diegroup", procs, nprocs, info, ninfo, &results, &nresults);
     PMIX_PROC_FREE(procs, nprocs);
     if (NULL != results) {
         PMIX_INFO_FREE(results, nresults);
     }
-    PMIX_INFO_FREE(info, 2);
+    PMIX_INFO_FREE(info, 3);
 
     /* The construct must complete on the survivors (success or a
      * lost-connection/partial status), not hang. */
     fprintf(stderr, "%d Group construct complete on survivors: status %s\n",
             myproc.rank, PMIx_Error_string(rc));
+
+    if (leader && 0 != myproc.rank) {
+        /* the event is the leader's alone - give one sent here time to
+         * arrive before concluding that none was */
+        for (i = 0; i < 300 && 0 == member_failed; i++) {
+            usleep(10000);
+        }
+        if (member_failed) {
+            fprintf(stderr, "Client %s:%d FAIL: received the leader's PMIX_GROUP_MEMBER_FAILED\n",
+                    myproc.nspace, myproc.rank);
+            PMIx_Finalize(NULL, 0);
+            exit(1);
+        }
+        if (PMIX_SUCCESS != (rc = PMIx_Finalize(NULL, 0))) {
+            fprintf(stderr, "Client %s:%d PMIx_Finalize failed: %s\n", myproc.nspace,
+                    myproc.rank, PMIx_Error_string(rc));
+            exit(1);
+        }
+        fprintf(stderr, "Client %s:%d left member-failed to the leader OK\n", myproc.nspace,
+                myproc.rank);
+        fflush(stderr);
+        return 0;
+    }
 
     /* the member-failed event is delivered asynchronously right after the
      * construct completes - give it a bounded window to arrive */

@@ -460,10 +460,11 @@ When a required member is lost before it contributes to a
   instead of unknowingly proceeding with fewer processes.
 
 * **Survive on the survivors.** With ``PMIX_GROUP_FT_COLLECTIVE`` set to
-  true, the construct instead *completes on the surviving members*. Each
-  survivor receives a ``PMIX_GROUP_MEMBER_FAILED`` event naming the lost
-  member, so the application knows exactly who is missing from the group it
-  just formed. The library synthesizes this event itself, so the behavior is
+  true, the construct instead *completes on the surviving members*. The
+  survivors on the lost member's node receive a ``PMIX_GROUP_MEMBER_FAILED``
+  event naming it, so the application knows exactly who is missing from the
+  group it just formed. If one of them declared itself the leader of the
+  construct with ``PMIX_GROUP_LEADER``, only that process receives the event. The library synthesizes this event itself, so the behavior is
   available with any host environment, not only those that generate their
   own member-failure notifications.
 

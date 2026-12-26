@@ -253,6 +253,12 @@ The decision to proceed with a smaller group is communicated back to the PMIx
 library in the results array returned at the end of the event handler, allowing
 PMIx to adjust its accounting for completion of the procedure.
 
+The PMIx server of the lost process's node raises the event, for the
+participants on that node. It knows of a declared leader only if the leader is
+on that node too. If the leader is on another node, the event goes to the
+participants that registered for it on the lost process's node, and not to the
+leader.
+
 When construct is complete, each participant is given the final membership in the
 results it returns (see ``PMIX_GROUP_MEMBERSHIP`` in `DIRECTIVES`_). No event
 reports it.
@@ -306,7 +312,8 @@ The following attributes are relevant to this operation:
 * ``PMIX_GROUP_LEADER`` (bool) |mdash| declare this process to be the leader of
   the construction procedure. If a process provides this attribute, failure
   notification for any participating process goes only to that process. In the
-  absence of a declared leader, failure events go to all participants.
+  absence of a declared leader, failure events go to all participants. See
+  `Membership changes and failures`_ for a leader on another node.
 * ``PMIX_GROUP_OPTIONAL`` (bool) |mdash| participation is optional; do not return
   an error if any of the specified processes terminate without having joined
   (default: ``false``).
