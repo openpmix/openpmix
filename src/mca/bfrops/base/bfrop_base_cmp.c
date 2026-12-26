@@ -22,6 +22,7 @@
 
 #include "src/include/pmix_config.h"
 
+#include <math.h>
 #include <stdio.h>
 #ifdef HAVE_UNISTD_H
 #    include <unistd.h>
@@ -46,6 +47,60 @@ do {                                \
     } else {                        \
         return PMIX_EQUAL;          \
     }                               \
+} while(0)
+
+/* a pointer, as PMIX_CMP_NUMBERS needs its type named */
+typedef void *ptr_t;
+
+/* Two numbers of one type, ordered by value. Their bytes cannot be
+ * compared instead: on a little-endian machine the first of them is the
+ * least significant, and a negative number has its top bit set */
+#define PMIX_CMP_NUMBERS(t, a1, a2, n)                                  \
+do {                                                                    \
+    const t *_x = (const t *) (a1), *_y = (const t *) (a2);             \
+    size_t _i;                                                          \
+    for (_i = 0; _i < (n); _i++) {                                      \
+        if (_x[_i] != _y[_i]) {                                         \
+            return (_x[_i] > _y[_i]) ? PMIX_VALUE1_GREATER              \
+                                     : PMIX_VALUE2_GREATER;             \
+        }                                                               \
+    }                                                                   \
+    return PMIX_EQUAL;                                                  \
+} while(0)
+
+/* Floating point values are equal only when their bytes are - mix_value()
+ * in src/util/pmix_hash.c hashes the bytes, and equal values must hash
+ * alike. So what "<" cannot separate is ordered too: a negative zero is
+ * below a positive one, and a NaN is above every number */
+#define PMIX_CMP_FLOATS(t, a1, a2, n)                                   \
+do {                                                                    \
+    const t *_x = (const t *) (a1), *_y = (const t *) (a2);             \
+    size_t _i;                                                          \
+    int _r;                                                             \
+    for (_i = 0; _i < (n); _i++) {                                      \
+        if (_x[_i] < _y[_i]) {                                          \
+            return PMIX_VALUE2_GREATER;                                 \
+        } else if (_x[_i] > _y[_i]) {                                   \
+            return PMIX_VALUE1_GREATER;                                 \
+        }                                                               \
+        _r = memcmp(&_x[_i], &_y[_i], sizeof(t));                       \
+        if (0 == _r) {                                                  \
+            continue;                                                   \
+        }                                                               \
+        if (isnan(_x[_i]) || isnan(_y[_i])) {                           \
+            if (!isnan(_y[_i])) {                                       \
+                return PMIX_VALUE1_GREATER;                             \
+            } else if (!isnan(_x[_i])) {                                \
+                return PMIX_VALUE2_GREATER;                             \
+            }                                                           \
+            /* two different NaNs: any order will do */                 \
+            PMIX_CHECK_SIMPLE(_r);                                      \
+        }                                                               \
+        /* zeros of different sign */                                   \
+        return signbit(_x[_i]) ? PMIX_VALUE2_GREATER                    \
+                               : PMIX_VALUE1_GREATER;                   \
+    }                                                                   \
+    return PMIX_EQUAL;                                                  \
 } while(0)
 
 /* Compare two timevals by their fields. A struct timeval can carry
@@ -249,8 +304,6 @@ checkvalue:
 static pmix_value_cmp_t cmp_coord(pmix_coord_t *c1,
                                   pmix_coord_t *c2)
 {
-    int ret;
-
     if (c1->view != c2->view) {
         return PMIX_VALUE_INCOMPATIBLE_OBJECTS;
     }
@@ -262,8 +315,7 @@ static pmix_value_cmp_t cmp_coord(pmix_coord_t *c1,
     if (0 == c1->dims) {
         return PMIX_EQUAL;
     }
-    ret = memcmp(c1->coord, c2->coord, c1->dims * sizeof(uint32_t));
-    PMIX_CHECK_SIMPLE(ret);
+    PMIX_CMP_NUMBERS(uint32_t, c1->coord, c2->coord, c1->dims);
 }
 
 static pmix_value_cmp_t cmp_geometry(pmix_geometry_t *g1,
@@ -807,49 +859,50 @@ static pmix_value_cmp_t cmp_darray(pmix_data_array_t *d1,
             return PMIX_EQUAL;
             break;
         case PMIX_SIZE:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(size_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(size_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_PID:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pid_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(pid_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_INT:
+            PMIX_CMP_NUMBERS(int, d1->array, d2->array, d1->size);
+            break;
         case PMIX_UINT:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(int));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(unsigned int, d1->array, d2->array, d1->size);
             break;
         case PMIX_INT8:
+            PMIX_CMP_NUMBERS(int8_t, d1->array, d2->array, d1->size);
+            break;
         case PMIX_UINT8:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(int8_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(uint8_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_INT16:
+            PMIX_CMP_NUMBERS(int16_t, d1->array, d2->array, d1->size);
+            break;
         case PMIX_UINT16:
         case PMIX_STOR_ACCESS_TYPE:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(int16_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(uint16_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_INT32:
+            PMIX_CMP_NUMBERS(int32_t, d1->array, d2->array, d1->size);
+            break;
         case PMIX_UINT32:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(int32_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(uint32_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_INT64:
+            PMIX_CMP_NUMBERS(int64_t, d1->array, d2->array, d1->size);
+            break;
         case PMIX_UINT64:
         case PMIX_STOR_MEDIUM:
         case PMIX_STOR_ACCESS:
         case PMIX_STOR_PERSIST:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(int64_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(uint64_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_FLOAT:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(float));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_FLOATS(float, d1->array, d2->array, d1->size);
             break;
         case PMIX_DOUBLE:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(double));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_FLOATS(double, d1->array, d2->array, d1->size);
             break;
         case PMIX_TIMEVAL:
             ret = 0;
@@ -860,16 +913,13 @@ static pmix_value_cmp_t cmp_darray(pmix_data_array_t *d1,
             PMIX_CHECK_SIMPLE(ret);
             break;
         case PMIX_TIME:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(time_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(time_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_STATUS:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_status_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(pmix_status_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_PROC_RANK:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_rank_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(pmix_rank_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_PROC_NSPACE:
             ns1 = (pmix_nspace_t*)d1->array;
@@ -919,20 +969,16 @@ static pmix_value_cmp_t cmp_darray(pmix_data_array_t *d1,
             return PMIX_EQUAL;
             break;
         case PMIX_PERSIST:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_persistence_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(pmix_persistence_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_SCOPE:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_scope_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(pmix_scope_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_DATA_RANGE:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_data_range_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(pmix_data_range_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_PROC_STATE:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_proc_state_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(pmix_proc_state_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_PROC_INFO:
             pi1 = (pmix_proc_info_t*)d1->array;
@@ -957,20 +1003,16 @@ static pmix_value_cmp_t cmp_darray(pmix_data_array_t *d1,
             return PMIX_EQUAL;
             break;
         case PMIX_POINTER:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(char*));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(ptr_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_ALLOC_DIRECTIVE:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_alloc_directive_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(pmix_alloc_directive_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_RESBLOCK_DIRECTIVE:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_resource_block_directive_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(pmix_resource_block_directive_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_ALLOC_INHERIT:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_alloc_inheritance_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(pmix_alloc_inheritance_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_ENVAR:
             e1 = (pmix_envar_t*)d1->array;
@@ -995,24 +1037,19 @@ static pmix_value_cmp_t cmp_darray(pmix_data_array_t *d1,
             return PMIX_EQUAL;
             break;
         case PMIX_LINK_STATE:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_link_state_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(pmix_link_state_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_JOB_STATE:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_job_state_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(pmix_job_state_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_INFO_DIRECTIVES:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_info_directives_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(pmix_info_directives_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_DATA_TYPE:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_data_type_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(pmix_data_type_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_IOF_CHANNEL:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_iof_channel_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(pmix_iof_channel_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_TOPO:
             t1 = (pmix_topology_t *)d1->array;
@@ -1037,8 +1074,7 @@ static pmix_value_cmp_t cmp_darray(pmix_data_array_t *d1,
             return PMIX_EQUAL;
             break;
         case PMIX_LOCTYPE:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_locality_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(pmix_locality_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_GEOMETRY:
             g1 = (pmix_geometry_t*)d1->array;
@@ -1052,8 +1088,7 @@ static pmix_value_cmp_t cmp_darray(pmix_data_array_t *d1,
             return PMIX_EQUAL;
             break;
         case PMIX_DEVTYPE:
-            ret = memcmp(d1->array, d2->array, d1->size * sizeof(pmix_device_type_t));
-            PMIX_CHECK_SIMPLE(ret);
+            PMIX_CMP_NUMBERS(pmix_device_type_t, d1->array, d2->array, d1->size);
             break;
         case PMIX_DEVICE:
             dev1 = (pmix_device_t*)d1->array;
@@ -1205,65 +1240,63 @@ pmix_value_cmp_t pmix_bfrops_base_value_cmp(pmix_value_t *p1,
         return rc;
         break;
     case PMIX_SIZE:
-        ret = memcmp(&p1->data.size, &p2->data.size, sizeof(size_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(size_t, &p1->data.size, &p2->data.size, 1);
         break;
     case PMIX_PID:
-        ret = memcmp(&p1->data.pid, &p2->data.pid, sizeof(pid_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(pid_t, &p1->data.pid, &p2->data.pid, 1);
         break;
     case PMIX_INT:
+        PMIX_CMP_NUMBERS(int, &p1->data.integer, &p2->data.integer, 1);
+        break;
     case PMIX_UINT:
-        ret = memcmp(&p1->data.integer, &p2->data.integer, sizeof(int));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(unsigned int, &p1->data.integer, &p2->data.integer, 1);
         break;
     case PMIX_INT8:
+        PMIX_CMP_NUMBERS(int8_t, &p1->data.int8, &p2->data.int8, 1);
+        break;
     case PMIX_UINT8:
-        ret = memcmp(&p1->data.int8, &p2->data.int8, sizeof(int8_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(uint8_t, &p1->data.int8, &p2->data.int8, 1);
         break;
     case PMIX_INT16:
+        PMIX_CMP_NUMBERS(int16_t, &p1->data.int16, &p2->data.int16, 1);
+        break;
     case PMIX_UINT16:
     case PMIX_STOR_ACCESS_TYPE:
-        ret = memcmp(&p1->data.int16, &p2->data.int16, sizeof(int16_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(uint16_t, &p1->data.int16, &p2->data.int16, 1);
         break;
     case PMIX_INT32:
+        PMIX_CMP_NUMBERS(int32_t, &p1->data.int32, &p2->data.int32, 1);
+        break;
     case PMIX_UINT32:
-        ret = memcmp(&p1->data.int32, &p2->data.int32, sizeof(int32_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(uint32_t, &p1->data.int32, &p2->data.int32, 1);
         break;
     case PMIX_INT64:
+        PMIX_CMP_NUMBERS(int64_t, &p1->data.int64, &p2->data.int64, 1);
+        break;
     case PMIX_UINT64:
     case PMIX_STOR_MEDIUM:
     case PMIX_STOR_ACCESS:
     case PMIX_STOR_PERSIST:
-        ret = memcmp(&p1->data.int64, &p2->data.int64, sizeof(int64_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(uint64_t, &p1->data.int64, &p2->data.int64, 1);
         break;
     case PMIX_FLOAT:
-        ret = memcmp(&p1->data.fval, &p2->data.fval, sizeof(float));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_FLOATS(float, &p1->data.fval, &p2->data.fval, 1);
         break;
     case PMIX_DOUBLE:
-        ret = memcmp(&p1->data.dval, &p2->data.dval, sizeof(double));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_FLOATS(double, &p1->data.dval, &p2->data.dval, 1);
         break;
     case PMIX_TIMEVAL:
         ret = cmp_timeval(&p1->data.tv, &p2->data.tv);
         PMIX_CHECK_SIMPLE(ret);
         break;
     case PMIX_TIME:
-        ret = memcmp(&p1->data.time, &p2->data.time, sizeof(time_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(time_t, &p1->data.time, &p2->data.time, 1);
         break;
     case PMIX_STATUS:
-        ret = memcmp(&p1->data.status, &p2->data.status, sizeof(pmix_status_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(pmix_status_t, &p1->data.status, &p2->data.status, 1);
         break;
     case PMIX_PROC_RANK:
-        ret = memcmp(&p1->data.rank, &p2->data.rank, sizeof(pmix_rank_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(pmix_rank_t, &p1->data.rank, &p2->data.rank, 1);
         break;
     case PMIX_PROC_NSPACE:
         return cmp_nspace(*p1->data.nspace, *p2->data.nspace);
@@ -1279,20 +1312,16 @@ pmix_value_cmp_t pmix_bfrops_base_value_cmp(pmix_value_t *p1,
         return rc;
         break;
     case PMIX_PERSIST:
-        ret = memcmp(&p1->data.persist, &p2->data.persist, sizeof(pmix_persistence_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(pmix_persistence_t, &p1->data.persist, &p2->data.persist, 1);
         break;
     case PMIX_SCOPE:
-        ret = memcmp(&p1->data.scope, &p2->data.scope, sizeof(pmix_scope_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(pmix_scope_t, &p1->data.scope, &p2->data.scope, 1);
         break;
     case PMIX_DATA_RANGE:
-        ret = memcmp(&p1->data.range, &p2->data.range, sizeof(pmix_data_range_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(pmix_data_range_t, &p1->data.range, &p2->data.range, 1);
         break;
     case PMIX_PROC_STATE:
-        ret = memcmp(&p1->data.state, &p2->data.state, sizeof(pmix_proc_state_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(pmix_proc_state_t, &p1->data.state, &p2->data.state, 1);
         break;
     case PMIX_PROC_INFO:
         rc = cmp_proc_info(p1->data.pinfo, p2->data.pinfo);
@@ -1311,16 +1340,13 @@ pmix_value_cmp_t pmix_bfrops_base_value_cmp(pmix_value_t *p1,
         }
         break;
     case PMIX_ALLOC_DIRECTIVE:
-        ret = memcmp(&p1->data.adir, &p2->data.adir, sizeof(pmix_alloc_directive_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(pmix_alloc_directive_t, &p1->data.adir, &p2->data.adir, 1);
         break;
     case PMIX_RESBLOCK_DIRECTIVE:
-        ret = memcmp(&p1->data.rbdir, &p2->data.rbdir, sizeof(pmix_resource_block_directive_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(pmix_resource_block_directive_t, &p1->data.rbdir, &p2->data.rbdir, 1);
         break;
     case PMIX_ALLOC_INHERIT:
-        ret = memcmp(&p1->data.inheritance, &p2->data.inheritance, sizeof(pmix_alloc_inheritance_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(pmix_alloc_inheritance_t, &p1->data.inheritance, &p2->data.inheritance, 1);
         break;
     case PMIX_ENVAR:
         rc = cmp_envar(&p1->data.envar, &p2->data.envar);
@@ -1331,24 +1357,19 @@ pmix_value_cmp_t pmix_bfrops_base_value_cmp(pmix_value_t *p1,
         return rc;
         break;
     case PMIX_LINK_STATE:
-        ret = memcmp(&p1->data.linkstate, &p2->data.linkstate, sizeof(pmix_link_state_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(pmix_link_state_t, &p1->data.linkstate, &p2->data.linkstate, 1);
         break;
     case PMIX_JOB_STATE:
-        ret = memcmp(&p1->data.jstate, &p2->data.jstate, sizeof(pmix_job_state_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(pmix_job_state_t, &p1->data.jstate, &p2->data.jstate, 1);
         break;
     case PMIX_INFO_DIRECTIVES:
-        ret = memcmp(&p1->data.infodirs, &p2->data.infodirs, sizeof(pmix_info_directives_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(pmix_info_directives_t, &p1->data.infodirs, &p2->data.infodirs, 1);
         break;
     case PMIX_DATA_TYPE:
-        ret = memcmp(&p1->data.dtype, &p2->data.dtype, sizeof(pmix_data_type_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(pmix_data_type_t, &p1->data.dtype, &p2->data.dtype, 1);
         break;
     case PMIX_IOF_CHANNEL:
-        ret = memcmp(&p1->data.channel, &p2->data.channel, sizeof(pmix_iof_channel_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(pmix_iof_channel_t, &p1->data.channel, &p2->data.channel, 1);
         break;
     case PMIX_TOPO:
         rc = cmp_topo(p1->data.topo, p2->data.topo);
@@ -1359,16 +1380,14 @@ pmix_value_cmp_t pmix_bfrops_base_value_cmp(pmix_value_t *p1,
         return rc;
         break;
         case PMIX_LOCTYPE:
-        ret = memcmp(&p1->data.locality, &p2->data.locality, sizeof(pmix_locality_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(pmix_locality_t, &p1->data.locality, &p2->data.locality, 1);
         break;
     case PMIX_GEOMETRY:
         rc = cmp_geometry(p1->data.geometry, p2->data.geometry);
         return rc;
         break;
     case PMIX_DEVTYPE:
-        ret = memcmp(&p1->data.devtype, &p2->data.devtype, sizeof(pmix_device_type_t));
-        PMIX_CHECK_SIMPLE(ret);
+        PMIX_CMP_NUMBERS(pmix_device_type_t, &p1->data.devtype, &p2->data.devtype, 1);
         break;
     case PMIX_DEVICE:
         rc = cmp_device(p1->data.device, p2->data.device);
