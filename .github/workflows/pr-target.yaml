@@ -1,9 +1,14 @@
 name: PR Checks CI
 
 # We're using pull_request_target here instead of just pull_request so that the
-# action runs in the context of the base of the pull request, rather than in the
-# context of the merge commit. For more detail about the differences, see:
+# action runs in the context of this repository, rather than in the context of
+# the merge commit. For more detail about the differences, see:
 # https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#pull_request_target
+#
+# GitHub takes the workflow for this event from the default branch, whatever
+# branch the pull request targets. So this file on master is the one that runs
+# for every pull request, and the copies on the release branches are not used:
+# anything that differs between branches has to be decided here.
 on:
     pull_request_target:
         # We don't need this to be run on all types of PR behavior
@@ -26,3 +31,7 @@ jobs:
         uses: open-mpi/pr-git-commit-checker@v1.0.2
         with:
           token: "${{ secrets.GITHUB_TOKEN}}"
+          # A commit to a release branch must say which commit on master it
+          # was cherry-picked from. Put bot:notacherrypick in the description
+          # of a pull request that has a reason not to.
+          cherry-pick-required: ${{ github.base_ref != 'master' }}
