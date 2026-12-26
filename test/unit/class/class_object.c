@@ -90,7 +90,8 @@ static void test_retain_increments_refcount(void)
     PMIX_RETAIN(obj);
     report("PMIX_RETAIN increments refcount to 2", 2 == ((pmix_object_t *) obj)->obj_reference_count);
     PMIX_RELEASE(obj);
-    report("PMIX_RELEASE after retain: refcount back to 1", 1 == ((pmix_object_t *) obj)->obj_reference_count);
+    report("PMIX_RELEASE after retain: refcount back to 1",
+           NULL != obj && 1 == ((pmix_object_t *) obj)->obj_reference_count);
     PMIX_RELEASE(obj);
 }
 
@@ -106,7 +107,8 @@ static void test_retain_release_multiple(void)
     report("double retain: refcount is 3", 3 == ((pmix_object_t *) obj)->obj_reference_count);
     PMIX_RELEASE(obj);
     PMIX_RELEASE(obj);
-    report("double release: refcount is 1", 1 == ((pmix_object_t *) obj)->obj_reference_count);
+    report("double release: refcount is 1",
+           NULL != obj && 1 == ((pmix_object_t *) obj)->obj_reference_count);
     PMIX_RELEASE(obj);
 }
 
