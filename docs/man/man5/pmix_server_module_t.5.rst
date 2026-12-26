@@ -738,7 +738,8 @@ monitor
 :ref:`PMIx_Process_monitor(3) <man3-PMIx_Process_monitor>`. The host arranges the
 requested monitoring (e.g., heartbeat or file-based) of the requestor, raising
 the specified error status on failure, and returns results through a
-``pmix_info_cbfunc_t``.
+``pmix_info_cbfunc_t``. A ``PMIX_MONITOR_CANCEL`` is passed to the host as well,
+to end what the named monitor started on other nodes.
 
 .. _man5-pmix_server_module_t-get_credential:
 

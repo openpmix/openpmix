@@ -325,13 +325,22 @@ Up-call: :ref:`monitor <man5-pmix_server_module_t-monitor>`.
 Services :ref:`PMIx_Process_monitor(3) <man3-PMIx_Process_monitor>`.
 
 **PMIx:** monitors processes on its own node itself, applying the
-access rule. It calls the host only when the request names processes on
-other nodes.
+access rule. It calls the host when the request names processes on
+other nodes, and for every ``PMIX_MONITOR_CANCEL``: a cancel does not say
+where its monitor runs.
 
 **The host:** decides whether the requester may monitor those
 processes, and arranges it. A host that wants its processes monitored
-must record their pids (``PMIX_PROC_PID``) when it registers them. See
-:doc:`/how-things-work/pstat`.
+must record their pids (``PMIX_PROC_PID``) when it registers them, on the
+server of the node each runs on. See :doc:`/how-things-work/pstat`.
+
+PMIx ends a repeating monitor on another node only when that node's server
+is given the cancel. The host therefore passes a cancel to the nodes the
+monitor was started on, and when a requester leaves without canceling,
+cancels its monitors there itself. It does so as it relays any monitoring
+request, with ``PMIX_MONITOR_LOCAL_ONLY`` and ``PMIX_MONITOR_PROXY``. A
+host that started nothing on another node returns
+``PMIX_OPERATION_SUCCEEDED``.
 
 **If NULL:** requests for other nodes fail with
 ``PMIX_ERR_NOT_SUPPORTED``.

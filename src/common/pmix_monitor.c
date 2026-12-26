@@ -277,6 +277,12 @@ static void local_results(pmix_status_t status, pmix_info_t *results, size_t nre
     pmix_cb_t *cb = (pmix_cb_t *) cb2->cbdata;
     pmix_status_t error = cb2->status;
 
+    if (PMIX_OPERATION_SUCCEEDED == status) {
+        /* there is a sample, but the monitor it was the first of is over
+         * already: started on other nodes now, nothing would end it there */
+        status = PMIX_SUCCESS;
+        cb2->copy = false;
+    }
     cb->status = status;
     if (cb2->copy && (PMIX_SUCCESS == status || PMIX_ERR_PARTIAL_SUCCESS == status)) {
         // hold our results while the host collects the others - hostprocess()
@@ -289,8 +295,11 @@ static void local_results(pmix_status_t status, pmix_info_t *results, size_t nre
         if (PMIX_SUCCESS == cb2->status) {
             return;
         }
-        // it has nothing to add - our own part still answers the request
-        if (PMIX_OPERATION_SUCCEEDED != cb2->status) {
+        /* it has nothing to add - our own part still answers the request.
+         * A host that takes no cancel started nothing elsewhere either */
+        if (PMIX_OPERATION_SUCCEEDED != cb2->status &&
+            !(PMIX_ERR_NOT_SUPPORTED == cb2->status &&
+              PMIx_Check_key(cb->info->key, PMIX_MONITOR_CANCEL))) {
             cb->status = PMIX_ERR_PARTIAL_SUCCESS;
         }
         cb2->infocopy = false;
@@ -319,12 +328,16 @@ static bool job_is_local(const char *nspace)
     return false;
 }
 
-/* Of the processes a request names, is any a client of ours, and is any
- * not? The clients are gone through once, however many are named */
+/* Of the processes a request names, is any on our node, and is any not?
+ * Ours are our clients, and the processes the host registered as such that
+ * have not connected - one that never calls PMIx_Init is sampled as well.
+ * They are gone through once, however many are named */
 static pmix_status_t find_targets(const pmix_proc_t *procs, size_t nprocs, bool *local,
                                   bool *remote)
 {
     pmix_proc_set_t clients;
+    pmix_namespace_t *ns;
+    pmix_rank_info_t *info;
     pmix_peer_t *peer;
     pmix_status_t rc;
     size_t n;
@@ -335,6 +348,16 @@ static pmix_status_t find_targets(const pmix_proc_t *procs, size_t nprocs, bool 
         peer = (pmix_peer_t *) pmix_pointer_array_get_item(&pmix_server_globals.clients, k);
         if (NULL != peer) {
             rc = pmix_proc_set_add(&clients, peer->info->pname.nspace, peer->info->pname.rank, k);
+        }
+    }
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (NULL == ns->nspace) {
+            continue;
+        }
+        PMIX_LIST_FOREACH (info, &ns->ranks, pmix_rank_info_t) {
+            if (PMIX_SUCCESS == rc) {
+                rc = pmix_proc_set_add(&clients, ns->nspace, info->pname.rank, 0);
+            }
         }
     }
     for (n = 0; PMIX_SUCCESS == rc && n < nprocs && (!*local || !*remote); n++) {
@@ -401,6 +424,15 @@ void pmix_monitor_processing(int sd, short args, void *cbdata)
             goto complete;
         }
         // not a liveness monitor - fall through to the pstat path
+    }
+
+    /* A cancel names a monitor, not where it runs: the request that started
+     * it may have reached other nodes, and only the host knows which. So
+     * end what is ours, and let the host end the rest - unless it is the
+     * host that is asking, for this node alone */
+    if (PMIx_Check_key(cb->info->key, PMIX_MONITOR_CANCEL)) {
+        local = true;
+        remote = (NULL != pmix_host_server.monitor);
     }
 
     // see if the requested targets involve our node, or processes on
@@ -480,7 +512,7 @@ void pmix_monitor_processing(int sd, short args, void *cbdata)
             // is our node included?
             for (m=0; (!local || !remote) && m < sz; m++) {
                 // see if this node is us
-                if (nids[m] == pmix_globals.nodeid) {
+                if (UINT32_MAX != nids[m] && nids[m] == pmix_globals.nodeid) {
                     local = true;
                 } else {
                     remote = true;
@@ -507,7 +539,8 @@ void pmix_monitor_processing(int sd, short args, void *cbdata)
             // is our node included?
             for (m=0; (!local || !remote) && m < sz; m++) {
                 // see if this node is us
-                if (ppid[m].nodeid == pmix_globals.nodeid ||
+                // the nodeid of either may not have been given
+                if ((UINT32_MAX != ppid[m].nodeid && ppid[m].nodeid == pmix_globals.nodeid) ||
                     (NULL != ppid[m].hostname &&
                      0 == strcmp(ppid[m].hostname, pmix_globals.hostname))) {
                     local = true;
@@ -540,6 +573,7 @@ void pmix_monitor_processing(int sd, short args, void *cbdata)
         rc = pmix_pstat.query(cb->proc, cb->info, error, cb->directives, cb->ndirs,
                               local_results, cb2);
         if (PMIX_SUCCESS != rc) {
+            // a cancel is done at once, and has nothing to report
             local_results((PMIX_OPERATION_SUCCEEDED == rc) ? PMIX_SUCCESS : rc, NULL, 0, cb2);
         }
 

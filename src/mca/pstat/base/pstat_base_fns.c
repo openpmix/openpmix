@@ -730,7 +730,9 @@ static pmix_status_t get_targets(const pmix_proc_t *requestor, const pmix_info_t
             ppid = (pmix_node_pid_t *) directives[n].value.data.darray->array;
             sz = directives[n].value.data.darray->size;
             for (m = 0; m < sz; m++) {
-                if (ppid[m].nodeid != pmix_globals.nodeid &&
+                /* a nodeid that was not given - to us or in the request -
+                 * names no node */
+                if ((UINT32_MAX == ppid[m].nodeid || ppid[m].nodeid != pmix_globals.nodeid) &&
                     !pmix_check_local(ppid[m].hostname)) {
                     continue;
                 }
@@ -1009,7 +1011,8 @@ static void deliver(pmix_pstat_sample_t *s)
     pmix_pstat_op_t *op = s->op;
     pmix_info_t *results;
     size_t nresults;
-    pmix_status_t rc;
+    pmix_status_t rc, status;
+    bool over;
 
     op->sampling = false;
     if (s->repeat) {
@@ -1029,6 +1032,8 @@ static void deliver(pmix_pstat_sample_t *s)
         return;
     }
 
+    /* cancelled, or left by its requester, while this was being taken */
+    over = (0 < op->rate && op->ended);
     if (0 < op->rate && !op->ended) {
         if (PMIX_SUCCESS == s->status || PMIX_ERR_PARTIAL_SUCCESS == s->status) {
             PMIX_PSTAT_OP_START(op, op->rate, tick);
@@ -1040,7 +1045,11 @@ static void deliver(pmix_pstat_sample_t *s)
     nresults = s->nresults;
     s->results = NULL;
     s->nresults = 0;
-    s->cbfunc(s->status, results, nresults, s->cbdata);
+    status = s->status;
+    if (over && (PMIX_SUCCESS == status || PMIX_ERR_PARTIAL_SUCCESS == status)) {
+        status = PMIX_OPERATION_SUCCEEDED;
+    }
+    s->cbfunc(status, results, nresults, s->cbdata);
     PMIX_RELEASE(s);
 }
 

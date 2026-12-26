@@ -282,6 +282,7 @@ process reported about itself is used.
   since a recorded pid outlives its process and can be reused.
 
 A periodic monitor ends when the process that asked for it disconnects.
+On other nodes it is the host that ends it, as it does for a cancel.
 
 A one-shot op is released once its results have been delivered; a periodic
 op lives on ``pmix_pstat_base.ops`` until a ``PMIX_MONITOR_CANCEL`` naming
