@@ -150,6 +150,8 @@ delivered to ``cbfunc``.
   participants.
 * ``PMIX_ERR_BAD_PARAM`` |mdash| an invalid argument was supplied (e.g., a ``NULL``
   ``procs`` array or a zero ``nprocs``).
+* ``PMIX_ERR_TIMEOUT`` |mdash| the operation did not complete within the time given
+  by ``PMIX_TIMEOUT``, or the call came after that time had passed.
 * ``PMIX_ERR_UNREACH`` |mdash| the local PMIx server could not be reached.
 * ``PMIX_ERR_NOT_AVAILABLE`` |mdash| the operation cannot be serviced because the
   library's progress engine has been stopped.

@@ -67,7 +67,10 @@ INPUT PARAMETERS
   characters accepted by the standard string comparison functions (e.g.,
   ``strncmp``).
 * ``procs``: Pointer to an array of ``pmix_proc_t`` structures naming the
-  processes being invited to join the group.
+  processes of the group: the inviting process, which must be among them, and
+  those it invites. A process named twice counts once. A rank of
+  ``PMIX_RANK_WILDCARD`` names every process of the namespace, which must be one
+  the inviting process's server knows.
 * ``nprocs``: Number of elements in the ``procs`` array.
 * ``info``: Pointer to an array of :ref:`pmix_info_t(5) <man5-pmix_info_t>` structs
   conveying user directives that qualify the operation (see `DIRECTIVES`_).
@@ -126,7 +129,7 @@ notified whenever an invited process declines, terminates before responding, or
 fails to respond within a supplied ``PMIX_TIMEOUT``. In response, the leader can
 replace the failed invitee with another, abort the construct, or (with
 ``PMIX_GROUP_OPTIONAL``) allow the group to form with reduced membership |mdash|
-see `DIRECTIVES`_.
+see `DIRECTIVES`_, and the note in `Leadership`_ on what is implemented.
 
 This method, and the responsibilities of the client library, server, and host, are
 described in full in
@@ -166,9 +169,8 @@ Leadership
 The inviting process is automatically considered the leader of the asynchronous
 group construction procedure and receives all failure or termination events for
 invited members prior to completion. Once the group has been fully assembled, the
-client library assembles the completion payload and distributes a
-``PMIX_GROUP_CONSTRUCT_COMPLETE`` event to all participants along with the final
-membership; the leader returns from ``PMIx_Group_invite`` (or has its callback
+leader's server sends a ``PMIX_GROUP_CONSTRUCT_COMPLETE`` event to all
+participants, with the final membership; the leader returns from ``PMIx_Group_invite`` (or has its callback
 invoked) at that point.
 
 Failure of the leader at any time causes a ``PMIX_GROUP_LEADER_FAILED`` event to be
@@ -181,6 +183,27 @@ that event carries an error value so participants can take appropriate action.
 
 Any participant that returns ``PMIX_GROUP_CONSTRUCT_ABORT`` from the event handler
 causes all participants to receive an event notifying them of that status.
+
+.. note::
+
+   Two of the features described here have not been implemented. They are under
+   consideration, and may or may not be added:
+
+   * ending the construct by returning ``PMIX_GROUP_CONSTRUCT_ABORT`` from an event
+     handler; and
+   * naming a new leader by returning ``PMIX_GROUP_LEADER`` from one.
+
+   Another is under construction: replacing a process that failed, or did not
+   join, with another. It will be added, but is not in this release.
+
+   Nothing a handler returns currently changes the course of a construct. Whether
+   it proceeds with a smaller group is decided by the directives it was given:
+   ``PMIX_GROUP_OPTIONAL``.
+
+   The library does not itself raise the ``PMIX_GROUP_LEADER_SELECTED`` event: an
+   application that wants a new leader has to agree on it by its own means, and
+   can then announce the choice by raising that event with
+   :ref:`PMIx_Notify_event(3) <man3-PMIx_Notify_event>`.
 
 
 DIRECTIVES
@@ -208,7 +231,7 @@ The following attributes are relevant to this operation:
   support the request is not fatal: the group still forms, and forms without an
   ID. The announcement therefore waits on one host round trip, which is not
   considered a concern on this path.
-* ``PMIX_TIMEOUT`` (int) |mdash| bound how long the leader's library waits for a
+* ``PMIX_TIMEOUT`` (int) |mdash| bound how long the leader's server waits for a
   live invitee to respond. An invitee that does not respond within the specified
   number of seconds is treated as a failed invitation (see
   ``PMIX_GROUP_OPTIONAL``).
@@ -226,9 +249,15 @@ was successfully accepted for processing; the final status is delivered to
 * ``PMIX_SUCCESS`` |mdash| the group was successfully assembled.
 * ``PMIX_GROUP_CONSTRUCT_ABORT`` |mdash| a participant aborted the construction
   procedure.
-* ``PMIX_ERR_BAD_PARAM`` |mdash| a required argument was invalid (e.g., a ``NULL``
-  or over-length group identifier), or a member of ``procs`` names no job (an
-  empty namespace) or carries a special rank other than ``PMIX_RANK_WILDCARD``.
+* ``PMIX_ERR_BAD_PARAM`` |mdash| a required argument was invalid (e.g., a ``NULL``,
+  empty, or over-length group identifier), or a member of ``procs`` names no job
+  (an empty namespace), carries a special rank other than
+  ``PMIX_RANK_WILDCARD``, or gives ``PMIX_RANK_WILDCARD`` for a namespace the
+  server does not know.
+* ``PMIX_ERR_NOT_A_MEMBER`` |mdash| the caller is not among ``procs``.
+* ``PMIX_ERR_EXISTS`` |mdash| the group identifier is in use: by an invitation
+  not yet resolved, by a group the server holds, or as the name of a job the
+  server knows.
 * ``PMIX_ERR_OUT_OF_RESOURCE`` |mdash| the caller already leads as many unresolved
   invitations as its server allows.
 * ``PMIX_ERR_UNREACH`` |mdash| the connection to the server was lost before the
