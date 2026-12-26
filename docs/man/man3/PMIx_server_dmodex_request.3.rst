@@ -78,7 +78,10 @@ information |mdash| which may be some time after the call returns, since the
 data may not yet be available when the request arrives. Requests that cannot be
 satisfied immediately (because the namespace or rank is not yet known, or the
 process has not yet committed its data) are deferred internally and completed
-when the data arrives.
+when the data arrives. If the data can no longer arrive, a deferred request is
+completed with an error instead: when the process disconnects or finalizes without
+having committed any, when it or its namespace is deregistered, and when the server
+is finalized (``PMIX_ERR_UNREACH``). Every accepted request is therefore answered.
 
 
 CALLBACK FUNCTION

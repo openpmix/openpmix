@@ -104,10 +104,16 @@ Several broad categories of operation are envisioned, including the ability to:
   to "reacquire" resources previously released.
 
 ``PMIx_Allocation_request`` is the blocking form: it does not return until the
-operation is complete. If successful, results are returned in the ``results``
+operation is complete. Results are returned in the ``results``
 and ``nresults`` parameters. ``PMIx_Allocation_request_nb`` is the non-blocking
 form: it returns immediately, and the provided ``cbfunc`` is invoked with the
 final status and any returned data once the operation has been processed.
+
+A status other than ``PMIX_SUCCESS`` may come with results too |mdash| for
+example, a host environment that answers ``PMIX_OPERATION_IN_PROGRESS`` can
+return the identifier of the request. Both forms deliver whatever the host
+returned, so a caller of the blocking form should check ``results``, and release
+it, whatever the status.
 
 If the request is for additional resources and it succeeds, the returned
 results include the host environment's allocation identifier

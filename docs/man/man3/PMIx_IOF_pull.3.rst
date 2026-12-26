@@ -200,6 +200,9 @@ Error constants that may be returned include:
   the request.
 * ``PMIX_ERR_BAD_PARAM`` |mdash| a source in ``procs`` does not name a
   namespace.
+* ``PMIX_ERR_OUT_OF_RESOURCE`` |mdash| the caller already has as many
+  registrations as its server allows one process: 1024 by default, set by the
+  ``pmix_server_max_iof_reqs_per_peer`` MCA parameter, where 0 means no limit.
 * ``PMIX_ERR_NO_PERMISSIONS`` |mdash| the host environment refused to let the
   caller receive output from the named sources. A host may report its refusal
   with another status.

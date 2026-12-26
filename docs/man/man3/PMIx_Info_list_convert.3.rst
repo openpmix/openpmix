@@ -56,7 +56,9 @@ for passing to a PMIx API, then release the list.
 The storage referenced by ``par->array`` is allocated by the library and
 becomes the caller's responsibility; it should ultimately be freed with the
 appropriate PMIx data-array release facilities (for example
-``PMIX_DATA_ARRAY_DESTRUCT``).
+``PMIX_DATA_ARRAY_DESTRUCT``). A call that fails may leave an array in ``par``
+too. ``par`` is initialized before anything can fail, so it may be destructed
+whatever the call returned.
 
 
 RETURN VALUE
