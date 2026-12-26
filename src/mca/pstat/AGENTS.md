@@ -262,7 +262,8 @@ shape:
 
 1. **Cancel fast-path.** If the monitor key is `PMIX_MONITOR_CANCEL`,
    find the op by its `PMIX_MONITOR_ID` string in `pmix_pstat_base.ops`,
-   remove and release it, and return (unknown id ⇒ success).
+   remove and release it, and return (unknown id ⇒ success). A `NULL`
+   string ends every op the requestor started.
 2. **Build an op.** `PMIX_NEW(pmix_pstat_op_t)`, copy in the `requestor`
    and `eventcode`, and scan `directives` for `PMIX_MONITOR_ID` and
    `PMIX_MONITOR_RESOURCE_RATE`.
@@ -422,15 +423,18 @@ also keeps the interval that was asked for, whatever a sample takes.
 A `PMIX_MONITOR_CANCEL` request carries the `PMIX_MONITOR_ID` string in
 its value. `query` walks `pmix_pstat_base.ops`, matches the id, and ends
 the op with `pmix_pstat_base_end()`.
-Cancelling an unknown id is deliberately **not** an error.
+Cancelling an unknown id is deliberately **not** an error. A `NULL` string
+ends every op the requestor started, as it does for the `psensor` monitors.
+Only the requestor's own ops are ever ended.
 
 Two things about the id are worth knowing before you compare against it.
 The cancel value arrives off the wire, so its declared type has to be
 checked and its string can be `NULL`. And an op's own `id` can be `NULL`
 too: `PMIX_MONITOR_RESOURCE_RATE` is accepted without a
 `PMIX_MONITOR_ID`, so a periodic op with no id can sit on the list. Such
-an op simply has no cancel handle — it runs until the framework closes —
-and a cancel must skip it rather than handing `strcmp` a `NULL`.
+an op has no cancel handle — it runs until its requester cancels everything or
+leaves — and a cancel by id must skip it rather than handing `strcmp` a
+`NULL`.
 
 ## The shared stat-spec structs and parse helpers (`base/`)
 
