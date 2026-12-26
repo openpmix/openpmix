@@ -249,21 +249,20 @@ int main(int argc, char **argv)
         status = (pmix_status_t) strtoul(results.tail[0], NULL, 10);
     }
 
-    opt = pmix_cmd_line_get_param(&results, PMIX_CLI_RANGE);
-    if (NULL == opt) {
-        char *str;
-        str = pmix_show_help_string("help-pevent.txt", "usage", false,
-                                    pmix_tool_basename, "PMIx",
-                                    PMIX_PROXY_VERSION,
-                                    pmix_tool_basename,
-                                    PMIX_PROXY_BUGREPORT);
-        if (NULL != str) {
-            printf("%s", str);
-            free(str);
+    /* everyone, unless told otherwise */
+    range = PMIX_RANGE_GLOBAL;
+    if (NULL != (opt = pmix_cmd_line_get_param(&results, PMIX_CLI_RANGE))) {
+        long val;
+        char *leftover = NULL;
+        val = strtol(opt->values[0], &leftover, 10);
+        if (leftover == opt->values[0] || '\0' != *leftover ||
+            val < PMIX_RANGE_UNDEF || PMIX_RANGE_PROC_LOCAL < val) {
+            fprintf(stderr, "%s: \"%s\" is not the number of a pmix_data_range_t constant\n",
+                    argv[0], opt->values[0]);
+            exit(1);
         }
-        exit(1);
+        range = (pmix_data_range_t) val;
     }
-    range = (pmix_data_range_t) strtoul(opt->values[0], NULL, 10);
 
     /* if we were given the pid of a starter, then direct that
      * we connect to it */
@@ -346,6 +345,7 @@ int main(int argc, char **argv)
                                 (void *) &mylock);
     PMIX_WAIT_THREAD(&mylock.lock);
     if (PMIX_SUCCESS != mylock.status) {
+        rc = mylock.status;
         fprintf(stderr, "PMIx_Register_event_handler returned bad status: %d\n", rc);
         PMIX_DESTRUCT_LOCK(&mylock.lock);
         goto done;
@@ -361,6 +361,7 @@ int main(int argc, char **argv)
     }
     PMIX_WAIT_THREAD(&mylock.lock);
     if (PMIX_SUCCESS != mylock.status) {
+        rc = mylock.status;
         fprintf(stderr, "PMIx_Notify_event returned bad status: %d\n", rc);
     }
     PMIX_DESTRUCT_LOCK(&mylock.lock);

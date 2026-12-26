@@ -25,6 +25,9 @@
  * so a control character in it is written out as "\xNN" rather than
  * passed through: a namespace name carrying an escape sequence must not
  * appear in pps's output as one.
+ *
+ * It also records what two of the tools ask of their server: the range
+ * pevent sends its event with, and what plookup makes of --wait.
  */
 
 #include "src/include/pmix_config.h"
@@ -149,9 +152,54 @@ static pmix_status_t query_fn(pmix_proc_t *proct, pmix_query_t *queries, size_t 
     return PMIX_SUCCESS;
 }
 
+/* what the last event was sent with */
+static int event_range = -1;
+/* and what the host makes of it */
+static pmix_status_t event_answer = PMIX_OPERATION_SUCCEEDED;
+
+static pmix_status_t notify_fn(pmix_status_t code, const pmix_proc_t *source,
+                               pmix_data_range_t range, pmix_info_t info[], size_t ninfo,
+                               pmix_op_cbfunc_t cbfunc, void *cbdata)
+{
+    PMIX_HIDE_UNUSED_PARAMS(source, info, ninfo, cbfunc, cbdata);
+
+    if (PMIX_EVENT_NODE_DOWN != code) {
+        return PMIX_OPERATION_SUCCEEDED;
+    }
+    event_range = range;
+    return event_answer;
+}
+
+/* what the last lookup asked for */
+static char lookup_keys[256];
+static bool lookup_waits = false;
+
+static pmix_status_t lookup_fn(const pmix_proc_t *proc, char **keys, const pmix_info_t info[],
+                               size_t ninfo, pmix_lookup_cbfunc_t cbfunc, void *cbdata)
+{
+    size_t n;
+    PMIX_HIDE_UNUSED_PARAMS(proc, cbfunc, cbdata);
+
+    lookup_keys[0] = '\0';
+    for (n = 0; NULL != keys && NULL != keys[n]; n++) {
+        snprintf(lookup_keys + strlen(lookup_keys), sizeof(lookup_keys) - strlen(lookup_keys),
+                 "%s ", keys[n]);
+    }
+    lookup_waits = false;
+    for (n = 0; n < ninfo; n++) {
+        if (PMIX_CHECK_KEY(&info[n], PMIX_WAIT)) {
+            /* a count of keys, zero being all of them */
+            lookup_waits = (PMIX_INT == info[n].value.type && 0 == info[n].value.data.integer);
+        }
+    }
+    return PMIX_ERR_NOT_FOUND;
+}
+
 static pmix_server_module_t mymodule = {
     .tool_connected = tool_connected_fn,
-    .query = query_fn
+    .query = query_fn,
+    .lookup = lookup_fn,
+    .notify_event = notify_fn
 };
 
 /* run one tool against us and say whether it exited on its own */
@@ -206,10 +254,13 @@ static void run_tool(const char *label, const char *uri, const char *tool,
     }
 }
 
-/* run one tool against us, keeping what it writes to its standard output,
- * and what to its standard error unless told not to, in buf */
-static bool run_tool_capture(const char *uri, const char *tool, bool errors, const char *arg1,
-                             const char *arg2, const char *arg3, char *buf, size_t size)
+/* run one tool against the server that "how" and "where" name, keeping what
+ * it writes to its standard output, and what to its standard error unless
+ * told not to, in buf - and what it exits with in tool_exit */
+static int tool_exit = -1;
+static bool run_tool_at(const char *how, const char *where, const char *tool, bool errors,
+                        const char *arg1, const char *arg2, const char *arg3, char *buf,
+                        size_t size)
 {
     char path[1024], out[] = "/tmp/pmix-tool-replies-XXXXXX";
     pid_t pid;
@@ -229,7 +280,7 @@ static bool run_tool_capture(const char *uri, const char *tool, bool errors, con
     if (0 == pid) {
         dup2(fd, STDOUT_FILENO);
         dup2(errors ? fd : open("/dev/null", O_WRONLY), STDERR_FILENO);
-        execl(path, tool, "--uri", uri, arg1, arg2, arg3, (char *) NULL);
+        execl(path, tool, how, where, arg1, arg2, arg3, (char *) NULL);
         _exit(126);
     }
     for (i = 0; i < 600 && pid != waitpid(pid, &status, WNOHANG); i++) {
@@ -239,11 +290,18 @@ static bool run_tool_capture(const char *uri, const char *tool, bool errors, con
         kill(pid, SIGKILL);
         waitpid(pid, &status, 0);
     }
+    tool_exit = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     got = pread(fd, buf, size - 1, 0);
     buf[(0 < got) ? got : 0] = '\0';
     close(fd);
     unlink(out);
     return (0 < got);
+}
+
+static bool run_tool_capture(const char *uri, const char *tool, bool errors, const char *arg1,
+                             const char *arg2, const char *arg3, char *buf, size_t size)
+{
+    return run_tool_at("--uri", uri, tool, errors, arg1, arg2, arg3, buf, size);
 }
 
 int main(int argc, char **argv)
@@ -319,6 +377,39 @@ int main(int argc, char **argv)
                        strstr(a, "1111") < b && NULL != strstr(b, "2222"),
                    outbuf);
         }
+    }
+
+    {
+        static char outbuf[16384];
+        char me[32];
+
+        (void) run_tool_capture(uri, "pevent", true, "PMIX_EVENT_NODE_DOWN", NULL, NULL, outbuf,
+                                sizeof(outbuf));
+        report("pevent without --range sends to everyone", PMIX_RANGE_GLOBAL == event_range,
+               outbuf);
+        event_range = -1;
+        (void) run_tool_capture(uri, "pevent", true, "--range", "4", "PMIX_EVENT_NODE_DOWN",
+                                outbuf, sizeof(outbuf));
+        report("pevent sends with the range it is given", PMIX_RANGE_SESSION == event_range,
+               outbuf);
+        report("pevent exits with zero when the event was sent", 0 == tool_exit, outbuf);
+        event_answer = PMIX_ERR_NO_PERMISSIONS;
+        (void) run_tool_capture(uri, "pevent", true, "PMIX_EVENT_NODE_DOWN", NULL, NULL, outbuf,
+                                sizeof(outbuf));
+        report("pevent does not when it was not", 0 < tool_exit, outbuf);
+        event_answer = PMIX_OPERATION_SUCCEEDED;
+
+        /* plookup finds its server by pid */
+        snprintf(me, sizeof(me), "%lu", (unsigned long) getpid());
+        (void) run_tool_at("--pid", me, "plookup", true, "--wait", "key1", "key2", outbuf,
+                           sizeof(outbuf));
+        report("plookup --wait looks up every key it is given",
+               0 == strcmp("key1 key2 ", lookup_keys), lookup_keys);
+        report("plookup --wait asks to wait for all of them", lookup_waits, outbuf);
+        (void) run_tool_at("--pid", me, "plookup", true, "key1", NULL, NULL, outbuf,
+                           sizeof(outbuf));
+        report("plookup without --wait does not ask to",
+               0 == strcmp("key1 ", lookup_keys) && !lookup_waits, outbuf);
     }
 
     PMIx_server_finalize();
