@@ -83,8 +83,9 @@ PMIX_EXPORT size_t pmix_hwloc_cpulist_size(const char *list);
 #define PMIX_HWLOC_XML_MAX_OBJS  65535
 
 /* True if a topology's XML can be given to hwloc: it is within the
- * limits above, and holds nothing hwloc does not write that would have its
- * readers see other elements than this check does. len counts the
+ * limits above, its objects have the sets of CPUs and nodes hwloc writes, and
+ * it holds nothing hwloc does not write that would have its readers see
+ * other elements than this check does. len counts the
  * terminating NUL. Every topology that comes from another process is to
  * pass here before hwloc_topology_set_xmlbuffer(). It does not say that
  * the XML is a topology: hwloc does, when it loads it. */
