@@ -949,7 +949,8 @@ static bool append_to_pattern(char **out, const char *fmt, ...)
  */
 static pmix_status_t process_pattern(const char *pattern, bool expand,
                                      const char *nspace, pmix_rank_t rank,
-                                     int numdigs, const char *suffix,
+                                     int numdigs, const char *hostname,
+                                     const char *suffix,
                                      char **result, char **bad)
 {
     const char *p;
@@ -1014,8 +1015,7 @@ static pmix_status_t process_pattern(const char *pattern, bool expand,
             case 'h':
                 if (expand) {
                     if (!append_to_pattern(&out, "%s%s", out,
-                                           (NULL == pmix_globals.hostname)
-                                               ? "" : pmix_globals.hostname)) {
+                                           (NULL == hostname) ? "" : hostname)) {
                         return PMIX_ERR_NOMEM;
                     }
                 }
@@ -1059,14 +1059,15 @@ static pmix_status_t process_pattern(const char *pattern, bool expand,
 
 pmix_status_t pmix_iof_check_pattern(const char *pattern, char **bad)
 {
-    return process_pattern(pattern, false, NULL, 0, 0, NULL, NULL, bad);
+    return process_pattern(pattern, false, NULL, 0, 0, NULL, NULL, NULL, bad);
 }
 
 pmix_status_t pmix_iof_expand_pattern(const char *pattern, const char *nspace,
                                       pmix_rank_t rank, int numdigs,
-                                      const char *suffix, char **result)
+                                      const char *hostname, const char *suffix,
+                                      char **result)
 {
-    return process_pattern(pattern, true, nspace, rank, numdigs, suffix, result, NULL);
+    return process_pattern(pattern, true, nspace, rank, numdigs, hostname, suffix, result, NULL);
 }
 
 /* Where the caller's own text ends in an output pattern.
@@ -1103,6 +1104,40 @@ static ssize_t pattern_literal_head(const char *pattern)
         }
     }
     return head;
+}
+
+/* The host a process runs on, as the job's data has it, or NULL if it does
+ * not say. The caller frees it */
+static char *source_hostname(const pmix_proc_t *name)
+{
+    pmix_info_t optional;
+    pmix_status_t rc;
+    pmix_kval_t *kv;
+    char *host = NULL;
+    pmix_cb_t cb;
+
+    PMIX_INFO_LOAD(&optional, PMIX_OPTIONAL, NULL, PMIX_BOOL);
+    PMIX_CONSTRUCT(&cb, pmix_cb_t);
+    cb.proc = (pmix_proc_t *) name;
+    cb.key = PMIX_HOSTNAME;
+    cb.info = &optional;
+    cb.ninfo = 1;
+    PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+    if (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) {
+        kv = (pmix_kval_t *) pmix_list_remove_first(&cb.kvs);
+        /* the union must not be read until the type says which member is
+         * live, and a string member may legitimately be NULL */
+        if (NULL != kv && NULL != kv->value && PMIX_STRING == kv->value->type &&
+            NULL != kv->value->data.string) {
+            host = strdup(kv->value->data.string);
+        }
+        if (NULL != kv) {
+            PMIX_RELEASE(kv);
+        }
+    }
+    PMIX_DESTRUCT(&cb);
+    PMIX_INFO_DESTRUCT(&optional);
+    return host;
 }
 
 /* Who is to read a job's output files - see docs/hosts/access-control.rst.
@@ -1142,6 +1177,7 @@ typedef struct {
     const char *root;   /* what the rest is opened under */
     const char *subdir; /* levels PMIx composed under root, made one at a time; NULL for none */
     const char *file;   /* the file, relative to root */
+    bool append;        /* we wrote it before - add to what is in it */
 } pmix_iof_output_t;
 
 /* Is fd a file we may write output to: a regular file with one name,
@@ -1198,9 +1234,15 @@ static int open_output(void *arg)
     if (0 > fd) {
         return -1;
     }
-    if (!output_file_ok(fd, op->owner) || 0 != ftruncate(fd, 0)) {
+    if (!output_file_ok(fd, op->owner) ||
+        (out->append ? (off_t) -1 == lseek(fd, 0, SEEK_END) : 0 != ftruncate(fd, 0))) {
         close(fd);
         return -1;
+    }
+    if (out->append) {
+        /* what is in it already may be another job's of the same owner: it
+         * stays as readable as that job made it */
+        return fd;
     }
     if (op->listed && 0 == fchown(fd, (uid_t) -1, op->group)) {
         mode |= S_IRGRP;
@@ -1257,7 +1299,8 @@ static void output_not_opened(pmix_iof_file_t *file, const char *nspace, const c
  * is learned later, by output_not_opened() */
 static pmix_iof_file_t *output_as_owner(pmix_namespace_t *nptr, const pmix_iof_perms_t *op,
                                         const char *prefix, const char *root,
-                                        const char *subdir, const char *name, const char *path)
+                                        const char *subdir, const char *name, const char *path,
+                                        bool append)
 {
     const char *from[4] = {prefix, root, subdir, name};
     const char *to[4] = {NULL, NULL, NULL, NULL};
@@ -1297,6 +1340,7 @@ static pmix_iof_file_t *output_as_owner(pmix_namespace_t *nptr, const pmix_iof_p
     out->root = to[1];
     out->subdir = to[2];
     out->file = to[3];
+    out->append = append;
     if (geteuid() != op->owner || getegid() != op->owner_gid) {
         if (PMIX_SUCCESS != pmix_server_user_groups(op->owner, op->owner_gid, &gids, &ngids)) {
             PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
@@ -1304,8 +1348,8 @@ static pmix_iof_file_t *output_as_owner(pmix_namespace_t *nptr, const pmix_iof_p
             return NULL;
         }
     }
-    file = pmix_iof_writer_open(op->owner, op->owner_gid, gids, ngids, open_output, out, path,
-                                nptr->jobfiles, output_not_opened);
+    file = pmix_iof_writer_open(op->owner, op->owner_gid, gids, ngids, open_output, out,
+                                &out->append, path, nptr->jobfiles, output_not_opened);
     free(gids);
     if (NULL == file) {
         PMIX_ERROR_LOG(PMIX_ERR_OUT_OF_RESOURCE);
@@ -1325,7 +1369,7 @@ static pmix_iof_file_t *output_as_owner(pmix_namespace_t *nptr, const pmix_iof_p
  * cannot be handed to the kernel as one string. All of it is done as the
  * job's owner. */
 static pmix_iof_file_t *open_composed_output(pmix_namespace_t *nptr, const char *name,
-                                             const pmix_iof_perms_t *op)
+                                             const pmix_iof_perms_t *op, bool append)
 {
     ssize_t head = pattern_literal_head(nptr->iof_flags.file);
     pmix_iof_file_t *file;
@@ -1363,7 +1407,8 @@ static pmix_iof_file_t *open_composed_output(pmix_namespace_t *nptr, const char 
     }
     /* The caller's own prefix has to exist before anything can be walked
      * under it, and nothing else will create it */
-    file = output_as_owner(nptr, op, (0 < head) ? root : NULL, root, subdir, tail, name);
+    file = output_as_owner(nptr, op, (0 < head) ? root : NULL, root, subdir, tail, name,
+                           append);
     free(subdir);
     free(root);
     return file;
@@ -1386,7 +1431,7 @@ static pmix_iof_file_t *open_directory_output(pmix_namespace_t *nptr, const char
      * legitimately be writing into one that is already there (a rerun,
      * or another rank that got here first) */
     file = output_as_owner(nptr, op, directory, directory, outdir, outfile,
-                           (NULL == path) ? outfile : path);
+                           (NULL == path) ? outfile : path, false);
     free(path);
     return file;
 }
@@ -1424,8 +1469,9 @@ static pmix_iof_write_event_t *pmix_iof_setup(pmix_namespace_t *nptr, pmix_rank_
     bool out = (0 != (PMIX_FWD_STDOUT_CHANNEL & stream) || nptr->iof_flags.merge);
     pmix_iof_file_t *file;
     pmix_iof_channel_t tag;
-    char *outdir, *outfile = NULL;
+    char *outdir, *outfile = NULL, *host;
     pmix_iof_sink_t *snk;
+    bool before = false;
     pmix_iof_perms_t op;
     pmix_proc_t src;
     pmix_status_t rc;
@@ -1463,8 +1509,17 @@ static pmix_iof_write_event_t *pmix_iof_setup(pmix_namespace_t *nptr, pmix_rank_
         if (nptr->iof_flags.pattern) {
             /* the name is the caller's to compose - expand its
              * conversions and annotate it with nothing but the stream */
+            host = source_hostname(&src);
+            if (NULL == host) {
+                /* a server writes the output of processes on its own
+                 * node; anyone else was sent it from somewhere */
+                host = strdup((PMIX_PEER_IS_TOOL(pmix_globals.mypeer) ||
+                               NULL == pmix_globals.hostname)
+                                  ? "unknown" : pmix_globals.hostname);
+            }
             rc = pmix_iof_expand_pattern(nptr->iof_flags.file, nptr->nspace, rank, numdigs,
-                                         out ? ".out" : ".err", &outfile);
+                                         host, out ? ".out" : ".err", &outfile);
+            free(host);
             if (PMIX_SUCCESS != rc) {
                 PMIX_ERROR_LOG(rc);
                 return NULL;
@@ -1486,7 +1541,26 @@ static pmix_iof_write_event_t *pmix_iof_setup(pmix_namespace_t *nptr, pmix_rank_
          * then fail to open the file in the one the pattern actually
          * named. Those expanded levels are composed here rather than
          * given to us, so they are built a component at a time. */
-        file = open_composed_output(nptr, outfile, &op);
+        if (nptr->iof_flags.pattern) {
+            /* any number of processes can be given this name */
+            if (NULL == nptr->filenames) {
+                nptr->filenames = pmix_iof_names_new();
+                if (NULL == nptr->filenames) {
+                    PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+                    free(outfile);
+                    return NULL;
+                }
+            }
+            file = pmix_iof_names_share(nptr->filenames, outfile, &before);
+            if (NULL == file) {
+                file = open_composed_output(nptr, outfile, &op, before);
+                if (NULL != file) {
+                    pmix_iof_names_record(nptr->filenames, outfile, file);
+                }
+            }
+        } else {
+            file = open_composed_output(nptr, outfile, &op, false);
+        }
     } else {
         return NULL;
     }
@@ -1625,9 +1699,14 @@ void pmix_iof_check_flags(pmix_info_t *info, pmix_iof_flags_t *flags)
     }
 }
 
-static pmix_namespace_t *add_writer_directives(const pmix_proc_t *source, pmix_peer_t *peer,
+static pmix_namespace_t *add_writer_directives(const pmix_proc_t *source, pmix_iof_req_t *req,
                                                const pmix_info_t *info, size_t ninfo,
                                                pmix_info_t **xinfo, size_t *nxinfo);
+static bool add_source_host(const pmix_proc_t *source, pmix_iof_req_t *req,
+                            const pmix_info_t *info, size_t ninfo,
+                            pmix_info_t **zinfo, size_t *nzinfo);
+static void source_host_sent(pmix_iof_req_t *req, pmix_rank_t rank);
+static void take_format(pmix_iof_flags_t *to, const pmix_iof_flags_t *from);
 static bool add_job_directives(const pmix_proc_t *source, pmix_iof_req_t *req,
                                const pmix_info_t *info, size_t ninfo,
                                pmix_info_t **yinfo, size_t *nyinfo);
@@ -1642,9 +1721,9 @@ pmix_status_t pmix_iof_process_iof(pmix_iof_channel_t channels, const pmix_proc_
     pmix_buffer_t *msg;
     pmix_status_t rc;
     pmix_namespace_t *told;
-    pmix_info_t *xinfo = NULL, *yinfo = NULL;
-    size_t nxinfo = 0, nyinfo = 0;
-    bool jobdirs;
+    pmix_info_t *xinfo = NULL, *yinfo = NULL, *zinfo = NULL;
+    size_t nxinfo = 0, nyinfo = 0, nzinfo = 0;
+    bool jobdirs, srchost;
 
     /* if the channel wasn't included, then ignore it */
     if (!(channels & req->channels)) {
@@ -1710,7 +1789,7 @@ pmix_status_t pmix_iof_process_iof(pmix_iof_channel_t channels, const pmix_proc_
     }
     /* the first of a job's output to go to its file writer brings the
      * file directives with it - see PMIX_IOF_FILE_WRITER */
-    told = add_writer_directives(source, req->requestor, info, ninfo, &xinfo, &nxinfo);
+    told = add_writer_directives(source, req, info, ninfo, &xinfo, &nxinfo);
     if (NULL != told) {
         info = xinfo;
         ninfo = nxinfo;
@@ -1721,6 +1800,12 @@ pmix_status_t pmix_iof_process_iof(pmix_iof_channel_t channels, const pmix_proc_
     if (NULL != yinfo) {
         info = yinfo;
         ninfo = nyinfo;
+    }
+    /* ...and the first of each process's, where it runs */
+    srchost = add_source_host(source, req, info, ninfo, &zinfo, &nzinfo);
+    if (NULL != zinfo) {
+        info = zinfo;
+        ninfo = nzinfo;
     }
     /* pack the number of info's provided */
     PMIX_BFROPS_PACK(rc, req->requestor, msg, &ninfo, 1, PMIX_SIZE);
@@ -1733,6 +1818,9 @@ pmix_status_t pmix_iof_process_iof(pmix_iof_channel_t channels, const pmix_proc_
     }
     if (NULL != yinfo) {
         PMIx_Info_free(yinfo, nyinfo);
+    }
+    if (NULL != zinfo) {
+        PMIx_Info_free(zinfo, nzinfo);
     }
     if (PMIX_SUCCESS != rc) {
         PMIX_ERROR_LOG(rc);
@@ -1776,6 +1864,9 @@ pmix_status_t pmix_iof_process_iof(pmix_iof_channel_t channels, const pmix_proc_
          * the answer does not change, and asking again costs a lookup
          * per chunk */
         PMIx_Argv_append_nosize(&req->jobdirs_sent, source->nspace);
+    }
+    if (srchost) {
+        source_host_sent(req, source->rank);
     }
     return PMIX_OPERATION_SUCCEEDED;
 }
@@ -2486,7 +2577,11 @@ static bool hold_for_spawn_reply(const pmix_proc_t *name,
         0 == atomic_load(&pmix_globals.spawns_in_flight)) {
         return false;
     }
-    if (pmix_globals.iof_pending_limit < pmix_globals.iof_pending_bytes + bo->size) {
+    /* output for files whose names only we know has nowhere else to go. It
+     * is what the server held for the job before it could answer us, which
+     * the server limits */
+    if (0 == atomic_load(&pmix_globals.file_spawns_in_flight) &&
+        pmix_globals.iof_pending_limit < pmix_globals.iof_pending_bytes + bo->size) {
         return false;
     }
     pend = PMIX_NEW(pmix_iof_pending_t);
@@ -2547,8 +2642,11 @@ void pmix_iof_release_pending(const char *nspace)
     release_pending(nspace);
 }
 
-void pmix_iof_spawn_begin(void)
+void pmix_iof_spawn_begin(bool files)
 {
+    if (files) {
+        atomic_fetch_add_explicit(&pmix_globals.file_spawns_in_flight, 1, memory_order_seq_cst);
+    }
     atomic_fetch_add_explicit(&pmix_globals.spawns_in_flight, 1, memory_order_seq_cst);
 }
 
@@ -2581,12 +2679,15 @@ static void standdown_shift(int sd, short args, void *cbdata)
     PMIX_WAKEUP_THREAD(&sd2->lock);
 }
 
-void pmix_iof_spawn_end(void)
+void pmix_iof_spawn_end(bool files)
 {
     /* on the stack because we wait for it - the one shape in which a
      * caddy may live there */
     pmix_iof_standdown_t sd;
 
+    if (files) {
+        atomic_fetch_sub_explicit(&pmix_globals.file_spawns_in_flight, 1, memory_order_seq_cst);
+    }
     /* fetch_sub returns the value before the subtraction */
     if (1 < atomic_fetch_sub_explicit(&pmix_globals.spawns_in_flight, 1,
                                       memory_order_seq_cst)) {
@@ -2608,6 +2709,17 @@ void pmix_iof_spawn_end(void)
     PMIX_THREADSHIFT(&sd, standdown_shift);
     PMIX_WAIT_THREAD(&sd.lock);
     PMIX_DESTRUCT_LOCK(&sd.lock);
+}
+
+/* A job's output files are made as their writer's user at names the job
+ * chose, so the writer has to be the job's owner. The job's access list says
+ * who may have its output, not whose files it may name */
+bool pmix_iof_writer_is_owner(pmix_namespace_t *nptr, const pmix_peer_t *writer)
+{
+    pmix_iof_perms_t op;
+
+    output_perms(nptr, &op);
+    return NULL != writer->info && writer->info->uid == op.owner;
 }
 
 /* Are this job's output files ours to write? Not when the job names
@@ -2686,6 +2798,7 @@ void pmix_iof_apply_forwarded_files(pmix_namespace_t *nptr)
     }
     nptr->iof_flags.pattern = fwd->pattern;
     nptr->iof_flags.nocopy = fwd->nocopy;
+    nptr->iof_flags.quiet = fwd->quiet;
     if (fwd->merge) {
         nptr->iof_flags.merge = true;
     }
@@ -2738,6 +2851,15 @@ void pmix_iof_record_forwarded_files(const pmix_proc_t *source, const pmix_info_
             PMIX_CHECK_KEY(&info[n], PMIX_IOF_FILE_ONLY) ||
             PMIX_CHECK_KEY(&info[n], PMIX_IOF_MERGE_STDERR_STDOUT)) {
             pmix_iof_check_flags((pmix_info_t *) &info[n], &fwd);
+        } else if (!PMIX_INFO_TRUE(&info[n])) {
+            /* a channel sent to us for the files alone */
+            if (PMIX_CHECK_KEY(&info[n], PMIX_FWD_STDOUT)) {
+                fwd.quiet |= PMIX_FWD_STDOUT_CHANNEL;
+            } else if (PMIX_CHECK_KEY(&info[n], PMIX_FWD_STDERR)) {
+                fwd.quiet |= PMIX_FWD_STDERR_CHANNEL;
+            } else if (PMIX_CHECK_KEY(&info[n], PMIX_FWD_STDDIAG)) {
+                fwd.quiet |= PMIX_FWD_STDDIAG_CHANNEL;
+            }
         }
     }
     if (NULL == fwd.file && NULL == fwd.directory) {
@@ -2777,6 +2899,150 @@ void pmix_iof_record_forwarded_files(const pmix_proc_t *source, const pmix_info_
     }
 }
 
+/* Give a job that names no output files those of the job it inherits its
+ * output forwarding from. The name is the same, so what the job's own name
+ * is part of is a file of its own, and a name used as it is given
+ * (PMIX_IOF_FILE_PATTERN) is the same file, which the two then share. A job
+ * of another owner is left without: the files are made as a job's owner,
+ * and these are not its owner's to write */
+void pmix_iof_inherit_files(pmix_namespace_t *nptr, pmix_namespace_t *parent)
+{
+    pmix_iof_flags_t *to = &nptr->iof_flags, *from = &parent->iof_flags;
+    pmix_iof_perms_t mine, theirs;
+
+    if (NULL != to->file || NULL != to->directory ||
+        (NULL == from->file && NULL == from->directory)) {
+        return;
+    }
+    /* an owner we have yet to learn is checked when the job first writes -
+     * see check_inherited_files(). A tool knows no owners: it writes as
+     * itself, and is sent only what it may have */
+    output_perms(nptr, &mine);
+    output_perms(parent, &theirs);
+    if (PMIX_OWNER_UNKNOWN != nptr->access.source && mine.owner != theirs.owner) {
+        return;
+    }
+    nptr->files_owner = theirs.owner;
+    if (NULL == parent->filenames) {
+        parent->filenames = pmix_iof_names_new();
+        if (NULL == parent->filenames) {
+            PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+            return;
+        }
+    }
+    if (NULL != from->file) {
+        to->file = strdup(from->file);
+    }
+    if (NULL != from->directory) {
+        to->directory = strdup(from->directory);
+    }
+    if (NULL == to->file && NULL == to->directory) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        return;
+    }
+    if (!to->set) {
+        /* nothing else said how to format it */
+        take_format(to, &pmix_globals.iof_flags);
+    }
+    to->pattern = from->pattern;
+    to->nocopy = from->nocopy;
+    to->quiet |= from->quiet;
+    to->local_output = true;
+    to->local_output_given = true;
+    to->files_inherited = true;
+    pmix_iof_names_release(nptr->filenames);
+    pmix_iof_names_retain(parent->filenames);
+    nptr->filenames = parent->filenames;
+}
+
+/* The owner of a job can be learned after the job is registered, from its
+ * first client. If it turns out not to be the owner of the files the job
+ * inherited, the job goes without them */
+static void check_inherited_files(pmix_namespace_t *nptr)
+{
+    pmix_iof_perms_t op;
+
+    if (!nptr->iof_flags.files_inherited || PMIX_OWNER_UNKNOWN == nptr->access.source) {
+        return;
+    }
+    output_perms(nptr, &op);
+    if (op.owner == nptr->files_owner) {
+        return;
+    }
+    free(nptr->iof_flags.file);
+    nptr->iof_flags.file = NULL;
+    free(nptr->iof_flags.directory);
+    nptr->iof_flags.directory = NULL;
+    nptr->iof_flags.files_inherited = false;
+    nptr->iof_flags.local_output_given = false;
+    nptr->iof_flags.nocopy = true;
+    pmix_iof_names_release(nptr->filenames);
+    nptr->filenames = NULL;
+}
+
+/* The same for a tool, with a job it was told about by its output: the
+ * files of the nearest ancestor that it knows. A channel that ancestor has
+ * for its files alone is for the files alone here too */
+static void inherit_forwarded_files(pmix_namespace_t *nptr)
+{
+    pmix_namespace_t *ns, *anc = nptr, *parent;
+    int depth;
+
+    for (depth = 0; depth < PMIX_IOF_MAX_ANCESTRY && anc->fwd_parent_given; depth++) {
+        parent = NULL;
+        PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+            if (PMIX_CHECK_NSPACE(ns->nspace, anc->fwd_parent.nspace)) {
+                parent = ns;
+                break;
+            }
+        }
+        if (NULL == parent || parent == nptr) {
+            return;
+        }
+        if (parent->iof_flags.set) {
+            /* it has its files, inherited or not */
+            nptr->iof_flags.quiet |= parent->iof_flags.quiet;
+            pmix_iof_inherit_files(nptr, parent);
+            return;
+        }
+        anc = parent;
+    }
+}
+
+/* The host a process of an inherited job runs on, which its server sends
+ * with the first of the process's output: kept with what else we know of
+ * the job, where the formatting and file names look for it */
+void pmix_iof_record_source_host(const pmix_proc_t *source, const pmix_info_t *info,
+                                 size_t ninfo)
+{
+    pmix_status_t rc;
+    pmix_kval_t *kv;
+    size_t n;
+
+    for (n = 0; NULL != info && n < ninfo; n++) {
+        if (!PMIX_CHECK_KEY(&info[n], PMIX_HOSTNAME) || PMIX_STRING != info[n].value.type ||
+            NULL == info[n].value.data.string) {
+            continue;
+        }
+        PMIX_KVAL_NEW(kv, PMIX_HOSTNAME);
+        if (NULL == kv || NULL == kv->value) {
+            PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        } else {
+            rc = PMIx_Value_xfer(kv->value, &info[n].value);
+            if (PMIX_SUCCESS == rc) {
+                PMIX_GDS_STORE_KV(rc, pmix_globals.mypeer, source, PMIX_INTERNAL, kv);
+            }
+            if (PMIX_SUCCESS != rc) {
+                PMIX_ERROR_LOG(rc);
+            }
+        }
+        if (NULL != kv) {
+            PMIX_RELEASE(kv);
+        }
+        return;
+    }
+}
+
 /* Record what a server sent about a job's formatting with the first of its
  * output to reach us (PMIX_IOF_JOB_DIRECTIVES): the directives the job was
  * registered with, and the job whose formatting it inherits. Called by a
@@ -2796,6 +3062,7 @@ void pmix_iof_record_job_directives(const pmix_proc_t *source, const pmix_info_t
     pmix_proc_t parent;
     bool parent_given = false;
     size_t n, ndirs = 0, nkeep = 0;
+    uint32_t size = 0;
 
     if (NULL == info || 0 == ninfo) {
         return;
@@ -2831,6 +3098,8 @@ void pmix_iof_record_job_directives(const pmix_proc_t *source, const pmix_info_t
                 PMIX_XFER_PROCID(&parent, dirs[n].value.data.proc);
                 parent_given = true;
             }
+        } else if (PMIX_CHECK_KEY(&dirs[n], PMIX_JOB_SIZE)) {
+            (void) PMIx_Value_get_number(&dirs[n].value, &size, PMIX_UINT32);
         } else if (is_jobdir_key(dirs[n].key)) {
             /* only the formatting directives: the sender is our server,
              * but a file name here is not one we were asked to write to */
@@ -2874,6 +3143,10 @@ void pmix_iof_record_job_directives(const pmix_proc_t *source, const pmix_info_t
             return;
         }
         pmix_list_append(&pmix_globals.nspaces, &nptr->super);
+    }
+    if (0 == nptr->nprocs) {
+        /* for the width of a rank in the names of its files */
+        nptr->nprocs = size;
     }
     nptr->fwd_dirs = keep;
     nptr->nfwd_dirs = nkeep;
@@ -2937,14 +3210,16 @@ static void forwarded_format(pmix_namespace_t *nptr, pmix_iof_flags_t *flags, in
 /* The file directives for the job's file writer, appended to "info" when
  * this chunk is the first of the job's output to go to it. Returns the
  * job when they were, for the caller to mark them sent once they are */
-static pmix_namespace_t *add_writer_directives(const pmix_proc_t *source, pmix_peer_t *peer,
+static pmix_namespace_t *add_writer_directives(const pmix_proc_t *source, pmix_iof_req_t *req,
                                                const pmix_info_t *info, size_t ninfo,
                                                pmix_info_t **xinfo, size_t *nxinfo)
 {
     pmix_namespace_t *nptr = NULL, *ns;
-    pmix_iof_perms_t op;
+    pmix_peer_t *peer = req->requestor;
+    pmix_iof_channel_t shown;
     pmix_info_t *out;
     size_t n, m;
+    bool flag;
 
     PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
         if (0 == strcmp(ns->nspace, source->nspace)) {
@@ -2957,14 +3232,13 @@ static pmix_namespace_t *add_writer_directives(const pmix_proc_t *source, pmix_p
         !PMIX_CHECK_NAMES(&nptr->iof_flags.writer, &peer->info->pname)) {
         return NULL;
     }
-    /* the writer creates the files as itself, so it has to be the job's
-     * owner - the server that took the spawn makes sure of that, and this
-     * is the check where the files are handed over */
-    output_perms(nptr, &op);
-    if (peer->info->uid != op.owner) {
+    /* the writer creates the files as itself, at names the job chose */
+    if (!pmix_iof_writer_is_owner(nptr, peer)) {
         return NULL;
     }
-    out = PMIx_Info_create(ninfo + 6);
+    /* a channel that is not to be forwarded is sent for the files alone */
+    shown = req->inherited ? pmix_server_iof_inherit_mask(nptr->nspace) : req->channels;
+    out = PMIx_Info_create(ninfo + 9);
     if (NULL == out) {
         PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
         return NULL;
@@ -2984,6 +3258,12 @@ static pmix_namespace_t *add_writer_directives(const pmix_proc_t *source, pmix_p
     PMIx_Info_load(&out[m++], PMIX_IOF_FILE_PATTERN, &nptr->iof_flags.pattern, PMIX_BOOL);
     PMIx_Info_load(&out[m++], PMIX_IOF_FILE_ONLY, &nptr->iof_flags.nocopy, PMIX_BOOL);
     PMIx_Info_load(&out[m++], PMIX_IOF_MERGE_STDERR_STDOUT, &nptr->iof_flags.merge, PMIX_BOOL);
+    flag = (0 != (shown & PMIX_FWD_STDOUT_CHANNEL));
+    PMIx_Info_load(&out[m++], PMIX_FWD_STDOUT, &flag, PMIX_BOOL);
+    flag = (0 != (shown & PMIX_FWD_STDERR_CHANNEL));
+    PMIx_Info_load(&out[m++], PMIX_FWD_STDERR, &flag, PMIX_BOOL);
+    flag = (0 != (shown & PMIX_FWD_STDDIAG_CHANNEL));
+    PMIx_Info_load(&out[m++], PMIX_FWD_STDDIAG, &flag, PMIX_BOOL);
     *xinfo = out;
     *nxinfo = m;
     return nptr;
@@ -3013,6 +3293,92 @@ static const struct {
     {NULL, NULL}
 };
 
+/* Add to "list" the formatting directives a job was registered with, under
+ * the names they are sent by. Returns how many there were */
+static size_t get_job_directives(const char *nspace, void *list)
+{
+    pmix_cb_t cb;
+    pmix_info_t optional;
+    pmix_kval_t *kv;
+    pmix_proc_t wild;
+    pmix_status_t rc;
+    size_t n, nfound = 0;
+
+    PMIX_INFO_LOAD(&optional, PMIX_OPTIONAL, NULL, PMIX_BOOL);
+    PMIX_LOAD_PROCID(&wild, nspace, PMIX_RANK_WILDCARD);
+    for (n = 0; NULL != jobdir_keys[n].key; n++) {
+        PMIX_CONSTRUCT(&cb, pmix_cb_t);
+        cb.proc = &wild;
+        cb.key = (char *) jobdir_keys[n].key;
+        cb.info = &optional;
+        cb.ninfo = 1;
+        PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
+        if (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) {
+            kv = (pmix_kval_t *) pmix_list_get_first(&cb.kvs);
+            if (NULL != kv && kv != (pmix_kval_t *) pmix_list_get_end(&cb.kvs) &&
+                NULL != kv->value) {
+                /* passed on as the host gave it: whoever reads it does so
+                 * with the same rules a registration is read with */
+                rc = PMIx_Info_list_add_value(list, jobdir_keys[n].sendas, kv->value);
+                if (PMIX_SUCCESS == rc) {
+                    ++nfound;
+                } else {
+                    PMIX_ERROR_LOG(rc);
+                }
+            }
+        }
+        PMIX_DESTRUCT(&cb);
+    }
+    PMIX_INFO_DESTRUCT(&optional);
+    return nfound;
+}
+
+/* The server's counterpart of forwarded_format(), for a job whose output
+ * this server writes: its parent's formatting, with the directives the job
+ * was registered with laid over it, one key at a time */
+void pmix_iof_inherit_format(pmix_namespace_t *nptr, const pmix_namespace_t *parent)
+{
+    pmix_data_array_t darray;
+    pmix_info_t *info;
+    pmix_status_t rc;
+    void *list;
+    size_t n;
+
+    if (!nptr->iof_flags.fwd_given) {
+        /* a channel the parent turned off is off here too */
+        nptr->iof_flags.quiet |= parent->iof_flags.quiet;
+        if (parent->iof_flags.fwd_given) {
+            nptr->iof_flags.quiet |= PMIX_FWD_ALL_CHANNELS & ~parent->iof_flags.fwd;
+        }
+    }
+    if (!parent->iof_flags.set) {
+        /* it is written as any job is, and so is its child */
+        return;
+    }
+    list = PMIx_Info_list_start();
+    if (NULL == list) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        return;
+    }
+    PMIX_DATA_ARRAY_CONSTRUCT(&darray, 0, PMIX_INFO);
+    if (0 < get_job_directives(nptr->nspace, list)) {
+        rc = PMIx_Info_list_convert(list, &darray);
+        if (PMIX_SUCCESS != rc) {
+            PMIX_ERROR_LOG(rc);
+            PMIX_DATA_ARRAY_DESTRUCT(&darray);
+            PMIx_Info_list_release(list);
+            return;
+        }
+    }
+    PMIx_Info_list_release(list);
+    take_format(&nptr->iof_flags, &parent->iof_flags);
+    info = (pmix_info_t *) darray.array;
+    for (n = 0; n < darray.size; n++) {
+        pmix_iof_check_flags(&info[n], &nptr->iof_flags);
+    }
+    PMIX_DATA_ARRAY_DESTRUCT(&darray);
+}
+
 static bool is_jobdir_key(const char *key)
 {
     size_t n;
@@ -3025,12 +3391,25 @@ static bool is_jobdir_key(const char *key)
     return false;
 }
 
+static uint32_t job_size(const char *nspace)
+{
+    pmix_namespace_t *ns;
+
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (0 == strcmp(ns->nspace, nspace)) {
+            return ns->nprocs;
+        }
+    }
+    return 0;
+}
+
 /* What "source"'s job is to look like, appended to "info" as
  * PMIX_IOF_JOB_DIRECTIVES when this chunk is the first of the job's output
  * to go to this request's recipient: the formatting directives the job was
  * registered with, and - when the recipient has it only because the job
  * inherited a subscription of theirs - the process whose subscription it
- * was, as PMIX_PARENT_ID.
+ * was, as PMIX_PARENT_ID, and the job's size, which a file name can depend
+ * on.
  *
  * This is what gets a spawned job's formatting to the launcher of the job
  * that spawned it. The spawn request went from the parent to its local
@@ -3053,15 +3432,12 @@ static bool add_job_directives(const pmix_proc_t *source, pmix_iof_req_t *req,
                                const pmix_info_t *info, size_t ninfo,
                                pmix_info_t **yinfo, size_t *nyinfo)
 {
-    pmix_cb_t cb;
-    pmix_info_t optional;
-    pmix_kval_t *kv;
-    pmix_proc_t wild;
     pmix_status_t rc;
     pmix_data_array_t darray;
     pmix_info_t *out;
     void *list;
-    size_t n, nfound = 0;
+    size_t n, nfound;
+    uint32_t size;
 
     *yinfo = NULL;
     *nyinfo = 0;
@@ -3075,39 +3451,17 @@ static bool add_job_directives(const pmix_proc_t *source, pmix_iof_req_t *req,
         /* not recorded as told, so the next chunk tries again */
         return false;
     }
-    PMIX_INFO_LOAD(&optional, PMIX_OPTIONAL, NULL, PMIX_BOOL);
-    PMIX_LOAD_PROCID(&wild, source->nspace, PMIX_RANK_WILDCARD);
-    for (n = 0; NULL != jobdir_keys[n].key; n++) {
-        PMIX_CONSTRUCT(&cb, pmix_cb_t);
-        cb.proc = &wild;
-        cb.key = (char *) jobdir_keys[n].key;
-        cb.info = &optional;
-        cb.ninfo = 1;
-        PMIX_GDS_FETCH_KV(rc, pmix_globals.mypeer, &cb);
-        if (PMIX_SUCCESS == rc || PMIX_OPERATION_SUCCEEDED == rc) {
-            kv = (pmix_kval_t *) pmix_list_get_first(&cb.kvs);
-            if (NULL != kv && kv != (pmix_kval_t *) pmix_list_get_end(&cb.kvs) &&
-                NULL != kv->value) {
-                /* passed on as the host gave it: the recipient reads it
-                 * with the same rules a registration is read with */
-                rc = PMIx_Info_list_add_value(list, jobdir_keys[n].sendas, kv->value);
-                if (PMIX_SUCCESS == rc) {
-                    ++nfound;
-                } else {
-                    PMIX_ERROR_LOG(rc);
-                }
-            }
-        }
-        PMIX_DESTRUCT(&cb);
-    }
-    PMIX_INFO_DESTRUCT(&optional);
+    nfound = get_job_directives(source->nspace, list);
 
     if (req->inherited && 0 < req->nprocs &&
         PMIX_CHECK_NSPACE(req->procs[0].nspace, source->nspace)) {
         rc = PMIx_Info_list_add(list, PMIX_PARENT_ID, &req->inherited_from, PMIX_PROC);
         if (PMIX_SUCCESS == rc) {
             ++nfound;
-        } else {
+            size = job_size(source->nspace);
+            rc = PMIx_Info_list_add(list, PMIX_JOB_SIZE, &size, PMIX_UINT32);
+        }
+        if (PMIX_SUCCESS != rc) {
             PMIX_ERROR_LOG(rc);
         }
     }
@@ -3142,6 +3496,59 @@ static bool add_job_directives(const pmix_proc_t *source, pmix_iof_req_t *req,
     *yinfo = out;
     *nyinfo = ninfo + 1;
     return true;
+}
+
+/* The host "source" runs on, appended to "info" when this chunk is the
+ * first of its output to go to this request's recipient, which has the job
+ * only because it inherited a subscription and so holds nothing else about
+ * it. Returns true if this is the first, whether or not we know the host */
+static bool add_source_host(const pmix_proc_t *source, pmix_iof_req_t *req,
+                            const pmix_info_t *info, size_t ninfo,
+                            pmix_info_t **zinfo, size_t *nzinfo)
+{
+    pmix_info_t *out;
+    char *host;
+    size_t n;
+
+    if (!req->inherited || !PMIX_RANK_IS_VALID(source->rank) ||
+        (NULL != req->hosts_sent &&
+         pmix_bitmap_is_set_bit(req->hosts_sent, (int) source->rank))) {
+        return false;
+    }
+    host = source_hostname(source);
+    if (NULL == host) {
+        return true;
+    }
+    out = PMIx_Info_create(ninfo + 1);
+    if (NULL == out) {
+        PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+        free(host);
+        return false;
+    }
+    for (n = 0; n < ninfo; n++) {
+        PMIx_Info_xfer(&out[n], &info[n]);
+    }
+    PMIx_Info_load(&out[ninfo], PMIX_HOSTNAME, host, PMIX_STRING);
+    free(host);
+    *zinfo = out;
+    *nzinfo = ninfo + 1;
+    return true;
+}
+
+static void source_host_sent(pmix_iof_req_t *req, pmix_rank_t rank)
+{
+    if (NULL == req->hosts_sent) {
+        req->hosts_sent = PMIX_NEW(pmix_bitmap_t);
+        if (NULL == req->hosts_sent) {
+            return;
+        }
+        if (PMIX_SUCCESS != pmix_bitmap_init(req->hosts_sent, 64)) {
+            PMIX_RELEASE(req->hosts_sent);
+            req->hosts_sent = NULL;
+            return;
+        }
+    }
+    (void) pmix_bitmap_set_bit(req->hosts_sent, (int) rank);
 }
 
 /* The body of pmix_iof_write_output(). "may_hold" is false only when the
@@ -3202,6 +3609,7 @@ static pmix_status_t write_output(const pmix_proc_t *name,
     }
 
     if (NULL != nptr) {
+        check_inherited_files(nptr);
         /* we were sent this job's directives - its formatting, its files
          * to write, or both - but no spawn reply of ours describes it: a
          * job we did not spawn ourselves. It is formatted as it asked, if
@@ -3216,6 +3624,10 @@ static pmix_status_t write_output(const pmix_proc_t *name,
             }
             nptr->iof_flags = myflags;
             pmix_iof_apply_forwarded_files(nptr);
+            inherit_forwarded_files(nptr);
+        }
+        if (0 != (stream & nptr->iof_flags.quiet)) {
+            terminal = false;
         }
         if (nptr->iof_flags.set) {
             if (nptr->iof_flags.local_output_given) {
@@ -3505,6 +3917,21 @@ static void flush_sink_residuals(pmix_iof_sink_t *sink)
         }
         pmix_list_remove_item(residuals, &res->super);
         PMIX_RELEASE(res);
+    }
+}
+
+void pmix_iof_job_ended(const char *nspace)
+{
+    pmix_namespace_t *ns;
+    pmix_iof_sink_t *sink;
+
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (PMIX_CHECK_NSPACE(ns->nspace, nspace)) {
+            PMIX_LIST_FOREACH (sink, &ns->sinks, pmix_iof_sink_t) {
+                flush_sink_residuals(sink);
+            }
+            return;
+        }
     }
 }
 
@@ -4205,9 +4632,12 @@ void pmix_iof_read_local_handler(int sd, short args, void *cbdata)
          * below still runs, since that is how we learn the child died. */
         if (rev->channel & child->channels) {
             rc = pmix_iof_write_output(&rev->name, rev->channel, &bo);
-            if (0 > rc) {
-                PMIX_ERROR_LOG(rc);
-            }
+        } else {
+            /* it still goes to the files the job named, if any */
+            rc = pmix_iof_write_output_files(&rev->name, rev->channel, &bo);
+        }
+        if (0 > rc) {
+            PMIX_ERROR_LOG(rc);
         }
         /* if the number of bytes is zero, then we just delete the event - there
          * is no need to pass it upstream as WE are the ones holding the event
@@ -4413,7 +4843,7 @@ static void iof_sink_construct(pmix_iof_sink_t *ptr)
 static void iof_sink_destruct(pmix_iof_sink_t *ptr)
 {
     // flush any residuals on this namespace's sinks, and dump their output
-    if (PMIX_PEER_IS_SERVER(pmix_globals.mypeer)) {
+    if (PMIX_PEER_IS_SERVER(pmix_globals.mypeer) || PMIX_PEER_IS_TOOL(pmix_globals.mypeer)) {
         flush_sink_residuals(ptr);
     }
     pmix_iof_static_dump_output(ptr);

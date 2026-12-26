@@ -1174,6 +1174,8 @@ static void _register_nspace(int sd, short args, void *cbdata)
         nptr->job_info_recvd = true;
         record_session(nptr, cd->info, cd->ninfo);
 
+        pmix_server_iof_inherit(nptr);
+
         /* output files this server cannot write for the job are reported
          * now, before any of its processes run */
         pmix_iof_check_job_files(nptr);

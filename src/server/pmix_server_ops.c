@@ -1232,13 +1232,27 @@ void pmix_server_spcbfunc(pmix_status_t status, char nspace[], void *cbdata)
     PMIX_THREADSHIFT(cd, _spcbfunc);
 }
 
+/* May the writer of the requester's own output files write those of a job
+ * the requester spawns? The names are the requester's to choose, and the
+ * files are made as the writer's user, so the two have to be one user: an
+ * access list says who may have the job's output, not whose files it may
+ * name. We know who the writer is only when it is connected to us;
+ * otherwise the server that sends it the output decides */
+static bool writer_permitted(pmix_peer_t *peer)
+{
+    pmix_peer_t *writer = pmix_get_peer_object(&peer->nptr->iof_flags.writer);
+
+    return NULL == writer || NULL == writer->info || writer->info->uid == peer->info->uid;
+}
+
 /* PMIX_IOF_FILE_WRITER names the process that writes a job's output
  * files, as itself - see pmix_common.h. A requester may name only itself,
  * and only as a tool the job's output is sent to: what it names is who
  * the servers leave the files to. It is kept for a job with no output
  * files too, to be passed on: a job's process that spawns a job with
- * output files passes its own job's writer on, when the new job's output
- * follows its parent's to the same place. */
+ * output files passes its own job's writer on, whether or not the new job's
+ * output is to be forwarded - it is sent there for the files. The spawn is
+ * refused if we know already that the writer may not write them. */
 static pmix_status_t screen_file_writer(pmix_peer_t *peer, pmix_setup_caddy_t *cd)
 {
     pmix_info_t *old = cd->info, *new;
@@ -1278,9 +1292,12 @@ static pmix_status_t screen_file_writer(pmix_peer_t *peer, pmix_setup_caddy_t *c
         }
         return PMIX_SUCCESS;
     }
-    if (!files || !cd->inherit_iof || !PMIX_PEER_IS_CLIENT(peer) || NULL == peer->nptr ||
+    if (!files || !PMIX_PEER_IS_CLIENT(peer) || NULL == peer->nptr ||
         !peer->nptr->iof_flags.writer_given) {
         return PMIX_SUCCESS;
+    }
+    if (!writer_permitted(peer)) {
+        return PMIX_ERR_NO_PERMISSIONS;
     }
     new = PMIx_Info_create(nold + 1);
     if (NULL == new) {

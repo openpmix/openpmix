@@ -24,9 +24,11 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "src/class/pmix_hash_table.h"
 #include "src/common/pmix_iof_writer.h"
 #include "src/include/pmix_globals.h"
 #include "src/util/pmix_runas.h"
@@ -45,6 +47,19 @@ struct pmix_iof_jobfiles_t {
     char *nspace;
     bool stalled;
     bool told;                 /* progress thread only */
+};
+
+/* one name - see pmix_iof_names_t in the header */
+typedef struct name_t {
+    struct name_t *next;
+    pmix_iof_file_t *file;     /* while it is open */
+    bool kept;                 /* what is in it now is ours to keep */
+} name_t;
+
+struct pmix_iof_names_t {
+    size_t refs;
+    name_t *all;
+    pmix_hash_table_t table;   /* path to name_t */
 };
 
 typedef struct chunk_t {
@@ -69,11 +84,126 @@ struct pmix_iof_file_t {
     size_t held;               /* chunks not done with */
     bool scheduled;            /* something will come and write them */
     bool opened;
+    bool emptied;              /* the first open worked: what is in it is ours */
     bool broken;               /* write nothing more */
     bool closed;               /* the caller is through with it */
-    /* the user's thread only */
-    int fd;
+    /* the progress thread only */
+    size_t users;              /* those that have yet to close it */
+    name_t *name;              /* where others find it */
+    /* the user's thread only, but for the last to release it */
+    bool *append;              /* in arg: open it to add to what is there */
+    int fd;                    /* under open_lock too */
+    pmix_iof_file_t *older, *newer; /* under open_lock, while fd is open */
 };
+
+/* Every process of a job can have two files, and one process may write
+ * them all, so there can be more of them than it may have descriptors. The
+ * ones open are kept here, the least recently written first. When there are
+ * as many as we allow ourselves, or the process is running out for other
+ * reasons, a user's oldest is closed for a new one of that user, and opened again when there is more to write to it. Only a
+ * user's own thread closes that user's files, so nobody is writing to it. */
+static pthread_mutex_t open_lock = PTHREAD_MUTEX_INITIALIZER;
+static pmix_iof_file_t *open_oldest = NULL, *open_newest = NULL;
+static size_t nopen = 0;
+size_t pmix_iof_writer_max_open = 0;
+
+static size_t max_open(void)
+{
+    struct rlimit rl;
+
+    if (0 < pmix_iof_writer_max_open) {
+        return pmix_iof_writer_max_open;
+    }
+    if (0 != getrlimit(RLIMIT_NOFILE, &rl) || RLIM_INFINITY == rl.rlim_cur) {
+        return SIZE_MAX;
+    }
+    /* the rest is for everything else the process does */
+    return (32 < rl.rlim_cur) ? (size_t) (rl.rlim_cur / 2) : 16;
+}
+
+/* The caller holds open_lock */
+static void unlink_open(pmix_iof_file_t *file)
+{
+    if (NULL != file->older) {
+        file->older->newer = file->newer;
+    } else {
+        open_oldest = file->newer;
+    }
+    if (NULL != file->newer) {
+        file->newer->older = file->older;
+    } else {
+        open_newest = file->older;
+    }
+    file->older = NULL;
+    file->newer = NULL;
+    --nopen;
+}
+
+/* The caller holds open_lock */
+static void link_open(pmix_iof_file_t *file)
+{
+    file->newer = NULL;
+    file->older = open_newest;
+    if (NULL != open_newest) {
+        open_newest->newer = file;
+    } else {
+        open_oldest = file;
+    }
+    open_newest = file;
+    ++nopen;
+}
+
+static void close_fd(pmix_iof_file_t *file)
+{
+    int fd;
+
+    pthread_mutex_lock(&open_lock);
+    fd = file->fd;
+    if (0 <= fd) {
+        unlink_open(file);
+        file->fd = -1;
+    }
+    pthread_mutex_unlock(&open_lock);
+    /* not under the lock: this can take as long as the file system likes */
+    if (0 <= fd) {
+        close(fd);
+    }
+}
+
+/* Close the least recently written of the user's files if there are "most"
+ * open. Returns whether it closed one */
+static bool close_oldest(uid_t uid, size_t most)
+{
+    pmix_iof_file_t *old = NULL;
+    int fd = -1;
+
+    pthread_mutex_lock(&open_lock);
+    if (most <= nopen) {
+        for (old = open_oldest; NULL != old && uid != old->uid; old = old->newer) {
+        }
+        if (NULL != old) {
+            fd = old->fd;
+            unlink_open(old);
+            old->fd = -1;
+        }
+    }
+    pthread_mutex_unlock(&open_lock);
+    if (0 > fd) {
+        return false;
+    }
+    close(fd);
+    return true;
+}
+
+/* A new descriptor is the lowest that is free. Is this one so high that
+ * the process has less than a quarter of its descriptors left? */
+static bool nearly_full(int fd)
+{
+    struct rlimit rl;
+
+    return 0 == getrlimit(RLIMIT_NOFILE, &rl) && RLIM_INFINITY != rl.rlim_cur &&
+           (rlim_t) fd >= rl.rlim_cur - rl.rlim_cur / 4;
+}
 
 pmix_iof_jobfiles_t *pmix_iof_jobfiles_new(const char *nspace)
 {
@@ -108,6 +238,90 @@ void pmix_iof_jobfiles_release(pmix_iof_jobfiles_t *job)
     }
 }
 
+pmix_iof_names_t *pmix_iof_names_new(void)
+{
+    pmix_iof_names_t *names = (pmix_iof_names_t *) calloc(1, sizeof(*names));
+
+    if (NULL != names) {
+        PMIX_CONSTRUCT(&names->table, pmix_hash_table_t);
+        if (PMIX_SUCCESS != pmix_hash_table_init(&names->table, 32)) {
+            PMIX_DESTRUCT(&names->table);
+            free(names);
+            return NULL;
+        }
+        names->refs = 1;
+    }
+    return names;
+}
+
+void pmix_iof_names_retain(pmix_iof_names_t *names)
+{
+    ++names->refs;
+}
+
+void pmix_iof_names_release(pmix_iof_names_t *names)
+{
+    name_t *name, *next;
+
+    if (NULL == names || 0 < --names->refs) {
+        return;
+    }
+    for (name = names->all; NULL != name; name = next) {
+        next = name->next;
+        if (NULL != name->file) {
+            name->file->name = NULL;
+        }
+        free(name);
+    }
+    PMIX_DESTRUCT(&names->table);
+    free(names);
+}
+
+pmix_iof_file_t *pmix_iof_names_share(pmix_iof_names_t *names, const char *path, bool *before)
+{
+    void *value = NULL;
+    name_t *name;
+
+    *before = false;
+    if (PMIX_SUCCESS != pmix_hash_table_get_value_ptr(&names->table, path, strlen(path),
+                                                      &value)) {
+        return NULL;
+    }
+    name = (name_t *) value;
+    *before = name->kept;
+    if (NULL != name->file) {
+        ++name->file->users;
+    }
+    return name->file;
+}
+
+void pmix_iof_names_record(pmix_iof_names_t *names, const char *path, pmix_iof_file_t *file)
+{
+    void *value = NULL;
+    name_t *name;
+
+    if (PMIX_SUCCESS == pmix_hash_table_get_value_ptr(&names->table, path, strlen(path),
+                                                      &value)) {
+        name = (name_t *) value;
+    } else {
+        name = (name_t *) calloc(1, sizeof(*name));
+        if (NULL == name) {
+            PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+            return;
+        }
+        if (PMIX_SUCCESS != pmix_hash_table_set_value_ptr(&names->table, path, strlen(path),
+                                                          name)) {
+            PMIX_ERROR_LOG(PMIX_ERR_NOMEM);
+            free(name);
+            return;
+        }
+        name->next = names->all;
+        names->all = name;
+    }
+    name->file = file;
+    file->name = name;
+}
+
 static void retain(pmix_iof_file_t *file)
 {
     pthread_mutex_lock(&file->lock);
@@ -138,10 +352,8 @@ static void release(void *arg)
         return;
     }
     free_chunks(file->head);
-    if (0 <= file->fd) {
-        /* only when the work that closes it was dropped */
-        close(file->fd);
-    }
+    /* open only when the work that closes it was dropped */
+    close_fd(file);
     pmix_iof_jobfiles_release(file->job);
     pthread_mutex_destroy(&file->lock);
     free(file->gids);
@@ -186,35 +398,75 @@ static bool write_all(int fd, const char *buf, size_t len)
     return true;
 }
 
-static void open_work(void *arg)
+/* Returns the descriptor, or -1. Sets *stalled if the file system does not
+ * answer, now or for another of the job's files */
+static int try_open(pmix_iof_file_t *file, bool *stalled)
 {
-    pmix_iof_file_t *file = (pmix_iof_file_t *) arg;
-    bool stalled = false;
-    int fd = -1;
+    int fd;
 
     pthread_mutex_lock(&file->job->lock);
-    stalled = file->job->stalled;
+    *stalled = file->job->stalled;
     pthread_mutex_unlock(&file->job->lock);
-    if (!stalled) {
-        fd = pmix_util_run_as_child(file->uid, file->gid, file->gids, file->ngids, true,
-                                    file->open, file->arg);
-        if (0 > fd && ETIMEDOUT == errno) {
-            /* the job's other files are on the same paths */
-            pthread_mutex_lock(&file->job->lock);
-            file->job->stalled = true;
-            pthread_mutex_unlock(&file->job->lock);
-        }
+    if (*stalled) {
+        return -1;
+    }
+    fd = pmix_util_run_as_child(file->uid, file->gid, file->gids, file->ngids, true, file->open,
+                                file->arg);
+    if (0 > fd && ETIMEDOUT == errno) {
+        /* the job's other files are on the same paths */
+        pthread_mutex_lock(&file->job->lock);
+        file->job->stalled = true;
+        pthread_mutex_unlock(&file->job->lock);
+        *stalled = true;
     }
     if (0 <= fd && !file_ok(fd, file->uid)) {
         close(fd);
         fd = -1;
     }
-    if (0 <= fd) {
-        file->fd = fd;
+    return fd;
+}
+
+/* Open the file, or open it again to add to it. Returns whether it is */
+static bool open_file(pmix_iof_file_t *file)
+{
+    bool stalled = false;
+    int n, fd;
+
+    while (close_oldest(file->uid, max_open())) {
     }
+    fd = try_open(file, &stalled);
+    if (0 > fd && !stalled) {
+        /* perhaps for want of descriptors, if the rest of the process has
+         * most of them. The path is opened a directory at a time, so it
+         * takes a few */
+        for (n = 0; n < 8 && close_oldest(file->uid, 1); n++) {
+        }
+        if (0 < n) {
+            fd = try_open(file, &stalled);
+        }
+    }
+    if (0 <= fd && nearly_full(fd)) {
+        (void) close_oldest(file->uid, 1);
+    }
+    if (0 > fd) {
+        return false;
+    }
+    pthread_mutex_lock(&open_lock);
+    file->fd = fd;
+    link_open(file);
+    pthread_mutex_unlock(&open_lock);
+    return true;
+}
+
+static void open_work(void *arg)
+{
+    pmix_iof_file_t *file = (pmix_iof_file_t *) arg;
+    bool ok = open_file(file);
+
     pthread_mutex_lock(&file->lock);
-    if (0 <= fd) {
+    if (ok) {
         file->opened = true;
+        file->emptied = true;
     } else {
         break_locked(file);
     }
@@ -236,6 +488,48 @@ static void open_done(void *arg)
         file->job->told = true;
         file->failed(closed ? NULL : file, file->job->nspace, file->path, file->uid, first);
     }
+}
+
+static void no_work(void *arg)
+{
+    PMIX_HIDE_UNUSED_PARAMS(arg);
+}
+
+/* Is the file open to be written - again, if it was closed to make room? */
+static bool ensure_open(pmix_iof_file_t *file)
+{
+    bool opened;
+
+    if (0 <= file->fd) {
+        /* the last we want to close */
+        pthread_mutex_lock(&open_lock);
+        if (file != open_newest) {
+            unlink_open(file);
+            link_open(file);
+        }
+        pthread_mutex_unlock(&open_lock);
+        return true;
+    }
+    pthread_mutex_lock(&file->lock);
+    opened = file->opened;
+    pthread_mutex_unlock(&file->lock);
+    if (!opened) {
+        return false;
+    }
+    *file->append = true;
+    if (open_file(file)) {
+        return true;
+    }
+    /* say so, as for one that did not open at first */
+    pthread_mutex_lock(&file->lock);
+    file->opened = false;
+    pthread_mutex_unlock(&file->lock);
+    retain(file);
+    if (PMIX_SUCCESS != pmix_user_worker_submit(file->uid, PMIX_USER_WORKER_FILES, no_work,
+                                                open_done, release, file)) {
+        release(file);
+    }
+    return false;
 }
 
 /* Write what is queued, up to about PMIX_IOF_WRITER_SHARE bytes of it.
@@ -272,7 +566,7 @@ static bool write_some(pmix_iof_file_t *file)
             return false;
         }
 
-        if (0 > file->fd) {
+        if (!ensure_open(file)) {
             ok = false;
         } else if (used > sizeof(buf)) {
             ok = write_all(file->fd, batch->data, batch->len);
@@ -334,14 +628,12 @@ static void close_work(void *arg)
 
     while (write_some(file)) {
     }
-    if (0 <= file->fd) {
-        close(file->fd);
-        file->fd = -1;
-    }
+    close_fd(file);
 }
 
 pmix_iof_file_t *pmix_iof_writer_open(uid_t uid, gid_t gid, const gid_t *gids, size_t ngids,
-                                      int (*open)(void *arg), void *arg, const char *path,
+                                      int (*open)(void *arg), void *arg, bool *append,
+                                      const char *path,
                                       pmix_iof_jobfiles_t *job,
                                       pmix_iof_file_failed_fn_t failed)
 {
@@ -353,10 +645,12 @@ pmix_iof_file_t *pmix_iof_writer_open(uid_t uid, gid_t gid, const gid_t *gids, s
     }
     pthread_mutex_init(&file->lock, NULL);
     file->refs = 1;
+    file->users = 1;
     file->fd = -1;
     file->uid = uid;
     file->gid = gid;
     file->open = open;
+    file->append = append;
     file->failed = failed;
     file->path = strdup(path);
     pthread_mutex_lock(&job->lock);
@@ -447,7 +741,16 @@ bool pmix_iof_writer_put(pmix_iof_file_t *file, char *data, size_t len)
 
 void pmix_iof_writer_close(pmix_iof_file_t *file)
 {
+    if (0 < --file->users) {
+        return;
+    }
     pthread_mutex_lock(&file->lock);
+    if (NULL != file->name) {
+        /* one we could not open holds what somebody else left there */
+        file->name->kept = file->emptied || !file->broken;
+        file->name->file = NULL;
+        file->name = NULL;
+    }
     file->closed = true;
     pthread_mutex_unlock(&file->lock);
     /* our reference goes to the work */

@@ -529,12 +529,13 @@ static void test_inherited(watcher_t *w)
     free_fwd(&m);
 
     /* a child with nothing of its own still has something to say: whose
-     * formatting it takes */
+     * formatting it takes, and how many processes it has */
     deliver("jd-bare");
     read_fwd(w, &m);
     d = jobdirs(&m);
     report("inherited: a child with no directives of its own names its ancestor",
-           NULL != d && 1 == d->size && NULL != dir_entry(d, PMIX_PARENT_ID));
+           NULL != d && 2 == d->size && NULL != dir_entry(d, PMIX_PARENT_ID) &&
+               NULL != dir_entry(d, PMIX_JOB_SIZE));
     free_fwd(&m);
 
     /* the parent's own output went to the watcher under its own

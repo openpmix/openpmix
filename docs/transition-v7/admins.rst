@@ -208,12 +208,13 @@ the setting, or move it to ``bfrops_base_max_unpack_size`` with a
 suffix: a ``ptl_base_max_msg_size`` of 100 (MBytes) is
 ``bfrops_base_max_unpack_size=100M``.
 
-**Output files belong to the job's owner.** Files from ``--output
-file=`` or ``dir=`` are created as the job's owner. A server that
-cannot act as that user - a DVM run by a service account - has the
-launcher write them instead, as the user who ran it, on the
-launcher's node (``PMIX_IOF_FILE_WRITER``). An existing file owned by
-anyone else is not overwritten; PMIx reports it once per job.
+**Output files are written by the launcher.** Files from ``--output
+file=`` or ``dir=`` are written once, by ``prun`` as the user who ran
+it, on the node it runs on. ``prterun`` writes them on its own node.
+Earlier releases also wrote them on the nodes the processes ran on,
+so a script that collected them from there no longer needs to. An
+existing file owned by anyone else is not overwritten; PMIx reports it
+once per job.
 
 
 Temporary directories
