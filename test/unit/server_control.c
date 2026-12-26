@@ -1664,6 +1664,54 @@ static void test_monitor_both(void)
     PMIX_INFO_DESTRUCT(&dir);
 }
 
+/* The host knows which other nodes a monitor reached, so it is told of a
+ * cancel - unless it is the host's own, for this node alone. A host that
+ * takes no cancel leaves the requester's answer as it was */
+static void test_monitor_cancel(void)
+{
+    static const struct {
+        const char *what;
+        bool localonly;
+        pmix_status_t ret, answer, expect;
+        bool asked;
+    } cases[] = {
+        {"monitor: the host is told of a cancel",
+         false, PMIX_OPERATION_SUCCEEDED, PMIX_SUCCESS, PMIX_SUCCESS, true},
+        {"monitor: but not of one for this node alone",
+         true, PMIX_OPERATION_SUCCEEDED, PMIX_SUCCESS, PMIX_SUCCESS, false},
+        {"monitor: a host that takes no cancel does not fail it",
+         false, PMIX_ERR_NOT_SUPPORTED, PMIX_SUCCESS, PMIX_SUCCESS, true},
+        {"monitor: one that could not reach every node says so",
+         false, PMIX_SUCCESS, PMIX_ERR_UNREACH, PMIX_ERR_PARTIAL_SUCCESS, true}};
+    pmix_info_t monitor, dir, *results;
+    pmix_status_t rc;
+    size_t n, nresults;
+
+    PMIX_INFO_LOAD(&monitor, PMIX_MONITOR_CANCEL, "ctlut-monitor", PMIX_STRING);
+    PMIX_INFO_LOAD(&dir, PMIX_MONITOR_LOCAL_ONLY, NULL, PMIX_BOOL);
+    for (n = 0; n < sizeof(cases) / sizeof(cases[0]); n++) {
+        mon_host_return = cases[n].ret;
+        mon_host_answer = cases[n].answer;
+        mon_host_asked = false;
+        results = NULL;
+        nresults = 0;
+        rc = PMIx_Process_monitor(&monitor, PMIX_SUCCESS, &dir, cases[n].localonly ? 1 : 0,
+                                  &results, &nresults);
+        if (cases[n].asked != mon_host_asked || cases[n].expect != rc) {
+            fprintf(stdout, "    %s, host %sasked\n", PMIx_Error_string(rc),
+                    mon_host_asked ? "" : "not ");
+        }
+        report(cases[n].what, cases[n].asked == mon_host_asked && cases[n].expect == rc);
+        if (NULL != results) {
+            PMIX_INFO_FREE(results, nresults);
+        }
+    }
+    mon_host_return = PMIX_SUCCESS;
+    mon_host_answer = PMIX_SUCCESS;
+    PMIX_INFO_DESTRUCT(&monitor);
+    PMIX_INFO_DESTRUCT(&dir);
+}
+
 /* The host is asked about named processes only if one is not ours */
 static void test_monitor_procs(void)
 {
@@ -1681,6 +1729,8 @@ static void test_monitor_procs(void)
     pmix_data_array_t da;
     pmix_proc_t procs[2];
     pmix_peer_t *ours[2];
+    pmix_namespace_t *ns;
+    pmix_rank_info_t *info;
     size_t n, nresults;
     int idx[2];
 
@@ -1713,6 +1763,30 @@ static void test_monitor_procs(void)
         }
         PMIX_INFO_DESTRUCT(&dir);
     }
+
+    /* one the host registered as ours that has not connected */
+    ns = PMIX_NEW(pmix_namespace_t);
+    ns->nspace = strdup("ctlut-monreg");
+    pmix_list_append(&pmix_globals.nspaces, &ns->super);
+    info = PMIX_NEW(pmix_rank_info_t);
+    info->pname.nspace = strdup("ctlut-monreg");
+    info->pname.rank = 0;
+    pmix_list_append(&ns->ranks, &info->super);
+    PMIX_LOAD_PROCID(&procs[0], "ctlut-monreg", 0);
+    da.size = 1;
+    PMIX_INFO_LOAD(&dir, PMIX_MONITOR_TARGET_PROCS, &da, PMIX_DATA_ARRAY);
+    mon_host_asked = false;
+    results = NULL;
+    nresults = 0;
+    (void) PMIx_Process_monitor(&monitor, PMIX_SUCCESS, &dir, 1, &results, &nresults);
+    report("monitor: nor about a process of ours that has not connected", !mon_host_asked);
+    if (NULL != results) {
+        PMIX_INFO_FREE(results, nresults);
+    }
+    PMIX_INFO_DESTRUCT(&dir);
+    pmix_list_remove_item(&pmix_globals.nspaces, &ns->super);
+    PMIX_RELEASE(ns);
+
     PMIX_INFO_DESTRUCT(&monitor);
     for (n = 0; n < 2; n++) {
         pmix_pointer_array_set_item(&pmix_server_globals.clients, idx[n], NULL);
@@ -2825,6 +2899,7 @@ int main(int argc, char **argv)
     test_monitor_host_reply();
     test_monitor_codes();
     test_monitor_both();
+    test_monitor_cancel();
     test_monitor_procs();
     test_alloc_release();
 
