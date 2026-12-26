@@ -142,10 +142,14 @@ Names, ranks, and namespaces
 Launchers and output
 --------------------
 
-* **Output files are created as the job's owner.** A launcher whose
-  server cannot act as that user - a DVM run by a service account -
-  can write the files itself, as the user who ran it, on its own node
-  (``PMIX_IOF_FILE_WRITER``).
+* **A launcher writes the output files of its jobs**, once, as the user
+  who ran it and on its own node. The PMIx library does this for the
+  files named in the launcher's spawn request, which it does not pass to
+  the server, and for those of the jobs that job spawns. Earlier
+  releases also had servers write them on the nodes the processes ran on.
+* **Output that is not forwarded still goes to the files.** Setting
+  ``PMIX_FWD_STDOUT`` or ``PMIX_FWD_STDERR`` to ``false`` keeps it off
+  the terminal only.
 * **A launcher acts on events, key deletions, and store updates only
   from a server of its own** - the one it connected to, or one it made
   its server with ``PMIx_tool_set_server`` - as it already did for

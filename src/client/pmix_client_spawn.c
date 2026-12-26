@@ -115,10 +115,81 @@ static void stash_spawn_iof_flags(pmix_iof_flags_t *flags)
     memcpy(&pmix_globals.spawn_iof_flags, flags, sizeof(pmix_iof_flags_t));
     pmix_globals.spawn_iof_flags.file = NULL;
     pmix_globals.spawn_iof_flags.directory = NULL;
+    pmix_globals.spawn_iof_flags.quiet = PMIX_FWD_NO_CHANNELS;
     /* as in the reply handler: for a non-server, nocopy means no local output */
     if (flags->nocopy) {
         pmix_globals.spawn_iof_flags.local_output = false;
     }
+}
+
+/* Is this one of the keys that say which files a job's output goes to? */
+static bool is_file_key(const char *key)
+{
+    static const char *const keys[] = {
+        PMIX_IOF_OUTPUT_TO_FILE, PMIX_IOF_OUTPUT_TO_DIRECTORY, PMIX_IOF_FILE_PATTERN,
+        PMIX_IOF_FILE_ONLY, PMIX_OUTPUT_TO_FILE, PMIX_OUTPUT_TO_DIRECTORY, PMIX_OUTPUT_NOCOPY
+    };
+    size_t n;
+
+    for (n = 0; n < sizeof(keys) / sizeof(keys[0]); n++) {
+        if (PMIx_Check_key(key, keys[n])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The files a tool names for the output of a job it spawns are the tool's
+ * own business: it is sent the output, and writes them. So take them out of
+ * the request, which says nothing of them, and have every output channel
+ * forwarded. One the request turned off goes to the files alone. The flags
+ * and channels are what pmix_server_spawn_parser() made of the request;
+ * wait_cbfunc() gives the flags to the job. */
+static pmix_status_t keep_output_files(pmix_setup_caddy_t *fcd)
+{
+    static const struct {
+        const char *key;
+        pmix_iof_channel_t channel;
+    } outputs[] = {
+        {PMIX_FWD_STDOUT, PMIX_FWD_STDOUT_CHANNEL},
+        {PMIX_FWD_STDERR, PMIX_FWD_STDERR_CHANNEL},
+        {PMIX_FWD_STDDIAG, PMIX_FWD_STDDIAG_CHANNEL}
+    };
+    pmix_info_t *info;
+    size_t n, m, k;
+    bool flag = true;
+
+    if (NULL == fcd->flags.file && NULL == fcd->flags.directory) {
+        return PMIX_SUCCESS;
+    }
+    info = PMIx_Info_create(fcd->ninfo + 3);
+    if (PMIX_UNLIKELY(NULL == info)) {
+        return PMIX_ERR_NOMEM;
+    }
+    for (n = 0, m = 0; n < fcd->ninfo; n++) {
+        for (k = 0; k < 3 && !PMIX_CHECK_KEY(&fcd->info[n], outputs[k].key); k++) {
+        }
+        if (k < 3 || is_file_key(fcd->info[n].key)) {
+            PMIx_Info_destruct(&fcd->info[n]);
+            continue;
+        }
+        /* moved, not copied */
+        memcpy(&info[m++], &fcd->info[n], sizeof(pmix_info_t));
+    }
+    for (k = 0; k < 3; k++) {
+        PMIx_Info_load(&info[m++], outputs[k].key, &flag, PMIX_BOOL);
+        if (0 == (fcd->channels & outputs[k].channel)) {
+            fcd->flags.quiet |= outputs[k].channel;
+            fcd->channels |= outputs[k].channel;
+        }
+    }
+    /* the block came from PMIx_Info_create or a data array, and what was in
+     * it has moved or gone */
+    free(fcd->info);
+    fcd->info = info;
+    fcd->ninfo = m;
+    fcd->flags.files_kept = true;
+    return PMIX_SUCCESS;
 }
 
 PMIX_EXPORT pmix_status_t PMIx_Spawn(const pmix_info_t job_info[], size_t ninfo,
@@ -382,7 +453,10 @@ PMIX_EXPORT pmix_status_t PMIx_Spawn_nb(const pmix_info_t job_info[], size_t nin
      * is a legal way of saying "no directives", and it must not be treated
      * as an empty list: PMIx_Info_list_convert() reports PMIX_ERR_EMPTY for
      * one, which used to come back to the caller as the spawn's failure */
-    if (NULL != job_info && 0 < ninfo) {
+    if (NULL == job_info) {
+        ninfo = 0;
+    }
+    if (0 < ninfo || PMIX_PEER_IS_TOOL(pmix_globals.mypeer)) {
         xlist = PMIx_Info_list_start();
         if (PMIX_UNLIKELY(NULL == xlist)) {
             PMIX_RELEASE(fcd);
@@ -759,6 +833,18 @@ envars_done:
         return rc;
     }
 
+    /* check for IOF flags */
+    pmix_server_spawn_parser(fcd->peer, &fcd->channels, &fcd->flags,
+                             &fcd->inherit_iof,
+                             fcd->info, fcd->ninfo);
+    if (PMIX_PEER_IS_TOOL(pmix_globals.mypeer)) {
+        rc = keep_output_files(fcd);
+        if (PMIX_UNLIKELY(PMIX_SUCCESS != rc)) {
+            PMIX_RELEASE(fcd);
+            return rc;
+        }
+    }
+
     msg = PMIX_NEW(pmix_buffer_t);
     if (PMIX_UNLIKELY(NULL == msg)) {
         PMIX_RELEASE(fcd);
@@ -809,10 +895,6 @@ envars_done:
         }
     }
 
-    /* check for IOF flags */
-    pmix_server_spawn_parser(fcd->peer, &fcd->channels, &fcd->flags,
-                             &fcd->inherit_iof,
-                             fcd->info, fcd->ninfo);
     stash_spawn_iof_flags(&fcd->flags);
     /* Record the spawn as issued and unanswered before the request goes
      * out, not after: the reply - and the job's first output - can arrive
@@ -820,7 +902,7 @@ envars_done:
      * publishes it to the progress thread, since nothing can be forwarded
      * to us before the request has left. */
     if (spawn_iof_tracked(&fcd->flags)) {
-        pmix_iof_spawn_begin();
+        pmix_iof_spawn_begin(fcd->flags.files_kept);
     }
 
     /* push the message into our event base to send to the server */
@@ -829,7 +911,7 @@ envars_done:
         /* no reply is coming, so nothing else will count this one back
          * out - and a spawn left in flight holds output indefinitely */
         if (spawn_iof_tracked(&fcd->flags)) {
-            pmix_iof_spawn_end();
+            pmix_iof_spawn_end(fcd->flags.files_kept);
         }
         PMIX_RELEASE(msg);
         PMIX_RELEASE(fcd);
@@ -948,15 +1030,26 @@ static void wait_cbfunc(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr, pmix_buffer
             free(nptr->iof_flags.file);
             free(nptr->iof_flags.directory);
             memcpy(&nptr->iof_flags, &fcd->flags, sizeof(pmix_iof_flags_t));
-            nptr->iof_flags.file = NULL;
-            nptr->iof_flags.directory = NULL;
-            /* since we are not a server, nocopy equates to no_local_output */
-            if (fcd->flags.nocopy) {
-                nptr->iof_flags.local_output = false;
+            if (fcd->flags.files_kept) {
+                /* the job's output files are ours to write, and writing
+                 * them is local output - see keep_output_files(). Their
+                 * names go from the caddy to the job */
+                nptr->iof_flags.local_output = true;
+                nptr->iof_flags.local_output_given = true;
+                fcd->flags.file = NULL;
+                fcd->flags.directory = NULL;
+            } else {
+                nptr->iof_flags.file = NULL;
+                nptr->iof_flags.directory = NULL;
+                /* since we are not a server, nocopy equates to
+                 * no_local_output */
+                if (fcd->flags.nocopy) {
+                    nptr->iof_flags.local_output = false;
+                }
+                /* ...unless the server sent us the job's files to write,
+                 * with its first output - see PMIX_IOF_FILE_WRITER */
+                pmix_iof_apply_forwarded_files(nptr);
             }
-            /* ...unless the server sent us the job's files to write, with
-             * its first output - see PMIX_IOF_FILE_WRITER */
-            pmix_iof_apply_forwarded_files(nptr);
             /* The namespace now carries its own flags, which is the answer
              * any output we held for it has been waiting for. Release it
              * here, before the count is dropped below, so it is written
@@ -973,7 +1066,7 @@ report:
      * cache should be holding output for. It is also what clears the
      * stand-in flags once nothing at all is in flight. */
     if (spawn_iof_tracked(&fcd->flags)) {
-        pmix_iof_spawn_end();
+        pmix_iof_spawn_end(fcd->flags.files_kept);
     }
     if (NULL != fcd->spcbfunc) {
         fcd->spcbfunc(ret, nspace, fcd->cbdata);

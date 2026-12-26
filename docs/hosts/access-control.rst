@@ -299,7 +299,9 @@ Where the checks are made:
        know is refused.
    * - Output forwarding inherited by a spawned job
      - A subscription to a job's output follows into the jobs it
-       spawns only if its requester may access each of them.
+       spawns only if its requester may access each of them. A job
+       whose output is refused this way is told with a
+       ``PMIX_ERR_IOF_FAILURE`` event, once, and keeps running.
    * - ``PMIx_Notify_event``
      - An event is sent to a process only if the user who raised it may
        access that process's job, or the process is in the event's
@@ -373,17 +375,29 @@ owner could not.
 * An output file that is not a regular file with a single name, **owned by
   the job's owner**, is not written - an existing file of someone else's
   is refused and left as it was, even where the owner could write it.
-* **The launcher writes them, when it can.** A tool that spawns a job and
-  is sent the job's output - ``prun``, say - names itself the job's file
-  writer (``PMIX_IOF_FILE_WRITER``). The server that takes the spawn
-  accepts that only from the tool it names, and passes it on to jobs that
-  the job's processes spawn with output files of their own. No
-  server then writes that job's files: the one sending the job's output
-  to the tool sends the file directives with the first of it, and the
-  tool writes the files as itself. So a server running as a service
-  account other than root can run another user's job with output files.
-  The files are written where the tool runs, not where each process
-  runs.
+* **The launcher writes them, when it can.** A tool that spawns a job -
+  ``prun``, say - is sent the job's output and writes the files as itself,
+  and does not pass their names to the server at all. It also names itself
+  the job's file writer (``PMIX_IOF_FILE_WRITER``). The server that takes
+  the spawn accepts that only from the tool it names, and passes it on to
+  jobs that the job's processes spawn with output files of their own. No
+  server then writes those files: the one sending the output to the tool
+  sends the file directives with the first of it, and the tool writes
+  them too. So a server running as a service account other than root can
+  run another user's job with output files. The files are written where
+  the tool runs, not where each process runs.
+* **The launcher writes only its own user's files.** Where a job names its
+  output files, the launcher has to run as the job's owner:
+  ``PMIX_ACCESS_PERMISSIONS`` says who may have the job's output, not whose
+  files the job may name. If it does not, the spawn is refused with
+  ``PMIX_ERR_NO_PERMISSIONS`` where the launcher is connected to the server
+  that takes the request. Otherwise the server that would send the output
+  to the launcher withholds it and raises the event described above.
+* **A job that names no files has its parent's.** A server that writes them
+  itself does this only if both jobs have the same owner. A launcher uses
+  the names its own user gave, and is sent the output only if the job's
+  permissions allow it. Where the two jobs share one file, it keeps the
+  permissions it was created with.
 * Otherwise a server that can neither run as the owner nor become it -
   one running as a service account other than root - writes no output
   files for that owner's jobs, and says so once per job, when the job is

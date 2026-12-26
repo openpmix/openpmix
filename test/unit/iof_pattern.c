@@ -22,8 +22,8 @@
  *     invariant is what keeps a bad pattern from turning into a failed job
  *     rather than a command-line diagnostic, so it is asserted directly.
  *
- * The walker touches no library state other than pmix_globals.hostname (for
- * %h), so these tests run without initializing PMIx.
+ * The walker touches no library state, so these tests run without
+ * initializing PMIx.
  */
 
 #include "src/include/pmix_config.h"
@@ -104,11 +104,6 @@ int main(int argc, char **argv)
     char *result, *bad;
     PMIX_HIDE_UNUSED_PARAMS(argc, argv);
 
-    /* %h reports the local hostname; the walker reads it straight out of
-     * pmix_globals, so plant a known value rather than depending on the
-     * machine the test happens to run on */
-    pmix_globals.hostname = strdup(MY_HOST);
-
     fprintf(stdout, "\n=== IOF output-file pattern unit tests ===\n\n");
 
     for (n = 0; n < sizeof(tests) / sizeof(tests[0]); n++) {
@@ -118,7 +113,7 @@ int main(int argc, char **argv)
         /* the expansion produces exactly the documented name */
         result = NULL;
         rc = pmix_iof_expand_pattern(t->pattern, MY_NSPACE, MY_RANK, MY_NUMDIGS,
-                                     t->suffix, &result);
+                                     MY_HOST, t->suffix, &result);
         snprintf(label, sizeof(label), "expand \"%s\" -> %s", t->pattern,
                  (NULL == t->expected) ? "rejected" : t->expected);
         if (NULL == t->expected) {
@@ -154,7 +149,7 @@ int main(int argc, char **argv)
 
     /* a NULL pattern is a bad parameter, not a crash, in both directions */
     result = NULL;
-    rc = pmix_iof_expand_pattern(NULL, MY_NSPACE, MY_RANK, MY_NUMDIGS, ".out", &result);
+    rc = pmix_iof_expand_pattern(NULL, MY_NSPACE, MY_RANK, MY_NUMDIGS, MY_HOST, ".out", &result);
     report("expand rejects a NULL pattern", PMIX_ERR_BAD_PARAM == rc && NULL == result);
 
     bad = (char *) 1; /* must be overwritten, even on the error path */
@@ -163,7 +158,7 @@ int main(int argc, char **argv)
 
     /* expansion has nowhere to put a name without a result pointer, and must
      * say so rather than dereference it */
-    rc = pmix_iof_expand_pattern("%n.%r", MY_NSPACE, MY_RANK, MY_NUMDIGS, ".out", NULL);
+    rc = pmix_iof_expand_pattern("%n.%r", MY_NSPACE, MY_RANK, MY_NUMDIGS, MY_HOST, ".out", NULL);
     report("expand rejects a NULL result", PMIX_ERR_BAD_PARAM == rc);
 
     /* the check has no name to hand back, so it must tolerate no bad ptr */
@@ -172,7 +167,7 @@ int main(int argc, char **argv)
 
     /* an absent namespace expands to nothing rather than dereferencing NULL */
     result = NULL;
-    rc = pmix_iof_expand_pattern("%n%r", NULL, MY_RANK, MY_NUMDIGS, ".out", &result);
+    rc = pmix_iof_expand_pattern("%n%r", NULL, MY_RANK, MY_NUMDIGS, MY_HOST, ".out", &result);
     report("expand tolerates a NULL nspace",
            PMIX_SUCCESS == rc && NULL != result && 0 == strcmp(result, "3.out"));
     if (NULL != result) {
@@ -181,7 +176,7 @@ int main(int argc, char **argv)
 
     /* %R with no padding width behaves like %r */
     result = NULL;
-    rc = pmix_iof_expand_pattern("%R", MY_NSPACE, MY_RANK, 0, ".out", &result);
+    rc = pmix_iof_expand_pattern("%R", MY_NSPACE, MY_RANK, 0, MY_HOST, ".out", &result);
     report("expand pads %R to the requested width only",
            PMIX_SUCCESS == rc && NULL != result && 0 == strcmp(result, "3.out"));
     if (NULL != result) {
@@ -218,9 +213,6 @@ int main(int argc, char **argv)
             report(label, widths[w].digits == pmix_iof_rank_digits(widths[w].nprocs));
         }
     }
-
-    free(pmix_globals.hostname);
-    pmix_globals.hostname = NULL;
 
     fprintf(stdout, "\nResults: %d passed, %d failed\n\n", npass, nfail);
 

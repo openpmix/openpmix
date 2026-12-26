@@ -369,6 +369,13 @@ PMIX_EXPORT void pmix_iof_static_dump_output(pmix_iof_sink_t *sink);
  * pmix_server_globals.iof_residuals, which the sinks flush into - the
  * namespaces themselves are released only afterwards. */
 PMIX_EXPORT void pmix_iof_close_sinks(void);
+
+/* The job has ended: write what is left of its last lines to its output
+ * files, should they have had no newline */
+PMIX_EXPORT void pmix_iof_job_ended(const char *nspace);
+
+/* May this process write the job's output files? */
+PMIX_EXPORT bool pmix_iof_writer_is_owner(pmix_namespace_t *nptr, const pmix_peer_t *writer);
 /* ...and those of one namespace */
 PMIX_EXPORT void pmix_iof_close_nspace_sinks(pmix_namespace_t *nptr);
 PMIX_EXPORT void pmix_iof_write_handler(int fd, short event, void *cbdata);
@@ -387,6 +394,15 @@ PMIX_EXPORT void pmix_iof_check_flags(pmix_info_t *info, pmix_iof_flags_t *flags
 PMIX_EXPORT void pmix_iof_record_forwarded_files(const pmix_proc_t *source,
                                                  const pmix_info_t *info, size_t ninfo);
 PMIX_EXPORT void pmix_iof_apply_forwarded_files(pmix_namespace_t *nptr);
+/* Give a job that names no output files those of its parent, for whoever
+ * writes them */
+PMIX_EXPORT void pmix_iof_inherit_files(pmix_namespace_t *nptr, pmix_namespace_t *parent);
+/* Format a job as its parent is, but for its own directives - a server's */
+PMIX_EXPORT void pmix_iof_inherit_format(pmix_namespace_t *nptr, const pmix_namespace_t *parent);
+/* A tool's side of the PMIX_HOSTNAME a server sends with the first output of
+ * each process of a job the tool did not spawn */
+PMIX_EXPORT void pmix_iof_record_source_host(const pmix_proc_t *source,
+                                             const pmix_info_t *info, size_t ninfo);
 /* At a job's registration: if it names output files that this server
  * cannot create as the job's owner, report that now (once per job) */
 PMIX_EXPORT void pmix_iof_check_job_files(pmix_namespace_t *nptr);
@@ -427,8 +443,8 @@ PMIX_EXPORT void pmix_iof_record_job_directives(const pmix_proc_t *source,
  *
  * begin() may be called from any thread; the other two are progress-
  * thread only, as is everything they touch. */
-PMIX_EXPORT void pmix_iof_spawn_begin(void);
-PMIX_EXPORT void pmix_iof_spawn_end(void);
+PMIX_EXPORT void pmix_iof_spawn_begin(bool files);
+PMIX_EXPORT void pmix_iof_spawn_end(bool files);
 PMIX_EXPORT void pmix_iof_release_pending(const char *nspace);
 
 /* IOF flow control.
@@ -480,7 +496,7 @@ PMIX_EXPORT int pmix_iof_rank_digits(pmix_rank_t nprocs);
  *   %n  the job's namespace
  *   %r  the process's rank
  *   %R  the rank, zero-padded to the width of the job's largest rank
- *   %h  the hostname of the node writing the file
+ *   %h  the hostname of the node the process runs on
  *   %%  a literal '%'
  *
  * The stream suffix (".out"/".err") is still appended, so stdout and stderr
@@ -505,6 +521,7 @@ PMIX_EXPORT pmix_status_t pmix_iof_expand_pattern(const char *pattern,
                                                   const char *nspace,
                                                   pmix_rank_t rank,
                                                   int numdigs,
+                                                  const char *hostname,
                                                   const char *suffix,
                                                   char **result);
 PMIX_EXPORT void pmix_iof_flush_residuals(void);

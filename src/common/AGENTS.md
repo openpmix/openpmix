@@ -555,13 +555,51 @@ a user's thread with a piece of work of its own. A test that looks at a
 file right after delivering output, or running an epilog, has to call
 `pmix_test_user_work_wait()` (`test/unit/user_work.h`) first.
 
+**Several processes can have one file.** With `PMIX_IOF_FILE_PATTERN` the
+name may hold nothing that tells processes apart, and a child job joins its
+parent's file. `pmix_iof_names_t` is the table of names a job has used, with
+the open file of each: `pmix_iof_names_share()` finds one that is open and
+counts another user of it, `pmix_iof_writer_close()` closes for the last, and
+a name used before is opened again for appending, never emptied. Jobs whose
+files are inherited hold the same table as the job they come from. Everything
+in it is touched on the progress thread only. An unrelated job starts a table
+of its own, and so empties the file, as it always did.
+
+**The files a tool names for its own spawn never leave it.**
+`keep_output_files()` (`src/client/pmix_client_spawn.c`) strips them from the
+request, turns every channel on, and records in `flags.quiet` the ones the
+caller had turned off; `wait_cbfunc()` moves the names to the job. `quiet` is
+what `write_output()` keeps off the terminal. Since the output is lost if it is
+not kept, `file_spawns_in_flight` also exempts what arrives ahead of the spawn
+reply from `iof_pending_limit`. For the same reason a tool writes out a last
+line that has no newline when it hears of the job's end
+(`pmix_iof_job_ended()`), and at finalize.
+
+**There can be more files than descriptors**, as one process writes the files
+of every rank. `pmix_iof_writer.c` keeps at most half as many open as
+`RLIMIT_NOFILE` allows, and fewer when the rest of the process leaves less than
+a quarter of them free, as in a launcher with many local processes. It closes the one written least recently to make room, and
+opens it again to add to it. Only the thread of the file's user closes it, so
+nothing is writing to it then. `pmix_iof_writer_max_open` lowers the limit for
+`test_many()` in `test/unit/iof_files.c`.
+
+**A job that names no files has its nearest ancestor's**:
+`inherit_forwarded_files()` in a tool, `pmix_iof_inherit_files()` in a server
+that writes the files itself, which requires the same owner. `%h` needs the
+host of the *process*: `source_hostname()` looks in the datastore and then at
+what `add_source_host()` on the server sent. `test/unit/iof_files.c` covers
+all of this for a tool.
+
 **Who writes a job's files: `PMIX_IOF_FILE_WRITER`.** A tool that spawns a
 job adds itself as the writer (`PMIx_Spawn_nb`, tool only, a caller's
 own value dropped) - for a job with no files too, so the jobs it spawns
 can inherit it. `screen_file_writer()` in
-`src/server/pmix_server_ops.c` keeps it only from the tool it names, when
-the job's output is sent to that tool, and adds the parent job's writer to
-a child job with files of its own that inherits its parent's forwarding.
+`src/server/pmix_server_ops.c` keeps it only from the tool it names, and adds
+the parent job's writer to a child job with files of its own, whatever
+channels that child names. It refuses the spawn if the writer is connected
+here and is another user: the job chooses the names and the writer creates the
+files as itself, so an access list that lets the writer have the output is not
+enough. `pmix_iof_writer_is_owner()` asks the same where the output is sent.
 The host carries it into every daemon's registration, where
 `pmix_iof_check_flags()` sets `writer`/`writer_given`. Then:
 
@@ -581,7 +619,8 @@ The host carries it into every daemon's registration, where
   and a launcher that left on the job's end never saw it.
 - `pmix_iof_process_iof()` appends the job's file directives to the first
   chunk it sends to the writer (`add_writer_directives()`, then
-  `writer_told`), after checking the writer's uid is the job's owner.
+  `writer_told`), after asking `pmix_iof_writer_is_owner()`, with the
+  three `PMIX_FWD_*` values that say which channels are for the files alone.
 - The tool records them (`pmix_iof_record_forwarded_files()`, from
   `pmix_tool.c`) in `nptr->fwd_files`, and they reach `nptr->iof_flags`
   through `pmix_iof_apply_forwarded_files()` - at once when the job's

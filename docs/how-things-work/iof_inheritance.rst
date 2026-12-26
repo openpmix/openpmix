@@ -123,7 +123,21 @@ So with the first of a job's output to each receiver, ``pmix_iof_process_iof()``
 
 Inheriting the parent's formatting therefore needs nothing from the host: it is resolved from the receiver's own view of the parent, which is also what makes it per-receiver - two tools formatting the parent differently each format the child their own way. What the host must do is register the spawn's own formatting directives with the job, including an explicit ``false``; see :ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`. A host that does not loses only the child's own overrides.
 
-A reply to the receiver's own spawn of the job takes precedence, and output held waiting for one (see ``hold_for_spawn_reply()``) is still held. Only formatting directives are taken from the message - a file name is ``PMIX_IOF_FILE_WRITER``'s to deliver, with its own ownership check.
+A reply to the receiver's own spawn of the job takes precedence, and output held waiting for one (see ``hold_for_spawn_reply()``) is still held. Only formatting directives are taken from the message - a file name is ``PMIX_IOF_FILE_WRITER``'s to deliver, with its own access check.
+
+Where the launcher is itself the server, as ``prterun`` is, nothing is sent: the server writes the output. It does the same resolution when the child is registered (``pmix_iof_inherit_format()``), laying the job's registered directives over the parent's formatting. ``PMIX_IOF_INHERIT`` set ``false``, or a request that turned every channel off, stops it.
+
+Output files
+------------
+
+An output file is written once, by the receiver of the output:
+
+* **The files a tool names for a job it spawns stay with the tool.** ``keep_output_files()`` in ``src/client/pmix_client_spawn.c`` takes them out of the request and has every channel forwarded, and the tool writes them. Before this the names went to the server, the host registered them on every node, and the files were written on the nodes as well as by the tool.
+* **The files a job names for a child go with the child**, to the parent's writer: ``PMIX_IOF_FILE_WRITER`` in the child's registration names the launcher, and the server sends it the file directives with the first output (``add_writer_directives()``). The writer is sent every channel; the three ``PMIX_FWD_*`` values that go with the directives tell it which are for the files alone.
+* **A child that names no files has its parent's**, by the ancestry its formatting is found by. The receiver expands the parent's name for the child (``inherit_forwarded_files()`` in a tool, ``pmix_server_iof_inherit()`` in a server that writes the files), so a name made for each process gets the child's namespace, and a name that comes out the same for both is the same file. Such jobs share one table of the files they have open (``pmix_iof_names_t``), so that the second to use a name writes to the file the first has open, and one opened again after everyone closed it is added to rather than emptied.
+* **%h in a file name is the node of the process.** A tool does not have that for a job it did not spawn, so the server sends ``PMIX_HOSTNAME`` with the first output of each process of an inherited job.
+
+If the child's permissions do not admit the receiver, or the child names files and the receiver that would write them is another user, ``clone_iof_reqs()`` makes no subscription. ``tell_refused()`` then raises ``PMIX_ERR_IOF_FAILURE`` for the child's processes, once per job, when output arrives that nobody is sent or whose files nobody writes.
 
 Answered
 --------
@@ -143,7 +157,7 @@ Sequencing and testing
 
 The PMIx delivery-time fallback landed first, and it turned out to be sufficient on its own for a tool attached to the HNP - which is every tool PRRTE's own launchers produce. The remaining PRRTE work is what a tool attached elsewhere needs.
 
-The formatting half is covered by ``make check``: ``test/unit/iof_jobdirs.c`` reads back what a server sends a stand-in tool on a socketpair, and ``test/unit/iof_jobdirs_tool.c`` checks how a tool formats from it.
+The formatting half is covered by ``make check``: ``test/unit/iof_jobdirs.c`` reads back what a server sends a stand-in tool on a socketpair, and ``test/unit/iof_jobdirs_tool.c`` checks how a tool formats from it. Output files are covered the same way: ``test/unit/iof_files.c`` for what a tool writes, and ``test/unit/iof_inherit.c`` for what a server inherits, sends to the writer and refuses.
 
 None of the routing is reachable from ``make check``. The spawn-time inheritance is covered by ``test/unit/iof_inherit.c``, which drives the parser and the registration directly and reads the subscription list back - it establishes which subscriptions are created and for whom, which needs no spawn, and no spawn is available in any case because ``test/simple/simptest`` cannot host one. Everything described above as planned is about *which daemon* holds a subscription and *where* bytes are relayed, so it can only be demonstrated across several daemons. The ten-container swarm under ``contrib/dockerswarm`` is the vehicle for that, and the cases worth building there are:
 

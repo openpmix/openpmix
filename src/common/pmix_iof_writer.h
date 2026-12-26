@@ -59,7 +59,7 @@ typedef void (*pmix_iof_file_failed_fn_t)(pmix_iof_file_t *file, const char *nsp
  * be had. All of these are for the progress thread only. */
 PMIX_EXPORT pmix_iof_file_t *pmix_iof_writer_open(uid_t uid, gid_t gid, const gid_t *gids,
                                                   size_t ngids, int (*open)(void *arg),
-                                                  void *arg, const char *path,
+                                                  void *arg, bool *append, const char *path,
                                                   pmix_iof_jobfiles_t *job,
                                                   pmix_iof_file_failed_fn_t failed);
 
@@ -68,10 +68,33 @@ PMIX_EXPORT pmix_iof_file_t *pmix_iof_writer_open(uid_t uid, gid_t gid, const gi
  * already. Never waits */
 PMIX_EXPORT bool pmix_iof_writer_put(pmix_iof_file_t *file, char *data, size_t len);
 
-/* No more is coming. What was put is written, then the file is closed.
+/* No more is coming. What was put is written, then the file is closed -
+ * with the last to close it, when it is shared (pmix_iof_names_share()).
  * The caller has no file after this. pmix_user_worker_flush() says when it
  * is done */
 PMIX_EXPORT void pmix_iof_writer_close(pmix_iof_file_t *file);
+
+/* The output files whose names a job was given to use as they are
+ * (PMIX_IOF_FILE_PATTERN), and those of the jobs that write to the same
+ * ones because they inherited them. Two processes given one name share the
+ * file, rather than each open and empty it, and a name that was closed is
+ * added to when it is used again. Held by each of the jobs, and gone with
+ * the last of them. For the progress thread only, as is all of the above */
+typedef struct pmix_iof_names_t pmix_iof_names_t;
+PMIX_EXPORT pmix_iof_names_t *pmix_iof_names_new(void);
+PMIX_EXPORT void pmix_iof_names_retain(pmix_iof_names_t *names);
+PMIX_EXPORT void pmix_iof_names_release(pmix_iof_names_t *names);
+
+/* The open file of that name, now the caller's to close as well, or NULL
+ * if there is none. *before says the name was used before, so what is in
+ * the file is ours to keep */
+PMIX_EXPORT pmix_iof_file_t *pmix_iof_names_share(pmix_iof_names_t *names, const char *path,
+                                                  bool *before);
+
+/* The name has been opened, as file. If this cannot be recorded, the file
+ * is simply not shared */
+PMIX_EXPORT void pmix_iof_names_record(pmix_iof_names_t *names, const char *path,
+                                       pmix_iof_file_t *file);
 
 /* The chunks that may wait for a file, past which more is dropped rather
  * than held: pmix_iof_writer_backlog (MCA iof_writer_backlog) for a file of
@@ -79,6 +102,10 @@ PMIX_EXPORT void pmix_iof_writer_close(pmix_iof_file_t *file);
  * (MCA iof_output_limit, by default no limit) for one of our own user */
 PMIX_EXPORT size_t pmix_iof_writer_limit(const pmix_iof_file_t *file);
 PMIX_EXPORT extern size_t pmix_iof_writer_backlog;
+
+/* TESTING ONLY. How many output files may be open at once, in place of half
+ * the descriptors the process may have. test/unit only */
+PMIX_EXPORT extern size_t pmix_iof_writer_max_open;
 
 /* TESTING ONLY. The files of this user are not written until it is set
  * back to (uid_t) -1 - which is what a file on a file system that does not
