@@ -483,6 +483,49 @@ nomem:
     return PMIX_ERR_NOMEM;
 }
 
+/* Some job's output files are not written because their writer may not - so
+ * it is worth asking whether this one's are, when its output is sent to
+ * somebody else */
+static bool files_refused = false;
+
+/* A job's output did not go where its parent's does, or its output files
+ * are not written: its permissions kept the output from whoever is there, or
+ * that is not a process that may write its files. Tell the job's processes,
+ * once. Only a process that asked for this event by name hears of it - it
+ * is no reason for one to end */
+static void tell_refused(const pmix_proc_t *source, bool sent)
+{
+    pmix_namespace_t *ns, *nptr = NULL;
+    pmix_info_t info[3];
+    pmix_proc_t job;
+    pmix_status_t rc;
+    size_t n;
+
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (PMIX_CHECK_NSPACE(ns->nspace, source->nspace)) {
+            nptr = ns;
+            break;
+        }
+    }
+    if (NULL == nptr || nptr->iof_refusal_told ||
+        !(sent ? nptr->iof_files_refused : nptr->iof_refused)) {
+        return;
+    }
+    nptr->iof_refusal_told = true;
+    PMIX_LOAD_PROCID(&job, source->nspace, PMIX_RANK_WILDCARD);
+    PMIx_Info_load(&info[0], PMIX_EVENT_CUSTOM_RANGE, &job, PMIX_PROC);
+    PMIx_Info_load(&info[1], PMIX_EVENT_AFFECTED_PROC, source, PMIX_PROC);
+    PMIx_Info_load(&info[2], PMIX_EVENT_NON_DEFAULT, NULL, PMIX_BOOL);
+    rc = pmix_server_notify_event_proxy(PMIX_ERR_IOF_FAILURE, &pmix_globals.myid,
+                                        PMIX_RANGE_CUSTOM, info, 3, true, NULL, NULL);
+    if (PMIX_SUCCESS != rc) {
+        PMIX_ERROR_LOG(rc);
+    }
+    for (n = 0; n < 3; n++) {
+        PMIx_Info_destruct(&info[n]);
+    }
+}
+
 pmix_status_t pmix_server_iof_deliver_local(const pmix_proc_t *source,
                                             pmix_iof_channel_t channel,
                                             const pmix_byte_object_t *bo,
@@ -540,7 +583,11 @@ pmix_status_t pmix_server_iof_deliver_local(const pmix_proc_t *source,
     if (outputlocal) {
         named = named_channels(source->nspace);
         if (NULL != named && 0 == (channel & named->fwd)) {
-            rc = pmix_iof_write_output_files(source, channel, bo);
+            /* a channel that does not follow the parent's is not wanted in
+             * the parent's files either */
+            if (!named->files_inherited) {
+                rc = pmix_iof_write_output_files(source, channel, bo);
+            }
         } else {
             rc = pmix_iof_write_output(source, channel, bo);
         }
@@ -587,6 +634,10 @@ pmix_status_t pmix_server_iof_deliver_local(const pmix_proc_t *source,
                 ret = rc;
             }
         }
+    }
+
+    if (!found || files_refused) {
+        tell_refused(source, found);
     }
 
     /* if nobody has registered for this yet, then cache it */
@@ -855,6 +906,13 @@ static void drain_cache(const char *nspace)
  * Returns the number of subscriptions cloned - zero means nobody is
  * watching that parent here.
  */
+/* Does the job name output files, and somebody else to write them? */
+static bool has_file_writer(const pmix_namespace_t *nptr)
+{
+    return NULL != nptr && nptr->iof_flags.writer_given &&
+           (NULL != nptr->iof_flags.file || NULL != nptr->iof_flags.directory);
+}
+
 /* Is "req" already cloned onto "nspace"? Output on a channel the clone
  * does not carry matches nothing here, and asks for the clone again */
 static bool already_cloned(const pmix_iof_req_t *req, const char *nspace)
@@ -884,6 +942,7 @@ static size_t clone_iof_reqs(const pmix_proc_t *parent, const char *nspace,
     int i, limit, idx;
     pmix_namespace_t *ns, *child = NULL;
     pmix_iof_channel_t channels;
+    bool named_files;
 
     /* the child job - its permissions decide who may follow into it. A
      * job the host never registered with us has no owner here, so only
@@ -894,6 +953,7 @@ static size_t clone_iof_reqs(const pmix_proc_t *parent, const char *nspace,
             break;
         }
     }
+    named_files = has_file_writer(child);
 
     /* the array grows as we add to it, so bound the walk to what was
      * there when we started - a clone can never be its own parent */
@@ -931,10 +991,26 @@ static size_t clone_iof_reqs(const pmix_proc_t *parent, const char *nspace,
         /* the subscription follows into the child job only if its
          * requester may access that job - see docs/hosts/access-control.rst */
         if (!pmix_server_peer_permitted(req->requestor, child)) {
+            if (NULL != child) {
+                /* reported when there is output - see tell_refused() */
+                child->iof_refused = true;
+            }
             continue;
         }
-        /* only the channels the job is to have */
-        channels = req->channels & mask;
+        /* only the channels the job is to have - but whoever writes its
+         * output files is sent them all, and told which are for the files
+         * alone (add_writer_directives() in pmix_iof.c). One that may not
+         * write them is sent nothing: they are where the output was to go */
+        channels = req->channels;
+        if (!named_files ||
+            !PMIX_CHECK_NAMES(&child->iof_flags.writer, &req->requestor->info->pname)) {
+            channels &= mask;
+        } else if (!pmix_iof_writer_is_owner(child, req->requestor)) {
+            child->iof_refused = true;
+            child->iof_files_refused = true;
+            files_refused = true;
+            continue;
+        }
         if (PMIX_FWD_NO_CHANNELS == channels) {
             continue;
         }
@@ -1051,7 +1127,7 @@ static bool iof_inherit_allowed(const char *nspace)
  * itself; every other server knows them from the job-level information
  * the host registered (see named_channels()). A job whose spawn named
  * none inherits every channel, unless the host says no. */
-static pmix_iof_channel_t inherit_mask(const char *nspace)
+pmix_iof_channel_t pmix_server_iof_inherit_mask(const char *nspace)
 {
     const pmix_iof_flags_t *named = named_channels(nspace);
 
@@ -1107,7 +1183,7 @@ static size_t inherit_parent_iof(pmix_setup_caddy_t *cd, char nspace[])
     } else {
         mask = cd->channels & PMIX_OUTPUT_CHANNELS;
     }
-    if (PMIX_FWD_NO_CHANNELS == mask) {
+    if (PMIX_FWD_NO_CHANNELS == mask && !has_file_writer(nptr)) {
         pmix_output_verbose(2, pmix_server_globals.iof_output,
                             "PMIx:SERVER job %s does not inherit output forwarding",
                             nspace);
@@ -1176,6 +1252,32 @@ static bool get_parent_id(const pmix_proc_t *proc, pmix_proc_t *parent)
     return found;
 }
 
+void pmix_server_iof_inherit(pmix_namespace_t *nptr)
+{
+    pmix_namespace_t *ns;
+    pmix_proc_t child, parent;
+
+    if (PMIX_FWD_NO_CHANNELS == pmix_server_iof_inherit_mask(nptr->nspace)) {
+        return;
+    }
+    PMIX_LOAD_PROCID(&child, nptr->nspace, 0);
+    if (!get_parent_id(&child, &parent)) {
+        return;
+    }
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (ns != nptr && PMIX_CHECK_NSPACE(ns->nspace, parent.nspace)) {
+            pmix_iof_inherit_format(nptr, ns);
+            /* files that are left to a tool, the tool sorts out itself. And
+             * only a server that is the launcher writes a job's output for
+             * whoever started it: any other sends it to them */
+            if (!ns->iof_flags.writer_given && pmix_globals.iof_flags.local_output) {
+                pmix_iof_inherit_files(nptr, ns);
+            }
+            return;
+        }
+    }
+}
+
 /* The delivery-time half of inheritance: output has arrived for a
  * namespace nobody here is subscribed to. Before it is cached and lost,
  * ask whether it belongs to a job that was SPAWNED by one somebody here
@@ -1203,15 +1305,23 @@ static bool get_parent_id(const pmix_proc_t *proc, pmix_proc_t *parent)
 static size_t inherit_from_ancestry(const pmix_proc_t *source)
 {
     pmix_proc_t anc, parent;
+    pmix_namespace_t *ns, *nptr = NULL;
     pmix_iof_channel_t mask;
     size_t ninherited;
     int depth;
 
+    PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (PMIX_CHECK_NSPACE(ns->nspace, source->nspace)) {
+            nptr = ns;
+            break;
+        }
+    }
+
     /* The job's and the host's decision, read where it is reliable: output
      * cannot arrive for a namespace this server has not been told about,
      * so unlike the spawn-time site there is no "cannot ask yet" here. */
-    mask = inherit_mask(source->nspace);
-    if (PMIX_FWD_NO_CHANNELS == mask) {
+    mask = pmix_server_iof_inherit_mask(source->nspace);
+    if (PMIX_FWD_NO_CHANNELS == mask && !has_file_writer(nptr)) {
         pmix_output_verbose(2, pmix_server_globals.iof_output,
                             "PMIx:SERVER job %s does not inherit output forwarding",
                             source->nspace);

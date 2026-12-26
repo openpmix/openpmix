@@ -206,6 +206,11 @@ static void nscon(pmix_namespace_t *p)
     p->writer_told = false;
     p->files_refused = false;
     p->jobfiles = NULL;
+    p->filenames = NULL;
+    p->files_owner = (uid_t) -1;
+    p->iof_refused = false;
+    p->iof_files_refused = false;
+    p->iof_refusal_told = false;
     /* no owner until the host names one or registers a client; until
      * then the server's own identity stands in (see pmix_access_t) */
     p->access.registered = false;
@@ -252,6 +257,7 @@ static void nsdes(pmix_namespace_t *p)
     }
     PMIX_LIST_DESTRUCT(&p->sinks);
     pmix_iof_jobfiles_release(p->jobfiles);
+    pmix_iof_names_release(p->filenames);
     if (NULL != p->access.uids) {
         free(p->access.uids);
     }
@@ -603,9 +609,13 @@ static void iofreqcon(pmix_iof_req_t *p)
     p->jobdirs_sent = NULL;
     PMIX_LOAD_PROCID(&p->inherited_from, NULL, PMIX_RANK_UNDEF);
     p->inherited = false;
+    p->hosts_sent = NULL;
 }
 static void iofreqdes(pmix_iof_req_t *p)
 {
+    if (NULL != p->hosts_sent) {
+        PMIX_RELEASE(p->hosts_sent);
+    }
     PMIX_DESTRUCT_LOCK(&p->lock);
     if (NULL != p->jobdirs_sent) {
         PMIx_Argv_free(p->jobdirs_sent);

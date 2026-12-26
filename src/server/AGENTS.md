@@ -3197,6 +3197,21 @@ fewer channels than the output arriving for the job, `clone_iof_reqs()`
 skips a subscription it has already cloned onto the job and counts it as
 covering it, so the walk stops there as before.
 
+**Two exceptions to the mask, both for output files.** The writer of a job's
+files (`PMIX_IOF_FILE_WRITER`) is cloned every channel, whatever the job
+named - `has_file_writer()` - and told which are for the files alone. And a
+server that writes the output itself has no subscription to clone: at
+registration `pmix_server_iof_inherit()` gives the job its parent's
+formatting, under its own directives, and its parent's files if it names none.
+
+**A refused clone is reported to the job.** `clone_iof_reqs()` marks the job
+(`iof_refused`) when its permissions keep a watcher out, and
+`iof_files_refused` when the writer of its files is not its owner.
+`tell_refused()` raises `PMIX_ERR_IOF_FAILURE` when output arrives that nobody
+is sent, or whose files nobody writes: once per job, to its processes, and
+marked `PMIX_EVENT_NON_DEFAULT` so that a default handler does not end a
+process over it.
+
 **At the spawn-time site, "the host said nothing" and "we cannot ask yet"
 must not be conflated** — it is the one place they are distinguishable.
 That site runs from the spawn *completion*, and whether the child's

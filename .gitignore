@@ -360,6 +360,7 @@ test/unit/psensor_scope
 test/unit/server_dmodex_access
 test/unit/iof_pull_approval
 test/unit/iof_file_perms
+test/unit/iof_files
 test/unit/user_work
 test/unit/component_dirs
 test/unit/runas_bound

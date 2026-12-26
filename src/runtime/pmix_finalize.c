@@ -308,6 +308,7 @@ void pmix_rte_finalize(void)
      * the static-init values so the next cycle does not start out
      * believing it is already holding bytes for a spawn that is gone */
     atomic_store(&pmix_globals.spawns_in_flight, 0);
+    atomic_store(&pmix_globals.file_spawns_in_flight, 0);
     pmix_globals.iof_pending_bytes = 0;
     /* the file/directory strings were freed above; this clears the
      * formatting decisions that came with them */

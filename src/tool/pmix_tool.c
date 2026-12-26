@@ -149,7 +149,7 @@ static void pmix_tool_notify_recv(struct pmix_peer_t *peer, pmix_ptl_hdr_t *hdr,
     int32_t cnt;
     pmix_cmd_t cmd;
     pmix_event_chain_t *chain;
-    size_t ninfo;
+    size_t n, ninfo;
     pmix_data_range_t range;
     PMIX_HIDE_UNUSED_PARAMS(hdr, cbdata);
 
@@ -244,6 +244,16 @@ static void pmix_tool_notify_recv(struct pmix_peer_t *peer, pmix_ptl_hdr_t *hdr,
     }
     if (PMIX_ERR_UNPACK_READ_PAST_END_OF_BUFFER == rc) {
         range = PMIX_RANGE_LOCAL;
+    }
+    if (PMIX_EVENT_JOB_END == chain->status) {
+        /* no more output is coming - it is sent before this */
+        for (n = 0; n < chain->ninfo; n++) {
+            if (PMIX_CHECK_KEY(&chain->info[n], PMIX_EVENT_AFFECTED_PROC) &&
+                PMIX_PROC == chain->info[n].value.type &&
+                NULL != chain->info[n].value.data.proc) {
+                pmix_iof_job_ended(chain->info[n].value.data.proc->nspace);
+            }
+        }
     }
     /* Record the range on the chain and translate the directives the
      * event carried into the chain's own fields, the way the client's
@@ -363,6 +373,7 @@ static void tool_iof_handler(struct pmix_peer_t *pr, pmix_ptl_hdr_t *hdr,
      * when we are to write its files - see PMIX_IOF_FILE_WRITER */
     pmix_iof_record_job_directives(&source, info, ninfo);
     pmix_iof_record_forwarded_files(&source, info, ninfo);
+    pmix_iof_record_source_host(&source, info, ninfo);
     /* lookup the handler for this IOF package */
     req = (pmix_iof_req_t *) pmix_pointer_array_get_item(&pmix_globals.iof_requests, refid);
     if (NULL != req && NULL != req->cbfunc) {
@@ -1999,6 +2010,7 @@ PMIX_EXPORT pmix_status_t PMIx_tool_finalize(void)
     /* flush anything that is still trying to be written out, then tear
      * down the static IOF sinks so their buffered-output and write-event
      * state does not leak across a re-init (matches the client finalize) */
+    pmix_iof_flush_residuals();
     pmix_iof_static_dump_output(&pmix_client_globals.iof_stdout);
     pmix_iof_static_dump_output(&pmix_client_globals.iof_stderr);
     PMIX_DESTRUCT(&pmix_client_globals.iof_stdout);

@@ -125,6 +125,7 @@ PMIX_EXPORT pmix_globals_t pmix_globals = {
     .external_progress = false,
     .iof_flags = PMIX_IOF_FLAGS_STATIC_INIT,
     .spawns_in_flight = 0,
+    .file_spawns_in_flight = 0,
     .iof_pending = PMIX_LIST_STATIC_INIT(pmix_globals.iof_pending),
     .iof_pending_bytes = 0,
     .iof_pending_limit = 0,

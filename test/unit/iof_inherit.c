@@ -37,6 +37,12 @@
  * and for whom, and no spawn is needed to establish that. (Nor could one
  * be: test/simple/simptest cannot host a spawn - see src/server/AGENTS.md.)
  *
+ * What the server writes itself - output files, and its own stdout and
+ * stderr - follows the same rule: a job it registers is formatted as the
+ * job that spawned it, but for its own directives, and is written to the
+ * same output files if it names none. Whoever writes a job's files is sent
+ * all of the job's output, forwarded or not.
+ *
  * A subscription follows into the child job only if its requester may
  * access that job - see docs/hosts/access-control.rst. The watchers built here
  * are root unless a case says otherwise, so only the access cases turn
@@ -48,6 +54,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "include/pmix.h"
 #include "include/pmix_server.h"
@@ -783,7 +790,290 @@ cleanup:
     PMIX_RELEASE(watcher);
 }
 
-static pmix_server_module_t mymodule = {0};
+/* Register a job with these directives on top of the ones every job here
+ * has, and return what the server made of its output flags */
+static pmix_iof_flags_t *reg_output(const char *nspace, const char *parent_ns,
+                                    const pmix_info_t *extra, size_t nextra)
+{
+    pmix_info_t info[8];
+    pmix_namespace_t *n;
+    pmix_proc_t parent;
+    pmix_nspace_t ns;
+    pmix_status_t rc;
+    uint32_t one = 1;
+    size_t m = 0, k;
+
+    PMIX_LOAD_NSPACE(ns, nspace);
+    PMIX_INFO_LOAD(&info[m], PMIX_JOB_SIZE, &one, PMIX_UINT32);
+    ++m;
+    if (NULL != parent_ns) {
+        PMIX_LOAD_PROCID(&parent, parent_ns, 0);
+        PMIX_INFO_LOAD(&info[m], PMIX_PARENT_ID, &parent, PMIX_PROC);
+        ++m;
+    }
+    for (k = 0; k < nextra; k++) {
+        PMIX_INFO_CONSTRUCT(&info[m]);
+        PMIX_INFO_XFER(&info[m], &extra[k]);
+        ++m;
+    }
+    rc = PMIx_server_register_nspace(ns, 0, info, m, NULL, NULL);
+    for (k = 0; k < m; k++) {
+        PMIX_INFO_DESTRUCT(&info[k]);
+    }
+    if (PMIX_SUCCESS != rc && PMIX_OPERATION_SUCCEEDED != rc) {
+        return NULL;
+    }
+    PMIX_LIST_FOREACH (n, &pmix_globals.nspaces, pmix_namespace_t) {
+        if (PMIX_CHECK_NSPACE(n->nspace, nspace)) {
+            return &n->iof_flags;
+        }
+    }
+    return NULL;
+}
+
+static bool same(const char *a, const char *b)
+{
+    return NULL != a && 0 == strcmp(a, b);
+}
+
+static void test_server_output(void)
+{
+    pmix_iof_flags_t *f;
+    pmix_info_t x[3];
+    uint32_t other = INH_OWNER_UID;
+    pmix_proc_t writer;
+    bool yes = true, no = false;
+
+    PMIX_INFO_LOAD(&x[0], PMIX_IOF_TAG_OUTPUT, &yes, PMIX_BOOL);
+    PMIX_INFO_LOAD(&x[1], PMIX_IOF_OUTPUT_TO_FILE, "/nonexistent/foo", PMIX_STRING);
+    PMIX_INFO_LOAD(&x[2], PMIX_IOF_FILE_ONLY, &no, PMIX_BOOL);
+    f = reg_output("so-parent", NULL, x, 3);
+    if (NULL == f || !f->tag || !same(f->file, "/nonexistent/foo") || f->nocopy) {
+        report("output: fixture", false);
+        return;
+    }
+
+    f = reg_output("so-plain", "so-parent", NULL, 0);
+    report("output: a child is formatted as its parent is", NULL != f && f->set && f->tag);
+    report("output: and has its files, copied to the terminal as its parent's are",
+           NULL != f && same(f->file, "/nonexistent/foo") && f->files_inherited && !f->nocopy);
+    f = reg_output("so-grand", "so-plain", NULL, 0);
+    report("output: so has a child of that one",
+           NULL != f && f->tag && same(f->file, "/nonexistent/foo"));
+
+    PMIX_INFO_DESTRUCT(&x[1]);
+    PMIX_INFO_DESTRUCT(&x[2]);
+    PMIX_INFO_LOAD(&x[1], PMIX_IOF_TAG_OUTPUT, &no, PMIX_BOOL);
+    PMIX_INFO_LOAD(&x[2], PMIX_IOF_TIMESTAMP_OUTPUT, &yes, PMIX_BOOL);
+    f = reg_output("so-stamp", "so-parent", &x[2], 1);
+    report("output: a directive of its own is added", NULL != f && f->tag && f->timestamp);
+    f = reg_output("so-untag", "so-parent", &x[1], 1);
+    report("output: and one set false turns the parent's off", NULL != f && !f->tag);
+    PMIX_INFO_DESTRUCT(&x[1]);
+
+    PMIX_INFO_LOAD(&x[1], PMIX_IOF_OUTPUT_TO_FILE, "/nonexistent/own", PMIX_STRING);
+    f = reg_output("so-own", "so-parent", &x[1], 1);
+    report("output: a child that names a file has that one, formatted as its parent's",
+           NULL != f && f->tag && same(f->file, "/nonexistent/own") && !f->files_inherited);
+    PMIX_INFO_DESTRUCT(&x[1]);
+
+    PMIX_INFO_LOAD(&x[1], PMIX_IOF_INHERIT, &no, PMIX_BOOL);
+    f = reg_output("so-noinherit", "so-parent", &x[1], 1);
+    report("output: nothing is inherited when the host says not to",
+           NULL != f && !f->tag && NULL == f->file);
+    PMIX_INFO_DESTRUCT(&x[1]);
+
+    /* a channel the parent turned off */
+    PMIX_INFO_DESTRUCT(&x[2]);
+    PMIX_INFO_LOAD(&x[1], PMIX_FWD_STDOUT, &yes, PMIX_BOOL);
+    PMIX_INFO_LOAD(&x[2], PMIX_FWD_STDERR, &no, PMIX_BOOL);
+    (void) reg_output("so-half", NULL, &x[1], 2);
+    f = reg_output("so-hchild", "so-half", NULL, 0);
+    report("output: a channel that is off for the parent is off for the child",
+           NULL != f && 0 != (f->quiet & PMIX_FWD_STDERR_CHANNEL) &&
+               0 == (f->quiet & PMIX_FWD_STDOUT_CHANNEL));
+    PMIX_INFO_DESTRUCT(&x[1]);
+
+    PMIX_INFO_LOAD(&x[1], PMIX_USERID, &other, PMIX_UINT32);
+    f = reg_output("so-other", "so-parent", &x[1], 1);
+    report("output: a job of another user is not written to the parent's files",
+           NULL != f && f->tag && NULL == f->file);
+    PMIX_INFO_DESTRUCT(&x[1]);
+
+    /* files that a tool writes are the tool's to sort out */
+    PMIX_LOAD_PROCID(&writer, "so-tool", 0);
+    PMIX_INFO_LOAD(&x[1], PMIX_IOF_OUTPUT_TO_FILE, "/nonexistent/tool", PMIX_STRING);
+    PMIX_INFO_DESTRUCT(&x[2]);
+    PMIX_INFO_LOAD(&x[2], PMIX_IOF_FILE_WRITER, &writer, PMIX_PROC);
+    (void) reg_output("so-written", NULL, &x[1], 2);
+    f = reg_output("so-wchild", "so-written", NULL, 0);
+    report("output: nor to files that a tool writes", NULL != f && NULL == f->file);
+    PMIX_INFO_DESTRUCT(&x[0]);
+    PMIX_INFO_DESTRUCT(&x[1]);
+    PMIX_INFO_DESTRUCT(&x[2]);
+}
+
+/* A job that names files and turns its forwarding off: the tool that writes
+ * the files is sent the output all the same, and nobody else is */
+static void test_writer_channels(void)
+{
+    pmix_peer_t *tool, *watcher, *client;
+    pmix_iof_req_t *req;
+    pmix_info_t x[5];
+    bool no = false;
+    int count;
+    size_t n;
+
+    tool = mkpeer("wc-tool", 0, true);
+    /* the job's owner */
+    tool->info->uid = geteuid();
+    tool->info->gid = getegid();
+    watcher = mkpeer("wc-other", 0, true);
+    client = mkpeer("wc-parent", 0, false);
+    watch_job(tool, "wc-parent", PMIX_FWD_ALL_CHANNELS, 3);
+    watch_job(watcher, "wc-parent", PMIX_FWD_ALL_CHANNELS, 4);
+
+    PMIX_INFO_LOAD(&x[0], PMIX_IOF_OUTPUT_TO_FILE, "/nonexistent/wc", PMIX_STRING);
+    PMIX_INFO_LOAD(&x[1], PMIX_IOF_FILE_WRITER, &(pmix_proc_t){0}, PMIX_PROC);
+    PMIX_LOAD_PROCID(x[1].value.data.proc, "wc-tool", 0);
+    PMIX_INFO_LOAD(&x[2], PMIX_FWD_STDOUT, &no, PMIX_BOOL);
+    PMIX_INFO_LOAD(&x[3], PMIX_FWD_STDERR, &no, PMIX_BOOL);
+    PMIX_INFO_LOAD(&x[4], PMIX_FWD_STDDIAG, &no, PMIX_BOOL);
+    if (NULL == reg_output("wc-child", "wc-parent", x, 5)) {
+        report("writer: fixture", false);
+    }
+    run_spawn_iof(client, false, PMIX_FWD_NO_CHANNELS, "wc-child");
+    req = find_watch("wc-child", &count);
+    report("writer: is sent output that is not to be forwarded, and nobody else is",
+           NULL != req && 1 == count && req->requestor == tool &&
+               0 != (req->channels & PMIX_FWD_STDOUT_CHANNEL) &&
+               0 != (req->channels & PMIX_FWD_STDERR_CHANNEL));
+    for (n = 0; n < 5; n++) {
+        PMIX_INFO_DESTRUCT(&x[n]);
+    }
+    drop_watches("wc-child");
+    drop_watches("wc-parent");
+    PMIX_RELEASE(tool);
+    PMIX_RELEASE(watcher);
+    PMIX_RELEASE(client);
+}
+
+static int nrefused = 0;
+static pmix_proc_t refused_target;
+
+static pmix_status_t host_notify(pmix_status_t code, const pmix_proc_t *source,
+                                 pmix_data_range_t range, pmix_info_t info[], size_t ninfo,
+                                 pmix_op_cbfunc_t cbfunc, void *cbdata)
+{
+    size_t n;
+    PMIX_HIDE_UNUSED_PARAMS(source, cbfunc, cbdata);
+
+    if (PMIX_ERR_IOF_FAILURE == code && PMIX_RANGE_CUSTOM == range) {
+        ++nrefused;
+        for (n = 0; n < ninfo; n++) {
+            if (PMIX_CHECK_KEY(&info[n], PMIX_EVENT_CUSTOM_RANGE) &&
+                PMIX_PROC == info[n].value.type) {
+                PMIX_XFER_PROCID(&refused_target, info[n].value.data.proc);
+            }
+        }
+    }
+    return PMIX_OPERATION_SUCCEEDED;
+}
+
+/* The writer of a job's output files has to be the job's owner, also where
+ * the job's access list gives it the output */
+static void test_writer_owner(void)
+{
+    pmix_peer_t *tool, *watcher, *client;
+    pmix_info_t x[4], entry;
+    pmix_data_array_t *ids, perms;
+    uint32_t owner = INH_OWNER_UID, uid = INH_WATCHER_UID;
+    pmix_proc_t writer;
+    pmix_iof_req_t *req;
+    int count, before = nrefused, k;
+    size_t n;
+
+    tool = mkpeer("wo-tool", 0, true);
+    tool->info->uid = INH_WATCHER_UID;
+    tool->info->gid = INH_WATCHER_UID;
+    watcher = mkpeer("wo-own", 0, true);
+    client = mkpeer("wo-parent", 0, false);
+    watch_job(tool, "wo-parent", PMIX_FWD_ALL_CHANNELS, 3);
+    watch_job(watcher, "wo-parent", PMIX_FWD_ALL_CHANNELS, 4);
+
+    PMIX_LOAD_PROCID(&writer, "wo-tool", 0);
+    PMIX_INFO_LOAD(&x[0], PMIX_IOF_OUTPUT_TO_FILE, "/nonexistent/wo", PMIX_STRING);
+    PMIX_INFO_LOAD(&x[1], PMIX_IOF_FILE_WRITER, &writer, PMIX_PROC);
+    PMIX_INFO_LOAD(&x[2], PMIX_USERID, &owner, PMIX_UINT32);
+    PMIX_DATA_ARRAY_CREATE(ids, 1, PMIX_UINT32);
+    ((uint32_t *) ids->array)[0] = uid;
+    PMIX_INFO_LOAD(&entry, PMIX_ACCESS_USERIDS, ids, PMIX_DATA_ARRAY);
+    PMIX_DATA_ARRAY_FREE(ids);
+    perms.type = PMIX_INFO;
+    perms.size = 1;
+    perms.array = &entry;
+    PMIX_INFO_LOAD(&x[3], PMIX_ACCESS_PERMISSIONS, &perms, PMIX_DATA_ARRAY);
+    PMIX_INFO_DESTRUCT(&entry);
+    if (NULL == reg_output("wo-child", "wo-parent", x, 4)) {
+        report("owner: fixture", false);
+    }
+    run_spawn_iof(client, true, PMIX_FWD_NO_CHANNELS, "wo-child");
+    req = find_watch("wo-child", &count);
+    report("owner: files are not left to a writer of another user the job admits",
+           1 == count && NULL != req && req->requestor == watcher);
+    /* the other watcher has its output, and the job hears of the files. The
+     * stand-in has no connection, so it is spared the delivery */
+    if (NULL != req) {
+        req->channels = PMIX_FWD_STDDIAG_CHANNEL;
+    }
+    deliver_from("wo-child", 0);
+    for (k = 0; k < 100 && before == nrefused; k++) {
+        usleep(20000);
+    }
+    report("owner: and the job is told",
+           before + 1 == nrefused && PMIX_CHECK_NSPACE(refused_target.nspace, "wo-child"));
+    for (n = 0; n < 4; n++) {
+        PMIX_INFO_DESTRUCT(&x[n]);
+    }
+    drop_watches("wo-child");
+    drop_watches("wo-parent");
+    PMIX_RELEASE(tool);
+    PMIX_RELEASE(watcher);
+    PMIX_RELEASE(client);
+}
+
+/* Output that its job's permissions keep from the parent's watcher is
+ * reported to the job, once */
+static void test_refusal(void)
+{
+    pmix_peer_t *watcher;
+    int count, n;
+
+    watcher = mkpeer("rf-tool", 0, true);
+    watcher->info->uid = INH_WATCHER_UID;
+    watcher->info->gid = INH_WATCHER_UID;
+    watch_job(watcher, "rf-parent", PMIX_FWD_ALL_CHANNELS, 6);
+    if (PMIX_SUCCESS != register_child_owned("rf-child", "rf-parent", INH_OWNER_UID, 0)) {
+        report("refusal: fixture", false);
+    }
+    deliver_from("rf-child", 0);
+    deliver_from("rf-child", 0);
+    for (n = 0; n < 100 && 0 == nrefused; n++) {
+        usleep(20000);
+    }
+    /* one more delivery is a barrier: a second event would be ahead of it */
+    deliver_from("rf-child", 0);
+    find_watch("rf-child", &count);
+    report("refusal: output a watcher may not have is not sent to it", 0 == count);
+    report("refusal: and the job it came from is told, once",
+           1 == nrefused && PMIX_CHECK_NSPACE(refused_target.nspace, "rf-child"));
+    drop_watches("rf-parent");
+    PMIX_RELEASE(watcher);
+}
+
+static pmix_server_module_t mymodule = {
+    .notify_event = host_notify
+};
 
 int main(int argc, char **argv)
 {
@@ -801,6 +1091,10 @@ int main(int argc, char **argv)
     test_inheritance();
     test_delivery_ancestry();
     test_inherit_access();
+    test_server_output();
+    test_writer_channels();
+    test_refusal();
+    test_writer_owner();
 
     PMIx_server_finalize();
 
