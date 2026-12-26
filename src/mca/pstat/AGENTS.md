@@ -165,7 +165,8 @@ here, to decide whom it is for.)
    directives to decide whether the request involves **local** processes,
    **remote** nodes, or both. Remote participation is handed to the host
    RM via `pmix_host_server.monitor`; there is nothing `pstat` can do off
-   the local node.
+   the local node. A cancel names no targets, so it always goes to both:
+   only the host knows which nodes the monitor reached.
 
 3. **Local sampling.** For any local participation, the monitor code calls
    `pmix_pstat.query(...)` — i.e. the selected component's `query`. This

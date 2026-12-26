@@ -155,10 +155,11 @@ standalone commit — do not paper over them):
   that pass 4 GB routinely. They are parsed with `strtoull` and
   accumulated at that width; `strtoul` into an `int` (or into a
   `uint64_t` on a 32-bit build) silently wrapped them.
-- **A rate without an id gives an un-cancellable monitor.**
+- **A rate without an id gives a monitor that cannot be cancelled alone.**
   `PMIX_MONITOR_RESOURCE_RATE` is accepted with no `PMIX_MONITOR_ID`, and
   the resulting op goes onto `pmix_pstat_base.ops` with `id == NULL`.
-  Nothing can name it in a `PMIX_MONITOR_CANCEL`, so it samples until the
-  framework closes. Cancel skips such ops rather than dereferencing the
+  Nothing can name it in a `PMIX_MONITOR_CANCEL`; only a cancel of all the
+  requestor's monitors ends it, or the requestor leaving. A cancel that
+  names an id skips such ops rather than dereferencing the
   NULL, but whether the request should be rejected up front is an open
   question rather than a settled one.

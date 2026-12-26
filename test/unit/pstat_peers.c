@@ -512,6 +512,7 @@ static void test_pids(pmix_peer_t *me)
 {
     call_t c;
     pmix_pstat_target_t *t;
+    pmix_node_pid_t *np;
     bool self;
 
     /* a bare pid of its own */
@@ -581,6 +582,21 @@ static void test_pids(pmix_peer_t *me)
         PMIX_INFO_FREE(c.dirs, c.ndirs);
         call_done(&c);
     }
+
+    /* named by host alone, as most requests do: the nodeid that was not
+     * given must not match the one we were not given either */
+    call_init(&c, me->info->pname.nspace, me->info->pname.rank);
+    c.dirs = target_pid(getpid());
+    c.ndirs = 1;
+    np = (pmix_node_pid_t *) c.dirs[0].value.data.darray->array;
+    free(np->hostname);
+    np->hostname = strdup("pstp-elsewhere");
+    np->nodeid = UINT32_MAX;
+    run_call(&c);
+    report("a pid on another node is not ours for want of a nodeid",
+           PMIX_SUCCESS == c.rc && 0 == pmix_list_get_size(&c.targets));
+    PMIX_INFO_FREE(c.dirs, c.ndirs);
+    call_done(&c);
 
     /* -1: every process with the requester's uid, found when sampled */
     call_init(&c, me->info->pname.nspace, me->info->pname.rank);
@@ -993,6 +1009,30 @@ static void test_skip(pmix_peer_t *me)
     call_done(&c);
 }
 
+/* A repeating monitor that ends while its first sample is being taken says
+ * so with the sample: the caller must not go on to start it elsewhere */
+static void test_over(pmix_peer_t *me)
+{
+    static call_t c;
+    uint32_t rate = 3600;
+    size_t before = pmix_list_get_size(&pmix_pstat_base.ops);
+
+    (void) hold(me->info->uid);
+    call_init(&c, me->info->pname.nspace, me->info->pname.rank);
+    PMIX_INFO_CREATE(c.dirs, 1);
+    PMIX_INFO_LOAD(&c.dirs[0], PMIX_MONITOR_RESOURCE_RATE, &rate, PMIX_UINT32);
+    c.ndirs = 1;
+    c.query = true;
+    on_progress(do_call, &c);
+    on_progress(lost, me);
+    let_go();
+    report("a monitor that ended during its first sample says it is over",
+           wait_answer(&c) && PMIX_OPERATION_SUCCEEDED == c.rc &&
+               before == pmix_list_get_size(&pmix_pstat_base.ops));
+    PMIX_INFO_FREE(c.dirs, c.ndirs);
+    call_done(&c);
+}
+
 /* A request still waiting for its turn when its requester leaves */
 static void test_gone(pmix_peer_t *me)
 {
@@ -1158,6 +1198,7 @@ int main(int argc, char **argv)
 #endif
 
     test_gone(me);
+    test_over(me);
 
     /* three requests outstanding when the server goes: the sample of one is
      * being taken, one is with the thread, behind what holds it, and the
