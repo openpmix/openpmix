@@ -2033,10 +2033,12 @@ static bool peer_closed(int sd)
     return (0 == n || (0 > n && EAGAIN != errno && EWOULDBLOCK != errno && EINTR != errno));
 }
 
-/* The time now plus `left` - a connect's deadline */
+/* The time now plus `left` - a connect's deadline, on the clock that
+ * pmix_ptl_base_connect_expired() reads, so that the two agree on whether
+ * it has passed */
 static void deadline_in(const struct timeval *left, struct timeval *when)
 {
-    gettimeofday(when, NULL);
+    pmix_ptl_base_monotime(when);
     when->tv_sec += left->tv_sec;
     when->tv_usec += left->tv_usec;
     if (1000000 <= when->tv_usec) {
@@ -2072,7 +2074,7 @@ static pmix_status_t wait_listed(int sd, uid_t *kuid, const struct timeval *dead
                 return PMIX_ERR_NOT_FOUND;
             }
         } else {
-            gettimeofday(&now, NULL);
+            pmix_ptl_base_monotime(&now);
             left = (deadline->tv_sec - now.tv_sec) * 1000000L +
                    (deadline->tv_usec - now.tv_usec);
             if (0 >= left) {
