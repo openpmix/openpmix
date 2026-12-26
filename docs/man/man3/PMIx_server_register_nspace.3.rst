@@ -508,13 +508,23 @@ output for a tool, and includes:
   value the server resolved it to. A job registered with them inherits its
   parent's forwarding on the channels set ``true`` and no others, and a server
   that writes the job's output to its own ``stdout`` and ``stderr`` writes only
-  those channels there. The job's output files are written as always.
+  those channels there. Output files the job names get every channel.
+* the **output file directives** the spawn request carried, if any |mdash|
+  ``PMIX_IOF_OUTPUT_TO_FILE``, ``PMIX_IOF_OUTPUT_TO_DIRECTORY``,
+  ``PMIX_IOF_FILE_PATTERN`` and ``PMIX_IOF_FILE_ONLY`` |mdash| and the
+  ``PMIX_IOF_FILE_WRITER`` the server passed with them. The files a tool names
+  for the job it spawns are not among them: the tool keeps those to itself.
+* ``PMIX_HOSTNAME`` (char\*), in the data of each process. The server sends it
+  to a tool that writes the output files of a job it did not spawn, for the
+  ``%h`` in a file name.
 * optionally, ``PMIX_IOF_INHERIT`` (bool) set to ``false``, if the job is not to
   inherit its parent's forwarding at all.
 
-The host does not need to copy the parent's formatting onto the child: PMIx
-supplies that itself. A host that omits the request's own directives loses
-only those, and the child is formatted exactly as its parent is.
+The host does not need to copy the parent's formatting or output files onto
+the child: PMIx supplies those itself, also for output that the server writes
+rather than a tool. That needs the parent to be registered before the child.
+A host that omits the request's own directives loses only those, and the child
+is formatted exactly as its parent is.
 
 
 CALLBACK FUNCTION

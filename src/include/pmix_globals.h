@@ -41,6 +41,7 @@
 #include "pmix_common.h"
 #include "pmix_tool.h"
 
+#include "src/class/pmix_bitmap.h"
 #include "src/class/pmix_hash_table.h"
 #include "src/class/pmix_hotel.h"
 #include "src/class/pmix_list.h"
@@ -383,6 +384,15 @@ typedef struct {
      * them - see pmix_server_iof.c */
     pmix_iof_channel_t fwd;
     bool fwd_given;
+    /* channels that are written to the output files only, never to our own
+     * stdout or stderr: the request turned their forwarding off */
+    pmix_iof_channel_t quiet;
+    /* the output files are ones a spawn of our own named - a tool keeps
+     * their names to itself and writes them */
+    bool files_kept;
+    /* the job named no output files and has those of the job it inherits
+     * its forwarding from */
+    bool files_inherited;
 } pmix_iof_flags_t;
 
 #define PMIX_IOF_FLAGS_STATIC_INIT  \
@@ -518,6 +528,18 @@ typedef struct {
     /* what this job's output files have in common, made with the first of
      * them - see pmix_iof_writer.h */
     struct pmix_iof_jobfiles_t *jobfiles;
+    /* the files whose names were given to be used as they are, shared by
+     * the processes and the jobs that write to them */
+    struct pmix_iof_names_t *filenames;
+    /* the owner of those files, when they are another job's that this one
+     * inherited */
+    uid_t files_owner;
+    /* A server's: somebody was not given this job's output because its
+     * permissions do not allow it; it was the one to write the job's output
+     * files, who has to be the job's owner; and the job has been told */
+    bool iof_refused;
+    bool iof_files_refused;
+    bool iof_refusal_told;
     pmix_access_t access; // who may access this namespace - see pmix_access_t
     /* access.gid has been given: by the host (PMIX_GRPID), by the first
      * client registered, by a tool's connection, or by this server for
@@ -934,6 +956,9 @@ typedef struct {
      * told, so it can format the job the way it formats that ancestor */
     pmix_proc_t inherited_from;
     bool inherited;
+    /* A clone's: the ranks whose hostname the requestor has been sent.
+     * It holds nothing else about the job. NULL until the first */
+    pmix_bitmap_t *hosts_sent;
 } pmix_iof_req_t;
 PMIX_EXPORT PMIX_CLASS_DECLARATION(pmix_iof_req_t);
 
@@ -1529,6 +1554,9 @@ typedef struct {
      * left NULL - that copy does not own strings, it only carries the
      * formatting decisions. */
     pmix_atomic_size_t spawns_in_flight;
+    /* those of them that named output files, whose names only we have:
+     * output for them is held without limit, as it has nowhere else to go */
+    pmix_atomic_size_t file_spawns_in_flight;
     pmix_list_t iof_pending;
     size_t iof_pending_bytes;
     size_t iof_pending_limit;

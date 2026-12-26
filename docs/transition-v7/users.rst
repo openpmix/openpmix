@@ -141,12 +141,18 @@ Output files
 ------------
 
 **What changed.** Files and directories created by ``--output
-file=...`` or ``--output dir=...`` are created as you, the job's
-owner, and only you can read them unless the job's access list names
-a group.
+file=...`` or ``--output dir=...`` are written once, by ``prun`` or
+``prterun`` on the node where it runs. They belong to you, and only you
+can read them unless the job's access list names a group.
 
-* If the DVM runs under a service account, ``prun`` writes the files,
-  as you, on the node where ``prun`` runs.
+* Earlier releases also wrote them on the nodes your processes ran on.
+  Look for them only where you started the job.
+* With a name ending in ``:pattern``, processes given the same file name
+  share the file, and it has the output of all of them. ``%h`` in the
+  name is the node each process runs on.
+* A job that your job spawns has the same kind of files, with its own job
+  in the name, unless it names others. Before, its output went to the
+  terminal.
 * An existing file owned by someone else is not overwritten. The job
   runs, and PMIx reports once which file it could not open.
 

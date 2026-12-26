@@ -173,10 +173,10 @@ static void do_op(int sd, short args, void *cbdata)
         pmix_iof_release_pending(r->nspace);
         break;
     case OP_BEGIN:
-        pmix_iof_spawn_begin();
+        pmix_iof_spawn_begin(false);
         break;
     case OP_END:
-        pmix_iof_spawn_end();
+        pmix_iof_spawn_end(false);
         break;
     }
     PMIX_WAKEUP_THREAD(&r->lock);

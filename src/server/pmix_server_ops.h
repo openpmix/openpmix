@@ -905,6 +905,17 @@ PMIX_EXPORT void pmix_server_message_handler(struct pmix_peer_t *pr, pmix_ptl_hd
  * pmix_globals.initialized, which happens before finalize drains the
  * progress thread. Copies whatever it keeps, so the caller's bytes and
  * directives are its own again on return. Progress thread only */
+/* The channels of its parent's output forwarding a job has: those its
+ * spawn named true, or all of them when it named none and the host allows
+ * it */
+PMIX_EXPORT pmix_iof_channel_t pmix_server_iof_inherit_mask(const char *nspace);
+
+/* At a job's registration, for output that this server writes: a job that
+ * inherits the output forwarding of the one that spawned it is formatted
+ * the same way, but for the directives of its own, and has the same output
+ * files if it names none */
+PMIX_EXPORT void pmix_server_iof_inherit(pmix_namespace_t *nptr);
+
 PMIX_EXPORT pmix_status_t pmix_server_iof_deliver_local(const pmix_proc_t *source,
                                                         pmix_iof_channel_t channel,
                                                         const pmix_byte_object_t *bo,

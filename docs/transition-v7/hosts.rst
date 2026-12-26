@@ -220,10 +220,17 @@ Data, output, and shared memory
 * **PMIx applies the access rule to what it answers itself**: job and
   process data, queries and resolves, monitoring of local processes,
   and output it forwards. The host applies it to its up-calls.
-* **Output files are created as the job's owner.** PMIx does the file
-  work as that user. A file owned by anyone else is not overwritten,
-  and is reported once per job. A server that cannot act as the owner
-  leaves the files to the launcher (``PMIX_IOF_FILE_WRITER``).
+* **Output files are written once, by the tool that is sent the
+  output.** The tool keeps the file names to itself, so a host no longer
+  sees them in a tool's spawn request. For a job spawned by a process,
+  the host registers the request's file directives and
+  ``PMIX_IOF_FILE_WRITER`` with the job, and hands the output to the
+  server the tool is attached to. With no such tool, PMIx writes the
+  files as the job's owner. A file owned by anyone else is not
+  overwritten, and is reported once per job.
+* **A spawned job is formatted, and written to files, as its parent is**
+  unless its request says otherwise. Register the parent before the
+  child, and give each process its ``PMIX_HOSTNAME``.
 * **Shared-memory job data** is read-only to clients and owned by the
   job's owner. A process the file permissions do not admit fetches
   from the server instead.

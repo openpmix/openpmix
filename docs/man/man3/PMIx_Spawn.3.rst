@@ -419,7 +419,8 @@ job's output reaches, not only the one that took the request: that server
 passes all three channels to the host as it resolved them, and the host
 registers them with the job. A server that writes output to its own terminal
 |mdash| a launcher such as ``prterun`` |mdash| writes only the channels set
-``true``; output files the request names are written as always.
+``true``. Output files the request names get every channel, forwarded or not
+(see :ref:`Output files <man3-PMIx_Spawn-output-files>` below).
 
 A tool is not a member of a job and so has no parent to inherit from: the
 channels a tool's spawn names are forwarded to that tool, and a channel it does
@@ -454,7 +455,8 @@ the request came from, and learns the request's directives from the job-level
 information the host registers for the new job (see
 :ref:`PMIx_server_register_nspace(3) <man3-PMIx_server_register_nspace>`); a
 host that does not register them leaves the child formatted exactly as its
-parent is.
+parent is. The same holds for a launcher that is itself the server, such as
+``prterun``.
 
 * ``PMIX_FWD_STDIN`` (bool) |mdash| forward this process's ``stdin`` to the target
   processes. This is the opposite direction and has no bearing on the output
@@ -484,37 +486,92 @@ Formatting and destination of the forwarded output:
   lines; emit characters as the stream delivers them.
 * ``PMIX_IOF_LOCAL_OUTPUT`` (bool) |mdash| write the output streams to the local
   ``stdout``/``stderr``.
-* ``PMIX_IOF_OUTPUT_TO_FILE`` (char\*) |mdash| direct application output into
-  files of the form ``<filename>.rank``, with both ``stdout`` and ``stderr``
-  redirected into it.
+* ``PMIX_IOF_OUTPUT_TO_FILE`` (char\*) |mdash| direct each process's output
+  into files of its own, named ``<filename>.<nspace>.<rank>.out`` for its
+  ``stdout`` and ``<filename>.<nspace>.<rank>.err`` for its ``stderr``. The
+  rank is padded with zeros to the width of the job's largest rank.
 * ``PMIX_IOF_OUTPUT_TO_DIRECTORY`` (char\*) |mdash| direct application output
-  into files of the form ``<directory>/<jobid>/rank.<rank>/stdout[err]``.
-  The named directory is used as given; the ``<jobid>`` and ``rank.<rank>``
-  directories beneath it (and any directory levels a
-  ``PMIX_IOF_FILE_PATTERN`` expands to) are created by PMIx, as the job's
-  owner.
+  into files of the form ``<directory>/<nspace>/rank.<rank>/stdout[err]``.
+  The named directory is used as given; the ``<nspace>`` and ``rank.<rank>``
+  directories beneath it are created by PMIx.
+* ``PMIX_IOF_FILE_PATTERN`` (bool) |mdash| use the ``PMIX_IOF_OUTPUT_TO_FILE``
+  value as the name, adding nothing to it but ``.out`` or ``.err``. These are
+  replaced where they appear in it:
 
-  Output files - for this attribute and ``PMIX_IOF_OUTPUT_TO_FILE`` - are
-  created as the job's owner and readable only by the owner (mode
-  ``0600``), or also by the first group the job's
-  ``PMIX_ACCESS_PERMISSIONS`` names (``0640``). An output file that is
-  not a regular file with a single name, owned by the job's owner, is
-  not written. A tool that is sent the job's output writes its files
-  itself, where the tool runs (see ``PMIX_IOF_FILE_WRITER``); otherwise a
-  server that cannot act as the job's owner writes none. See
-  :doc:`/hosts/access-control`.
-* ``PMIX_IOF_FILE_PATTERN`` (bool) |mdash| treat the ``PMIX_IOF_OUTPUT_TO_FILE``
-  value as a pattern, suppressing the automatic annotation by nspace, rank, or
-  other parameters.
+  * ``%n`` |mdash| the namespace of the process
+  * ``%r`` |mdash| its rank
+  * ``%R`` |mdash| its rank, padded with zeros to the width of the job's
+    largest rank
+  * ``%h`` |mdash| the name of the node it runs on
+  * ``%%`` |mdash| a ``%``
+
+  A name with any other ``%`` in it is not valid. Directory levels the name has are created by PMIx. Processes whose output
+  goes to the same name share the file: all of what each of them writes is in
+  it, in the order it arrives.
 * ``PMIX_IOF_FILE_ONLY`` (bool) |mdash| output only into the designated files; do
-  not also emit a copy to ``stdout``/``stderr``.
+  not also emit a copy to ``stdout``/``stderr``. This is the default when files
+  are named; set it to ``false`` to have the copy.
 * ``PMIX_IOF_FILE_WRITER`` (pmix_proc_t\*) |mdash| the process that writes the
   job's output files, as itself. Added by the PMIx library of a tool that
-  spawns a job, naming the tool; a server accepts it
-  only from the process it names, and only when the job's output is sent
-  to that process. Servers then leave the job's files to it, and the one
-  sending it the job's output sends the file directives with the first of
-  it. A caller's own value is ignored.
+  spawns a job, naming the tool; a server accepts it only from the process it
+  names. Servers then leave the files of that job, and of the jobs it spawns in
+  turn, to that process. A caller's own value is ignored.
+
+.. _man3-PMIx_Spawn-output-files:
+
+Output files:
+
+Each output file is written once, by one process:
+
+* **The tool that is sent the job's output writes its files**, where the tool
+  runs and as the user it runs as. Relative names are resolved in the tool's
+  working directory. This covers the job the tool spawns and every job spawned
+  below it. The names given for the tool's own job are used by the tool alone
+  and are not passed to the server, so a tool that wants the files has to stay
+  connected until the job has ended. A last line that has no newline is
+  written when the tool is told that the job has ended (``PMIX_EVENT_JOB_END``)
+  or when it finalizes.
+* When there is no such tool |mdash| a launcher such as ``prterun`` is itself
+  the server |mdash| the servers write the files as the job's owner. A server
+  that cannot act as the owner writes none.
+
+**A job that names no files has its parent's**, as part of the output
+forwarding it inherits, written by whoever writes the parent's:
+
+* Where the parent's files are named for each process, so are the child's: the
+  child's namespace takes the place of the parent's in the name.
+* Where the parent's name is a pattern that comes out the same for both, the
+  child's output joins that file, which stays as readable as the parent made
+  it.
+* Where the parent has no files, the child's output goes where the parent's
+  does: to the ``stdout`` and ``stderr`` of the launcher.
+
+A copy on the terminal (``PMIX_IOF_FILE_ONLY`` set to ``false``) and a channel
+that is not forwarded there are inherited as well. A job that names files of
+its own has those instead. A server never writes a job's output to the parent's
+files if the two have different owners.
+
+**A channel that is not forwarded still goes to the files.** A request that
+names files and sets ``PMIX_FWD_STDOUT``, ``PMIX_FWD_STDERR`` or
+``PMIX_FWD_STDDIAG`` to ``false`` has that channel written to the files, and
+never to the terminal, even with ``PMIX_IOF_FILE_ONLY`` set to ``false``.
+
+**The writer must be the job's owner.** A child job chooses the names of its
+files, and the tool creates them as its own user, so a tool does not write
+files named by a job of another user, even one whose
+``PMIX_ACCESS_PERMISSIONS`` lets it have the output. The spawn then fails with
+``PMIX_ERR_NO_PERMISSIONS`` if the server taking the request can tell. If it
+cannot, the job runs, the output is not sent to that tool, and
+``PMIX_ERR_IOF_FAILURE`` is raised as an event in those of the job's processes
+that registered a handler for that code. ``PMIX_EVENT_AFFECTED_PROC`` names the
+process whose output was the first to be refused. A server raises it once for a
+job. The same event reports a job that names no files, and whose permissions
+keep its output from everyone its parent's goes to.
+
+Files are created readable only by their owner (mode ``0600``), or, for a job
+whose ``PMIX_ACCESS_PERMISSIONS`` names groups, also by the first of them
+(``0640``). An output file that is not a regular file with a single name, owned
+by the user writing it, is not written. See :doc:`/hosts/access-control`.
 
 .. note::
    Several attributes historically used with ``PMIx_Spawn`` to control output

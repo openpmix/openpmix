@@ -151,10 +151,10 @@ static void do_op(int sd, short args, void *cbdata)
         r->status = pmix_iof_write_output(&src, r->stream, &bo);
         break;
     case OP_BEGIN:
-        pmix_iof_spawn_begin();
+        pmix_iof_spawn_begin(false);
         break;
     case OP_END:
-        pmix_iof_spawn_end();
+        pmix_iof_spawn_end(false);
         break;
     case OP_RELEASE:
         pmix_iof_release_pending(r->nspace);
@@ -442,7 +442,7 @@ int main(int argc, char **argv)
            PMIX_SUCCESS == rc && 0 == got);
     /* deliberately NOT through run_op(): this is the caller PMIx_Spawn_nb
      * makes on its send-failure path */
-    pmix_iof_spawn_end();
+    pmix_iof_spawn_end(false);
     got = collect(rfd, buf, 10);
     report("a stand-down called off the progress thread still drains",
            10 == got && 0 == strcmp(buf, "unshifted\n"));
