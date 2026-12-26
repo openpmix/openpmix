@@ -58,41 +58,57 @@ Highlights
   fence send only what changed since the last commit rather than the
   entire store, and a get for a process of another job no longer
   resends that job's job-level data when the requester already holds
-  it. The wire format is unchanged.
+  it. A value posted at ``PMIX_GLOBAL`` scope is sent once rather than
+  twice, and a server holds one copy of what its clients post rather
+  than one for each use. The wire format is unchanged.
 
 * **New shared-memory datastore.** ``gds/shmem3`` replaces
   ``gds/shmem2``, with lock-free reads and the ability to update the
-  data of a running job. Each user's jobs in a session share a copy of
-  the session's data that only that user can read, kept in the server's
-  own directory until the last of that user's jobs in the session ends.
+  data of a running job. Its segments are no longer files: the server
+  writes each in memory, seals it against any further change, and hands
+  a read-only descriptor to the clients that may read it. Each user's
+  jobs in a session share a copy of the session's data that only that
+  user can read. A segment is published at the size of what it holds and
+  rebuilt when it outgrows its estimate, up to
+  ``gds_shmem3_max_segment_size`` (0, the node's memory), and a job that
+  fences repeatedly keeps at most ``gds_shmem3_max_generations`` (4)
+  segments of posted data. It is built where the system can create and
+  seal such memory; elsewhere ``gds/hash`` is used.
 
 * **Access control by user and group.** Every job records its owner --
   named by the host, or the user its clients run as -- together with an
   optional list of others who may read it. The server holding a job's
   data decides who may have it, answering ``PMIX_ERR_NO_PERMISSIONS``
-  otherwise, and a job's output files and shared-memory segments belong
-  to its owner. ``PMIX_ACCESS_PERMISSIONS``, ``PMIX_ACCESS_USERIDS``,
+  otherwise, and a job's output files belong to its owner.
+  ``PMIX_ACCESS_PERMISSIONS``, ``PMIX_ACCESS_USERIDS``,
   and ``PMIX_ACCESS_GRPIDS`` -- until now accepted only for published
   data -- name who else may read a job when they are given in the
   job-level info of ``PMIx_Spawn`` or
   ``PMIx_server_register_nspace``. A process's groups are those the
   kernel reports for its connection, or those the host gives with the
-  new ``PMIX_USER_GRPIDS``. ``PMIX_CAP_ACCESS_CHECK``.
+  new ``PMIX_USER_GRPIDS``. The same rule decides who is sent an event
+  a process raises, and who is told that a key was deleted. A session
+  has an owner and an access list too, given to
+  ``PMIx_server_register_session``, which a get naming the session is
+  checked against. ``PMIX_CAP_ACCESS_CHECK``,
+  ``PMIX_CAP_SESSION_ACCESS``.
 
 * **Up-calls name the requester.** Every call a server makes on a
   peer's behalf now says who asked. ``PMIX_USERID`` and ``PMIX_GRPID``
-  are always those of the connected peer, as its connection established
-  them, with ``PMIX_REQUESTOR`` where the up-call's signature cannot
-  carry it and ``PMIX_REQUESTOR_PID`` where the kernel reports the
-  peer's pid. A relaying host names whom it speaks for with the new
-  ``PMIX_ORIGIN_*`` attributes, which are passed up for the receiving
-  host to judge, and a requester asks to have work charged to a group
-  with ``PMIX_REQUESTED_GRPID``. A spawn up-call says whether a tool or
-  a client asked. ``PMIx_server_dmodex_request2`` takes an info array,
-  and the new ``abort2`` up-call carries the requester's identity,
-  which ``abort`` cannot. ``PMIX_CAP_REQUESTER_ID``,
-  ``PMIX_CAP_DMODEX_REQUEST2``, ``PMIX_CAP_ORIGIN_ID``,
-  ``PMIX_CAP_ABORT2``.
+  are those of the process that made the request, as its connection
+  established them, with ``PMIX_REQUESTOR`` where the up-call's
+  signature cannot carry it and ``PMIX_REQUESTOR_PID`` where the
+  kernel reports the peer's pid. The server that process connected to
+  stamps them, and a server the request is relayed to passes them on
+  unchanged when the relaying process runs as root or as the server's
+  own user. A requester asks to have work charged to a group with
+  ``PMIX_REQUESTED_GRPID``. ``PMIX_IDENTITY_FROM_KERNEL`` tells the
+  host whether the kernel reported a connecting process's user and
+  group. A spawn up-call says whether a tool or a client asked.
+  ``PMIx_server_dmodex_request2`` takes an info array, and the new
+  ``abort2`` up-call carries the requester's identity, which ``abort``
+  cannot. ``PMIX_CAP_REQUESTER_ID``, ``PMIX_CAP_DMODEX_REQUEST2``,
+  ``PMIX_CAP_RELAYED_ID``, ``PMIX_CAP_ABORT2``.
 
 * **Clients and tools connect over a local socket.** Every server
   listens on an owner-only ``AF_UNIX`` socket, where the kernel reports
@@ -109,19 +125,37 @@ Highlights
 
 * **Servers are found in directories only their user writes.** A
   server's rendezvous files go in ``<system tmpdir>/pmix-user.<uid>``,
-  or ``$XDG_RUNTIME_DIR/pmix`` when that directory cannot be used, and
-  a root system server, scheduler, or system controller writes to
-  ``/run/pmix``. A server holds a lock beside each file while it runs,
-  so a search passes over the file of a server that is gone, and a
-  tool takes a file only of the user who wrote it. A session-level
-  server is named by ``PMIX_SESSION_RNDZ_ID`` or its ``PMIX_SESSION_ID``,
-  so servers of different sessions can share a node. Before it starts,
-  a server checks that no other user can change its tmpdirs
-  (``ptl_base_tmpdir_check``).
+  or ``$XDG_RUNTIME_DIR/pmix`` when that directory cannot be used, and a
+  root system server, scheduler, or system controller writes to
+  ``/run/pmix``. The files are a tree by host, then by session, pid, and
+  namespace, so a long namespace on a long-named host no longer makes a
+  name the file system refuses. A server holds a lock on each file while
+  it runs, so a search passes over the file of a server that is gone,
+  and a tool takes a file only of the user who wrote it. A session-level
+  server is named by ``PMIX_SESSION_RNDZ_ID`` or its
+  ``PMIX_SESSION_ID``, so servers of different sessions can share a
+  node, and one that shares its node with another server of its
+  namespace leaves the shared names to it with
+  ``PMIX_SERVER_RNDZ_DEFER``. Before it starts, a server checks that no
+  other user can change its tmpdirs or, when it runs as root, the path
+  of its report file (``ptl_base_tmpdir_check``).
+  ``PMIX_CAP_RNDZ_DEFER``.
+
+* **A tool can name the users whose server it takes.**
+  ``PMIX_SERVER_UID``, one uid or a comma-delimited list of them, given
+  to ``PMIx_tool_init``, ``PMIx_tool_attach_to_server``, or
+  ``PMIx_tool_set_server``, lists the only users the server may run as.
+  ``PMIX_CAP_SERVER_UID``, ``PMIX_CAP_SERVER_UID_LIST``.
 
 * **Data can be deleted.** New ``PMIX_DEL_*`` scopes on ``PMIx_Put``
   remove a key, including from clients that cached it.
   ``PMIX_CAP_DATA_DELETE``.
+
+* **Process sets can be deleted.** ``PMIX_JOB_CTRL_DELETE_PSET`` has
+  ``PMIx_Job_control`` delete a process set, and ``pctrl`` takes
+  ``--delete-pset``. A process that asks for ``PMIX_PSET_NAMES`` again
+  is told of sets defined or deleted since. The processes of a job that
+  ends leave the sets they were in.
 
 * **Sessions are first class.** ``PMIx_server_register_session`` and
   ``PMIx_server_deregister_session`` describe a session independently of
@@ -143,6 +177,10 @@ Highlights
   ``PMIX_ALLOC_SUBMIT_TIME`` gives the time the host received the
   request, on the same clock, so the two differ by the time the request
   waited.
+
+* **A spawn can carry resource limits.** ``PMIX_SPAWN_RLIMITS`` lists
+  the limits the requester wants its job to run under. A host applies
+  none higher than its own.
 
 * **Allocations can shrink as well as grow.** ``PMIX_ALLOC_TIME`` is a
   duration: the limit with ``PMIX_ALLOC_NEW``, added to the time left
@@ -239,8 +277,17 @@ Highlights
 * **Connections no longer stall a process.** A silent or unresponsive
   peer can no longer hang a server, client, or tool, and intermittent
   connection failures under spawn-heavy workloads have been fixed. A
-  connect to a busy server is retried within the connect's bound, and
-  ``PMIX_TIMEOUT`` bounds a tool's connect.
+  connect to a busy server is retried within the connect's bound, and a
+  ``PMIX_TIMEOUT`` given to ``PMIx_Init`` or ``PMIx_tool_init`` bounds
+  the whole of it, the job data included, ending in
+  ``PMIX_ERR_TIMEOUT``.
+
+* **One user's work no longer holds up a server.** The files a server
+  opens, writes, and removes for a user, and the resource usage it
+  samples for one, are handled on threads of that user's own, so a slow
+  filesystem or a large node delays only that user. ``runas_timeout``
+  bounds how long a deregistration or a finalize waits for them. Lookups
+  that grew with the square of a request's length no longer do.
 
 * **Collectives account for departed ranks.** A rank the host
   deregisters, or whose connection is lost, leaves every collective of
@@ -269,17 +316,34 @@ Highlights
   included, which must name itself -- and a destruct runs over the
   recorded membership. An invitation is aborted when its leader
   departs, and a get by group rank is answered only for a member of the
-  group. ``PMIX_CAP_GROUP_LEADER_NAMED``.
+  group. The leaders of an add-members construct must each name the same
+  leaders, and what the local callers of a construct give is combined
+  into one list for the host. An operation that names a job that has
+  ended goes to the host rather than waiting for that job to be
+  registered, and ``PMIx_Group_invite`` and ``PMIx_Group_join`` return
+  the server's error when it refuses them.
+  ``PMIX_CAP_GROUP_LEADER_NAMED``.
 
-* **Output files are written as the job's owner.** A server that is
-  not the job's owner creates and opens the job's output files in a
-  child running as the owner, with the groups the host registered for
-  it, and writes them from a thread of its own. A server that cannot
-  act as the owner leaves the files to a launcher that names itself
-  with ``PMIX_IOF_FILE_WRITER``, or else tells the job once, when it is
-  registered, that its files are not written. The open is bounded by
-  ``runas_timeout`` whether or not the server is itself the owner, so a
-  stalled filesystem no longer holds the server.
+* **Output files are written once, where the output is sent.** The files
+  a tool names for a job's output are written by that tool, on its node.
+  Earlier releases also wrote them on the nodes the processes ran on. A
+  job spawned by a process of that job has files too: names made for
+  each process carry the new job's namespace, and a name that comes out
+  the same for both is one file that both write to. Processes given one
+  name through ``PMIX_IOF_FILE_PATTERN`` share it, where each used to
+  empty it, and ``%h`` in a pattern is the host the process runs on. A
+  writer keeps no more than half its descriptor limit open, and a last
+  line without a newline is no longer lost.
+
+* **Output files belong to the job's owner.** A server that writes a
+  job's files and is not the job's owner does so in a child running as
+  the owner, with the groups the host registered for it. A server that
+  cannot act as the owner leaves the files to a launcher that names
+  itself with ``PMIX_IOF_FILE_WRITER``, or else tells the job once that
+  its files are not written. A tool does not write files a job of
+  another user names: the spawn is refused where the server can tell,
+  and otherwise that output is not sent to the tool, and the job gets a
+  ``PMIX_ERR_IOF_FAILURE`` event and keeps running.
 
 * **Log output can be addressed.** The new ``PMIX_LOG_TARGET`` directive
   names the only processes a server's log output is for, so a message
@@ -345,7 +409,8 @@ Highlights
   ``PMIX_HOSTNAME`` qualified by ``PMIX_NODEID`` its name. A client's
   get of its own ``PMIX_SESSION_ID`` answers its session, and jobs
   registered without ``PMIX_SESSION_ID`` no longer share one session's
-  values.
+  values. A get with a NULL key returns what the process posted as well
+  as what the host said of it.
 
 * **Queries reach the host as they were asked.** The keys of one
   ``PMIx_Query_info`` query that the library cannot answer go to the
@@ -354,6 +419,15 @@ Highlights
   ``PMIX_HOST_ATTRIBUTES`` -- reach its server as given. A scheduler's
   own queries go to the controller it is attached to rather than to its
   own host module. ``PMIX_CAP_SCHED_QUERY_CONTROLLER``.
+
+* **Answers to the same key can be told apart.** When several queries of
+  one ``PMIx_Query_info`` request ask for the same key with different
+  qualifiers, each answer is a ``PMIX_QUALIFIED_VALUE``: the key and its
+  value, followed by the qualifiers of its query. Every other answer is
+  returned as before. A request that was answered in part returns
+  ``PMIX_ERR_PARTIAL_SUCCESS`` with what was found, and
+  ``PMIX_QUERY_AVAIL_SERVERS`` no longer hides the other keys asked for
+  with it. ``PMIX_CAP_QUERY_QUALIFIED``.
 
 * **A get returns the copy meant for the reader.** A key posted at both
   ``PMIX_LOCAL`` and ``PMIX_REMOTE`` scope with different values -- as
@@ -377,22 +451,35 @@ Highlights
   it has queued before its progress thread stops.
   ``PMIX_CAP_FINALIZE_STATUS``.
 
-* **Safer file handling.** Shared-memory, ``hwloc.sm``, and rendezvous
-  files are created exclusively and verified before they are reused or
-  re-permissioned.
+* **Safer file handling.** Topology and rendezvous files are created
+  exclusively and verified before they are used, each server has a
+  topology file of its own, and a search for a server's file reads only
+  the directories and files of users whose server it would take. A
+  process running as root loads components only from directories no other
+  user can change.
 
 * **Wire data is bounded before it is trusted.** Every count read off
   the wire is checked against the bytes actually received before it
   sizes an allocation, and the datatype of each element is verified
   before it is read -- across ``bfrops``, ``gds``, ``pstat``, ``ptl``,
   the event system, and the client, server, and tool message handlers.
-  Each unpack is also held to a budget: what it allocates for arrays,
-  strings, and byte objects may not exceed
-  ``bfrops_base_max_unpack_expansion`` times the bytes left to read --
-  140, the most a well-formed message needs -- nor, where it is set,
-  ``bfrops_base_max_unpack_size`` bytes, and what it decompresses in all
-  may not exceed ``pcompress_base_max_size``. A string's length is
-  checked against the buffer before anything is allocated for it.
+  A string's length is checked against the buffer before anything is
+  allocated for it, and memory for a message grows as its bytes arrive.
+  What one unpack allocates is held to a multiple of the bytes it has
+  left to read. One optional parameter, ``bfrops_base_max_unpack_size``
+  (0, no limit), caps every size read from another process. A topology's
+  XML is checked before hwloc reads it.
+
+* **Large payloads.** A byte object or buffer of 2 GiB or more is packed
+  whole, where it failed or was cut short, and a message may be up to
+  4 GiB, where 32 MiB was the default limit. A string of 2 GiB or more
+  is refused.
+
+* **What a server holds for others is limited.** The messages queued to
+  a peer that does not read them, the output nobody has asked for yet,
+  the cached events, and the requests one process may have waiting each
+  have a limit, so that one process, user, or job does not use up the
+  server's memory. The limits are listed below.
 
 * **Programs built against earlier releases need no rebuild.** A
   program built against any v4 or v5 release runs with the v7 library
@@ -415,19 +502,21 @@ Highlights
   the target's data arrives is written in the requester's encoding, as
   one answered at once always was, and the extra byte a v4.1.0 through
   v4.2.2 client or tool sends with its connection is no longer logged
-  as an error. A v7 client reports a same-node key a v3.2 server does
+  as an error. A server identifies a client or tool of an earlier
+  release by the process holding its connection, which it can find on
+  Linux and macOS, and checks the connection token in that process's
+  environment. A v7 client reports a same-node key a v3.2 server does
   not hold as ``PMIX_ERR_NOT_FOUND`` rather than ``PMIX_ERR_TIMEOUT``.
 
-* **PMIx Standard v5.0.** The library reports Standard 5.0, at
-  extension level 7, and Standard ABI 1.0, stable and provisional,
-  through its version string, configure, and
-  ``PMIX_QUERY_STABLE_ABI_VERSION`` and
+* **PMIx Standard v5.0.** The library reports Standard 5.0, at extension
+  level 7, stable ABI 5.0, and provisional ABI 7.0, through its version
+  string, configure, and ``PMIX_QUERY_STABLE_ABI_VERSION`` and
   ``PMIX_QUERY_PROVISIONAL_ABI_VERSION`` -- which a blocking
   ``PMIx_Query_info`` answers before initialization, as the Standard
   permits. ``docs/exceptions.rst`` lists where the library departs from
   the ABI 1.0 headers, and ``PMIX_FABRIC_COORDINATES`` and
-  ``PMIX_FABRIC_DEVICE_COORDINATES`` take the strings the Standard
-  gives them (see below).
+  ``PMIX_FABRIC_DEVICE_COORDINATES`` take the strings the Standard gives
+  them (see below).
 
 * **A value of every type is handled.** The ``pmix_value_t`` union
   gains ``infodirs``, ``dtype``, and ``channel`` members, without
@@ -437,7 +526,15 @@ Highlights
   can be transferred and released, a registered attribute's type
   arrives intact, ``PMIx_Value_string`` prints every type, and a
   pointer-backed value with nothing behind it is refused by pack with
-  ``PMIX_ERR_BAD_PARAM`` rather than dereferenced.
+  ``PMIX_ERR_BAD_PARAM`` rather than dereferenced. ``PMIx_Value_compare``
+  compares every element of an array, strings as strings, and processes
+  by name.
+
+* **Cpusets and topologies are always hwloc's.** Each is taken as
+  hwloc's whatever its ``source`` says, NULL included, so a topology
+  equals its own copy and one that ``PMIx_Load_topology`` returned can
+  be asked for again. A cpuset with no bitmap, meaning a process that is
+  not bound, can be copied, compared, and printed.
 
 * **Python bindings reviewed.** A server-module up-call written in
   Python completes its request exactly once, whatever the handler
@@ -456,8 +553,11 @@ Highlights
   message body, bounds the SMTP dialogue with ``plog_smtp_timeout``,
   and reports a message as sent only once the server has accepted it.
 
-* **pmix_info fixes.** ``--param`` and ``--show-version`` now honor the
-  arguments their usage text documents.
+* **Tool fixes.** ``pmix_info`` honors the arguments its usage text
+  documents for ``--param`` and ``--show-version``. ``palloc`` and
+  ``pctrl`` exit with 0 or 1, and report a request that was refused after
+  it was accepted. ``pquery`` prints the qualifiers of an answer, and the
+  answers of a query that was answered in part.
 
 * **MCA parameter files** are parsed by a new line reader, fixing
   several silent misreads (CRLF endings, quoted values, a missing final
@@ -508,7 +608,9 @@ Highlights
   Markdown converter, and the unit tests' Python scripts all run with
   the Python interpreter configure found rather than the first
   ``python3`` on ``PATH``, and a tarball now finds Cython when it is
-  installed only as a Python package.
+  installed only as a Python package. ``pmixcc`` and ``pmix.pc`` carry
+  the flags a static link needs, including those of ``lz4``, ``zstd``,
+  ``zlib-ng``, and ``libesmtp``, and configure completes on OpenBSD.
 
 * **Documentation.** 277 new man pages cover the public API,
   ``docs/how-things-work`` describes the major subsystems, and the
@@ -519,7 +621,10 @@ Highlights
   session-control pages explain how the two calls work together. A
   page for administrators covers containers and Kubernetes, including
   a server's tmpdir check in a pod
-  (:ref:`label-sysadmin-containers`).
+  (:ref:`label-sysadmin-containers`). New pages follow an event from the
+  process that raises it to those that receive it, describe the steps
+  that check a connection and its requests, and describe the test
+  suites.
 
 * **Testing.** New unit tests, multi-node Docker Swarm suites,
   multi-user output-file tests, AddressSanitizer CI, cross-version CI
@@ -529,7 +634,9 @@ Highlights
   request's public headers for changes that break programs built
   against the earlier ones, and a CI job that runs a program built
   against v3.2, v4.1.2, v4.2, and v5.0, unrebuilt, on this release's
-  library.
+  library. CI also runs PRRTE and Open MPI with each pull request across
+  ten container nodes, and links and runs a static program. The
+  multi-node suites run on a real cluster as well as in containers.
 
 Compatibility notes
 ^^^^^^^^^^^^^^^^^^^
@@ -538,8 +645,11 @@ Compatibility notes
 
 * **Out-of-tree MCA components must be rebuilt** against the v7
   headers; framework versions are now checked at load time, and the
-  ``pnet`` interface is at 4.0.0, and the ``gds`` interface at 3.0.0.
-  ``PMIX_CAP_MCA_FW_VERSION``.
+  ``pnet`` interface is at 4.0.0, the ``gds`` interface at 4.0.0, and
+  the ``pstat`` interface at 2.0.0. ``PMIX_CAP_MCA_FW_VERSION``. The
+  layouts of ``pmix_object_t`` and the hash table changed after the third
+  release candidate, so PRRTE, and anything else that uses PMIx's
+  internal classes, must be rebuilt against this one.
 
 * **pmix_server_module_t has the v5.0 and v6.0 layout again.** v6.1.0
   moved ``session_control`` and ``resource_block`` behind the new
@@ -555,11 +665,12 @@ Compatibility notes
   ``PMIx_server_init2`` and ``PMIx_tool_set_server_module2``, and the
   library reads no member past that size. A host needs no source
   change, only a rebuild. A host built against earlier headers calls
-  the original symbols, which read the members through
-  ``resource_block`` and fall back from ``tool_connected2``, ``log2``,
-  and ``abort2`` to ``tool_connected``, ``log``, and ``abort``; one
-  built against an earlier v7.0 release candidate loses those three
-  until it is rebuilt. ``PMIX_CAP_SERVER_MODULE_SIZE``.
+  the original symbols, which read only the members every earlier
+  release has, through ``client_connected2``. Such a host loses
+  ``session_control`` and ``resource_block`` until it is rebuilt, and
+  ``tool_connected``, ``log``, and ``abort`` are called in place of
+  ``tool_connected2``, ``log2``, and ``abort2``. A message at its first
+  init names what is left out. ``PMIX_CAP_SERVER_MODULE_SIZE``.
 
 * **Earlier releases are supported only when built for.** A default
   build speaks only this release's wire format and has no TCP
@@ -612,7 +723,9 @@ Compatibility notes
 * **No silent singleton fallback.** ``PMIx_Init`` fails with
   ``PMIX_ERR_COMM_FAILURE`` when it cannot reach a server it was told
   about, or when it is given ``PMIX_NAMESPACE`` but no server URI.
-  ``PMIX_ERR_UNREACH`` now means no server was described.
+  ``PMIX_ERR_UNREACH`` now means no server was described. A singleton
+  that calls ``PMIx_Init`` again to join a server is told when it could
+  not, where the call returned success.
 
 * **Connection waits are bounded by default.**
   ``ptl_base_handshake_wait_time`` now defaults to 60 seconds and the
@@ -663,10 +776,47 @@ Compatibility notes
   ``PMIX_OPERATION_SUCCEEDED``, since their result travels only in the
   callback; such a request is refused. ``PMIX_CAP_UPCALL_RESULT_CB``.
 
-* ``PMIx_Put`` refuses a key beginning with the reserved ``pmix``
-  prefix with ``PMIX_ERR_BAD_PARAM``. A server drops such a key from
-  the commit of a client of an earlier release and stores the rest of
-  it. ``PMIX_CAP_PUT_RESERVED_KEYS``.
+* ``PMIx_Put`` drops a key beginning with the reserved ``pmix`` prefix
+  and returns ``PMIX_SUCCESS``: the value is neither stored nor sent.
+  Set ``pmix_client_base_verbose`` to 1 to have each such key reported.
+  A server drops such a key from the commit of a client of an earlier
+  release and stores the rest of it. ``PMIX_CAP_PUT_RESERVED_KEYS``.
+
+* ``PMIx_Data_unpack`` must be asked for exactly the number of values
+  that were packed. Asked for more, it returns
+  ``PMIX_ERR_UNPACK_FAILURE`` and unpacks nothing, where it returned
+  what there was with ``PMIX_SUCCESS``.
+
+* Every process of a job runs as one user and one group.
+  ``PMIx_server_register_client`` refuses a client whose uid or gid is
+  not that of the job's owner with ``PMIX_ERR_BAD_PARAM``, as
+  ``PMIx_server_register_nspace`` does an owner who is not the user of
+  the clients already registered.
+
+* A tool or singleton that looks for a server takes one running as root
+  only when ``PMIX_SERVER_UID`` or ``ptl_base_server_access`` says it
+  may.
+
+* ``PMIx_tool_set_server`` refuses, with ``PMIX_ERR_INVALID_CRED``, a
+  process that connected to the tool and runs as a user whose server the
+  tool would not have connected to. A tool no longer passes events from
+  its other servers on to its primary one.
+
+* A parameter given a value it cannot have -- a number with trailing
+  characters or out of range, a word that is no boolean, or nothing --
+  is reported, and the init fails, where the default was used without a
+  word. Every boolean now accepts the words ``PMIx_Value_true`` does,
+  which gains ``on``, ``off``, and the first letters of ``true`` and
+  ``false``.
+
+* An alert from a heartbeat or file monitor goes to the process that
+  asked for the monitor alone, unless the request names a
+  ``PMIX_RANGE``. It went to the rest of that process's job.
+
+* A process that posts a key only at ``PMIX_REMOTE`` scope finds it with
+  ``PMIx_Get`` only by naming that scope. A get that cannot tell where
+  the target runs, of a key posted at both scopes, returns
+  ``PMIX_ERR_DUPLICATE_KEY``.
 
 * A direct-modex request no longer passes the reader's
   ``PMIX_DATA_SCOPE`` to the host. A request naming
@@ -741,28 +891,41 @@ Compatibility notes
   ``pstat_base_max_monitors_per_peer`` (each 16 by default) cap the
   periodic monitors one process may hold, ``iof_max_partial_line``
   (64KB) caps how long a partial output line is held before it is
-  written out as it stands, and ``pmix_hwloc_max_cpu_index`` bounds the
-  processor indices accepted in a cpuset list.
+  written out as it stands, and ``pmix_hwloc_max_cpu_index`` (65535)
+  bounds the processor indices accepted in a cpuset list or in a topology
+  received from another process, and how many processors a list may name.
 
-* More limits: ``ptl_base_max_pending_connections`` (a quarter of the
+* More limits: ``ptl_base_max_pending_connections`` (an eighth of the
   descriptor limit) and ``ptl_base_max_pending_bytes`` (16MB) bound
   connections still being read; ``pmix_server_max_event_regs_per_peer``,
   ``pmix_server_max_iof_reqs_per_peer``, and
   ``pmix_server_max_invites_per_peer`` (each 1024) cap what one
   connection may hold; ``pmix_max_events_per_source`` (a quarter of
   ``pmix_max_events``) caps one namespace's share of the event cache;
-  ``pcompress_base_max_size`` (512MB) caps a decompressed size, and
-  what one unpack decompresses in all;
-  ``bfrops_base_max_unpack_expansion`` (140) bounds what one unpack
-  allocates as a multiple of the bytes it has left to read, and
-  ``bfrops_base_max_unpack_size`` (0, no limit) in bytes;
+  ``ptl_base_max_queued_bytes`` (64MB) caps what is queued to one client
+  or tool, whose connection is closed past it, so a tool that stops
+  reading the output it asked for is disconnected;
+  ``pmix_max_iof_cache_bytes`` (256MB) caps the output held until
+  somebody asks for it; ``pmix_server_max_modex_marks`` (32) caps the
+  sets of participants a server remembers for each rank's fences;
+  ``ptl_base_legacy_search_max_fds`` (262144) bounds the search for the
+  process of a client of an earlier release;
+  ``bfrops_base_max_unpack_size`` (0, no limit) caps every size read from
+  another process, and is given with an ``M`` or ``G`` suffix;
   ``plog_base_max_suppressed`` (1024) caps the log messages held for
   duplicate suppression; ``pmdl_ompi_max_param_file_size`` (1MB) caps
   an Open MPI parameter file read for a job; ``iof_writer_backlog``
   (16384 chunks) caps output queued for a file another user's job
   writes; ``runas_timeout`` (10 seconds) bounds work done as another
   user; and ``pmix_tool_finalize_timeout`` (5 seconds) bounds a tool's
-  wait at finalize.
+  wait at finalize. One process may have 131072 gets waiting, and 65536
+  cleanup paths, 65536 groups, and 1024 group calls.
+
+* ``ptl_base_max_msg_size``, ``pcompress_base_max_size``, and
+  ``bfrops_base_max_unpack_expansion`` are deprecated in favor of
+  ``bfrops_base_max_unpack_size``. They are still applied, and a process
+  that is given one says so. ``pstat_base_use_separate_thread`` is
+  accepted and has no effect.
 
 * PMIx reads a parameter file only if nobody could have written it but
   root, the user it runs as, the owner of the loaded PMIx library or of
@@ -775,7 +938,11 @@ Compatibility notes
   has no home directory.
 
 * ``pstat`` takes an empty field list to mean every field, and answers
-  a pid the requester does not own as one with no process.
+  a pid the requester does not own as one with no process. One sample
+  covers at most 65536 processes, and a request that covers more, or that
+  the host answered only in part, returns ``PMIX_ERR_PARTIAL_SUCCESS``
+  with the results. On Linux the proportional set size no longer counts
+  the same memory more than once.
 
 * The installed ``pmix_getline()`` utility reads a line of any length,
   and takes a second argument that reports a read that stopped short.
