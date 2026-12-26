@@ -218,13 +218,14 @@ int main(int argc, char **argv)
     report("cancel: a non-string id is rejected", PMIX_ERR_BAD_PARAM == rc);
     PMIX_INFO_DESTRUCT(&monitor);
 
-    /* A correctly typed value can still carry no string at all. */
+    /* A string that is NULL names no monitor in particular: it cancels
+     * every one the caller started, and there are none yet */
     PMIX_INFO_CONSTRUCT(&monitor);
     PMIX_LOAD_KEY(monitor.key, PMIX_MONITOR_CANCEL);
     monitor.value.type = PMIX_STRING;
     monitor.value.data.string = NULL;
     rc = ask(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
-    report("cancel: a NULL id is rejected", PMIX_ERR_BAD_PARAM == rc);
+    report("cancel: a NULL id is not an error", PMIX_SUCCESS == rc);
     PMIX_INFO_DESTRUCT(&monitor);
 
     /* Cancelling something that is not running is deliberately not an
@@ -278,6 +279,49 @@ int main(int argc, char **argv)
         if (present) {
             /* leave the list as the rest of the test expects it */
             op = (pmix_pstat_op_t *) pmix_list_remove_first(&pmix_pstat_base.ops);
+            PMIX_RELEASE(op);
+        }
+    }
+
+    /* ------------------------------------------------------------------
+     * A cancel with no id ends every monitor its caller started, including
+     * one that was given no id of its own - and nobody else's.
+     */
+    {
+        pmix_pstat_op_t *op, *left;
+        const char *ids[] = {"first", NULL, "second"};
+        pmix_proc_t other;
+        int n;
+
+        PMIx_Load_procid(&other, requestor.nspace, requestor.rank + 1);
+        for (n = 0; n < 6; n++) {
+            op = PMIX_NEW(pmix_pstat_op_t);
+            /* theirs lie between and after the caller's */
+            op->requestor = (0 == n % 2) ? requestor : other;
+            if (NULL != ids[n / 2]) {
+                op->id = strdup(ids[n / 2]);
+            }
+            op->rate = 5;
+            pmix_list_append(&pmix_pstat_base.ops, &op->super);
+        }
+        PMIX_INFO_CONSTRUCT(&monitor);
+        PMIX_LOAD_KEY(monitor.key, PMIX_MONITOR_CANCEL);
+        monitor.value.type = PMIX_STRING;
+        monitor.value.data.string = NULL;
+        rc = ask(&requestor, &monitor, PMIX_SUCCESS, NULL, 0, &results, &nresults);
+        PMIX_INFO_DESTRUCT(&monitor);
+
+        n = 0;
+        PMIX_LIST_FOREACH (left, &pmix_pstat_base.ops, pmix_pstat_op_t) {
+            if (left->requestor.rank == requestor.rank) {
+                ++n;
+            }
+        }
+        report("cancel: a NULL id ends every monitor the caller started",
+               PMIX_SUCCESS == rc && 0 == n);
+        report("cancel: a NULL id leaves the monitors of others alone",
+               3 == (int) pmix_list_get_size(&pmix_pstat_base.ops) - n);
+        while (NULL != (op = (pmix_pstat_op_t *) pmix_list_remove_first(&pmix_pstat_base.ops))) {
             PMIX_RELEASE(op);
         }
     }
