@@ -1423,37 +1423,44 @@ pmix_status_t pmix_pstat_base_query(const pmix_pstat_base_readers_t *readers,
     size_t sz;
     size_t n;
     pmix_status_t rc;
-    pmix_pstat_op_t *op;
+    pmix_pstat_op_t *op, *opnext;
+    const char *id;
 
     if (PMIx_Check_key(monitor->key, PMIX_MONITOR_CANCEL)) {
-        // cancel an existing monitor operation - ID must be the provided value
-        if (PMIX_STRING != monitor->value.type ||
-            NULL == monitor->value.data.string) {
+        // cancel an existing monitor operation - ID must be the provided value,
+        // and a NULL one cancels every operation the requestor started
+        if (PMIX_STRING != monitor->value.type) {
             return PMIX_ERR_BAD_PARAM;
         }
+        id = monitor->value.data.string;
         // cycle through our list of ops operations
         if (0 == pmix_list_get_size(&pmix_pstat_base.ops)) {
             // we don't have any operations - this is okay
             return PMIX_OPERATION_SUCCEEDED;
         }
-        PMIX_LIST_FOREACH(op, &pmix_pstat_base.ops, pmix_pstat_op_t) {
+        PMIX_LIST_FOREACH_SAFE(op, opnext, &pmix_pstat_base.ops, pmix_pstat_op_t) {
+            /* A monitor is cancelled only by the process that started it,
+             * compared exactly rather than with PMIX_CHECK_NSPACE, which
+             * treats an empty namespace as a wildcard */
+            if (NULL == requestor ||
+                0 != strncmp(op->requestor.nspace, requestor->nspace, PMIX_MAX_NSLEN) ||
+                op->requestor.rank != requestor->rank) {
+                continue;
+            }
+            if (NULL == id) {
+                pmix_pstat_base_end(op);
+                continue;
+            }
             /* an op only carries an id if the request that created it
              * supplied one - a rate with no PMIX_MONITOR_ID is legal and
-             * leaves it NULL, so it can never match a cancel. A monitor
-             * is cancelled only by the process that started it, compared
-             * exactly rather than with PMIX_CHECK_NSPACE, which treats
-             * an empty namespace as a wildcard */
-            if (NULL != op->id &&
-                0 == strcmp(monitor->value.data.string, op->id) &&
-                NULL != requestor &&
-                0 == strncmp(op->requestor.nspace, requestor->nspace, PMIX_MAX_NSLEN) &&
-                op->requestor.rank == requestor->rank) {
+             * leaves it NULL, so only a cancel of everything ends it */
+            if (NULL != op->id && 0 == strcmp(id, op->id)) {
                 // terminate this operation
                 pmix_pstat_base_end(op);
                 return PMIX_OPERATION_SUCCEEDED;
             }
         }
-        // didn't find the operation - this is okay
+        // no operation left to cancel - this is okay
         return PMIX_OPERATION_SUCCEEDED;
     }
 

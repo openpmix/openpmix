@@ -101,7 +101,8 @@ The monitor **keys** (the ``monitor->key``) that ``pstat`` understands:
    * - ``PMIX_MONITOR_NET_RESOURCE_USAGE``
      - network byte/packet/error counters
    * - ``PMIX_MONITOR_CANCEL``
-     - cancel a previously-started periodic monitor (value = its ID)
+     - cancel a previously-started periodic monitor (value = its ID, or ``NULL`` for
+       every one the caller started)
 
 The **directives** that shape a request:
 
@@ -112,7 +113,8 @@ The **directives** that shape a request:
    * - Directive
      - Effect
    * - ``PMIX_MONITOR_ID``
-     - caller-supplied string handle; required to later cancel a periodic monitor
+     - caller-supplied string handle; required to later cancel that periodic monitor
+       alone
    * - ``PMIX_MONITOR_RESOURCE_RATE``
      - sample **periodically** every N seconds (uint32) instead of once
    * - ``PMIX_MONITOR_TARGET_PROCS``
@@ -283,7 +285,7 @@ A periodic monitor ends when the process that asked for it disconnects.
 
 A one-shot op is released once its results have been delivered; a periodic
 op lives on ``pmix_pstat_base.ops`` until a ``PMIX_MONITOR_CANCEL`` naming
-its ``PMIX_MONITOR_ID`` ends it.
+its ``PMIX_MONITOR_ID``, or naming none, ends it.
 
 The framework MCA parameter ``pstat_base_use_separate_thread`` is still
 accepted and has no effect.
