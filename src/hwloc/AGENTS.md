@@ -763,18 +763,23 @@ Two consequences that are load-bearing:
   every PU and NUMA node that is a plain number up to
   `pmix_hwloc_max_cpu_index`, and a length that fits hwloc's `int`. The
   `os_index` of any other object is not checked: PCI devices and bridges can
-  be in the millions. The check reads the text once, before either of
-  hwloc's readers does, so it also refuses what they could take differently
-  than it did: comments, CDATA, processing instructions, entity
-  declarations, a single quote around a value, and an encoding other than
-  UTF-8. hwloc writes none of these; the two headers it does write, `<?xml
-  ...?>` and `<!DOCTYPE topology SYSTEM "hwloc2.dtd">`, pass, and no other
-  form of DOCTYPE does. `load_imported_xml()` and `load_xml()` are the two
-  callers, and a new import of XML from another process calls it too. A file
-  named by `pmix_hwloc_topo_file` is the site's own and is not checked.
-  `test_topology_xml_limits` in `test/unit/hwloc_datatype.c` covers the
-  check and unpack; `test/unit/hwloc_adopt.c` covers a client's
-  `load_xml()`.
+  be in the millions. It also requires the sets hwloc writes: a `cpuset` on
+  every object but Misc, Bridge, PCIDev and OSDev, a `nodeset` on a NUMA node
+  or memory-side cache, a `complete_` set with each, and no `nodeset` without
+  a `cpuset`. An attribute counts as there only if both of hwloc's readers see
+  it: the built-in one stops at the first name, spacing or character reference
+  it does not know and leaves out the rest of the element's attributes. The
+  check reads the text once, before either of hwloc's readers does, so it also
+  refuses what they could take differently than it did: comments, CDATA,
+  processing instructions, entity declarations, a single quote around a value,
+  and an encoding other than UTF-8. hwloc writes none of these; the two
+  headers it does write, `<?xml ...?>` and `<!DOCTYPE topology SYSTEM
+  "hwloc2.dtd">`, pass, and no other form of DOCTYPE does.
+  `load_imported_xml()` and `load_xml()` are the two callers, and a new import
+  of XML from another process calls it too. A file named by
+  `pmix_hwloc_topo_file` is the site's own and is not checked.
+  `test_topology_xml_limits` in `test/unit/hwloc_datatype.c` covers the check
+  and unpack; `test/unit/hwloc_adopt.c` covers a client's `load_xml()`.
 - **Never call `hwloc_get_common_ancestor_obj()` on an I/O object.** It
   climbs by comparing `depth`, and bridges, PCI devices and OS devices all
   carry fixed *negative* special depths rather than a place in that order.
