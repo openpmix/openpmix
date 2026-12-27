@@ -31,7 +31,7 @@
  * PMIX_GROUP_MEMBER_FAILED event naming the departing rank. Each survivor verifies it
  * received that event for the departing rank and prints a distinctive success line.
  *
- * See src/server/pmix_server_group.c (notify_local_members_of_loss) and
+ * See src/server/pmix_server_group.c (notify_members_of_loss) and
  * docs/how-things-work/collectives.
  */
 

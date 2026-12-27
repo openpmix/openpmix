@@ -190,7 +190,7 @@ There is no equivalent of the client's old wake-then-announce split. That
 existed because a client's response handler runs on the progress thread and
 cannot call the public ``PMIx_Notify_event`` from there. The server raises
 its events through the internal path instead — the rule
-``notify_local_members_of_loss()`` follows — so the decision and the
+``notify_members_of_loss()`` follows — so the decision and the
 announcement happen in one place.
 
 ``PMIx_Group_leave_nb`` is unchanged: it finds the group locally, drops it
@@ -225,9 +225,10 @@ act on.
    Naming a new leader by returning ``PMIX_GROUP_LEADER`` in a handler's
    results, and ending the construct by returning ``PMIX_GROUP_CONSTRUCT_ABORT``
    from one, have not been implemented. They are under consideration, and may or
-   may not be added. Choosing there to proceed with a smaller group, and
-   replacing a process that failed or did not join, are under construction: they
-   will be added, but are not in this release. Nothing a handler returns changes
+   may not be added. Choosing there to proceed with a smaller group, replacing a
+   process that failed or did not join, and telling only the declared leader of a
+   failed process are under construction: they will be added, but are not in this
+   release. Nothing a handler returns changes
    the course of a construct.
 
 
@@ -449,14 +450,18 @@ race it.
 Synthesizing ``PMIX_GROUP_MEMBER_FAILED``
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-On the *survive* path, ``notify_local_members_of_loss()`` emits, for each
+On the *survive* path, ``notify_members_of_loss()`` emits, for each
 departed process, a ``PMIX_GROUP_MEMBER_FAILED`` event carrying
 ``PMIX_EVENT_AFFECTED_PROC`` (the lost member) and ``PMIX_GROUP_ID``. It is
 delivered through the internal, progress-thread-safe
 ``pmix_server_notify_client_of_event`` — never the public ``PMIx_Notify_event``.
-Because each server does this accounting for its own local survivors, a member
-lost on another node is reported by that node's server performing the identical
-logic; the feature therefore needs no cooperation from the host environment.
+Only the server the lost process was connected to, or that received its leave,
+sees the loss, so that server raises the event for the whole group: with a custom
+range naming the surviving members, on whatever node they are. An event with that
+range is delivered to the server's own clients and passed to the host's
+``notify_event``, which carries it to the other nodes. The host has nothing to
+detect for itself, but a host without ``notify_event`` leaves the members on
+other nodes untold.
 
 ``_grpcbfunc`` calls it when the operation completed successfully (status is
 ``PMIX_SUCCESS``), has a non-empty ``departed`` list, and is either a construct
@@ -562,8 +567,10 @@ Key attributes / status codes:
   for the invite method.
 * ``PMIX_GROUP_NOTIFY_TERMINATION`` (bool) — report vs. error a member lost
   mid-destruct.
-* ``PMIX_GROUP_LEADER`` (bool) — declares the construct leader. Returning it
-  from a leader-failed handler to nominate a replacement is not implemented.
+* ``PMIX_GROUP_LEADER`` (bool) — declares the construct leader. The library does
+  not act on it yet: telling only the leader of a failed process is under
+  construction, and returning it from a leader-failed handler to nominate a
+  replacement is under consideration.
 * ``PMIX_LOCAL_COLLECTIVE_STATUS`` (``pmix_status_t``) — the per-tracker
   health slot the fault machinery updates by key.
 * ``PMIX_ERR_NOT_A_MEMBER`` — returned when the caller is not among the

@@ -676,10 +676,9 @@ PMIX_EXPORT pmix_status_t PMIx_Validate_credential_nb(const pmix_byte_object_t *
  * to proceed with a smaller group. The decision to proceed with a smaller group
  * is communicated to the PMIx library in the results array at the end of the
  * event handler. This allows PMIx to properly adjust accounting for procedure
- * completion. When construct is complete, the participating PMIx servers will
- * be alerted to any change in participants and each group member will (if
- * registered) receive a PMIX_GROUP_MEMBERSHIP_UPDATE event updating the group
- * membership.
+ * completion. When construct is complete, each participant is given the final
+ * membership in the results it returns, as PMIX_GROUP_MEMBERSHIP. No event
+ * reports it.
  *
  * Processes in a group under construction are not allowed to leave the group
  * until group construction is complete. Upon completion of the construct
