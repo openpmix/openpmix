@@ -1355,7 +1355,21 @@ static pmix_status_t notify_event(pmix_status_t code, const pmix_proc_t *source,
                                   pmix_data_range_t range, pmix_info_t info[], size_t ninfo,
                                   pmix_op_cbfunc_t cbfunc, void *cbdata)
 {
-    PMIX_HIDE_UNUSED_PARAMS(code, source, range, info, ninfo, cbfunc, cbdata);
+    size_t n;
+    PMIX_HIDE_UNUSED_PARAMS(source, cbfunc, cbdata);
+
+    /* a lost group member is reported to the whole group, so a host is given
+     * the event to carry to the members on other nodes. Say whom it names,
+     * for run_grpmemberfail.pl to check */
+    if (PMIX_GROUP_MEMBER_FAILED == code && PMIX_RANGE_CUSTOM == range) {
+        for (n = 0; n < ninfo; n++) {
+            if (PMIX_CHECK_KEY(&info[n], PMIX_EVENT_CUSTOM_RANGE) &&
+                PMIX_DATA_ARRAY == info[n].value.type) {
+                fprintf(stderr, "SERVER: member-failed passed up for %lu members\n",
+                        (unsigned long) info[n].value.data.darray->size);
+            }
+        }
+    }
     return PMIX_OPERATION_SUCCEEDED;
 }
 
