@@ -324,6 +324,14 @@ Highlights
   the server's error when it refuses them.
   ``PMIX_CAP_GROUP_LEADER_NAMED``.
 
+* **Surviving group members are told of a lost one.** Each surviving
+  member that registered for ``PMIX_GROUP_MEMBER_FAILED`` receives it,
+  whatever node it is on, when a member is lost before it calls a
+  construct given ``PMIX_GROUP_FT_COLLECTIVE``, or before it calls the
+  destruct of a group constructed with
+  ``PMIX_GROUP_NOTIFY_TERMINATION``. The host's ``notify_event`` carries
+  the event to other nodes.
+
 * **Output files are written once, where the output is sent.** The files
   a tool names for a job's output are written by that tool, on its node.
   Earlier releases also wrote them on the nodes the processes ran on. A
@@ -468,7 +476,8 @@ Highlights
   What one unpack allocates is held to a multiple of the bytes it has
   left to read. One optional parameter, ``bfrops_base_max_unpack_size``
   (0, no limit), caps every size read from another process. A topology's
-  XML is checked before hwloc reads it.
+  XML is checked before hwloc reads it, and one whose objects lack the
+  sets of CPUs and nodes that hwloc writes is refused.
 
 * **Large payloads.** A byte object or buffer of 2 GiB or more is packed
   whole, where it failed or was cut short, and a message may be up to
@@ -528,7 +537,8 @@ Highlights
   pointer-backed value with nothing behind it is refused by pack with
   ``PMIX_ERR_BAD_PARAM`` rather than dereferenced. ``PMIx_Value_compare``
   compares every element of an array, strings as strings, and processes
-  by name.
+  by name, and reports the greater of two numbers by value, where it
+  compared their bytes.
 
 * **Cpusets and topologies are always hwloc's.** Each is taken as
   hwloc's whatever its ``source`` says, NULL included, so a topology
@@ -557,7 +567,11 @@ Highlights
   documents for ``--param`` and ``--show-version``. ``palloc`` and
   ``pctrl`` exit with 0 or 1, and report a request that was refused after
   it was accepted. ``pquery`` prints the qualifiers of an answer, and the
-  answers of a query that was answered in part.
+  answers of a query that was answered in part. ``plookup --wait`` no
+  longer takes the key that follows it as its argument. ``pevent`` uses
+  the global range when ``--range`` is not given, reports a range that is
+  not a number, and exits with an error when the server reports that the
+  event failed.
 
 * **MCA parameter files** are parsed by a new line reader, fixing
   several silent misreads (CRLF endings, quoted values, a missing final
@@ -598,13 +612,20 @@ Highlights
   example, ``latency`` or ``bandwidth``) by which ``PMIx_Spawn`` selects
   the memory a process is bound to.
 
+* **Resource usage can be monitored.** ``PMIx_Process_monitor`` reports
+  the resource usage of processes, nodes, disks, and network interfaces,
+  once or every ``PMIX_MONITOR_RESOURCE_RATE`` seconds.
+  ``PMIX_MONITOR_CANCEL`` ends the monitor it names, or all of the
+  caller's monitors when it names none.
+
 * **FreeBSD.** A new ``pstat/pfreebsd`` component samples processes,
   nodes, disks, and interfaces, and ``psec/native`` finds the owner of
   a TCP peer there.
 
-* **Build.** ``flex`` is no longer required, the Python bindings now
-  receive the build's optimization and hardening flags, and the tree
-  builds warning-free with gcc 16. The Cython check, the documentation's
+* **Build.** hwloc 2.14.0 or later is recommended; the minimum is 2.1.0.
+  ``flex`` is no longer required, the Python bindings now receive the
+  build's optimization and hardening flags, and the tree builds
+  warning-free with gcc 16. The Cython check, the documentation's
   Markdown converter, and the unit tests' Python scripts all run with
   the Python interpreter configure found rather than the first
   ``python3`` on ``PATH``, and a tarball now finds Cython when it is
@@ -770,7 +791,14 @@ Compatibility notes
   it was handed up without the members that never called. On a group
   construct that asked for ``PMIX_GROUP_FT_COLLECTIVE``,
   ``PMIX_ERR_LOST_CONNECTION`` is a degraded success, and the group
-  forms on the survivors.
+  forms on the survivors. Such a construct can wait for a node that lost
+  all of its members before any of them called, so its callers should give
+  a ``PMIX_TIMEOUT`` as well.
+
+* A host is given every ``PMIX_MONITOR_CANCEL`` that is not limited to the
+  local node, since only the host knows on which other nodes it started
+  the monitor. It passes the cancel to those nodes, and returns
+  ``PMIX_OPERATION_SUCCEEDED`` if there are none.
 
 * A host's ``spawn`` and ``direct_modex`` up-calls may not return
   ``PMIX_OPERATION_SUCCEEDED``, since their result travels only in the
