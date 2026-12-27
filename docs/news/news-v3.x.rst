@@ -4,6 +4,40 @@ PMIx v3.x series
 This file contains all the NEWS updates for the PMIx v3.x
 series, in reverse chronological order.
 
+3.2.5 -- 12 Sep 2023
+--------------------
+.. warning:: CVE-2023-41915
+
+    A security issue was reported by François Diakhate (CEA)
+    which is addressed in the PMIx v4.2.6 and v5.0.1 releases.
+    (Older PMIx versions may be vulnerable, but are no longer
+    supported.)
+
+    A filesystem race condition could permit a malicious user
+    to obtain ownership of an arbitrary file on the filesystem
+    when parts of the PMIx library are called by a process
+    running as uid 0. This may happen under the default
+    configuration of certain workload managers, including Slurm.
+
+ - PR #3156: Do not follow links when doing ``chown``
+
+
+3.2.4 -- 22 Jan 2023
+--------------------
+ - PR #2126: Must spawn something in tests
+ - direct:   ptl/base: retry recv when it encounter EAGAIN or
+   EWOULDBLOCK
+ - direct:   Make abort on component not found optional
+
+
+3.2.3 -- 12 Feb 2021
+--------------------
+ - PR #1967: Fix thread conflict in event notification
+ - PR #2001: Finalize: set hostname in global to NULL to avoid segfault
+   in apps that call init/finalize multiple times
+ - PR #2045: Have developer builds use -O3 by default
+
+
 3.2.2 -- 7 Dec 2020
 -------------------
  - PR #1930: Remove man page setup as there are no manpages in v3.2
@@ -48,6 +82,33 @@ series, in reverse chronological order.
  - PR #1885: Fix immediate flag behavior at the server
 
 
+3.1.7 -- 12 Sep 2023
+--------------------
+.. warning:: CVE-2023-41915
+
+    A security issue was reported by François Diakhate (CEA)
+    which is addressed in the PMIx v4.2.6 and v5.0.1 releases.
+    (Older PMIx versions may be vulnerable, but are no longer
+    supported.)
+
+    A filesystem race condition could permit a malicious user
+    to obtain ownership of an arbitrary file on the filesystem
+    when parts of the PMIx library are called by a process
+    running as uid 0. This may happen under the default
+    configuration of certain workload managers, including Slurm.
+
+ - PR #3157: Do not follow links when doing ``chown``
+
+
+3.1.6 -- 04 Jan 2021
+--------------------
+ - PR #1669: Silence unnecessary error log message
+ - PR #1776: Fixed crash of dstore locks destructor
+ - PR #1825: Add option to bypass local-only fence optimization
+ - PR #1830: Increase timeout in test case
+ - PR #1990: Fix server/get for gds=hash
+
+
 3.1.5 -- 14 Feb 2020
 --------------------
 .. important:: The signature of the PMIx_Allocation_request has changed
@@ -82,6 +143,10 @@ series, in reverse chronological order.
 - PR #1613: dstore: Fix cache size calculation
 - PR #1622: Fix multiple occurrences of unaligned access in pmix tests
 - PR #1620: Re-address the collective tracker problem
+- PR #1625: Fix library triplet
+- PR #1630: Fix support for PGI compiler pgcc18
+- PR #1637: Realign behavior of PMIx_Get and PMIx_Get_nb
+- PR #1640: Properly handle forwarded output when no handler registered
 
 
 3.1.4 -- 9 Aug 2019

@@ -4,6 +4,11 @@ PMIx v2.x series
 This file contains all the NEWS updates for all the PMIx v2.x
 series, in reverse chronological order.
 
+2.2.5 -- 04 Jan 2021
+--------------------
+- PR #1990: Fix server/get for gds=hash
+
+
 2.2.4 -- 07 Jun 2020
 --------------------
 - PR #1466: Silence spurious error log
@@ -141,8 +146,8 @@ series, in reverse chronological order.
 - Fix several memory and file descriptor leaks
 
 
-2.1.1 -- 23 Feb 2018
---------------------
+2.1.1 -- 5 Mar 2018
+-------------------
 - Fix direct modex when receiving new nspace
 - Resolve direct modex of job-level info
 - Fix a bug in attribute configuration checks
@@ -169,7 +174,7 @@ series, in reverse chronological order.
   sets of numbers
 
 
-2.0.3 -- 1 Feb 2018
+2.0.3 -- 5 Mar 2018
 -------------------
 - Fix event notification so all sides of multi-library get notified
   of other library's existence
