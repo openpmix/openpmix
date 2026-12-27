@@ -377,7 +377,9 @@ char *pmix_find_absolute_path(char *app_name)
     }
 
     if (NULL != abs_app_name) {
-        char *resolved_path = (char *) malloc(PMIX_PATH_MAX);
+        char *resolved_path = NULL, *new_resolved_path;
+#ifdef PATH_MAX
+        resolved_path = (char *) malloc(PATH_MAX);
         if (NULL == resolved_path) {
             /* realpath() would allocate a buffer of its own for a NULL
              * argument, and we would then return this NULL and leak it */
@@ -386,7 +388,9 @@ char *pmix_find_absolute_path(char *app_name)
             }
             return NULL;
         }
-        if (NULL == realpath(abs_app_name, resolved_path)) {
+#endif
+        new_resolved_path = realpath(abs_app_name, resolved_path);
+        if (NULL == new_resolved_path) {
             free(resolved_path);
             /* only free abs_app_name if we allocated it - in the
              * already-absolute case it aliases the caller's app_name */
@@ -398,7 +402,7 @@ char *pmix_find_absolute_path(char *app_name)
         if (abs_app_name != app_name) {
             free(abs_app_name);
         }
-        return resolved_path;
+        return new_resolved_path;
     }
     return NULL;
 }
