@@ -467,6 +467,10 @@ When a required member is lost before it contributes to a
   it to its host to carry to the survivors on other nodes, as any event with a
   custom range. The host need not detect the loss itself.
 
+  If every member on a node is lost before any of them called, the server there
+  has nothing to pass to its host. Unless the host notices that for itself, the
+  construct waits for that node, so give ``PMIX_TIMEOUT`` as well.
+
 This same accounting handles a member lost mid-*destruct*: a destruct always
 completes on the survivors (subject to ``PMIX_GROUP_NOTIFY_TERMINATION`` for
 whether the departed member is reported), because tearing a group down does
