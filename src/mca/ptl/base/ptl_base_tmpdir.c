@@ -212,7 +212,7 @@ static bool check_dir(const char *what, const char *tmpdir, const char *dir, boo
  * its path that fails */
 static bool check_one(const char *what, const char *tmpdir, bool warn)
 {
-    char resolved[PATH_MAX], *found, *p;
+    char resolved[PMIX_PATH_MAX], *found, *p;
     bool exists = true;
     size_t i;
 
@@ -340,7 +340,7 @@ static char *join(const char *head, const char *tail)
 
 int pmix_ptl_base_open_safe_dir(const char *dir, pmix_ptl_unsafe_dir_t *bad)
 {
-    char buf[PATH_MAX], *rest, *next, *comp, *at = NULL, *p;
+    char buf[PMIX_PATH_MAX], *rest, *next, *comp, *at = NULL, *p;
     struct stat st;
     int fd = -1, nfd, nlinks = 0, save;
     ssize_t n;
