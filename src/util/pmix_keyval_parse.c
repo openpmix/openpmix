@@ -746,7 +746,7 @@ static void add_code_owner(uid_t uid)
 /* the owners of path and of every directory above it */
 static void add_path_owners(const char *path)
 {
-    char buf[PATH_MAX];
+    char buf[PMIX_PATH_MAX];
     struct stat st;
     char *slash;
 
@@ -828,14 +828,23 @@ static void find_code_owners(void)
 #elif defined(HAVE_DLFCN_H) && defined(HAVE_DLADDR)
     {
         Dl_info info;
-        char real[PATH_MAX];
 
         if (0 != dladdr((const void *) &code_owners_marker, &info) &&
             NULL != info.dli_fname && '/' == info.dli_fname[0]) {
             add_path_owners(info.dli_fname);
+#ifdef PATH_MAX
+            char real[PATH_MAX];
             if (NULL != realpath(info.dli_fname, real)) {
                 add_path_owners(real);
             }
+#else
+            char *real;
+            real = realpath(info.dli_fname, NULL);
+            if (NULL != real) {
+                add_path_owners(real);
+                free(real);
+            }
+#endif
         }
     }
 #endif
@@ -907,7 +916,7 @@ static const char *directory_unsound(const char *path)
 static const char *paramfile_unsound(int fd, const char *path)
 {
     struct stat st;
-    char real[PATH_MAX];
+    char real[PMIX_PATH_MAX];
     const char *why;
 
     if (0 != fstat(fd, &st)) {
@@ -937,7 +946,7 @@ static const char *paramfile_unsound(int fd, const char *path)
 const char *pmix_util_plugin_dir_unsound(const char *dir)
 {
     struct stat st;
-    char real[PATH_MAX];
+    char real[PMIX_PATH_MAX];
     const char *why;
 
     if (0 != stat(dir, &st)) {
