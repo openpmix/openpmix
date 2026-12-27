@@ -831,6 +831,30 @@ static pmix_iof_flags_t *reg_output(const char *nspace, const char *parent_ns,
     return NULL;
 }
 
+/* let what is queued on the progress thread run */
+static void progress_barrier(void)
+{
+    pmix_value_t v;
+
+    PMIX_VALUE_LOAD(&v, "barrier", PMIX_STRING);
+    PMIx_Store_internal(&pmix_globals.myid, "iof-inherit.barrier", &v);
+    PMIX_VALUE_DESTRUCT(&v);
+}
+
+/* output of a job that is ours to write, to its files as elsewhere */
+static void write_from(const char *nspace)
+{
+    pmix_proc_t source;
+    pmix_byte_object_t bo;
+    char text[] = "output\n";
+
+    PMIX_LOAD_PROCID(&source, nspace, 0);
+    bo.bytes = text;
+    bo.size = strlen(text);
+    PMIx_server_IOF_deliver(&source, PMIX_FWD_STDOUT_CHANNEL, &bo, NULL, 0, NULL, NULL);
+    progress_barrier();
+}
+
 static bool same(const char *a, const char *b)
 {
     return NULL != a && 0 == strcmp(a, b);
@@ -898,6 +922,26 @@ static void test_server_output(void)
     f = reg_output("so-other", "so-parent", &x[1], 1);
     report("output: a job of another user is not written to the parent's files",
            NULL != f && f->tag && NULL == f->file);
+    PMIX_INFO_DESTRUCT(&x[1]);
+
+    /* A job whose owner nobody gave is our own user's, for this as for
+     * everything else. What it is to inherit is settled when it writes -
+     * and nobody, root included, can make files at these names */
+    PMIX_INFO_LOAD(&x[1], PMIX_USERID, &other, PMIX_UINT32);
+    PMIX_INFO_DESTRUCT(&x[2]);
+    PMIX_INFO_LOAD(&x[2], PMIX_IOF_OUTPUT_TO_FILE, "/dev/null/theirs", PMIX_STRING);
+    (void) reg_output("so-theirs", NULL, &x[1], 2);
+    f = reg_output("so-nobody", "so-theirs", NULL, 0);
+    write_from("so-nobody");
+    report("output: a job with no known owner is not written to another user's files",
+           NULL != f && NULL == f->file && !f->files_inherited);
+    PMIX_INFO_DESTRUCT(&x[2]);
+    PMIX_INFO_LOAD(&x[2], PMIX_IOF_OUTPUT_TO_FILE, "/dev/null/mine", PMIX_STRING);
+    (void) reg_output("so-mine", NULL, &x[2], 1);
+    f = reg_output("so-ours", "so-mine", NULL, 0);
+    write_from("so-ours");
+    report("output: but is to our own user's",
+           NULL != f && same(f->file, "/dev/null/mine") && f->files_inherited);
     PMIX_INFO_DESTRUCT(&x[1]);
 
     /* files that a tool writes are the tool's to sort out */
