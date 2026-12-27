@@ -1681,6 +1681,8 @@ static void test_monitor_cancel(void)
          true, PMIX_OPERATION_SUCCEEDED, PMIX_SUCCESS, PMIX_SUCCESS, false},
         {"monitor: a host that takes no cancel does not fail it",
          false, PMIX_ERR_NOT_SUPPORTED, PMIX_SUCCESS, PMIX_SUCCESS, true},
+        {"monitor: nor does one that says so in its answer",
+         false, PMIX_SUCCESS, PMIX_ERR_NOT_SUPPORTED, PMIX_SUCCESS, true},
         {"monitor: one that could not reach every node says so",
          false, PMIX_SUCCESS, PMIX_ERR_UNREACH, PMIX_ERR_PARTIAL_SUCCESS, true}};
     pmix_info_t monitor, dir, *results;
@@ -1792,6 +1794,114 @@ static void test_monitor_procs(void)
         pmix_pointer_array_set_item(&pmix_server_globals.clients, idx[n], NULL);
         PMIX_RELEASE(ours[n]);
     }
+}
+
+/* Which node a request is for: whether the host is asked says how it was
+ * read, and with no host function, whether it is answered at all */
+static void ask_where(const char *what, const pmix_info_t *monitor, const pmix_info_t *dirs,
+                      size_t ndirs, bool asked)
+{
+    pmix_info_t *results = NULL;
+    size_t nresults = 0;
+    pmix_status_t rc;
+
+    mon_host_asked = false;
+    rc = PMIx_Process_monitor(monitor, PMIX_SUCCESS, dirs, ndirs, &results, &nresults);
+    if (PMIX_SUCCESS != rc || asked != mon_host_asked) {
+        fprintf(stdout, "    %s, host %sasked\n", PMIx_Error_string(rc),
+                mon_host_asked ? "" : "not ");
+    }
+    report(what, PMIX_SUCCESS == rc && asked == mon_host_asked);
+    if (NULL != results) {
+        PMIX_INFO_FREE(results, nresults);
+    }
+}
+
+static void test_monitor_where(void)
+{
+    char *alias[] = {"ctlut-othername"}, *elsewhere[] = {"ctlut-elsewhere"};
+    pmix_info_t monitor, dirs[2];
+    pmix_data_array_t da;
+    pmix_node_pid_t np;
+    pmix_nspace_t ns;
+    pmix_proc_t proc;
+    uint32_t two = 2;
+    bool no = false;
+    size_t n;
+
+    PMIX_INFO_CONSTRUCT(&monitor);
+    PMIX_LOAD_KEY(monitor.key, PMIX_MONITOR_NODE_RESOURCE_USAGE);
+
+    /* a node may be known by several names */
+    PMIx_Argv_append_nosize(&pmix_globals.aliases, alias[0]);
+    PMIX_DATA_ARRAY_CONSTRUCT(&da, 0, PMIX_STRING);
+    da.size = 1;
+    da.array = alias;
+    PMIX_INFO_LOAD(&dirs[0], PMIX_MONITOR_TARGET_NODES, &da, PMIX_DATA_ARRAY);
+    ask_where("monitor: another name of our node is our node", &monitor, dirs, 1, false);
+    PMIX_INFO_DESTRUCT(&dirs[0]);
+    PMIX_LOAD_KEY(monitor.key, PMIX_MONITOR_PROC_RESOURCE_USAGE);
+    np.hostname = alias[0];
+    np.nodeid = UINT32_MAX;
+    np.pid = getpid();
+    da.type = PMIX_NODE_PID;
+    da.array = &np;
+    PMIX_INFO_LOAD(&dirs[0], PMIX_MONITOR_TARGET_PIDS, &da, PMIX_DATA_ARRAY);
+    ask_where("monitor: also where it says which node a pid is on", &monitor, dirs, 1, false);
+    PMIX_INFO_DESTRUCT(&dirs[0]);
+
+    /* this node alone, wherever among the directives that is said */
+    PMIX_LOAD_KEY(monitor.key, PMIX_MONITOR_NODE_RESOURCE_USAGE);
+    da.type = PMIX_STRING;
+    da.array = elsewhere;
+    for (n = 0; n < 2; n++) {
+        PMIX_INFO_LOAD(&dirs[n], PMIX_MONITOR_LOCAL_ONLY, NULL, PMIX_BOOL);
+        PMIX_INFO_LOAD(&dirs[1 - n], PMIX_MONITOR_TARGET_NODES, &da, PMIX_DATA_ARRAY);
+        ask_where((0 == n) ? "monitor: this node alone, whatever target follows"
+                           : "monitor: this node alone, whatever target came first",
+                  &monitor, dirs, 2, false);
+        PMIX_INFO_DESTRUCT(&dirs[0]);
+        PMIX_INFO_DESTRUCT(&dirs[1]);
+    }
+    PMIX_INFO_LOAD(&dirs[0], PMIX_MONITOR_LOCAL_ONLY, &no, PMIX_BOOL);
+    PMIX_INFO_LOAD(&dirs[1], PMIX_MONITOR_TARGET_NODES, &da, PMIX_DATA_ARRAY);
+    ask_where("monitor: but not if that is given as false", &monitor, dirs, 2, true);
+    PMIX_INFO_DESTRUCT(&dirs[0]);
+    PMIX_INFO_DESTRUCT(&dirs[1]);
+
+    /* a job that is all here stays so when one of its processes ends */
+    PMIX_LOAD_KEY(monitor.key, PMIX_MONITOR_PROC_RESOURCE_USAGE);
+    PMIX_LOAD_NSPACE(ns, "ctlut-monhere");
+    PMIX_INFO_LOAD(&dirs[0], PMIX_JOB_SIZE, &two, PMIX_UINT32);
+    (void) PMIx_server_register_nspace(ns, 2, dirs, 1, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&dirs[0]);
+    for (n = 0; n < 2; n++) {
+        PMIX_LOAD_PROCID(&proc, ns, (pmix_rank_t) n);
+        (void) PMIx_server_register_client(&proc, geteuid(), getegid(), NULL, NULL, NULL);
+    }
+    proc.rank = PMIX_RANK_WILDCARD;
+    da.type = PMIX_PROC;
+    da.array = &proc;
+    PMIX_INFO_LOAD(&dirs[0], PMIX_MONITOR_TARGET_PROCS, &da, PMIX_DATA_ARRAY);
+    ask_where("monitor: all ranks of a job that is all here are ours", &monitor, dirs, 1, false);
+    proc.rank = 1;
+    PMIx_server_deregister_client(&proc, NULL, NULL);
+    ask_where("monitor: they still are once one has ended", &monitor, dirs, 1, false);
+    /* the job is now one here and one on another node */
+    PMIX_INFO_LOAD(&dirs[1], PMIX_JOB_SIZE, &two, PMIX_UINT32);
+    (void) PMIx_server_register_nspace(ns, -1, &dirs[1], 1, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&dirs[1]);
+    proc.rank = PMIX_RANK_WILDCARD;
+    ask_where("monitor: they are not once the host says the job has others", &monitor, dirs, 1,
+              true);
+    /* and now it is the one that is here */
+    two = 1;
+    PMIX_INFO_LOAD(&dirs[1], PMIX_JOB_SIZE, &two, PMIX_UINT32);
+    (void) PMIx_server_register_nspace(ns, -1, &dirs[1], 1, NULL, NULL);
+    PMIX_INFO_DESTRUCT(&dirs[1]);
+    ask_where("monitor: and are when it says that these are all", &monitor, dirs, 1, false);
+    PMIX_INFO_DESTRUCT(&dirs[0]);
+    PMIx_server_deregister_nspace(ns, NULL, NULL);
 }
 
 static void test_monitor_host_reply(void)
@@ -2901,6 +3011,7 @@ int main(int argc, char **argv)
     test_monitor_both();
     test_monitor_cancel();
     test_monitor_procs();
+    test_monitor_where();
     test_alloc_release();
 
     release_standin();

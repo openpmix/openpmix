@@ -457,6 +457,9 @@ typedef struct {
     } version;
     pmix_rank_t nprocs; // num procs in this nspace
     size_t nlocalprocs;
+    bool was_all_here;     // every process of the job was on this node when
+                           // one of them ended, and the host has not
+                           // described the job since
     bool all_registered;   // all local ranks have been defined
     bool version_stored;   // the version string used by this nspace has been stored
     bool job_info_recvd;   // job-level info has been received
