@@ -460,6 +460,38 @@ static void test_jobs(pmix_peer_t *stranger)
     call_done(&c);
 }
 
+/* A list of targets with nothing in it is every process, as it is where
+ * the nodes that a request is for are found */
+static void test_empty_targets(void)
+{
+    static const struct {
+        const char *what, *key;
+        pmix_data_type_t type;
+    } cases[] = {
+        {"an empty list of processes is every process", PMIX_MONITOR_TARGET_PROCS, PMIX_PROC},
+        {"so is an empty list of pids", PMIX_MONITOR_TARGET_PIDS, PMIX_NODE_PID}};
+    call_t c;
+    size_t n, all;
+
+    as_host(&c);
+    run_call(&c);
+    all = pmix_list_get_size(&c.targets);
+    call_done(&c);
+    for (n = 0; n < sizeof(cases) / sizeof(cases[0]); n++) {
+        as_host(&c);
+        PMIX_INFO_CREATE(c.dirs, 1);
+        c.ndirs = 1;
+        PMIX_LOAD_KEY(c.dirs[0].key, cases[n].key);
+        c.dirs[0].value.type = PMIX_DATA_ARRAY;
+        PMIX_DATA_ARRAY_CREATE(c.dirs[0].value.data.darray, 0, cases[n].type);
+        run_call(&c);
+        report(cases[n].what, PMIX_SUCCESS == c.rc && 0 < all &&
+                                  all == pmix_list_get_size(&c.targets));
+        PMIX_INFO_FREE(c.dirs, c.ndirs);
+        call_done(&c);
+    }
+}
+
 /* Bare pids. These are the requester's by ownership, which the kernel
  * reports - so the requester runs as our own user */
 /* one process of a job named over and over, the last the search comes to */
@@ -1180,6 +1212,7 @@ int main(int argc, char **argv)
 
     test_named();
     test_jobs(stranger);
+    test_empty_targets();
     test_pids(me);
     report("the cost of naming a process again does not depend on its job",
            cost_follows_input("targets named again", again_many, 512, NULL));

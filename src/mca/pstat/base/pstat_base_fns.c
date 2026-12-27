@@ -657,6 +657,15 @@ static pmix_namespace_t *find_nspace(const char *nspace)
     return NULL;
 }
 
+/* A list of targets with nothing in it asks for everything, on every node -
+ * see pmix_monitor_processing(). Our part is what we have here */
+static bool names_nothing(const pmix_info_t *dir)
+{
+    const pmix_data_array_t *da = dir->value.data.darray;
+
+    return NULL == da || NULL == da->array || 0 == da->size;
+}
+
 static pmix_status_t get_targets(const pmix_proc_t *requestor, const pmix_info_t directives[],
                                  size_t ndirs, target_set_t *targets)
 {
@@ -665,7 +674,7 @@ static pmix_status_t get_targets(const pmix_proc_t *requestor, const pmix_info_t
     pmix_proc_t *procs;
     pmix_node_pid_t *ppid;
     pmix_rank_info_t *info;
-    bool host, given = false;
+    bool host, given = false, every = false;
     uid_t uid, owner;
     gid_t gid;
     size_t n, m, sz;
@@ -678,10 +687,14 @@ static pmix_status_t get_targets(const pmix_proc_t *requestor, const pmix_info_t
 
     for (n = 0; NULL != directives && n < ndirs; n++) {
         if (PMIx_Check_key(directives[n].key, PMIX_MONITOR_TARGET_PROCS)) {
-            if (PMIX_DATA_ARRAY != directives[n].value.type ||
-                NULL == directives[n].value.data.darray ||
-                PMIX_PROC != directives[n].value.data.darray->type ||
-                NULL == directives[n].value.data.darray->array) {
+            if (PMIX_DATA_ARRAY != directives[n].value.type) {
+                return PMIX_ERR_BAD_PARAM;
+            }
+            if (names_nothing(&directives[n])) {
+                every = true;
+                continue;
+            }
+            if (PMIX_PROC != directives[n].value.data.darray->type) {
                 return PMIX_ERR_BAD_PARAM;
             }
             given = true;
@@ -720,10 +733,14 @@ static pmix_status_t get_targets(const pmix_proc_t *requestor, const pmix_info_t
             }
 
         } else if (PMIx_Check_key(directives[n].key, PMIX_MONITOR_TARGET_PIDS)) {
-            if (PMIX_DATA_ARRAY != directives[n].value.type ||
-                NULL == directives[n].value.data.darray ||
-                PMIX_NODE_PID != directives[n].value.data.darray->type ||
-                NULL == directives[n].value.data.darray->array) {
+            if (PMIX_DATA_ARRAY != directives[n].value.type) {
+                return PMIX_ERR_BAD_PARAM;
+            }
+            if (names_nothing(&directives[n])) {
+                every = true;
+                continue;
+            }
+            if (PMIX_NODE_PID != directives[n].value.data.darray->type) {
                 return PMIX_ERR_BAD_PARAM;
             }
             given = true;
@@ -762,7 +779,7 @@ static pmix_status_t get_targets(const pmix_proc_t *requestor, const pmix_info_t
         }
     }
 
-    if (!given) {
+    if (!given || every) {
         /* every PMIx process of this node, in the jobs the requester may
          * access */
         PMIX_LIST_FOREACH (nptr, &pmix_globals.nspaces, pmix_namespace_t) {

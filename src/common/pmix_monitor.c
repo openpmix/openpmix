@@ -182,6 +182,16 @@ static pmix_status_t target_array(const pmix_info_t *dir,
     return PMIX_SUCCESS;
 }
 
+/* Did the host do its part of this request? One that takes no cancel
+ * started nothing on other nodes either, so has none to end. It can say so
+ * by what its function returns or in its answer */
+static bool host_did_its_part(const pmix_cb_t *cb, pmix_status_t status)
+{
+    return PMIX_SUCCESS == status || PMIX_OPERATION_SUCCEEDED == status ||
+           (PMIX_ERR_NOT_SUPPORTED == status &&
+            PMIx_Check_key(cb->info->key, PMIX_MONITOR_CANCEL));
+}
+
 static void hostprocess(int sd, short args, void *cbdata)
 {
     pmix_shift_caddy_t *scd = (pmix_shift_caddy_t*)cbdata;
@@ -206,6 +216,11 @@ static void hostprocess(int sd, short args, void *cbdata)
             PMIX_INFO_XFER(&info[k], &scd->info[n]);
             ++k;
         }
+        // our part is good, but it is not all that was asked for
+        if (!host_did_its_part(cb, scd->status)) {
+            cb->status = PMIX_ERR_PARTIAL_SUCCESS;
+        }
+
         // cb carries the original monitor argument, which the results
         // replace; it also carries all the user provided cbdata etc, so
         // let that continue along
@@ -213,11 +228,6 @@ static void hostprocess(int sd, short args, void *cbdata)
         cb->infocopy = true;
         cb->info = info;
         cb->ninfo = ninfo;
-
-        // our part is good, but it is not all that was asked for
-        if (PMIX_SUCCESS != scd->status && PMIX_OPERATION_SUCCEEDED != scd->status) {
-            cb->status = PMIX_ERR_PARTIAL_SUCCESS;
-        }
 
         PMIX_RELEASE(cb2);
         if (NULL != scd->cbfunc.relfn) {
@@ -295,11 +305,8 @@ static void local_results(pmix_status_t status, pmix_info_t *results, size_t nre
         if (PMIX_SUCCESS == cb2->status) {
             return;
         }
-        /* it has nothing to add - our own part still answers the request.
-         * A host that takes no cancel started nothing elsewhere either */
-        if (PMIX_OPERATION_SUCCEEDED != cb2->status &&
-            !(PMIX_ERR_NOT_SUPPORTED == cb2->status &&
-              PMIx_Check_key(cb->info->key, PMIX_MONITOR_CANCEL))) {
+        /* it has nothing to add - our own part still answers the request */
+        if (!host_did_its_part(cb, cb2->status)) {
             cb->status = PMIX_ERR_PARTIAL_SUCCESS;
         }
         cb2->infocopy = false;
@@ -315,14 +322,15 @@ static void local_results(pmix_status_t status, pmix_info_t *results, size_t nre
     complete_request(cb);
 }
 
-/* Are all processes of this job on our node? */
+/* Are all processes of this job on our node? One that has ended is not
+ * counted here any more, but puts none of the others elsewhere */
 static bool job_is_local(const char *nspace)
 {
     pmix_namespace_t *ns;
 
     PMIX_LIST_FOREACH (ns, &pmix_globals.nspaces, pmix_namespace_t) {
         if (PMIX_CHECK_NSPACE_STRICT(ns->nspace, nspace)) {
-            return 0 < ns->nprocs && ns->nprocs == ns->nlocalprocs;
+            return 0 < ns->nprocs && (ns->was_all_here || ns->nprocs == ns->nlocalprocs);
         }
     }
     return false;
@@ -386,7 +394,7 @@ void pmix_monitor_processing(int sd, short args, void *cbdata)
     pmix_node_pid_t *ppid;
     char **hostnames;
     uint32_t *nids;
-    bool local, remote;
+    bool local, remote, local_only;
     PMIX_HIDE_UNUSED_PARAMS(sd, args);
 
     // the monitor argument is in cb->info
@@ -394,6 +402,7 @@ void pmix_monitor_processing(int sd, short args, void *cbdata)
 
     local = false;
     remote = false;
+    local_only = false;
     error = cb->status;
 
     // Liveness monitoring (heartbeat/file) is serviced by the psensor
@@ -439,8 +448,7 @@ void pmix_monitor_processing(int sd, short args, void *cbdata)
     // our local node
     for (n=0; n < cb->ndirs; n++) {
         if (PMIx_Check_key(cb->directives[n].key, PMIX_MONITOR_LOCAL_ONLY)) {
-            local = true;
-            remote = false;
+            local_only = PMIX_INFO_TRUE(&cb->directives[n]);
             continue;
         }
 
@@ -485,7 +493,7 @@ void pmix_monitor_processing(int sd, short args, void *cbdata)
                 if (NULL == hostnames[m]) {
                     continue;
                 }
-                if (0 == strcmp(hostnames[m], pmix_globals.hostname)) {
+                if (pmix_check_local(hostnames[m])) {
                     local = true;
                 } else {
                     remote = true;
@@ -541,8 +549,7 @@ void pmix_monitor_processing(int sd, short args, void *cbdata)
                 // see if this node is us
                 // the nodeid of either may not have been given
                 if ((UINT32_MAX != ppid[m].nodeid && ppid[m].nodeid == pmix_globals.nodeid) ||
-                    (NULL != ppid[m].hostname &&
-                     0 == strcmp(ppid[m].hostname, pmix_globals.hostname))) {
+                    pmix_check_local(ppid[m].hostname)) {
                     local = true;
                 } else {
                     remote = true;
@@ -553,6 +560,12 @@ void pmix_monitor_processing(int sd, short args, void *cbdata)
             }
         }
 
+    }
+
+    // regardless of any targets, wherever among the directives they are
+    if (local_only) {
+        local = true;
+        remote = false;
     }
 
     // if it involves other nodes or processes on other nodes,
