@@ -463,9 +463,9 @@ When a required member is lost before it contributes to a
   true, the construct instead *completes on the surviving members*. Each
   survivor receives a ``PMIX_GROUP_MEMBER_FAILED`` event naming the lost
   member, so the application knows exactly who is missing from the group it
-  just formed. The library synthesizes this event itself, so the behavior is
-  available with any host environment, not only those that generate their
-  own member-failure notifications.
+  just formed. The PMIx server that sees the loss raises the event, and passes
+  it to its host to carry to the survivors on other nodes, as any event with a
+  custom range. The host need not detect the loss itself.
 
 This same accounting handles a member lost mid-*destruct*: a destruct always
 completes on the survivors (subject to ``PMIX_GROUP_NOTIFY_TERMINATION`` for
@@ -504,15 +504,21 @@ causes all participants to be notified of the abort.
      handler; and
    * naming a new leader by returning ``PMIX_GROUP_LEADER`` from one.
 
-   Two more are under construction. They will be added, but are not in this
+   Three more are under construction. They will be added, but are not in this
    release:
 
+   * telling the declared leader, and only the leader, that a process failed,
+     whichever node each of them is on;
    * choosing, by what a handler returns, to proceed with a smaller group; and
    * replacing a process that failed, or did not join, with another.
 
    Nothing a handler returns currently changes the course of a construct. Whether
    it proceeds with a smaller group is decided by the directives it was given:
    ``PMIX_GROUP_FT_COLLECTIVE``, or ``PMIX_GROUP_OPTIONAL`` for an invitation.
+
+   ``PMIX_GROUP_MEMBER_FAILED`` goes to every surviving participant that
+   registered for it, on any node, whether or not there is a leader. It may arrive
+   before or after the construct returns.
 
    The library does not itself raise the ``PMIX_GROUP_LEADER_SELECTED`` event: an
    application that wants a new leader has to agree on it by its own means, and

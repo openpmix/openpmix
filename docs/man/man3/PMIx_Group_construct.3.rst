@@ -279,15 +279,21 @@ participants have their callback function invoked with that status.
      handler; and
    * naming a new leader by returning ``PMIX_GROUP_LEADER`` from one.
 
-   Two more are under construction. They will be added, but are not in this
+   Three more are under construction. They will be added, but are not in this
    release:
 
+   * telling the declared leader, and only the leader, that a process failed,
+     whichever node each of them is on;
    * choosing, by what a handler returns, to proceed with a smaller group; and
    * replacing a process that failed, or did not join, with another.
 
    Nothing a handler returns currently changes the course of a construct. Whether
    it proceeds with a smaller group is decided by the directives it was given:
    ``PMIX_GROUP_FT_COLLECTIVE``.
+
+   ``PMIX_GROUP_MEMBER_FAILED`` goes to every surviving participant that
+   registered for it, on any node, whether or not there is a leader. It may arrive
+   before or after the construct returns.
 
    The library does not itself raise the ``PMIX_GROUP_LEADER_SELECTED`` event: an
    application that wants a new leader has to agree on it by its own means, and
@@ -306,7 +312,8 @@ The following attributes are relevant to this operation:
 * ``PMIX_GROUP_LEADER`` (bool) |mdash| declare this process to be the leader of
   the construction procedure. If a process provides this attribute, failure
   notification for any participating process goes only to that process. In the
-  absence of a declared leader, failure events go to all participants.
+  absence of a declared leader, failure events go to all participants. This is
+  under construction: see the note in `Membership changes and failures`_.
 * ``PMIX_GROUP_OPTIONAL`` (bool) |mdash| participation is optional; do not return
   an error if any of the specified processes terminate without having joined
   (default: ``false``).

@@ -2734,7 +2734,7 @@ unlike the dmodex tracker above — because `host_called` is set before
 the up-call and `account_departed` skips any block carrying it, so
 `_grpcbfunc` is the only code that frees a block (`awaiting_host` above
 is what keeps that true when several blocks share an id). And
-`notify_local_members_of_loss` hands a stack `pmix_info_t[2]` to
+`notify_members_of_loss` hands a stack `pmix_info_t` array to
 `pmix_server_notify_client_of_event` and destructs it on the next line:
 that entry point deep-copies the array into its own caddy *before*
 thread-shifting, so nothing is borrowed across the shift.
