@@ -4,6 +4,231 @@ PMIx v5.x series
 This file contains all the NEWS updates for the PMIx v5.x
 series, in reverse chronological order.
 
+5.0.12 -- 09 Dec 2026
+---------------------
+.. important:: This release brings a broad set of fixes from the master
+               branch to the v5.0 series. The wire format, the connection
+               handshake, the public API and ABI, and the server module
+               interface are unchanged, so it interoperates with earlier
+               releases exactly as 5.0.11 does. Note these changes of
+               default behavior:
+
+               * a server no longer accepts tool connections from other
+                 user IDs unless the host enables it by passing
+                 ``PMIX_SERVER_ALLOW_FOREIGN_TOOLS`` to
+                 ``PMIx_server_init``
+               * ``ptl_base_handshake_wait_time`` now defaults to 60
+                 seconds, so a client or tool whose server does not
+                 answer its connection request gives up instead of
+                 waiting indefinitely
+               * a debugger release is accepted only from a user
+                 permitted to act on the job being released
+
+Changes include:
+
+ - Files and directories
+
+    - Session directories, rendezvous files and output files are
+      created, opened and removed relative to an open directory
+      descriptor, and symbolic links at those names are not followed.
+    - An existing directory has its mode changed only if it belongs
+      to the server's user and is not shared with other writers.
+    - A rendezvous file left behind by a server that is no longer
+      running is recognized by the pid it records and replaced; a file
+      at that name that belongs to another user is left alone.
+    - The new ``ptl_base_tmpdir_check`` parameter (``warn`` by default;
+      also ``refuse`` or ``silent``) reports a server temporary
+      directory that lies below a directory other users can change.
+    - Job-control cleanup requests are applied in full or not at all,
+      and the cleanup runs with the identity of the client that asked
+      for it.
+
+ - Connections
+
+    - Each step of a connection handshake is bounded in time and size:
+      a server waits ``ptl_base_connect_ack_timeout`` seconds (5 by
+      default) for the rest of a connection request, and the number of
+      connections waiting to complete their handshake is bounded
+      (``ptl_base_max_pending_connections``).
+    - A connecting peer is validated before the server does anything on
+      its behalf.
+    - Over TCP, a local peer's user ID is checked against the one the
+      kernel records for the socket where the platform provides it
+      (``ptl_base_peer_owner_check``: ``off``, ``mismatch`` (default)
+      or ``require``).
+    - A tool's search for a server skips entries that are not regular
+      files or directories and is bounded in depth
+      (``ptl_base_search_depth``), and server URIs are fully checked as
+      they are parsed.
+
+ - Messages and data
+
+    - Counts read from a message are checked against the data that
+      remains before they are used to size an allocation, and the types
+      of received values are checked before they are used.
+    - Nested arrays are limited in depth (``bfrops_base_max_array_depth``),
+      and optional limits on the memory a single unpack may allocate
+      are available (``bfrops_base_max_unpack_expansion``,
+      ``bfrops_base_max_unpack_size``; both off by default).
+    - Decompressed data is limited in size (``pcompress_base_max_size``).
+    - A data array of any type the library can unpack can now be
+      received.
+
+ - Server operations
+
+    - Publish, lookup and unpublish use the identity of the connected
+      process rather than one carried in the request.
+    - Forwarded output requested by a tool is delivered only after the
+      host approves the request, and only the requester may cancel it.
+    - Event registrations and output-forwarding requests are limited per
+      client (``pmix_server_max_event_regs_per_peer``,
+      ``pmix_server_max_iof_reqs_per_peer``), and a partial output line
+      is held only up to ``iof_max_partial_line`` bytes.
+    - A process is counted once in a collective operation however many
+      calls it makes.
+    - Group construct and destruct release what they hold on every path,
+      and a construct whose host reports no members now completes.
+    - ``PMIx_server_init`` may be called again after
+      ``PMIx_server_finalize``.
+    - ``PMIX_ANL_MAP`` is computed on request when the host did not
+      provide it, and a node with no processes is kept in a parsed
+      process map.
+
+ - General
+
+    - String, path, argument-list, key-value and parameter-file
+      handling is bounded throughout, as is the parsing of processor
+      lists (``pmix_hwloc_max_cpu_index``) and of the Open MPI default
+      parameter file (``pmdl_ompi_max_param_file_size``).
+    - Numerous memory leaks and double releases were fixed.
+    - The library builds warning-free with gcc 16.
+
+
+5.0.11 -- 23 Jun 2026
+---------------------
+.. important:: This release contains the following important changes:
+
+                * restoration/repair of the OmniPath support component
+                * Repair support of OMPI default MCA params
+
+Detailed changes include:
+ - PR #3869: Multiple commits
+    - Update NEWS and VERSION
+    - pmdl/ompi: use the right type to enumerate myenvars
+    - fix var group lookup in component repository release
+    - Prepend I/O residuals to correct redirected streams
+    - Restore pnet/opa component
+    - Don't pass zero-byte stdin to host
+    - Correct the wrapper compiler man page
+    - Default output to file to nocopy
+    - Properly handle qualified values in client get
+    - Do not double-process IOF formats
+    - Correct cflags used for check_compiler_version.m4
+    - Fully support return of static values
+
+
+5.0.10 -- 23 Jan 2026
+---------------------
+.. important:: This release includes two critical changes:
+
+               * a fix for a bug that apparently went undetected
+                 for a long time. The bug prevented selection of
+                 the loopback interface on a node for use by the PMIx
+                 messaging system, even when no remote connections
+                 were allowed. This prevented PMIx from working
+                 in an environment where only loopback devices
+                 were available.
+               * re-enabling of the compression support. An undetected
+                 typo caused PMIx to disable compression even when
+                 the supporting libz (or libzng) libraries were present
+               * repair of the indirect debugger connection procedure.
+                 Hardening of the authentication procedure inadvertently
+                 prevented tools fork'd by PMIx itself from connecting
+                 back to the server.
+
+Detailed changes include:
+ - PR #3781: Multiple commits
+    - Update NEWS and VERSION for release
+    - Improve description of PMIx_Compute_distances API
+    - Silence valgrind issues
+    - update-my-copyright.py: properly support git workspaces
+ - PR #3762: Update PMIx_Fence to fully conform to Standard
+ - PR #3757: Update NEWS and VERSION for rc3
+ - PR #3756: Multiple commits
+    - printf.c: fix off-by-one + underflow errors
+    - Workflow does not contain permissions
+    - Potentially overflowing call to snprintf (alert 11)
+    - Potential double free and use after free (alerts 13,14)
+ - PR #3745: Update NEWS important note
+ - PR #3744: Multiple commits
+    - Extend debugger CI tests
+    - Update VERSION and NEWS
+ - PR #3742: Fix indirect debugger launch
+ - PR #3740: Multiple commits
+    - Add refresh test
+    - Fix refresh cache request
+ - PR #3737: Multiple commits
+    - Fix cmd line option checker
+    - Fix bitmap mask literal size
+    - Cleanup ready-for-debug announcement
+ - PR #3730: Multiple commits
+    - Protect against equal signs in option check
+    - Check if we fork'd the tool ourselves
+ - PR #3723: Roll rc1
+ - PR #3720: Multiple commits
+    - Fix compression components
+    - Use the correct value for the number of info to unpack
+    - Remove stale/unused tests
+    - bitmap num_set boundary condition bugfix
+    - preg/compress parsing bugfix
+    - Port bug fixes to zlibng component
+    - Flush namespace sinks' residuals before destroying them
+    - Put the sink cleanup in the sink destructor
+    - Replace sprintf with snprintf
+ - PR #3719: Enable use of loopback interface
+
+
+5.0.9 -- 9 Sept 2025
+--------------------
+Detailed changes include:
+ - PR #3679: Final update of NEWS for release
+ - PR #3677: Multiple commits
+    - Update NEWS for release
+    - Silence a few Coverity complaints
+    - define default MAXPATHLEN if not defined by system
+    - Improve selection of interfaces
+    - Avoid duplicate namespace entries
+    - Cleanup a bit on connection handling
+    - Allow foreign tools by default
+    - Do not remove nspace from global list on rejected connection
+    - Correctly check length in pmix_bitmap_num_set_bits
+    - Fix the abort server upcall
+ - PR #3668: Multiple commits
+    - Provide better FQDN support
+    - Pass the uid/gid for client connections
+    - Prevent memory overrun in regx calculation
+    - Pass the client's pid as well
+    - Provide more info on connections
+    - Extend authentication support
+    - Update listener thread setting of permissions on connection files.
+ - PR #3653: Multiple commits
+    - github: add python-version checks for bindings
+    - bindings: fix Python 3.x error for 'long' integer
+    - Properly trigger the "keepalive failed" event
+    - Ensure cleanup of allocated pmix_info_t
+    - Change default show-load-errors to "none"
+    - Only report bad prefix if verbose requested
+    - Correct client notify of ready for debugger
+    - Check return code for notify ready-for-debug
+    - Parameterize client finalize timeout
+    - IOF output file bugfix
+ - PR #3623: Update OAC submodule
+ - PR #3621: Multiple commits
+    - Check for pthread_np.h header
+    - Update VERSION and NEWS
+ - PR #3604: Update xversion CI
+
+
 5.0.8 -- 10 May 2025
 --------------------
 Detailed changes include:
