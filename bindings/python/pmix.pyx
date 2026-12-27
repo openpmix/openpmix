@@ -32,7 +32,6 @@ cdef extern from "stdbool.h":
 include "pmix_constants.pxi"
 include "pmix.pxi"
 
-active = myLock()
 # Event handlers and IOF handlers, each as {'refid', 'hdlr'}. They are
 # kept apart because the library numbers the two independently - both
 # from zero - so one list would hand an event to an IOF handler that
@@ -45,6 +44,15 @@ myiofhdlrs = []
 _pending_evreg = None
 _pending_iofreg = None
 _reglock = threading.Lock()
+
+# The handlers are the library's, whichever object registered them, and go
+# when it does. It may still be in use when a finalize returns, as each init
+# takes a finalize - and the last of those need not be made from Python, so
+# this is asked before an init as well
+def _hdlrs_sync():
+    if not PMIx_Initialized():
+        del myhdlrs[:]
+        del myiofhdlrs[:]
 
 # The library's own answer to "is the calling thread the one running its
 # event loop?" - the progress thread, or whoever is inside PMIx_Progress()
@@ -62,7 +70,7 @@ cdef extern from *:
 # started there cannot complete: it waits for an event the loop can only
 # service once the current one - the caller - returns. For the library's
 # own blocking calls the library answers PMIX_ERR_WOULD_BLOCK; the
-# methods that wait in Python (on 'active', or for _reglock, which a
+# methods that wait in Python (for a request, or for _reglock, which a
 # registration on another thread may be holding while it waits for this
 # very thread) have to ask first.
 #
@@ -965,37 +973,66 @@ def pypmix_validation_cbfunc(rc, *args):
         pmix_free_info(c_info, ninfo)
 
 
-# The three callbacks below complete the blocking bridge in section 4a of
-# the bindings guide: the method that started the request is waiting on
-# 'active', so active.set() must run on every path or it waits forever.
-# Each therefore records a result before anything that can raise, and the
-# info-carrying ones always record one - an empty list on failure - so a
-# failed call can never return the previous call's results.
+# The blocking bridge in section 4a of the bindings guide. Each request has
+# a completion object of its own, so any number can be under way at once,
+# each on a thread of its own. The object is held in the registry and the
+# caddy, which has the arrays lent to the library, carries its key: both
+# last until the callback even if the wait is interrupted (^C, say).
+#
+# Wait for the request that "cd" started, if the library took it, and
+# return its status
+cdef int pypmix_req_wait(pypmix_nb_cbdata_t *cd, size_t idx, int rc, req):
+    if PMIX_SUCCESS != rc:
+        # there will be no callback
+        if pypmix_nb_take(idx) is not None:
+            pypmix_nb_cbdata_free(cd)
+        return rc
+    # the caddy is the callback's from here on
+    req.wait()
+    return req.get_status()
+
+# The callback has come: get the completion object of its request, and
+# release what the request lent the library
+cdef object pypmix_req_done(void *cbdata):
+    cdef pypmix_nb_cbdata_t *cd = <pypmix_nb_cbdata_t *> cbdata
+    if NULL == cd:
+        return None
+    entry = pypmix_nb_take(cd.idx)
+    if entry is None:
+        return None
+    pypmix_nb_cbdata_free(cd)
+    return entry['obj']
+
+# The three callbacks below complete it: the method that started the
+# request is waiting on its object, so set() must run on every path or it
+# waits forever. Each therefore records a result before anything that can
+# raise, and the info-carrying ones always record one - an empty list on
+# failure.
 cdef void dmodx_cbfunc(pmix_status_t status,
                        char *data, size_t sz,
                        void *cbdata) noexcept with gil:
-    global active
+    req = pypmix_req_done(cbdata)
+    if req is None:
+        return
     # the blob is packed binary and the library frees it on our return, so
     # slice it to its recorded length and copy it now. Letting Cython
     # convert the bare char* would run strlen over it
     try:
         if PMIX_SUCCESS == status and NULL != data and 0 < sz:
-            active.cache_data(data[:sz], sz)
+            req.cache_data(data[:sz], sz)
         else:
-            active.cache_data(None, 0)
+            req.cache_data(None, 0)
     except:
         traceback.print_exc()
-        active.cache_data(None, 0)
+        req.cache_data(None, 0)
         if PMIX_SUCCESS == status:
             status = PMIX_ERROR
-    active.set(status)
+    req.set(status)
     return
 
-cdef void setupapp_cbfunc(pmix_status_t status,
-                          pmix_info_t info[], size_t ninfo,
-                          void *provided_cbdata,
-                          pmix_op_cbfunc_t cbfunc, void *cbdata) noexcept with gil:
-    global active
+# Give the waiting method its request's results
+cdef void pypmix_req_info(pmix_status_t status, pmix_info_t info[], size_t ninfo,
+                          void *cbdata) noexcept with gil:
     ilist = []
     try:
         if PMIX_SUCCESS == status:
@@ -1007,8 +1044,16 @@ cdef void setupapp_cbfunc(pmix_status_t status,
         traceback.print_exc()
         ilist = []
         status = PMIX_ERROR
-    active.cache_info(ilist)
-    active.set(status)
+    req = pypmix_req_done(cbdata)
+    if req is not None:
+        req.cache_info(ilist)
+        req.set(status)
+
+cdef void setupapp_cbfunc(pmix_status_t status,
+                          pmix_info_t info[], size_t ninfo,
+                          void *provided_cbdata,
+                          pmix_op_cbfunc_t cbfunc, void *cbdata) noexcept with gil:
+    pypmix_req_info(status, info, ninfo, provided_cbdata)
     if (NULL != cbfunc):
         cbfunc(PMIX_SUCCESS, cbdata)
     return
@@ -1017,20 +1062,7 @@ cdef void collectinventory_cbfunc(pmix_status_t status, pmix_info_t info[],
                                   size_t ninfo, void *cbdata,
                                   pmix_release_cbfunc_t release_fn,
                                   void *release_cbdata) noexcept with gil:
-    global active
-    ilist = []
-    try:
-        if PMIX_SUCCESS == status:
-            rc = pmix_unload_info(info, ninfo, ilist)
-            if PMIX_SUCCESS != rc:
-                ilist = []
-                status = rc
-    except:
-        traceback.print_exc()
-        ilist = []
-        status = PMIX_ERROR
-    active.cache_info(ilist)
-    active.set(status)
+    pypmix_req_info(status, info, ninfo, cbdata)
     if (NULL != release_fn):
         release_fn(release_cbdata)
     return
@@ -1260,11 +1292,9 @@ cdef class PMIxClient:
         self.topo.topology = NULL
 
     def __init__(self):
-        global myhdlrs, myiofhdlrs, myname
+        global myname
         memset(self.myproc.nspace, 0, sizeof(self.myproc.nspace))
         self.myproc.rank = <uint32_t>PMIX_RANK_UNDEF
-        myhdlrs = []
-        myiofhdlrs = []
         myname = {}
 
     def initialized(self):
@@ -1298,6 +1328,7 @@ cdef class PMIxClient:
         rc = pmix_alloc_info(info_ptr, &klen, dicts)
         if PMIX_SUCCESS != rc:
             return rc, myname
+        _hdlrs_sync()
         with nogil:
             _gilrc = PMIx_Init(&self.myproc, info, klen)
         rc = _gilrc
@@ -1324,6 +1355,7 @@ cdef class PMIxClient:
         with nogil:
             _gilrc = PMIx_Finalize(info, klen)
         rc = _gilrc
+        _hdlrs_sync()
         if 0 < klen:
             pmix_free_info(info, klen)
         return rc
@@ -3684,6 +3716,8 @@ cdef class PMIxClient:
         cdef size_t ninfo
         cdef pmix_status_t regrc = PMIX_ERR_EVENT_REGISTRATION
 
+        if not callable(hdlr):
+            return PMIX_ERR_BAD_PARAM, -1
         # see _on_library_thread: refuse before taking _reglock
         if _on_library_thread():
             return PMIX_ERR_WOULD_BLOCK, -1
@@ -4948,6 +4982,7 @@ cdef class PMIxServer(PMIxClient):
         rc = pmix_alloc_info(info_ptr, &sz, dicts)
         if PMIX_SUCCESS != rc:
             return rc
+        _hdlrs_sync()
         if sz > 0:
             with nogil:
                 _gilrc = PMIx_server_init(&self.myserver, info, sz)
@@ -5041,6 +5076,7 @@ cdef class PMIxServer(PMIxClient):
         # finalize waits for it
         with nogil:
             crc = PMIx_server_finalize()
+        _hdlrs_sync()
         return crc
 
     def generate_regex(self, hosts:list):
@@ -5288,7 +5324,6 @@ cdef class PMIxServer(PMIxClient):
         cdef pypmix_nb_cbdata_t *cd
         cdef pmix_status_t crc
         cdef int prc
-        global active
         # convert the args into the necessary C-arguments
         pmix_copy_nspace(nspace, ns)
         cnlocal = nlocalprocs
@@ -5358,7 +5393,6 @@ cdef class PMIxServer(PMIxClient):
         cdef pmix_nspace_t nspace
         cdef pypmix_nb_cbdata_t *cd
         cdef int prc
-        global active
         # convert the args into the necessary C-arguments
         pmix_copy_nspace(nspace, ns)
 
@@ -5633,7 +5667,6 @@ cdef class PMIxServer(PMIxClient):
         cdef pmix_status_t _gilrc
         cdef uid_t cuid = uid
         cdef gid_t cgid = gid
-        global active
         cdef pmix_proc_t p;
         cdef pypmix_nb_cbdata_t *cd
         cdef pmix_status_t crc
@@ -5674,7 +5707,6 @@ cdef class PMIxServer(PMIxClient):
     #
     # cbfunc(status:int, cbdata) - see deregister_nspace
     def deregister_client(self, proc:dict, cbfunc=None, cbdata=None):
-        global active
         cdef pmix_proc_t p;
         cdef pypmix_nb_cbdata_t *cd
         cdef int prc
@@ -5724,7 +5756,9 @@ cdef class PMIxServer(PMIxClient):
             n = 0
             while NULL != penv[n]:
                 ln = strlen(penv[n])
-                pstring = penv[n].decode('ascii')
+                # what a value holds is up to whoever set it: undecodable
+                # bytes are kept as os.environ keeps them
+                pstring = os.fsdecode(<bytes> penv[n])
                 # split once: PATH-like values routinely contain '=', and
                 # splitting on every one of them dropped everything past
                 # the second
@@ -5737,95 +5771,60 @@ cdef class PMIxServer(PMIxClient):
         return rc
 
     def dmodex_request(self, proc, dataout:dict):
-        cdef pmix_status_t _gilrc
-        global active
-        cdef pmix_proc_t p;
-        # this waits on 'active' for a callback the progress thread runs:
-        # see _on_library_thread
-        if _on_library_thread():
-            return PMIX_ERR_WOULD_BLOCK, (None, 0)
-        pmix_copy_nspace(p.nspace, proc['nspace'])
-        p.rank = proc['rank']
-        active.clear()
-        pybo = (None, 0)
-        with nogil:
-            _gilrc = PMIx_server_dmodex_request(&p, dmodx_cbfunc, NULL)
-        rc = _gilrc
-        if PMIX_SUCCESS == rc:
-            active.wait()
-            # the call only accepted the request; its outcome - not
-            # found, say - is what the callback reported
-            rc = active.get_status()
-            # transfer the data to the dictionary
-            (data, sz) = active.fetch_data()
-            pybo = (data, sz)
-        return rc, pybo
+        return self.dmodex_request2(proc, [])
 
     def dmodex_request2(self, proc, dicts:list):
         cdef pmix_status_t _gilrc
-        global active
         cdef pmix_proc_t p;
-        cdef pmix_info_t *info
-        cdef pmix_info_t **info_ptr
-        cdef size_t sz
-        # this waits on 'active' for a callback the progress thread runs:
-        # see _on_library_thread
+        cdef pypmix_nb_cbdata_t *cd
+        cdef int prc
+        # this waits for a callback the progress thread runs: see
+        # _on_library_thread
         if _on_library_thread():
             return PMIX_ERR_WOULD_BLOCK, (None, 0)
         pmix_copy_nspace(p.nspace, proc['nspace'])
         p.rank = proc['rank']
-        pybo = (None, 0)
         # the directives - the requester's identity - stay valid until the
-        # callback, which we wait for
-        info_ptr = &info
-        rc = pmix_alloc_info(info_ptr, &sz, dicts)
-        if PMIX_SUCCESS != rc:
-            return rc, pybo
-        active.clear()
+        # callback, which releases them
+        req = myLock()
+        cd = pypmix_nb_setup(dicts, &prc)
+        if NULL == cd:
+            return prc, (None, 0)
+        cd.idx = pypmix_nb_register(None, None, req)
+        idx = cd.idx
         with nogil:
-            _gilrc = PMIx_server_dmodex_request2(&p, info, sz, dmodx_cbfunc, NULL)
-        rc = _gilrc
-        if PMIX_SUCCESS == rc:
-            active.wait()
-            rc = active.get_status()
-            # transfer the data to the dictionary
-            (data, sz2) = active.fetch_data()
-            pybo = (data, sz2)
-        if 0 < sz:
-            pmix_free_info(info, sz)
-        return rc, pybo
+            _gilrc = PMIx_server_dmodex_request2(&p, cd.info, cd.ninfo, dmodx_cbfunc,
+                                                 <void *> cd)
+        # the call only accepts the request; its outcome - not found, say -
+        # is what the callback reported
+        rc = pypmix_req_wait(cd, idx, _gilrc, req)
+        if PMIX_SUCCESS != _gilrc:
+            return rc, (None, 0)
+        return rc, req.fetch_data()
 
     def setup_application(self, ns:str, dicts):
         cdef pmix_status_t _gilrc
-        global active
         cdef pmix_nspace_t nspace;
-        cdef pmix_info_t *info
-        cdef pmix_info_t **info_ptr
-        cdef size_t sz
+        cdef pypmix_nb_cbdata_t *cd
+        cdef int prc
         dataout = []
-        # this waits on 'active' for a callback the progress thread runs:
-        # see _on_library_thread
+        # this waits for a callback the progress thread runs: see
+        # _on_library_thread
         if _on_library_thread():
             return (PMIX_ERR_WOULD_BLOCK, dataout)
         pmix_copy_nspace(nspace, ns)
 
-        # allocate and load pmix info structs from python list of dictionaries
-        info_ptr = &info
-        rc = pmix_alloc_info(info_ptr, &sz, dicts)
-        if PMIX_SUCCESS != rc:
-            return (rc, dataout)
-
-        active.clear()
+        req = myLock()
+        cd = pypmix_nb_setup(dicts, &prc)
+        if NULL == cd:
+            return (prc, dataout)
+        cd.idx = pypmix_nb_register(None, None, req)
+        idx = cd.idx
         with nogil:
-            _gilrc = PMIx_server_setup_application(nspace, info, sz, setupapp_cbfunc, NULL)
-        rc = _gilrc
-        if PMIX_SUCCESS == rc:
-            active.wait()
-            # transfer the data to the dictionary
-            active.fetch_info(dataout)
-            rc = active.get_status()
-        if 0 < sz:
-            pmix_free_info(info, sz)
+            _gilrc = PMIx_server_setup_application(nspace, cd.info, cd.ninfo,
+                                                   setupapp_cbfunc, <void *> cd)
+        rc = pypmix_req_wait(cd, idx, _gilrc, req)
+        req.fetch_info(dataout)
         return (rc, dataout)
 
     def register_attributes(self, function, attrs):
@@ -5876,35 +5875,25 @@ cdef class PMIxServer(PMIxClient):
 
     def collect_inventory(self, pydirs):
         cdef pmix_status_t _gilrc
-        cdef pmix_info_t *directives
-        cdef pmix_info_t **directives_ptr
-        cdef size_t ndirs
-        ndirs   = 0
+        cdef pypmix_nb_cbdata_t *cd
+        cdef int prc
         dataout = []
-        # this waits on 'active' for a callback the progress thread runs:
-        # see _on_library_thread
+        # this waits for a callback the progress thread runs: see
+        # _on_library_thread
         if _on_library_thread():
             return (PMIX_ERR_WOULD_BLOCK, dataout)
 
-        # allocate and load pmix info structs from python list of dictionaries
-        directives_ptr = &directives
-        rc = pmix_alloc_info(directives_ptr, &ndirs, pydirs)
-        if PMIX_SUCCESS != rc:
-            return (rc, dataout)
-
-        # call the API
-        active.clear()
+        req = myLock()
+        cd = pypmix_nb_setup(pydirs, &prc)
+        if NULL == cd:
+            return (prc, dataout)
+        cd.idx = pypmix_nb_register(None, None, req)
+        idx = cd.idx
         with nogil:
-            _gilrc = PMIx_server_collect_inventory(directives, ndirs,
-                                               collectinventory_cbfunc, NULL)
-        rc = _gilrc
-        if PMIX_SUCCESS == rc:
-            active.wait()
-            # transfer the data to the dictionary
-            active.fetch_info(dataout)
-            rc = active.get_status()
-        if 0 < ndirs:
-            pmix_free_info(directives, ndirs)
+            _gilrc = PMIx_server_collect_inventory(cd.info, cd.ninfo,
+                                                   collectinventory_cbfunc, <void *> cd)
+        rc = pypmix_req_wait(cd, idx, _gilrc, req)
+        req.fetch_info(dataout)
         return (rc, dataout)
 
     # cbfunc(status:int, cbdata) - see deregister_nspace
@@ -5971,7 +5960,6 @@ cdef class PMIxServer(PMIxClient):
     # cbfunc(status:int, cbdata) - see deregister_nspace
     def setup_local_support(self, ns:str, ilist, cbfunc=None, cbdata=None):
         cdef pmix_status_t _gilrc
-        global active
         cdef pmix_nspace_t nspace;
         cdef pmix_info_t *info
         cdef pmix_info_t **info_ptr
@@ -6689,7 +6677,9 @@ cdef int spawn(const pmix_proc_t *proc,
                 if PMIX_SUCCESS != rc:
                     return rc
                 args['jobinfo'] = ilist
-            pmix_unload_apps(apps, napps, pyapps)
+            rc = pmix_unload_apps(apps, napps, pyapps)
+            if PMIX_SUCCESS != rc:
+                return rc
             args['apps'] = pyapps
             cbdata_dict = {'cbdata' : <uintptr_t> cbdata, 'cbfunc' : <uintptr_t> cbfunc}
             return pypmix_settle(pmixservermodule['spawn'](args, pypmix_spawn_cbfunc, cbdata_dict), cbdata_dict)
@@ -7302,9 +7292,13 @@ cdef int fabric(const pmix_proc_t *requestor,
         keys = pmixservermodule.keys()
         if 'fabric' in keys:
             args = {}
-            keyvals = {}
-            myprocs = []
+            myproc = []
             mydirs = []
+            if NULL != requestor:
+                rc = pmix_unload_procs(requestor, 1, myproc)
+                if PMIX_SUCCESS != rc:
+                    return rc
+                args['requestor'] = myproc[0]
             args['op'] = op
             if NULL != directives:
                 rc = pmix_unload_info(directives, ndirs, mydirs)
@@ -7500,6 +7494,7 @@ cdef class PMIxTool(PMIxServer):
         if PMIX_SUCCESS != rc:
             return rc, myname
 
+        _hdlrs_sync()
         if sz > 0:
             with nogil:
                 _gilrc = PMIx_tool_init(&self.myproc, info, sz)
@@ -7522,6 +7517,7 @@ cdef class PMIxTool(PMIxServer):
         with nogil:
             _gilrc = PMIx_tool_finalize()
         rc = _gilrc
+        _hdlrs_sync()
         return rc
 
     # see if the tool is connected
@@ -7667,6 +7663,8 @@ cdef class PMIxTool(PMIxServer):
         cdef size_t ndirs
         cdef size_t nprocs
 
+        if not callable(hdlr):
+            return PMIX_ERR_BAD_PARAM, -1
         # see _on_library_thread: refuse before taking _reglock
         if _on_library_thread():
             return PMIX_ERR_WOULD_BLOCK, -1
@@ -7774,8 +7772,12 @@ cdef class PMIxTool(PMIxServer):
         rc = crc
         if 0 < ndirs:
             pmix_free_info(directives, ndirs)
-        # remove our local hdlr
-        _hdlr_drop(myiofhdlrs, regid)
+        # remove our local hdlr. The library drops its own before it tells
+        # the server, so an error from there comes too late to keep it: these
+        # are the ones it gives without having started
+        if rc not in (PMIX_ERR_INIT, PMIX_ERR_NOT_AVAILABLE, PMIX_ERR_UNREACH,
+                      PMIX_ERR_WOULD_BLOCK):
+            _hdlr_drop(myiofhdlrs, regid)
         return rc
 
     # cbfunc(status:int, cbdata) - see deregister_nspace
@@ -7929,6 +7931,7 @@ cdef class PMIxScheduler(PMIxTool):
         if PMIX_SUCCESS != rc:
             return rc, myname
 
+        _hdlrs_sync()
         if sz > 0:
             with nogil:
                 _gilrc = PMIx_tool_init(&self.myproc, info, sz)
@@ -7951,6 +7954,7 @@ cdef class PMIxScheduler(PMIxTool):
         with nogil:
             _gilrc = PMIx_tool_finalize()
         rc = _gilrc
+        _hdlrs_sync()
         return rc
 
 

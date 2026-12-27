@@ -116,9 +116,8 @@ the source, the payload *and* the directives.
 
 Three more are blocking by construction and cannot simply grow a
 callback: `dmodex_request`, `setup_application` and `collect_inventory`
-drive an internal C callback and wait on the module-global `active`
-lock, so making them asynchronous means first fixing the
-non-reentrancy that lock imposes (§4a).
+drive an internal C callback and wait for it (§4a). Any number of threads
+may each have one under way.
 
 **Struct and utility helper families are out of scope.** They are *not*
 missing bindings and should not be added: `PMIx_Argv_*`, `PMIx_Setenv`,
@@ -330,39 +329,43 @@ compiler will not catch.
 `libpmix` is asynchronous and runs its own progress thread; the bindings must
 bridge that to Python. Two distinct mechanisms are in play.
 
-### 4a. Blocking bridge: `myLock` + `active`
+### 4a. Blocking bridge: `myLock`
 
-Some server methods call an async C API and wait for its C callback before
-returning. They use the module-global `active = myLock()` (a
-`threading.Event` subclass) and the pattern:
+`setup_application`, `collect_inventory`, `dmodex_request` and
+`dmodex_request2` call an async C API and wait for its C callback before
+returning. Each request has a completion object of its own (`myLock`, a
+`threading.Event` subclass), so any number of threads can have one under
+way:
 
 ```python
-active.clear()
-rc = PMIx_server_setup_application(nspace, info, sz, setupapp_cbfunc, NULL)
-if PMIX_SUCCESS == rc:
-    active.wait()             # blocks until the C callback fires active.set()
-    active.fetch_info(dataout)
+req = myLock()
+cd = pypmix_nb_setup(dicts, &prc)                 # holds the directives
+cd.idx = pypmix_nb_register(None, None, req)      # keeps req alive
+idx = cd.idx
+rc = PMIx_server_setup_application(nspace, cd.info, cd.ninfo, setupapp_cbfunc, <void *> cd)
+rc = pypmix_req_wait(cd, idx, rc, req)            # blocks until req.set()
+req.fetch_info(dataout)
 ```
 
-The C callback (`setupapp_cbfunc`, `dmodx_cbfunc`, `collectinventory_cbfunc`)
-caches its results into `active` and calls `active.set(status)`. Because
-`active` is a single global, these blocking calls are **not reentrant / not
-thread-safe** across concurrent operations — a known limitation.
+This is the caddy and registry of the `_nb` calls (§4c). Once the library
+has accepted the request, the caddy - and the directives in it - belong to
+the C callback (`setupapp_cbfunc`, `dmodx_cbfunc`,
+`collectinventory_cbfunc`), which gets the object back and frees the caddy
+with `pypmix_req_done()`, stores the results and calls `req.set(status)`. So
+the method must not touch `cd` after the call, and a wait that `^C` ends
+leaves nothing dangling.
 
 **None of them can be called on the progress thread** - from an upcall,
-an event handler or an `_nb` callback. The callback that would set
-`active` runs on that thread, which is the one waiting, so the wait never
+an event handler or an `_nb` callback. The callback that would end the wait
+runs on that thread, which is the one waiting, so the wait never
 ends and nothing else the server does runs again. The library cannot
 see this coming - to it the request is non-blocking - so each method
 asks `_on_library_thread()` first and answers `PMIX_ERR_WOULD_BLOCK`, as
 the library's own blocking calls do.
 
-`active.clear()` drops what the previous request left, and each callback
-caches a result on every path - an empty list when it failed - before it
-calls `active.set()`. A failed `setup_application` used to hand back the
-previous call's results, and a `dmodex_request` that the library answered
-with an error reported success: the call only *accepts* the request, so
-the method reads `active.get_status()` after the wait.
+Each callback stores a result on every path - an empty list when it failed -
+before it calls `req.set()`. The call only *accepts* the request, so the
+status to return is the one the callback gave.
 
 ### 4b. Upcalls: C server-module and event/IOF handlers → Python
 
@@ -383,7 +386,13 @@ Event and IOF handlers work similarly, through two module-global lists of
 They are separate because the library numbers the two independently and
 both count from zero — one list handed events to an IOF handler that
 happened to share a refid. `pyeventhandler` / `pyiofhandler` find the
-handler with `_hdlr_find` (in `pmix.pxi`).
+handler with `_hdlr_find` (in `pmix.pxi`). The handlers are the library's,
+whichever object registered them, so making another object leaves them, and
+each `finalize` empties the lists if the library is then no longer
+initialized, and so does each `init` if it is not initialized yet
+(`_hdlrs_sync()`). `PMIx_IOF_deregister` drops the library's record before it
+tells the server, so `iof_deregister` drops ours whatever the server answers,
+and keeps it only for an error that means the library had not started.
 
 **A handler can be called before its registration returns.** Registering
 an event handler replays any matching cached event, and `iof_pull`

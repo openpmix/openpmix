@@ -9,9 +9,10 @@
 #
 # Standalone unit tests for the PMIx Python bindings.
 #
-# These tests exercise only the parts of the binding that do NOT require a
-# live PMIx server: module import, the class hierarchy, constant definitions,
-# and the many stateless string/pretty-print converters.  The existing
+# These tests exercise only the parts of the binding that do NOT require
+# another process: module import, the class hierarchy, constant definitions,
+# the many stateless string/pretty-print converters, and - in TestLiveServer
+# - what a server does with no client connected.  The existing
 # client.py/server.py/sched.py scripts cover the connected round-trip paths;
 # this file provides fast, self-contained coverage that runs under `make
 # check` (when the extension is already on PYTHONPATH) or directly from a
@@ -23,9 +24,12 @@
 #     ./test_bindings.py
 # (the module search below will locate the freshly built extension).
 
+import ctypes
 import os
+import signal
 import sys
 import glob
+import time
 import threading
 import unittest
 
@@ -1654,6 +1658,206 @@ class TestServerModuleRegistration(unittest.TestCase):
         self.assertIs(pmix.pmixservermodule['monitor'], second)
 
 
+class TestLiveServer(unittest.TestCase):
+    """What a server with no client can show: the requests it makes of its
+    own library, and those the library hands to its handlers."""
+
+    HOST = "n\u00f6de-\u65e5"
+    asked = {}
+
+    @classmethod
+    def _keep(cls, name):
+        def handler(args, cbfunc, cbdata):
+            cls.asked[name] = args
+            return pmix.PMIX_ERR_NOT_SUPPORTED
+        return handler
+
+    @classmethod
+    def setUpClass(cls):
+        # left by a library that something else shut down
+        pmix.myhdlrs.append({'refid': 0, 'hdlr': None})
+        cls.server = pmix.PMIxServer()
+        rc = cls.server.init([{'key': pmix.PMIX_HOSTNAME, 'value': cls.HOST,
+                               'val_type': pmix.PMIX_STRING},
+                              {'key': pmix.PMIX_SERVER_NSPACE, 'value': "liveserver",
+                               'val_type': pmix.PMIX_STRING},
+                              {'key': pmix.PMIX_SERVER_RANK, 'value': 3,
+                               'val_type': pmix.PMIX_PROC_RANK}],
+                             {n: cls._keep(n) for n in ('query', 'spawn', 'fabric')})
+        if pmix.PMIX_SUCCESS != rc:
+            raise RuntimeError("server init: %s" % cls.server.error_string(rc))
+        if 0 != len(pmix.myhdlrs):
+            raise AssertionError("an init took over the handlers of an earlier one")
+        size = [{'key': pmix.PMIX_JOB_SIZE, 'value': 1, 'val_type': pmix.PMIX_UINT32}]
+        cls.job = {'nspace': "livejob", 'rank': 0}
+        cls.server.register_nspace("livejob", 1, size)
+        cls.server.register_client(cls.job, os.geteuid(), os.getegid())
+
+    @classmethod
+    def tearDownClass(cls):
+        rc, _ = cls.server.register_event_handler([pmix.PMIX_ERR_JOB_TERMINATED], None,
+                                                  lambda *a: (pmix.PMIX_SUCCESS, []))
+        had = len(pmix.myhdlrs)
+        cls.server.finalize()
+        if pmix.PMIX_SUCCESS != rc or 0 == had or 0 != len(pmix.myhdlrs):
+            raise AssertionError("handlers outlive the library: %d, then %d"
+                                 % (had, len(pmix.myhdlrs)))
+
+    def setUp(self):
+        self.asked.clear()
+
+    EVEN = {'key': "test.even", 'value': 7, 'val_type': pmix.PMIX_INT}
+
+    # Python can make no value that it could not take back, so a request
+    # that holds one is made as a C caller would make it
+    class Query(ctypes.Structure):
+        _fields_ = [('keys', ctypes.POINTER(ctypes.c_char_p)),
+                    ('qualifiers', ctypes.c_void_p), ('nqual', ctypes.c_size_t)]
+
+    class App(ctypes.Structure):
+        _fields_ = [('cmd', ctypes.c_char_p), ('argv', ctypes.POINTER(ctypes.c_char_p)),
+                    ('env', ctypes.POINTER(ctypes.c_char_p)), ('cwd', ctypes.c_char_p),
+                    ('maxprocs', ctypes.c_int), ('info', ctypes.c_void_p),
+                    ('ninfo', ctypes.c_size_t)]
+
+    def _directive(self, lib, odd):
+        lib.PMIx_Info_create.restype = ctypes.c_void_p
+        info = ctypes.c_void_p(lib.PMIx_Info_create(ctypes.c_size_t(1)))
+        val = ctypes.c_int(7)
+        lib.PMIx_Info_load(info, b"test.key", ctypes.byref(val),
+                           ctypes.c_uint16(pmix.PMIX_POINTER if odd else pmix.PMIX_INT))
+        return info
+
+    def test_a_query_that_cannot_be_converted_is_not_asked(self):
+        lib = ctypes.CDLL(pmix.__file__)
+        for odd in (False, True):
+            self.asked.clear()
+            info = self._directive(lib, odd)
+            q = self.Query((ctypes.c_char_p * 2)(b"test.asked", None), info, 1)
+            res, n = ctypes.c_void_p(), ctypes.c_size_t()
+            rc = lib.PMIx_Query_info(ctypes.byref(q), ctypes.c_size_t(1), ctypes.byref(res),
+                                     ctypes.byref(n))
+            self.assertNotEqual(rc, pmix.PMIX_SUCCESS)
+            if odd:
+                self.assertEqual(self.asked, {})
+            else:
+                quals = self.asked['query']['queries'][0]['qualifiers']
+                self.assertIn(7, [x['value'] for x in quals])
+            lib.PMIx_Info_free(info, ctypes.c_size_t(1))
+
+    def test_a_spawn_that_cannot_be_converted_is_not_asked(self):
+        lib = ctypes.CDLL(pmix.__file__)
+        for odd in (False, True):
+            self.asked.clear()
+            info = self._directive(lib, odd)
+            app = self.App(b"true", (ctypes.c_char_p * 2)(b"true", None), None, None, 1, info, 1)
+            nspace = ctypes.create_string_buffer(256)
+            rc = lib.PMIx_Spawn(None, ctypes.c_size_t(0), ctypes.byref(app), ctypes.c_size_t(1),
+                                nspace)
+            self.assertNotEqual(rc, pmix.PMIX_SUCCESS)
+            if odd:
+                self.assertEqual(self.asked, {})
+            else:
+                given = self.asked['spawn']['apps'][0]['info']
+                self.assertIn(7, [x['value'] for x in given])
+            lib.PMIx_Info_free(info, ctypes.c_size_t(1))
+
+    def test_the_fabric_handler_is_told_who_asks(self):
+        # an update of a fabric that no plugin of ours has: the host's to do
+        fabric = ctypes.create_string_buffer(1024)
+        ctypes.CDLL(pmix.__file__).PMIx_Fabric_update(fabric)
+        self.assertIn('fabric', self.asked)
+        self.assertEqual(self.asked['fabric']['requestor'], {'nspace': "liveserver", 'rank': 3})
+
+    def test_setup_fork_takes_any_environment_value(self):
+        env = {}
+        self.assertEqual(self.server.setup_fork(self.job, env), pmix.PMIX_SUCCESS)
+        self.assertEqual(env['PMIX_HOSTNAME'], self.HOST)
+
+    def test_requests_under_way_at_once_are_answered_separately(self):
+        # one is answered only once its job has gone: the others, made and
+        # answered while it waits, must not end it
+        late = {'nspace': "latejob", 'rank': 0}
+        size = [{'key': pmix.PMIX_JOB_SIZE, 'value': 1, 'val_type': pmix.PMIX_UINT32}]
+        self.server.register_nspace("latejob", 1, size)
+        self.server.register_client(late, os.geteuid(), os.getegid())
+        got = {}
+
+        def wait(name, call, *args):
+            got[name] = call(*args)
+
+        first = [threading.Thread(target=wait, args=("one", self.server.dmodex_request, late, {})),
+                 threading.Thread(target=wait, args=("two", self.server.dmodex_request2, late,
+                                                     [self.EVEN]))]
+        for t in first:
+            t.start()
+        for t in first:
+            t.join(0.5)
+        rest = [threading.Thread(target=wait, args=(n, self.server.setup_application, "livejob",
+                                                    [self.EVEN])) for n in range(8)]
+        rest += [threading.Thread(target=wait, args=(n, self.server.collect_inventory, []))
+                 for n in range(8, 16)]
+        for t in rest:
+            t.start()
+        for t in rest:
+            t.join(30)
+        self.assertEqual([t for t in rest if t.is_alive()], [])
+        self.assertEqual(sorted(got), list(range(16)))
+        self.server.deregister_client(late)
+        for t in first:
+            t.join(30)
+        self.assertEqual([t for t in first if t.is_alive()], [])
+        for name in ("one", "two"):
+            self.assertNotEqual(got[name][0], pmix.PMIX_SUCCESS)
+            self.assertEqual(len(got[name][1][0]), 0)
+        self.server.deregister_nspace("latejob")
+        self.assertEqual(pmix.pynbcbs, {})
+
+    def test_an_interrupted_wait_leaves_the_request_whole(self):
+        # what the request lent the library stays until it is answered
+        late = {'nspace': "intjob", 'rank': 0}
+        size = [{'key': pmix.PMIX_JOB_SIZE, 'value': 1, 'val_type': pmix.PMIX_UINT32}]
+        self.server.register_nspace("intjob", 1, size)
+        self.server.register_client(late, os.geteuid(), os.getegid())
+        # it is ignored if we were started in the background
+        old = signal.signal(signal.SIGINT, signal.default_int_handler)
+        main = threading.main_thread().ident
+
+        def interrupt():
+            while 0 == len(pmix.pynbcbs):
+                time.sleep(0.01)
+            time.sleep(0.2)
+            signal.pthread_kill(main, signal.SIGINT)
+
+        timer = threading.Thread(target=interrupt, daemon=True)
+        timer.start()
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                self.server.dmodex_request2(late, [self.EVEN])
+        finally:
+            signal.signal(signal.SIGINT, old)
+        timer.join()
+        self.assertEqual(len(pmix.pynbcbs), 1)
+        self.server.deregister_client(late)
+        self.server.deregister_nspace("intjob")
+        self.assertEqual(pmix.pynbcbs, {})
+
+    def test_another_object_leaves_the_handlers(self):
+        fired = threading.Event()
+
+        def handler(evid, status, source, info, results):
+            fired.set()
+            return pmix.PMIX_EVENT_ACTION_COMPLETE, []
+
+        rc, ref = self.server.register_event_handler([pmix.PMIX_ERR_JOB_CANCELED], None, handler)
+        self.assertEqual(rc, pmix.PMIX_SUCCESS)
+        pmix.PMIxClient()
+        pmix.PMIxTool()
+        self.server.notify_event(pmix.PMIX_ERR_JOB_CANCELED, None, pmix.PMIX_RANGE_LOCAL, [])
+        self.assertTrue(fired.wait(30))
+        self.server.deregister_event_handler(ref)
+
+
 class TestHandlerRegistry(unittest.TestCase):
     """How an event or IOF upcall finds its Python handler by refid.
 
@@ -2349,6 +2553,27 @@ class TestRefusals(unittest.TestCase):
         self.assertNotEqual(rc, pmix.PMIX_ERR_BAD_PARAM)
         # and the caller's query is left as it was given
         self.assertIsInstance(q['keys'], Short)
+
+    def test_a_deregistration_that_does_not_start_keeps_the_handler(self):
+        pmix.myiofhdlrs.append({'refid': 5, 'hdlr': None})
+        try:
+            self.assertEqual(pmix.PMIxTool().iof_deregister(5, []), pmix.PMIX_ERR_INIT)
+            self.assertEqual(len(pmix.myiofhdlrs), 1)
+        finally:
+            del pmix.myiofhdlrs[:]
+
+    def test_a_refid_given_out_again_has_its_new_handler(self):
+        hdlrs = [{'refid': 1, 'hdlr': "old"}]
+        pmix._hdlr_settle(hdlrs, {'hdlr': "new", 'refid': None, 'codes': None}, 1)
+        self.assertEqual(hdlrs, [{'refid': 1, 'hdlr': "new"}])
+
+    def test_a_handler_that_cannot_be_called_is_refused(self):
+        for bad in (None, 5, "name"):
+            self.assertEqual(pmix.PMIxClient().register_event_handler(None, None, bad),
+                             (pmix.PMIX_ERR_BAD_PARAM, -1))
+            self.assertEqual(pmix.PMIxTool().iof_pull(None, pmix.PMIX_FWD_STDOUT_CHANNEL,
+                                                      [], bad),
+                             (pmix.PMIX_ERR_BAD_PARAM, -1))
 
     def test_notify_event_takes_no_source(self):
         # None is this process, as NULL is in C
