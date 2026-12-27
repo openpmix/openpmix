@@ -106,8 +106,9 @@ Establishing a job's permissions
 **The owner.** The host gives the job's owner when it registers the
 job, as ``PMIX_USERID`` and ``PMIX_GRPID`` in the info passed to
 ``PMIx_server_register_nspace``. Either may be a number or a user or
-group name; names are resolved when the job is registered. If the host
-does not give them:
+group name; names are resolved when the job is registered (see
+:ref:`Names of users and groups <hosts-user-names>`). If the host does
+not give them:
 
 * the owner is the user and group the job's clients were registered
   with (``PMIx_server_register_client``);
@@ -480,6 +481,24 @@ Not covered
 * **Published data** (``PMIx_Publish`` / ``PMIx_Lookup``). The host's
   data server already governs it per published item with
   ``PMIX_ACCESS_PERMISSIONS``.
+
+.. _hosts-user-names:
+
+Names of users and groups
+-------------------------
+
+Wherever a user or group may be given by name, the library turns the
+name into a number with the operating system's own lookup
+(``getpwnam_r``, ``getgrnam_r``). That includes names in a request from
+a client or tool: ``PMIX_REQUESTED_GRPID`` given as a string, and the
+entries of ``PMIX_ACCESS_USERIDS`` and ``PMIX_ACCESS_GRPIDS``.
+
+The lookup is made on the library's progress thread, and the server
+does nothing else until it is answered. Where users and groups come
+from a directory server on the network (LDAP, for example), run a
+caching name service on each node, such as ``sssd`` or ``nscd``, with
+a short timeout for a directory server that does not answer. Numbers
+need no lookup, so a host that already has the number should give that.
 
 Compatibility
 -------------
