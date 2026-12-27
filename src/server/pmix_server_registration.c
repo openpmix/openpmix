@@ -1087,6 +1087,8 @@ static void _register_nspace(int sd, short args, void *cbdata)
         counted = (0 <= cd->nlocalprocs && SIZE_MAX != nptr->nlocalprocs &&
                    !nptr->self_started);
         rc = update_job_data(cd, nptr);
+        /* the counts stand for the job as it is now described */
+        nptr->was_all_here = false;
         if (PMIX_SUCCESS != rc || !counted) {
             goto release;
         }
@@ -1186,6 +1188,7 @@ static void _register_nspace(int sd, short args, void *cbdata)
             goto restore;
         }
     }
+    nptr->was_all_here = false;
 
 sweep:
     /* check any pending trackers to see if they are
@@ -1604,6 +1607,9 @@ void pmix_server_rank_lost(pmix_namespace_t *nptr, pmix_rank_info_t *info)
     pmix_server_trk_proc_lost(&proc);
     pmix_server_grp_proc_lost(&proc);
     if (NULL != nptr && 0 < nptr->nlocalprocs && SIZE_MAX != nptr->nlocalprocs) {
+        if (nptr->nprocs == nptr->nlocalprocs) {
+            nptr->was_all_here = true;
+        }
         --nptr->nlocalprocs;
     }
 }

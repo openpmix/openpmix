@@ -191,14 +191,15 @@ Action-specific directives (placed in the ``directives`` array) include:
   (``PMIX_PROC_PID``); a process with none is skipped. The caller must be
   permitted to access each namespace it names, or the request is refused.
   If no targets are given, every process on the node of a job the caller
-  may access is monitored.
+  may access is monitored. For this directive, and each of the three that
+  follow, an empty array stands for everything on every node.
 * ``PMIX_MONITOR_TARGET_PIDS`` (pmix_data_array_t*) |mdash| array of
   ``pmix_node_pid_t`` structures to be monitored. Only the processes the
   caller owns are monitored; a pid the caller does not own is left out, the
   same as a pid with no process. A pid of -1 includes every process on that
   node owned by the caller.
 * ``PMIX_MONITOR_TARGET_NODES`` (pmix_data_array_t*) |mdash| array of string host
-  names to be monitored.
+  names to be monitored. Any name the node is known by will do.
 * ``PMIX_MONITOR_TARGET_NODEIDS`` (pmix_data_array_t*) |mdash| array of ``uint32_t``
   node IDs to be monitored.
 * ``PMIX_MONITOR_TARGET_DISKS`` (pmix_data_array_t*) |mdash| array of disk
@@ -213,7 +214,8 @@ General directives that may accompany any action include:
 * ``PMIX_MONITOR_APP_CONTROL`` (bool) |mdash| the application wishes to control the
   response when the monitor is triggered.
 * ``PMIX_MONITOR_LOCAL_ONLY`` (bool) |mdash| restrict data collection to the local
-  host, regardless of any provided targets.
+  host, regardless of any provided targets and of where among the directives
+  it is given.
 * ``PMIX_MONITOR_PROXY`` (pmix_proc_t*) |mdash| the process on whose behalf the
   monitoring is being requested, if different from the caller. A host that
   relays a request this way must also pass the ``PMIX_USERID`` of that process
@@ -249,6 +251,13 @@ by that process's PMIx server.
   exactly as a file that does not exist: the request succeeds, and the monitor
   never raises an alert for it. Ownership is checked each time the file is
   examined, so a monitor may name a file that is created later.
+* **Name a file on a file system that answers promptly.** A server examines all
+  the files it watches, and counts all heartbeats, on one thread. While the
+  operating system holds up the examination of one file |mdash| the server of a
+  network file system has stopped answering, say |mdash| no other file or
+  heartbeat monitor of that PMIx server is checked, and
+  :ref:`PMIx_server_finalize(3) <man3-PMIx_server_finalize>` waits for it. A
+  node-local file avoids this, as does a heartbeat.
 * **The alert describes the monitor that tripped.** Its source is the monitored
   process, and its info carries the ``PMIX_MONITOR_ID`` the request gave, if
   any, and the monitor's settings:
