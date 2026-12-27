@@ -5,25 +5,22 @@ on: [pull_request]
 permissions:
   contents: read
 
+# a new push to a pull request replaces the run of the one before it
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   macos:
+    # GitHub has few macOS machines to give out, and a job that waits too
+    # long for one is canceled. So this is one job, and it does only what
+    # depends on the system: the build with Apple's compiler and linker,
+    # and the tests of code that differs here, such as the credentials of
+    # a peer and the search for the process that holds a connection.
+    #
+    # What does not depend on the system is left to the ubuntu job: the
+    # in-tree build, the documentation, and --disable-visibility.
     runs-on: macos-latest
-    strategy:
-      matrix:
-        path: ['non-vpath', 'vpath']
-        sphinx: ['no-sphinx', 'sphinx']
-        # 'hidden' is what users get; 'visible' is --disable-visibility.
-        # test/ used to be built ONLY in the latter, so a default build
-        # never compiled test/unit at all -- that gate is gone (see
-        # test/Makefile.am) and both now run the suite. Keep both: the
-        # export rules are what the visible build actually checks.
-        visibility: ['hidden', 'visible']
-        exclude:
-          # visibility governs the C build and the docs axis does not
-          # touch it, so one visibility-disabled build per path is
-          # enough -- no need to pay for the sphinx cross as well
-          - visibility: 'visible'
-            sphinx: 'sphinx'
     steps:
     - name: Install dependencies
       run: brew install libevent hwloc autoconf automake libtool
@@ -31,53 +28,41 @@ jobs:
       uses: actions/checkout@v6
       with:
             submodules: recursive
-    - name: Build OpenPMIx
+    - name: Generate the build system
+      id: autogen
       run: |
         # Homebrew doesn't install Libevent's (or libev's) header or
         # library files into a default search location.  Shrug.  So
         # use pkg-config to get the location and explicitly pass it to
         # configure.
-        libevent_cppflags=$(pkg-config libevent --cflags)
-        libevent_ldflags=$(pkg-config libevent --libs | perl -pe 's/^.*(-L[^ ]+).*$/\1/')
+        echo "LIBEVENT_CPPFLAGS=$(pkg-config libevent --cflags)" >> $GITHUB_ENV
+        echo "LIBEVENT_LDFLAGS=$(pkg-config libevent --libs | perl -pe 's/^.*(-L[^ ]+).*$/\1/')" >> $GITHUB_ENV
 
         ./autogen.pl
-
-        sphinx=
-        if test "${{ matrix.sphinx }}" = sphinx; then
-            # The macos Github Action environment gets angry at us if
-            # we try to pip install into the global environment.  So
-            # make a virtual environment and install sphinx into that.
-            python -m venv venv
-            . ./venv/bin/activate
-            pip3 install -r docs/requirements.txt
-            sphinx=--enable-sphinx
-        fi
-
-        visibility=
-        if test "${{ matrix.visibility }}" = visible; then
-            visibility=--disable-visibility
-        fi
-
-        # the vpath builds support peers of earlier releases in both
-        # directions, so make check runs the TCP path; the others take
-        # the default - no support for earlier releases in either
-        # direction
-        c=./configure
-        if test "${{ matrix.path }}" = vpath; then
-            mkdir build
-            cd build
-            c="../configure --enable-legacy-peers"
-        fi
-
-        $c --prefix=${PWD}/install $sphinx $visibility \
-            CPPFLAGS=$libevent_cppflags \
-            LDFLAGS=$libevent_ldflags \
-            --enable-devel-check
+    # Both builds are vpath builds, as a source tree that has been
+    # configured itself cannot be used for one.
+    - name: Build and test OpenPMIx as configured by default
+      run: |
+        mkdir build
+        cd build
+        ../configure --prefix=${PWD}/install --enable-devel-check \
+            CPPFLAGS="$LIBEVENT_CPPFLAGS" LDFLAGS="$LIBEVENT_LDFLAGS"
         make -j
         make install
-        cd test
-        make check
-        cd ..
+        make -C test check
+        make uninstall
+    - name: Build and test OpenPMIx with support for earlier releases
+      # say how this one does whether or not the first one passed
+      if: ${{ !cancelled() && steps.autogen.outcome == 'success' }}
+      run: |
+        mkdir build-legacy
+        cd build-legacy
+        ../configure --prefix=${PWD}/install --enable-devel-check \
+            --enable-legacy-peers \
+            CPPFLAGS="$LIBEVENT_CPPFLAGS" LDFLAGS="$LIBEVENT_LDFLAGS"
+        make -j
+        make install
+        make -C test check
         make uninstall
     - name: Show the logs of the tests that failed
       if: failure()
@@ -98,7 +83,11 @@ jobs:
       matrix:
         path: ['non-vpath', 'vpath']
         sphinx: ['no-sphinx', 'sphinx']
-        # see the note on the macos job
+        # 'hidden' is what users get; 'visible' is --disable-visibility.
+        # test/ used to be built ONLY in the latter, so a default build
+        # never compiled test/unit at all -- that gate is gone (see
+        # test/Makefile.am) and both now run the suite. Keep both: the
+        # export rules are what the visible build actually checks.
         visibility: ['hidden', 'visible']
         exclude:
           # visibility governs the C build and the docs axis does not
