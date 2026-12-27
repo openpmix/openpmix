@@ -109,6 +109,8 @@ def _hdlr_settle(hdlrs:list, pending, rc):
         pending['refid'] = None
     if 0 > rc or pending['refid'] is not None:
         return
+    # the library gives out a refid again once it has dropped the last holder
+    _hdlr_drop(hdlrs, rc)
     hdlrs.append({'refid': rc, 'hdlr': pending['hdlr']})
 
 def _hdlr_drop(hdlrs:list, refid):
@@ -784,7 +786,9 @@ cdef object pmix_unload_darray(const pmix_data_array_t *array):
             n += 1
         return {'type': array[0].type, 'array': pylist}
     if PMIX_APP == array[0].type:
-        pmix_unload_apps(<pmix_app_t*> array[0].array, array[0].size, pylist)
+        rc = pmix_unload_apps(<pmix_app_t*> array[0].array, array[0].size, pylist)
+        if PMIX_SUCCESS != rc:
+            return None
         return {'type': array[0].type, 'array': pylist}
 
     esize = pmix_darray_esize(array[0].type)
@@ -2094,7 +2098,9 @@ cdef int pmix_unload_queries(const pmix_query_t *queries, size_t nqueries, ilist
         if NULL != queries[n].keys:
             pmix_unload_argv(queries[n].keys, keylist)
         if NULL != queries[n].qualifiers:
-            pmix_unload_info(queries[n].qualifiers, queries[n].nqual, qualist)
+            rc = pmix_unload_info(queries[n].qualifiers, queries[n].nqual, qualist)
+            if PMIX_SUCCESS != rc:
+                return rc
         query['keys']       = keylist
         query['qualifiers'] = qualist
         ilist.append(query)
@@ -2371,10 +2377,10 @@ cdef void pmix_free_apps(pmix_app_t *array, size_t sz):
 # Render an array of pmix_app_t into the list of app dicts that spawn()
 # takes, so a server's 'spawn' handler sees the apps in exactly the shape
 # a Python caller would have built them
-cdef void pmix_unload_apps(const pmix_app_t *apps, size_t napps, pyapps:list):
+cdef int pmix_unload_apps(const pmix_app_t *apps, size_t napps, pyapps:list):
     cdef size_t n = 0
     if NULL == apps:
-        return
+        return PMIX_SUCCESS
     while n < napps:
         myapp = {}
         # decode - str() of a C string yields the repr of a bytes object,
@@ -2395,10 +2401,13 @@ cdef void pmix_unload_apps(const pmix_app_t *apps, size_t napps, pyapps:list):
         # and took the whole upcall with it
         keyvals = []
         if NULL != apps[n].info and 0 < apps[n].ninfo:
-            pmix_unload_info(apps[n].info, apps[n].ninfo, keyvals)
+            rc = pmix_unload_info(apps[n].info, apps[n].ninfo, keyvals)
+            if PMIX_SUCCESS != rc:
+                return rc
         myapp['info'] = keyvals
         pyapps.append(myapp)
         n += 1
+    return PMIX_SUCCESS
 
 # Build a NULL-terminated argv from a Python list of strings. None or an
 # empty list leaves it NULL
