@@ -339,7 +339,10 @@ The following attributes are relevant to this operation:
 * ``PMIX_GROUP_FT_COLLECTIVE`` (bool) |mdash| if true, complete the construct on
   the surviving members when a required member is lost, delivering a
   ``PMIX_GROUP_MEMBER_FAILED`` event for each loss, instead of aborting the
-  operation (default: ``false``).
+  operation (default: ``false``). If every member on a node is lost before any
+  of them called, the server there has nothing to pass to its host, and the
+  construct may wait for that node. Give ``PMIX_TIMEOUT`` as well, to bound the
+  wait.
 * ``PMIX_GROUP_INFO`` (pmix_data_array_t\*) |mdash| an array of
   :ref:`pmix_info_t(5) <man5-pmix_info_t>` containing data that is to be shared
   across all members of the group during construction. When the array is passed

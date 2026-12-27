@@ -1267,7 +1267,8 @@ across `pmix_server_fence.c`, `pmix_server_connect.c` and
 `PMIX_LOCAL_PARTICIPANTS` in the info array: the procs whose calls are on
 `local_cbs` (for a group block, on each per-call tracker's), sorted, each
 once, and a namespace all of whose local procs called given once as
-`PMIX_RANK_LOCAL_PEERS`. It replaces any copy a caller sent, and goes
+`PMIX_RANK_LOCAL_PEERS` - all that `nlocalprocs` counts, which leaves out
+one already lost. It replaces any copy a caller sent, and goes
 ahead of the trailing seeded slots (`PMIX_SORTED_PROC_ARRAY`,
 `PMIX_LOCAL_COLLECTIVE_STATUS`) so those keep their places. A new upcall
 site must call it too. The other direction is
