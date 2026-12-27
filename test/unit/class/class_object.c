@@ -106,7 +106,9 @@ static void test_retain_release_multiple(void)
     PMIX_RETAIN(obj);
     report("double retain: refcount is 3", 3 == ((pmix_object_t *) obj)->obj_reference_count);
     PMIX_RELEASE(obj);
-    PMIX_RELEASE(obj);
+    if (NULL != obj) {
+        PMIX_RELEASE(obj);
+    }
     report("double release: refcount is 1",
            NULL != obj && 1 == ((pmix_object_t *) obj)->obj_reference_count);
     PMIX_RELEASE(obj);
