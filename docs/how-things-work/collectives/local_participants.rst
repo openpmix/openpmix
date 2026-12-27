@@ -44,8 +44,13 @@ took part.
   upcall: a host that carries the list off the node must carry the node
   with it. A whole-job collective therefore costs one entry per job per
   node, however many ranks a node holds. A namespace some of whose local
-  processes did not take part |mdash| a subset of a job, or a job that has
-  lost a process |mdash| is listed by rank.
+  processes did not take part is listed by rank.
+
+  A process that was lost is no longer counted as a local process of its
+  namespace. If the ones that are left all took part, they are given as
+  ``PMIX_RANK_LOCAL_PEERS`` too, and the entry does not say that one is
+  missing. A host that needs to know which one was lost has to use its own
+  record of the processes that have ended.
 
 * **Every form of the operation.** The bootstrap, follower and
   add-members forms of a group construct, which the server hands up one
