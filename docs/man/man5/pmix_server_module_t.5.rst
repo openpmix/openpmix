@@ -461,8 +461,9 @@ From v7.0 the library also supplies ``PMIX_LOCAL_PARTICIPANTS``
 (pmix_data_array_t*), an array of ``pmix_proc_t`` identifying the local processes
 that contributed to the collective: sorted, each process once, and a namespace
 all of whose processes on this node contributed given once with rank
-``PMIX_RANK_LOCAL_PEERS``. It may supply ``PMIX_SORTED_PROC_ARRAY`` (bool) to
-indicate that the array of participating processes has already been sorted into
+``PMIX_RANK_LOCAL_PEERS``. A process that was lost earlier is not counted among
+them, so that entry can stand for the processes that are left. It may supply
+``PMIX_SORTED_PROC_ARRAY`` (bool) to indicate that the array of participating processes has already been sorted into
 canonical order so the host need not sort it again. These attributes apply
 equally to the other collective module functions below (``connect``,
 ``disconnect``, and ``group``). See :ref:`collective-participants-label`.
