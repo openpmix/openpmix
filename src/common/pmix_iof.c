@@ -2957,12 +2957,14 @@ void pmix_iof_inherit_files(pmix_namespace_t *nptr, pmix_namespace_t *parent)
 
 /* The owner of a job can be learned after the job is registered, from its
  * first client. If it turns out not to be the owner of the files the job
- * inherited, the job goes without them */
+ * inherited, the job goes without them. One that is still not known when
+ * the job writes is taken to be our own user, here as when the files are
+ * opened - see output_perms() */
 static void check_inherited_files(pmix_namespace_t *nptr)
 {
     pmix_iof_perms_t op;
 
-    if (!nptr->iof_flags.files_inherited || PMIX_OWNER_UNKNOWN == nptr->access.source) {
+    if (!nptr->iof_flags.files_inherited) {
         return;
     }
     output_perms(nptr, &op);
