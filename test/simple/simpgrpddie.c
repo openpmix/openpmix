@@ -39,7 +39,7 @@
  * Without PMIX_GROUP_NOTIFY_TERMINATION the destruct would instead complete
  * with a degraded (lost-connection) status and no event - see group_destruct_die.
  *
- * See src/server/pmix_server_group.c (notify_local_members_of_loss,
+ * See src/server/pmix_server_group.c (notify_members_of_loss,
  * grp_notify_termination) and docs/how-things-work/collectives.
  */
 
