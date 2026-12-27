@@ -52,9 +52,12 @@
 /* The kernel interfaces pmix_util_getid_tcp() asks. Each platform has
  * its own, and none of them is portable: Linux answers through the
  * socket-diagnostics netlink family, with the text table in
- * /proc/net/tcp{,6} to fall back on, macOS through the pcblist64 sysctl
- * that netstat reads, and FreeBSD through its pcblist sysctl, whose
- * records have had their present shape since FreeBSD 12. */
+ * /proc/net/tcp{,6} to fall back on, and FreeBSD through its pcblist
+ * sysctl, whose records have had their present shape since FreeBSD 12.
+ * macOS has no table to ask: its pcblist64 sysctl, which netstat reads,
+ * lists a process that is not root only its own connections. There the
+ * peer's socket is found among the descriptors of the processes
+ * proc_pidinfo() may describe, and its owner is the process holding it. */
 #if defined(__linux__) && defined(HAVE_LINUX_NETLINK_H) && \
     defined(HAVE_LINUX_SOCK_DIAG_H) && defined(HAVE_LINUX_INET_DIAG_H)
 #    define PMIX_HAVE_SOCK_DIAG 1
@@ -70,17 +73,12 @@
 #else
 #    define PMIX_HAVE_PROC_NET_TCP 0
 #endif
-#if defined(__APPLE__) && defined(HAVE_SYS_SYSCTL_H)
-#    define PMIX_HAVE_PCBLIST64 1
-#    include <sys/socketvar.h>
-#    include <sys/sysctl.h>
-#    include <netinet/in_pcb.h>
-#    include <netinet/tcp.h>
-#    include <netinet/tcp_timer.h>
-#    include <netinet/tcp_var.h>
-#    include <netinet/tcp_fsm.h>
+#if defined(__APPLE__)
+#    define PMIX_HAVE_LIBPROC 1
+#    include <libproc.h>
+#    include <sys/proc_info.h>
 #else
-#    define PMIX_HAVE_PCBLIST64 0
+#    define PMIX_HAVE_LIBPROC 0
 #endif
 #if defined(__FreeBSD__) && defined(HAVE_SYS_SYSCTL_H) && defined(__FreeBSD_version) && \
     __FreeBSD_version >= 1200000
@@ -186,10 +184,11 @@ pmix_status_t pmix_util_getid(int sd, uid_t *uid, gid_t *gid)
  * A TCP socket carries no credentials of its own - SO_PEERCRED on one
  * answers with success and an overflow uid on Linux, and getpeereid()
  * refuses it outright - so the peer's identity has to be looked up
- * instead. The kernel records the uid that created every socket, and
- * the peer's socket is findable by the four values that identify the
- * connection: its own address and port, which are our peer address, and
- * its remote address and port, which are ours.
+ * instead. The kernel records the uid that created every socket (macOS
+ * does not show it to everyone - see lookup_libproc()), and the peer's
+ * socket is findable by the four values that identify the connection:
+ * its own address and port, which are our peer address, and its remote
+ * address and port, which are ours.
  *
  * Two rules apply to the entry that is used:
  *
@@ -510,7 +509,7 @@ static pmix_status_t lookup_proc_net(const tcp_tuple_t *t, uid_t *uid)
 }
 #endif /* PMIX_HAVE_PROC_NET_TCP */
 
-#if PMIX_HAVE_PCBLIST64 || PMIX_HAVE_XTCPCB
+#if PMIX_HAVE_XTCPCB
 /* read the whole of a pcblist sysctl into *bufp. The table can grow
  * between asking its size and reading it, so ask for headroom and try
  * again if that was not enough. A table that keeps outgrowing it is
@@ -545,73 +544,184 @@ static pmix_status_t read_pcblist(const char *name, char **bufp, size_t *lenp)
 }
 #endif
 
-#if PMIX_HAVE_PCBLIST64
-static bool pcb_matches(const struct xtcpcb64 *tp, const tcp_tuple_t *t)
+#if PMIX_HAVE_LIBPROC
+/* Whether a socket proc_pidfdinfo() describes is the far end of the
+ * connection: its own address and port are our peer's, its foreign ones
+ * ours */
+static bool fdinfo_matches(const struct socket_fdinfo *si, const tcp_tuple_t *t)
 {
-    const struct xinpcb64 *inp = &tp->xt_inpcb;
+    const struct in_sockinfo *in;
 
-    if (IPPROTO_TCP != inp->xi_socket.xso_protocol ||
-        TCPS_ESTABLISHED != tp->t_state ||
-        inp->inp_lport != t->peer_port || inp->inp_fport != t->local_port) {
+    if (SOCKINFO_TCP != si->psi.soi_kind ||
+        TSI_S_ESTABLISHED != si->psi.soi_proto.pri_tcp.tcpsi_state) {
         return false;
     }
-    /* an IPv6 socket connected over IPv4 is flagged IPv4, and keeps the
-     * addresses where an IPv4 one does */
-    if (INP_IPV4 & inp->inp_vflag) {
-        return AF_INET == t->family &&
-               inp->inp_dependladdr.inp46_local.ia46_addr4.s_addr == t->peer4.s_addr &&
-               inp->inp_dependfaddr.inp46_foreign.ia46_addr4.s_addr == t->local4.s_addr;
+    in = &si->psi.soi_proto.pri_tcp.tcpsi_ini;
+    if ((uint16_t) in->insi_lport != t->peer_port || (uint16_t) in->insi_fport != t->local_port) {
+        return false;
     }
-    if (INP_IPV6 & inp->inp_vflag) {
-        return 0 == memcmp(&inp->inp_dependladdr.inp6_local, &t->peer6, sizeof(t->peer6)) &&
-               0 == memcmp(&inp->inp_dependfaddr.inp6_foreign, &t->local6, sizeof(t->local6));
+    /* an IPv6 socket connected over IPv4 is flagged IPv4, and keeps its
+     * addresses where an IPv4 one does */
+    if (INI_IPV4 & in->insi_vflag) {
+        return AF_INET == t->family &&
+               in->insi_laddr.ina_46.i46a_addr4.s_addr == t->peer4.s_addr &&
+               in->insi_faddr.ina_46.i46a_addr4.s_addr == t->local4.s_addr;
+    }
+    if (INI_IPV6 & in->insi_vflag) {
+        return 0 == memcmp(&in->insi_laddr.ina_6, &t->peer6, sizeof(t->peer6)) &&
+               0 == memcmp(&in->insi_faddr.ina_6, &t->local6, sizeof(t->local6));
     }
     return false;
 }
 
-static pmix_status_t lookup_pcblist64(const tcp_tuple_t *t, uid_t *uid)
+/* Whether `pid` holds the far end of the connection: SUCCESS, NOT_FOUND,
+ * or NO_PERMISSIONS when its descriptors cannot be listed - another
+ * user's process, to one that is not root */
+static pmix_status_t pid_holds_tuple(pid_t pid, const tcp_tuple_t *t)
 {
-    struct xinpgen gen;
-    struct xtcpcb64 tp;
-    uint32_t reclen;
-    size_t len = 0, off;
-    char *buf = NULL;
-    pmix_status_t rc;
+    struct proc_fdinfo *fds;
+    struct socket_fdinfo si;
+    int size, n, nfds;
+    pmix_status_t rc = PMIX_ERR_NOT_FOUND;
 
-    rc = read_pcblist("net.inet.tcp.pcblist64", &buf, &len);
-    if (PMIX_SUCCESS != rc) {
-        return rc;
+    /* a process with no descriptors answers 0 and leaves errno alone */
+    errno = 0;
+    size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
+    if (0 >= size) {
+        return (EPERM == errno || EACCES == errno) ? PMIX_ERR_NO_PERMISSIONS
+                                                   : PMIX_ERR_NOT_FOUND;
     }
-    rc = PMIX_ERR_NOT_FOUND;
-
-    /* a leading xinpgen, one xtcpcb64 per connection, and a trailing
-     * xinpgen - each opening with its own length. Copy each record out
-     * rather than cast into the buffer: nothing promises its alignment */
-    if (len < sizeof(gen)) {
-        free(buf);
-        return PMIX_ERR_NOT_SUPPORTED;
+    /* room for descriptors opened since */
+    size += 32 * (int) sizeof(struct proc_fdinfo);
+    fds = (struct proc_fdinfo *) malloc((size_t) size);
+    if (NULL == fds) {
+        return PMIX_ERR_NOMEM;
     }
-    memcpy(&gen, buf, sizeof(gen));
-    for (off = gen.xig_len; off + sizeof(reclen) <= len; off += reclen) {
-        memcpy(&reclen, buf + off, sizeof(reclen));
-        if (reclen <= sizeof(struct xinpgen)) {
-            break; /* the trailer */
+    errno = 0;
+    size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, size);
+    if (0 >= size) {
+        free(fds);
+        return (EPERM == errno || EACCES == errno) ? PMIX_ERR_NO_PERMISSIONS
+                                                   : PMIX_ERR_NOT_FOUND;
+    }
+    nfds = size / (int) sizeof(struct proc_fdinfo);
+    for (n = 0; n < nfds; n++) {
+        if (PROX_FDTYPE_SOCKET != fds[n].proc_fdtype) {
+            continue;
         }
-        if (reclen < sizeof(tp) || off + reclen > len) {
-            rc = PMIX_ERR_NOT_SUPPORTED; /* not a layout we understand */
-            break;
+        if ((int) sizeof(si) != proc_pidfdinfo(pid, fds[n].proc_fd, PROC_PIDFDSOCKETINFO, &si,
+                                               (int) sizeof(si))) {
+            continue;
         }
-        memcpy(&tp, buf + off, sizeof(tp));
-        if (pcb_matches(&tp, t)) {
-            *uid = tp.xt_inpcb.xi_socket.so_uid;
+        if (fdinfo_matches(&si, t)) {
             rc = PMIX_SUCCESS;
             break;
         }
     }
-    free(buf);
+    free(fds);
     return rc;
 }
-#endif /* PMIX_HAVE_PCBLIST64 */
+
+/* The pids proc_listpids() gives for `type` and `typeinfo`, in an array
+ * the caller frees. The list can grow between asking its size and
+ * reading it, so ask for some headroom */
+static pmix_status_t list_pids(uint32_t type, uint32_t typeinfo, pid_t **pids, int *npids)
+{
+    int size;
+
+    *pids = NULL;
+    *npids = 0;
+    size = proc_listpids(type, typeinfo, NULL, 0);
+    if (0 >= size) {
+        return PMIX_ERR_NOT_SUPPORTED;
+    }
+    size += 64 * (int) sizeof(pid_t);
+    *pids = (pid_t *) malloc((size_t) size);
+    if (NULL == *pids) {
+        return PMIX_ERR_NOMEM;
+    }
+    size = proc_listpids(type, typeinfo, *pids, size);
+    if (0 >= size) {
+        free(*pids);
+        *pids = NULL;
+        return PMIX_ERR_NOT_SUPPORTED;
+    }
+    *npids = size / (int) sizeof(pid_t);
+    return PMIX_SUCCESS;
+}
+
+/* The owner of the connection's far end: the user the process holding
+ * it runs as. The pcblist64 sysctl names the uid that created a socket,
+ * but lists a process that is not root only its own sockets, and
+ * proc_pidfdinfo() gives a socket's vst_uid as 0. So every process this
+ * one may describe is searched, which is its own user's unless it runs
+ * as root. A socket held by processes of more than one user - one passed
+ * to another through a local socket, say - names none of them. */
+static pmix_status_t lookup_libproc(const tcp_tuple_t *t, uid_t *uid)
+{
+    struct proc_bsdshortinfo bsd;
+    pid_t *pids;
+    int n, npids;
+    uid_t found = (uid_t) -1;
+    bool denied = false, held = false;
+    pmix_status_t rc;
+
+    rc = list_pids(PROC_ALL_PIDS, 0, &pids, &npids);
+    if (PMIX_SUCCESS != rc) {
+        return rc;
+    }
+    for (n = 0; n < npids; n++) {
+        if (0 >= pids[n]) {
+            continue;
+        }
+        rc = pid_holds_tuple(pids[n], t);
+        if (PMIX_ERR_NOMEM == rc) {
+            free(pids);
+            return rc;
+        }
+        if (PMIX_ERR_NO_PERMISSIONS == rc) {
+            denied = true;
+            continue;
+        }
+        if (PMIX_SUCCESS != rc) {
+            continue;
+        }
+        if ((int) sizeof(bsd) != proc_pidinfo(pids[n], PROC_PIDT_SHORTBSDINFO, 0, &bsd,
+                                              (int) sizeof(bsd))) {
+            continue; /* it has gone since */
+        }
+        if (bsd.pbsi_uid != bsd.pbsi_ruid) {
+            /* a set-user-id program, which runs as a user other than the
+             * one that started it: the socket it holds may be anyone's, so
+             * it names no owner */
+            free(pids);
+            pmix_output_verbose(2, pmix_globals.debug_output,
+                                "getid: a set-user-id process holds the socket of the tcp peer");
+            return PMIX_ERR_NOT_FOUND;
+        }
+        if (held && found != bsd.pbsi_uid) {
+            free(pids);
+            pmix_output_verbose(2, pmix_globals.debug_output,
+                                "getid: processes of more than one user hold the socket of "
+                                "the tcp peer");
+            return PMIX_ERR_NOT_FOUND;
+        }
+        found = bsd.pbsi_uid;
+        held = true;
+    }
+    free(pids);
+    if (!held) {
+        if (denied) {
+            pmix_output_verbose(2, pmix_globals.debug_output,
+                                "getid: no process this one may describe holds the socket of "
+                                "the tcp peer");
+        }
+        return PMIX_ERR_NOT_FOUND;
+    }
+    *uid = found;
+    return PMIX_SUCCESS;
+}
+#endif /* PMIX_HAVE_LIBPROC */
 
 #if PMIX_HAVE_XTCPCB
 static bool xtcpcb_matches(const struct xtcpcb *tp, const tcp_tuple_t *t)
@@ -651,10 +761,10 @@ static pmix_status_t lookup_xtcpcb(const tcp_tuple_t *t, uid_t *uid)
     }
     rc = PMIX_ERR_NOT_FOUND;
 
-    /* the same framing as macOS - a leading xinpgen, one xtcpcb per
-     * connection, a trailing xinpgen - but each record opens with a
-     * 64-bit length. Copied out for the same reason: no alignment is
-     * promised. A non-root reader is shown every user's connections
+    /* a leading xinpgen, one xtcpcb per connection, and a trailing
+     * xinpgen - each record opening with its own 64-bit length. Copy each
+     * record out rather than cast into the buffer: nothing promises its
+     * alignment. A non-root reader is shown every user's connections
      * unless security.bsd.see_other_uids is off, and then another
      * user's peer is not found */
     if (len < sizeof(gen)) {
@@ -710,8 +820,8 @@ pmix_status_t pmix_util_getid_tcp(int sd, uid_t *uid)
     }
 #elif PMIX_HAVE_PROC_NET_TCP
     rc = lookup_proc_net(&t, &owner);
-#elif PMIX_HAVE_PCBLIST64
-    rc = lookup_pcblist64(&t, &owner);
+#elif PMIX_HAVE_LIBPROC
+    rc = lookup_libproc(&t, &owner);
 #elif PMIX_HAVE_XTCPCB
     rc = lookup_xtcpcb(&t, &owner);
 #else

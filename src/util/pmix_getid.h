@@ -40,12 +40,20 @@ PMIX_EXPORT pmix_status_t pmix_util_getid(int sd, uid_t *uid, gid_t *gid);
  * so it is the uid that created the peer's socket - not anything the
  * peer said. The kernel does not record a group, so none is returned.
  *
+ * macOS shows a process that is not root only its own connections in
+ * that table. There the peer's socket is found instead among the
+ * descriptors of the processes this one may describe - its own user's,
+ * or every one as root - and the uid is the one its holder runs as.
+ *
  * Returns:
  *   PMIX_SUCCESS            *uid holds the owner
  *   PMIX_ERR_NOT_FOUND      no established connection with that address
  *                           pair exists in this host's table - the peer is
  *                           on another host or in another network
- *                           namespace, or has already gone away
+ *                           namespace, or has already gone away. On macOS
+ *                           also: no process this one may describe holds
+ *                           it, the holder runs set-user-id, or processes
+ *                           of more than one user hold it
  *   PMIX_ERR_NOT_SUPPORTED  this platform offers no way to ask
  *   PMIX_ERR_OUT_OF_RESOURCE  it does, but this process could not ask it
  *                           now - it is out of descriptors or memory, or
