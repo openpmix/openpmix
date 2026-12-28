@@ -788,13 +788,19 @@ static bool library_path(char *path, size_t len)
     return found;
 #elif defined(HAVE_DLFCN_H) && defined(HAVE_DLADDR)
     Dl_info info;
+    char *real;
+    bool found = false;
 
     if (0 == dladdr((const void *) (uintptr_t) &pmix_util_keyval_parse, &info) ||
-        NULL == info.dli_fname || NULL == realpath(info.dli_fname, path)) {
+        NULL == info.dli_fname || NULL == (real = realpath(info.dli_fname, NULL))) {
         return false;
     }
-    (void) len;
-    return true;
+    if (len > strlen(real)) {
+        strcpy(path, real);
+        found = true;
+    }
+    free(real);
+    return found;
 #else
     (void) path;
     (void) len;
@@ -812,7 +818,7 @@ static bool library_path(char *path, size_t len)
  */
 static void test_code_owner_files(void)
 {
-    char lib[PATH_MAX], base[] = "/tmp/pmix_keyval_owner_XXXXXX";
+    char lib[PMIX_PATH_MAX], base[] = "/tmp/pmix_keyval_owner_XXXXXX";
     char dir[600], f[700];
     struct stat st;
     char *slash;
