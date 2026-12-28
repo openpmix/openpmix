@@ -153,8 +153,10 @@ server takes them
 only when PMIx was configured with ``--enable-legacy-clients`` *and* the
 site or host turns the support on (``ptl_base_legacy_clients``, or the
 host's ``PMIX_SERVER_LEGACY_PEERS``). Even then it listens on loopback
-only. Without both, those clients and tools are refused. An older
-client then runs as a singleton: alone, and unaware of its job.
+only. Without both, those clients and tools are refused. ``PMIx_Init``
+then returns an error in an older client, and what the client does is up
+to whatever called it: an Open MPI process runs as a singleton, alone and
+unaware of its job.
 
 **v7 clients and tools need a build option to reach an earlier
 server.** A v7 process connects to a server of v3.2 through v6.x - an

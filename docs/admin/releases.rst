@@ -74,10 +74,12 @@ both of these hold:**
   it (a parameter file, or their environment), or the host's
   ``PMIX_SERVER_LEGACY_PEERS`` attribute.
 
-Without them, such a client does not connect. It runs as a
-*singleton* - a process on its own, unaware of the rest of its job -
-after printing one error line. An application in a container built
-with an older PMIx release behaves this way under a default v7
+Without them, such a client does not connect, and its ``PMIx_Init``
+returns an error - ``PMIX_ERR_UNREACH``, for PMIx v4.x through v6.x. What
+happens then is up to the library or program that made the call. Open MPI
+runs the process as a *singleton* - a process on its own, unaware of the
+rest of its job; another library may stop. An application in a container
+built with an older PMIx release meets this under a default v7
 server. Either set the server up to take earlier releases, or update
 the PMIx library in the container.
 

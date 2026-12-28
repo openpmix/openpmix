@@ -91,9 +91,11 @@ started with (see "Clients and Tools of Earlier Releases" in
    :ref:`label-settings-matrix-legacy`.
 
 **What users see without it.** Each process of an older application -
-a container with PMIx v5 inside, for example - prints one error line
-and runs as a singleton, unaware of its job. The job does not fail; it
-just does not work as a job.
+a container with PMIx v5 inside, for example - prints one error line,
+and its ``PMIx_Init`` returns ``PMIX_ERR_UNREACH``. What happens then is
+up to the library that called it. Open MPI runs each process as a
+singleton, unaware of its job: the job does not fail, it just does not
+work as a job. Another library may stop with an error.
 
 **What to do.** Decide whether your systems run containers or
 applications with an older PMIx inside. If they do, build PMIx with

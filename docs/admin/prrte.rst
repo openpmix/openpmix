@@ -82,8 +82,10 @@ Applications are not affected:
   PRRTE v5 - **only if that server takes clients of earlier
   releases.** That needs a PMIx configured ``--enable-legacy-clients``
   (off by default), and the ``ptl_base_legacy_clients`` MCA parameter
-  set to ``true`` where PRRTE's daemons read it. Otherwise each
-  process of the application runs as a singleton. See
+  set to ``true`` where PRRTE's daemons read it. Otherwise ``PMIx_Init``
+  returns ``PMIX_ERR_UNREACH`` in each process of the application, and
+  what follows is up to its caller: Open MPI, for one, runs each process
+  as a singleton. See
   :ref:`label-sysadmin-releases`.
 
 

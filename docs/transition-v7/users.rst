@@ -85,12 +85,14 @@ set it up to. By default it does not. (An application *built* against
 an earlier release but running with the v7 library is not affected:
 see `Applications built with an earlier PMIx`_.)
 
-**What you see.** When the server does not take it, each process of
-the older application starts as a *singleton*. It prints one error
-line, then runs alone: it does not know about the other processes in
-its job. An MPI program, for example, runs as many independent
-one-process jobs. Nothing else fails, so the job can look as if it is
-working.
+**What you see.** That depends on the library the application uses. When
+the server does not take it, PMIx reports an error to that library in
+each process, and the library decides what to do. Open MPI starts each
+process as a *singleton*: it runs alone, and does not know about the
+other processes in its job, so the program runs as many independent
+one-process jobs. Beyond an error line from each process, nothing else
+fails, and the job can look as if it is working. Another library may stop
+the application with an error instead.
 
 **What to do.**
 
