@@ -96,8 +96,11 @@ Initialization
 token, and the others that describe the process to PMIx are removed
 from the environment by ``PMIx_Init``.
 
-* If you need them, read them before ``PMIx_Init``, or ask PMIx with
-  ``PMIx_Get`` afterwards.
+* For the namespace and rank, use the ones ``PMIx_Init`` returns in its
+  first argument. Later, ``PMIx_Get`` of ``PMIX_PROCID`` with a ``NULL``
+  ``proc`` returns both. (Asking for ``PMIX_RANK`` of your own namespace
+  and rank does not work: see :ref:`PMIx_Get(3) <man3-PMIx_Get>`.)
+* If you need any of the others, read them before ``PMIx_Init``.
 * Copies a language runtime made earlier - Python's ``os.environ``,
   say - are not changed, except by PMIx's own bindings.
 
