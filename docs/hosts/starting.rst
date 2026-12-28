@@ -114,9 +114,10 @@ Three things, and the host controls only one:
 
 The attribute overrides the site's parameter in both directions. A host
 that passes it false turns the support off even where the site asked
-for it; a host that passes it true in a build without the support fails
-``PMIx_server_init``. A host that does not need to decide should not
-pass it, and should say in its own documentation that the site's
+for it. A host that passes it true in a build without the support still
+starts, and takes no processes of earlier releases; the server says so at
+``ptl_base_verbose`` level 1. A host that does not need to decide should
+not pass it, and should say in its own documentation that the site's
 parameter applies. PRRTE passes nothing.
 
 Without all three, a client of an earlier release - an Open MPI 5

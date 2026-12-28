@@ -54,8 +54,8 @@ Scope and Roles
 * The **server** is the sole writer. It creates each segment, allocates
   the structures in it, fills them, and only then makes it readable.
 * A **client** is a reader. It maps segments its server describes to it
-  and reads them; its mapping of the data region is made read-only by
-  the MMU, so this is enforced rather than assumed.
+  and reads them; it maps the whole segment read-only, so this is
+  enforced by the MMU rather than assumed.
 * A PMIx server is also a client of itself — ``pmix_globals.mypeer`` has
   its own datastore module — but that module is pinned to ``hash``, so a
   server's *own* ``PMIx_Put``/``PMIx_Get`` traffic does not go through
@@ -650,16 +650,17 @@ nothing refused and the realm answers locally again.
 Clients are read-only, and the MMU enforces it
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-As the last step of attaching, a client calls
-``pmix_shmem_segment_protect_data()`` and drops write access to the data
-region. A client-side write is then a SIGSEGV on the instruction that
-did it, rather than corruption some *other* process trips over later.
+A client maps the whole segment read-only, its header page included,
+from the read-only descriptor it was handed. A client-side write is then
+a SIGSEGV on the instruction that did it, rather than corruption some
+*other* process trips over later. The client cannot make the mapping
+writable either: the segment is sealed (see `Anatomy of a Segment`_).
 
-The internal header stays writable on purpose: it holds the reference
-count that attach and detach maintain, and a reader that could not write
-it could not let go of the segment. That is why the protection starts at
-the data region, a page-aligned header into the mapping — and why the
-geometry lives in ``pmix_shmem.c`` rather than at the call site.
+Nothing needs the header to be writable. It once held a reference count
+that readers maintained; that field is unused now. As the last step of
+attaching, a client still calls ``pmix_shmem_segment_protect_data()``,
+which makes the data region read-only. For a mapping that is read-only
+already, it changes nothing.
 
 Getting here required removing two writes a reader was making: a
 hash-table lookup that recorded the table's key type, and the job

@@ -1,11 +1,8 @@
 Access control by user and group
 ================================
 
-.. note:: This is a **plan**. It describes the access model PMIx is
-          moving to, and the order in which the pieces are being
-          implemented. The `Status`_ section at the end says which
-          parts are in place today. Anything not yet implemented
-          behaves as it did before this work began.
+.. note:: Everything this page describes is in place. The `Status`_
+          section at the end lists the phases it was implemented in.
 
 This page is for two audiences:
 
@@ -341,7 +338,7 @@ data**, because that server has the job's permissions:
   a client's cache, and to query and resolve answered from the copy.
 
 A host that still uses ``PMIx_server_dmodex_request`` passes no
-requester identity, and the holding server answers as it does today.
+requester identity, and the holding server answers without a check.
 The capability flag ``PMIX_CAP_DMODEX_REQUEST2`` tells a host that the
 library provides ``PMIx_server_dmodex_request2``.
 

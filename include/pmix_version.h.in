@@ -280,8 +280,8 @@
  * the pull; what arrives meanwhile is held and delivered once it does. */
 #define PMIX_CAP_IOF_PULL_APPROVAL 48
 
-/* PMIx_Put refuses, with PMIX_ERR_BAD_PARAM, a key beginning with the
- * reserved "pmix" prefix. */
+/* PMIx_Put drops a value whose key begins with the reserved "pmix"
+ * prefix, and returns PMIX_SUCCESS: it is neither stored nor sent. */
 #define PMIX_CAP_PUT_RESERVED_KEYS 49
 
 /* Clients and tools of this release connect to a server on their own
