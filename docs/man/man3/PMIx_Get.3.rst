@@ -548,7 +548,9 @@ typically via a :ref:`PMIx_Fence(3) <man3-PMIx_Fence>` |mdash| unless the
 **Qualified values.** When a key was posted together with qualifiers (using the
 ``PMIX_QUALIFIED_VALUE`` key to :ref:`PMIx_Put(3) <man3-PMIx_Put>`), supply the
 desired qualifiers in the ``info`` array to select among the values stored under
-that key. ``PMIx_Get`` returns the primary value of the matching entry; the
+that key. Give all of the qualifiers that the value was posted with: a value posted
+with others as well also matches if there is none with exactly those given.
+``PMIx_Get`` returns the primary value of the matching entry; the
 qualifiers themselves are used only for matching and are not returned.
 
 **A key that was there can go away.** Published data used only to

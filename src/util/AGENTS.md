@@ -526,7 +526,10 @@ are in a pointer array, and finding one there means looking at each. From
 64 values up, `pmix_hash.c` keeps an index beside the array - chains by key
 number and qualifiers, in `key_index_t` - and finds a value through that.
 It gives the same answer as the walk: the lowest slot whose key and
-qualifiers match (`find_value()`). What to know when changing it:
+qualifiers match (`find_value()`). A store, a move and a removal act on the
+value with exactly the given qualifiers; a fetch takes that one if there is
+one, and otherwise a value that has others as well. What to know when
+changing it:
 
 - It is on this process's own heap and never in a segment, so the layout
   other processes read is what it was, and a reader walks as before. A

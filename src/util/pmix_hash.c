@@ -960,8 +960,9 @@ pmix_status_t pmix_hash_store(pmix_hash_table_t *table,
         return PMIX_ERR_NOMEM;
     }
 
-    /* see if we already have this key-value */
-    hv = lookup_keyval(proc_data, kid, qualifiers, nquals, keyindex);
+    /* see if we already have this key-value: this key with these
+     * qualifiers and no others, as any other is another value */
+    hv = lookup_exact(proc_data, kid, qualifiers, nquals, keyindex, &idx);
     if (NULL != hv) {
         if (PMIX_UNLIKELY(9 < pmix_output_get_verbosity(pmix_gds_base_framework.framework_output))) {
             // Note that this doesn't have to use a TMA because it is just a
@@ -1770,10 +1771,11 @@ static pmix_dstor_t *find_value(pmix_proc_data_t *proc_data, uint32_t kid,
 }
 
 /* The entry stored under exactly this key and these qualifiers - the
- * same number of them, each equal. lookup_keyval() takes any entry whose
- * qualifiers include the ones asked for, which is right for a read and
- * wrong for removing or moving one value: K{a} would act on K{a,b}. Only
- * entries marked as qualifiers count. Sets *slot to its index. */
+ * same number of them, each equal. If there is none, lookup_keyval() takes
+ * an entry whose qualifiers include the ones asked for, which is right for
+ * a read and wrong for storing, removing or moving one value: K{a} would
+ * act on K{a,b}. Only entries marked as qualifiers count. Sets *slot to its
+ * index. */
 static pmix_dstor_t *lookup_exact(pmix_proc_data_t *proc_data, uint32_t kid,
                                   pmix_info_t *qualifiers, size_t nquals,
                                   pmix_keyindex_t *keyindex, int *slot)
@@ -1878,10 +1880,16 @@ static pmix_dstor_t *lookup_keyval(pmix_proc_data_t *proc_data, uint32_t kid,
                                    pmix_info_t *qualifiers, size_t nquals,
                                    pmix_keyindex_t *kidx)
 {
+    pmix_keyindex_t *const keyindex = get_keyindex_ptr(kidx);
+    pmix_dstor_t *d;
     int slot;
 
-    return find_value(proc_data, kid, qualifiers, nquals, get_keyindex_ptr(kidx), false,
-                      &slot);
+    /* the one with just these qualifiers, if there is one */
+    d = find_value(proc_data, kid, qualifiers, nquals, keyindex, true, &slot);
+    if (NULL == d && 0 < nquals) {
+        d = find_value(proc_data, kid, qualifiers, nquals, keyindex, false, &slot);
+    }
+    return d;
 }
 
 /**
