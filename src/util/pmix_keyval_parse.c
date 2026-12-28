@@ -828,23 +828,16 @@ static void find_code_owners(void)
 #elif defined(HAVE_DLFCN_H) && defined(HAVE_DLADDR)
     {
         Dl_info info;
+        char *real;
 
         if (0 != dladdr((const void *) &code_owners_marker, &info) &&
             NULL != info.dli_fname && '/' == info.dli_fname[0]) {
             add_path_owners(info.dli_fname);
-#ifdef PATH_MAX
-            char real[PATH_MAX];
-            if (NULL != realpath(info.dli_fname, real)) {
-                add_path_owners(real);
-            }
-#else
-            char *real;
             real = realpath(info.dli_fname, NULL);
             if (NULL != real) {
                 add_path_owners(real);
                 free(real);
             }
-#endif
         }
     }
 #endif
@@ -916,7 +909,7 @@ static const char *directory_unsound(const char *path)
 static const char *paramfile_unsound(int fd, const char *path)
 {
     struct stat st;
-    char real[PMIX_PATH_MAX];
+    char *real;
     const char *why;
 
     if (0 != fstat(fd, &st)) {
@@ -933,20 +926,20 @@ static const char *paramfile_unsound(int fd, const char *path)
     }
     /* reached through a link: the directory of what it names, too */
     if (0 == lstat(path, &st) && S_ISLNK(st.st_mode)) {
-        if (NULL == realpath(path, real)) {
+        real = realpath(path, NULL);
+        if (NULL == real) {
             return "the file it links to could not be checked";
         }
-        if (NULL != (why = directory_unsound(real))) {
-            return why;
-        }
+        why = directory_unsound(real);
+        free(real);
     }
-    return NULL;
+    return why;
 }
 
 const char *pmix_util_plugin_dir_unsound(const char *dir)
 {
     struct stat st;
-    char real[PMIX_PATH_MAX];
+    char *real;
     const char *why;
 
     if (0 != stat(dir, &st)) {
@@ -962,8 +955,9 @@ const char *pmix_util_plugin_dir_unsound(const char *dir)
         why = directory_unsound(dir);
     }
     if (NULL == why) {
-        why = (NULL == realpath(dir, real)) ? "it could not be checked"
-                                            : directory_unsound(real);
+        real = realpath(dir, NULL);
+        why = (NULL == real) ? "it could not be checked" : directory_unsound(real);
+        free(real);
     }
     pmix_mutex_unlock(&keyval_mutex);
     return why;
