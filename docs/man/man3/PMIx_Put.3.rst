@@ -180,6 +180,9 @@ remaining elements are the qualifier key-value pairs. The primary key must not
 use the reserved ``"pmix"`` prefix; a qualifier's key may. The stored value is later
 obtained with :ref:`PMIx_Get(3) <man3-PMIx_Get>` by supplying the matching
 qualifiers, allowing several distinct values to be posted under the same key.
+A value replaces an earlier one only if both the key and all of the qualifiers are
+the same: a value posted with one qualifier is not the value posted with that
+qualifier and another.
 
 
 .. include:: /man/no-blocking-in-progress-thread.rst
