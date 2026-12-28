@@ -2157,7 +2157,7 @@ static void test_mac_names(const char *dir)
     pmix_device_distance_t *dist = NULL;
     size_t ndevs = 0, ndist = 0, i;
     const char *macs[] = {"00:0a:f7:11:00:00", "00:0A:F7:11:00:00"};
-    char path[PATH_MAX];
+    char path[PMIX_PATH_MAX];
     pmix_status_t rc;
 
     /* an Ethernet MAC, in either case, names its port's function */
