@@ -80,7 +80,8 @@ Starting the server
   ``--enable-legacy-clients`` (``PMIX_CAP_LEGACY_CLIENTS`` is then
   defined in ``pmix_version.h``); the site's
   ``ptl_base_legacy_clients`` does the same when the host does not say. Without either, they are
-  refused, and an older client runs as a singleton. Passing the
+  refused: ``PMIx_Init`` returns an error in an older client, whose caller
+  decides what to do about it. Passing the
   attribute false overrides the site, so a host that has no reason to
   decide should not pass it. Passing it true is safe in a build without
   the support: the server starts and takes no older clients, saying so

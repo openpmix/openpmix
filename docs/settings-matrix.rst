@@ -79,8 +79,11 @@ should. The sections after this one give the full tables.
        ``PMIX_SERVER_LEGACY_PEERS`` is set
      - the server has no TCP listener, and its environment and
        rendezvous files name only its local socket. A client of a
-       release before v7.0 cannot use that address and runs as a
-       singleton; a tool of such a release cannot connect.
+       release before v7.0 cannot use that address, and its
+       ``PMIx_Init`` returns an error, on which Open MPI, for one, runs
+       each process as a singleton (see :ref:`clients of earlier releases
+       <label-conn-earlier-clients>`). A tool of such a release cannot
+       connect.
      - Set ``ptl_base_legacy_clients = true`` where the host's daemons
        read it, or have the host pass ``PMIX_SERVER_LEGACY_PEERS``.
    * - PMIx is configured *without* ``--enable-legacy-clients`` (the
@@ -227,8 +230,10 @@ A server taking clients and tools of earlier releases
      - The server
    * - default (no ``--enable-legacy-clients``)
      - nothing set
-     - Has no TCP listener. Clients of earlier releases run as
-       singletons; tools of earlier releases cannot connect.
+     - Has no TCP listener. Clients and tools of earlier releases
+       cannot connect. What a client then does is up to whatever called
+       ``PMIx_Init`` in it: see :ref:`clients of earlier releases
+       <label-conn-earlier-clients>`.
    * - default
      - ``ptl_base_legacy_clients`` true, and the host passes no
        ``PMIX_SERVER_LEGACY_PEERS``

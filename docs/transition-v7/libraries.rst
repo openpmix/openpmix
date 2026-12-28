@@ -78,10 +78,13 @@ Initialization
 
 **Failures are more precise.**
 
-* ``PMIX_ERR_UNREACH`` - run as a singleton - now means only that no
-  server was described to the process.
+* ``PMIX_ERR_UNREACH`` now means only that no server was described to the
+  process, and none was found. PMIx is initialized, and can be used
+  without a server; whether to go on as a singleton is the caller's
+  choice.
 * A server that was described but cannot be reached gives
-  ``PMIX_ERR_COMM_FAILURE``. v5.0 became a singleton silently.
+  ``PMIX_ERR_COMM_FAILURE``, and PMIx is not initialized. PMIx v5.0
+  returned ``PMIX_ERR_UNREACH`` for this too.
 * New codes: ``PMIX_ERR_EXISTS`` (the rank is already connected),
   ``PMIX_ERR_OUTDATED`` (the server is older than v3.2),
   ``PMIX_ERR_LOCAL_URI_REQUIRED`` (the process was given a TCP address
@@ -124,9 +127,11 @@ Running under a server of a different release
   legacy clients. This is about the library the process loads, not the
   one it was built against: a program built against v5 that loads the
   v7 library needs nothing.
-  Otherwise every process starts as a singleton: ``PMIx_Init`` reports
-  one error, and the process runs alone. Sites choose whether to take
-  them; see :doc:`admins`.
+  Otherwise ``PMIx_Init`` returns an error in every process -
+  ``PMIX_ERR_UNREACH``, for PMIx v4.x through v6.x - and your library
+  decides what to do. One that takes it to mean "singleton", as Open MPI
+  does, runs each process of the job alone. Sites choose whether to take
+  such clients; see :doc:`admins`.
 * **Open MPI singletons that spawn.** A singleton that calls
   ``MPI_Comm_spawn`` starts a ``prte`` and reads its address from a
   pipe. A v7 ``prte`` that takes legacy clients writes two addresses

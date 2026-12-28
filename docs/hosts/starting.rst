@@ -120,9 +120,10 @@ starts, and takes no processes of earlier releases; the server says so at
 not pass it, and should say in its own documentation that the site's
 parameter applies. PRRTE passes nothing.
 
-Without all three, a client of an earlier release - an Open MPI 5
-process, say - runs as a singleton, and a tool of an earlier release
-cannot connect. See :ref:`clients of earlier releases
+Without all three, clients and tools of earlier releases cannot connect.
+``PMIx_Init`` returns an error in such a client, and what the process
+does then is up to the caller: an Open MPI 5 process, say, runs as a
+singleton. See :ref:`clients of earlier releases
 <label-conn-earlier-clients>`.
 
 

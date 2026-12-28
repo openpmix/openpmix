@@ -154,10 +154,14 @@ host that asks for connections from other hosts
    of earlier releases. Such a client - an Open MPI 5 process, say, with
    its bundled PMIx v5.0 - is given only the local socket's URI, which it
    cannot use. Its connection fails, it logs one ``PMIX ERROR: BAD-PARAM``
-   line, and it comes up as a singleton: an N-process job runs as N
-   separate one-process jobs. Nothing the server could set instead makes
-   every earlier release stop rather than run alone - to such a client, no
-   server and an unusable one both mean "singleton". The remedy is the
+   line, and its ``PMIx_Init`` returns ``PMIX_ERR_UNREACH``: PMIx v4.x
+   through v6.x return that both when there is no server and when there is
+   one they cannot use. (PMIx v2.1 and v3.2 return another error.) What the
+   process does then is up to the library or program that called
+   ``PMIx_Init``. Open MPI takes ``PMIX_ERR_UNREACH`` to mean that the
+   process is a singleton, started on its own, and carries on: an N-process
+   job runs as N separate one-process jobs. Another caller may treat it as
+   an error and stop. The remedy is the
    site's: build with ``--enable-legacy-clients`` and turn legacy clients
    on (``ptl_base_legacy_clients``, or the host's
    ``PMIX_SERVER_LEGACY_PEERS``), or update the clients along with their
