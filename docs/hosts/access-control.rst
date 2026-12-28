@@ -190,9 +190,8 @@ record is dropped when the host deregisters that user
 (``PMIx_server_deregister_resources`` with ``PMIX_USERID``), and at
 finalize.
 
-A host that keeps its own records and wants the account's groups may call
-``pmix_server_user_refresh()`` from its own thread; the library itself
-never does.
+A host that keeps its own records and wants the account's groups looks
+them up itself, from its own thread; the library never does.
 
 What is covered
 ---------------
@@ -517,8 +516,7 @@ Compatibility
   identity is the requester's, relayed unchanged through each server,
   and kept only from a peer of root or the server's own user),
   ``PMIX_CAP_DMODEX_REQUEST2``
-  (``PMIx_server_dmodex_request2``), ``PMIX_CAP_ACCESS_CHECK``
-  (``pmix_server_access_check()``) and ``PMIX_CAP_SESSION_ACCESS`` (a
+  (``PMIx_server_dmodex_request2``) and ``PMIX_CAP_SESSION_ACCESS`` (a
   session's owner and access list).
 
 What a host needs to do
@@ -535,15 +533,11 @@ What a host needs to do
 * Apply the rule to the operations it performs for clients and tools -
   job control, abort, stdin, IOF pull approval, queries it answers,
   monitoring of other nodes, sessions and allocations - using the
-  requester identity the library passes in each up-call. A host linked
-  with the library applies exactly the library's rule by keeping its own
-  copies and calling ``pmix_server_access_check()`` (declared in the
-  installed ``src/server/pmix_server_ops.h``) from its own thread: a
-  ``pmix_access_t`` for each job, loaded with
-  ``pmix_server_access_load()`` from the info it registers the job with,
-  and a ``pmix_user_t`` for each requester. None of these touch the
-  library's state. When the host drops a user it deregisters it from the
-  library too, so the two stay in step. The group a requester asks to
+  requester identity the library passes in each up-call. To do so, the
+  host keeps its own record of each job's owner and access list, as it
+  registered them, and of each requester's groups, and tests the
+  conditions listed under `The rule`_. When the host drops a user it
+  deregisters it from the library too, so the two stay in step. The group a requester asks to
   have work charged to, ``PMIX_REQUESTED_GRPID``, is not verified and is
   not an input to the rule.
 * Carry the requester's identity when it relays a request to another of
@@ -603,9 +597,7 @@ Status
        against writing by anyone.
      - Done
    * - 5
-     - ``pmix_server_access_check()``, the rule as a function a host
-       calls with its own copies of a job's access list and the
-       requester's groups; users registered and deregistered by the host,
+     - Users registered and deregistered by the host,
        their groups as the host gives them (``PMIX_USER_GRPIDS``); a monitor
        request relayed from another node checked for the requester it
        names. PRRTE carries each job's access list (``--rtos

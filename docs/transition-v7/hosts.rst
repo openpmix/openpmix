@@ -55,8 +55,8 @@ Building
 * **Capability flags** in ``pmix_version.h`` say what this library
   does, for a host's ``configure`` to test: for example
   ``PMIX_CAP_REQUESTER_ID``, ``PMIX_CAP_RELAYED_ID``,
-  ``PMIX_CAP_DMODEX_REQUEST2``, ``PMIX_CAP_ACCESS_CHECK``,
-  ``PMIX_CAP_DEREG_DEPARTS``, ``PMIX_CAP_NSPACE_UPDATE``, and
+  ``PMIX_CAP_DMODEX_REQUEST2``, ``PMIX_CAP_DEREG_DEPARTS``,
+  ``PMIX_CAP_NSPACE_UPDATE``, and
   ``PMIX_CAP_SERVER_MODULE_SIZE``.
 * **A host that uses PMIx's internal headers**, as PRRTE does, has no
   compatibility guarantee across release series (:doc:`/admin/prrte`).
@@ -205,9 +205,10 @@ Authorizing operations
 * **Direct modex**: use ``PMIx_server_dmodex_request2``, which carries
   the requester; the server that holds the data applies the access
   rule.
-* **The access rule as a function.** A host that wants exactly the
-  library's rule for its own operations calls
-  ``pmix_server_access_check()``.
+* **The access rule for the host's own operations.** A host that wants
+  them to follow the library's rule applies it from its own records of
+  each job's owner and access list and of the requester's groups. The
+  rule is in :doc:`/hosts/access-control`.
 * **Events raised by clients** reach the host with the requester's
   identity. An event at namespace range with no targets goes only to
   the source's own job.

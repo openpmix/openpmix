@@ -83,9 +83,7 @@ server role without any knowledge of PMIx internals.
 every operation. Any function the host does not provide is indicated by a NULL
 pointer in the structure; the library detects the NULL entry and returns
 ``PMIX_ERR_NOT_SUPPORTED`` to the requesting client for that operation rather
-than dereferencing the pointer (see, for example, ``pmix_server_publish`` in
-``src/server/pmix_server_ops.c``, which returns ``PMIX_ERR_NOT_SUPPORTED`` when
-``NULL == pmix_host_server.publish``). This behavior is documented at the top of
+than dereferencing the pointer. This behavior is documented at the top of
 ``include/pmix_server.h``: "Any functions not supported by the RM can be
 indicated by a NULL for the function pointer. Client calls to such functions
 will have a 'not supported' error returned."
