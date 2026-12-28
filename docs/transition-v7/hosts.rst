@@ -231,9 +231,10 @@ Data, output, and shared memory
 * **A spawned job is formatted, and written to files, as its parent is**
   unless its request says otherwise. Register the parent before the
   child, and give each process its ``PMIX_HOSTNAME``.
-* **Shared-memory job data** is read-only to clients and owned by the
-  job's owner. A process the file permissions do not admit fetches
-  from the server instead.
+* **Shared-memory job data** is sealed: once the server has published it,
+  no process can write it. The server hands it, over the local socket,
+  only to processes the access rule admits. A process that is not handed
+  it fetches from the server instead.
 * **A reserved** ``pmix`` **key in a commit** (other than
   ``PMIX_QUALIFIED_VALUE``) is dropped; the rest of the commit is
   stored.

@@ -148,7 +148,7 @@ Data access
   drops one that arrives in a commit, from a client of an earlier
   release, and stores the rest.
 * **Shared-memory job data** (``gds/shmem3``, which replaces
-  ``shmem2``) is read-only. A process the file permissions do not admit
+  ``shmem2``) is read-only. A process its server does not hand it to
   fetches from the server instead. A client of an earlier release falls
   back to the hash store.
 * ``PMIx_Get`` **on the caller's thread** with ``shmem3`` is now the
