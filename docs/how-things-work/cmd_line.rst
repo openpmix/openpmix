@@ -9,9 +9,9 @@ are a small language of their own (``--map-by package:span:pe=2``).
 
 The parser is used by every PMIx tool (``pattrs``, ``pquery``, ``pctrl``,
 ``palloc``, ...) and by PRRTE, which builds its tools' option tables from
-the same macros. The header is installed so that projects layered on PMIx
-can use it, which is why generic command-line machinery belongs here rather
-than in any one consumer.
+the same macros. It is internal to PMIx, not part of the public API. PRRTE
+shares it, which is why generic command-line machinery belongs here rather
+than in either one's tools.
 
 For contributors, ``src/util/AGENTS.md`` records the parser's special cases
 and the defects that produced them; the unit tests are in

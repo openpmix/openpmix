@@ -235,10 +235,10 @@ identity. A host that restricts which jobs or users may be combined must
 check the participants against its own record of who owns each job, and
 fail the operation if it does not allow it.
 
-A host that is linked with the library can apply exactly the library's
-rule by calling ``pmix_server_access_check()`` with its own copies of a
-job's access list and the requester's groups. See "What a host needs to
-do" in :doc:`/hosts/access-control`.
+A host that wants its own operations to follow the library's rule tests
+the same conditions against its own record of each job's owner and access
+list and of the requester's groups. See "The rule" and "What a host needs
+to do" in :doc:`/hosts/access-control`.
 
 
 Summary for host developers

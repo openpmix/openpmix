@@ -72,9 +72,8 @@ Returns one of:
 NOTES
 -----
 
-The ``_nosize`` suffix indicates that, unlike the internal
-``pmix_argv_append`` routine, this function does not accept or update a
-separate element-count argument. Use :ref:`PMIx_Argv_count(3)
+The ``_nosize`` suffix indicates that this function does not accept or
+update a separate element-count argument. Use :ref:`PMIx_Argv_count(3)
 <man3-PMIx_Argv_count>` when the current number of entries is needed.
 
 

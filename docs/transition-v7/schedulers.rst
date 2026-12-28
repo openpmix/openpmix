@@ -203,11 +203,11 @@ So a scheduler that checks ``PMIX_REQUESTED_GRPID`` needs the user's
 groups from its own source. Look them up on the scheduler's own thread,
 not in an up-call it must answer quickly.
 
-A scheduler that applies PMIx's access rule to its own objects
-(``pmix_server_access_check()``) gives the groups of users who own no
-job registered with it through ``PMIx_server_register_resources``, with
-``PMIX_USERID`` and ``PMIX_USER_GRPIDS``. See
-:doc:`/hosts/access-control`.
+A scheduler that applies PMIx's access rule to its own objects does so
+from its own records, the users' groups among them. For the checks PMIx
+makes, it gives the groups of users who own no job registered with it
+through ``PMIx_server_register_resources``, with ``PMIX_USERID`` and
+``PMIX_USER_GRPIDS``. See :doc:`/hosts/access-control`.
 
 
 The up-calls
