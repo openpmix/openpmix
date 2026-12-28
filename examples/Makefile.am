@@ -103,11 +103,6 @@ noinst_PROGRAMS = client client2 dmodex dynamic fault pub pubi \
                   modex_twice delete_key modex_attach_fail dmdx_departed \
                   xnspace_modex get_concurrent get_scope
 
-if !WANT_HIDDEN
-# these examples use internal symbols
-# use --disable-visibility
-noinst_PROGRAMS += server
-endif
 
 client_SOURCES = client.c examples.h
 client_LDFLAGS = $(PMIX_PKG_CONFIG_LDFLAGS) -no-fast-install
@@ -256,12 +251,6 @@ group_dmodex_LDADD = $(top_builddir)/src/libpmix.la
 asyncgroup_SOURCES = asyncgroup.c examples.h
 asyncgroup_LDFLAGS = $(PMIX_PKG_CONFIG_LDFLAGS) -no-fast-install
 asyncgroup_LDADD = $(top_builddir)/src/libpmix.la
-
-if !WANT_HIDDEN
-server_SOURCES = server.c examples.h
-server_LDFLAGS = $(PMIX_PKG_CONFIG_LDFLAGS) -no-fast-install
-server_LDADD = $(top_builddir)/src/libpmix.la
-endif
 
 hello_SOURCES = hello.c examples.h
 hello_LDFLAGS = $(PMIX_PKG_CONFIG_LDFLAGS) -no-fast-install

@@ -28,9 +28,6 @@ Most of these are *clients*: they expect to be launched by something that
 provides a PMIx server. Any of the following works:
 
 ```sh
-# under the C example server in the parent directory
-cd .. && ./server -n 2 -e ./python/client.py
-
 # under the Python server in this directory
 ./server.py -n 2 -e ./client.py
 

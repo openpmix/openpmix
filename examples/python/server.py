@@ -7,8 +7,6 @@
 #
 # $HEADER$
 #
-# Python port of examples/server.c
-#
 # A minimal but complete PMIx server: it registers a namespace, launches
 # some clients into it, services their requests through the server-module
 # upcalls, and shuts down when they have all finalized.
@@ -19,19 +17,14 @@
 #
 #   ./server.py -n 2 -e ./client.py
 #
-# The upcall handlers are the Python counterparts of the C module's
-# function pointers. The binding invokes each with three arguments: the
+# The upcall handlers are the Python counterparts of the function pointers
+# in a C host's pmix_server_module_t. The binding invokes each with three arguments: the
 # converted request, a wrapper around the C completion callback, and an
 # opaque cbdata. A handler drives completion by invoking that callback and
 # returning PMIX_SUCCESS.
 #
-# Two structural differences from the C version are worth noting:
-#   - the C version watches for SIGCHLD through libevent to reap clients;
-#     here the children are subprocess.Popen objects and the finalized
-#     upcall is what counts them down, exactly as the C version's
-#     "wakeup" counter does.
-#   - PMIx_Info_list_* and the pmix_list_t published-data list have no
-#     Python counterpart; a dict does the same job.
+# The children are subprocess.Popen objects, and the finalized upcall is
+# what counts them down. Published data is kept in a dict.
 
 import os
 import shutil
@@ -82,7 +75,7 @@ def abort_fn(args, cbfunc, cbdata):
         eprint("SERVER: ABORT OF ALL PROCS IN NSPACE %s"
                % args['proc']['nspace'])
 
-    # send a notification as the C version does, tagged with a pair of
+    # send a notification, tagged with a pair of
     # arbitrary values so we can see it arrive
     info = [{'key': "DARTH", 'value': 12, 'val_type': PMIX_INT8},
             {'key': "VADER", 'value': 12.34, 'val_type': PMIX_FLOAT}]

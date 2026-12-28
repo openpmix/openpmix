@@ -99,7 +99,6 @@ examples/jctrl
 examples/pmix1client
 examples/pub
 examples/pubi
-examples/server
 examples/tool
 examples/group
 examples/group_dmodex
