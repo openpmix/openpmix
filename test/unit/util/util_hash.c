@@ -774,6 +774,59 @@ static void test_index_matches_walk(void)
     PMIX_RELEASE(t[0]);
 }
 
+/* K{a} and K{a,b} are two values, whichever is stored first and however
+ * many others the rank has. A fetch gets the one with just its qualifiers,
+ * and one that includes them only if there is none */
+static void test_exact_qualifiers(void)
+{
+    pmix_hash_table_t *t;
+    pmix_info_t q[2];
+    pmix_kval_t kv;
+    pmix_value_t val;
+    char key[64];
+    int n, k, first, more;
+    uint32_t one = 1;
+    bool stored = true, only = true, changed = true, removed = true;
+
+    memset(q, 0, sizeof(q));
+    PMIX_INFO_LOAD(&q[0], "unit.eq.a", &one, PMIX_UINT32);
+    PMIX_INFO_SET_QUALIFIER(&q[0]);
+    PMIX_INFO_LOAD(&q[1], "unit.eq.b", &one, PMIX_UINT32);
+    PMIX_INFO_SET_QUALIFIER(&q[1]);
+    kv.value = &val;
+    for (k = 0; k < 4; k++) {
+        first = 1 + (k & 1); /* the qualifiers of the one stored first */
+        more = (k & 2) ? 500 : 0;
+        t = new_table();
+        for (n = 0; n < more; n++) {
+            snprintf(key, sizeof(key), "unit.eq.%d", n);
+            kv.key = key;
+            PMIX_VALUE_LOAD(&val, &n, PMIX_INT);
+            (void) pmix_hash_store(t, 3, &kv, NULL, 0, NULL);
+        }
+        kv.key = "unit.eq.k";
+        PMIX_VALUE_LOAD(&val, &first, PMIX_INT);
+        (void) pmix_hash_store(t, 3, &kv, q, first, NULL);
+        only = only && (first == held(t, NULL, kv.key, q, 1));
+        n = 3 - first;
+        PMIX_VALUE_LOAD(&val, &n, PMIX_INT);
+        (void) pmix_hash_store(t, 3, &kv, q, n, NULL);
+        stored = stored && 1 == held(t, NULL, kv.key, q, 1) && 2 == held(t, NULL, kv.key, q, 2) &&
+                 -1 == held(t, NULL, kv.key, NULL, 0);
+        n = 11;
+        PMIX_VALUE_LOAD(&val, &n, PMIX_INT);
+        (void) pmix_hash_store(t, 3, &kv, q, 1, NULL);
+        changed = changed && 11 == held(t, NULL, kv.key, q, 1) && 2 == held(t, NULL, kv.key, q, 2);
+        (void) pmix_hash_remove_value(t, 3, kv.key, q, 1, NULL);
+        removed = removed && 2 == held(t, NULL, kv.key, q, 1) && 2 == held(t, NULL, kv.key, q, 2);
+        pmix_hash_remove_data(t, 3, NULL, NULL);
+        PMIX_RELEASE(t);
+    }
+    report("exact: a value with other qualifiers is kept, and each is found", stored);
+    report("exact: storing one again changes only that one", changed);
+    report("exact: a fetch takes one with more qualifiers if that is all there is", only && removed);
+}
+
 typedef struct {
     bool arena;
     int kind; /* 0 plain, 1 one key with many qualifiers' values, 2 many qualifiers */
@@ -879,6 +932,7 @@ int main(int argc, char **argv)
         return 1;
     }
     test_index_matches_walk();
+    test_exact_qualifiers();
     test_store_cost();
     pmix_tma_deregister(&arena_tma);
     free(arena);
