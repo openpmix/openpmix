@@ -212,8 +212,8 @@ static bool check_dir(const char *what, const char *tmpdir, const char *dir, boo
  * its path that fails */
 static bool check_one(const char *what, const char *tmpdir, bool warn)
 {
-    char resolved[PMIX_PATH_MAX], *found, *p;
-    bool exists = true;
+    char *resolved, *found, *p;
+    bool exists = true, ok;
     size_t i;
 
     /* the path as it is, links resolved - as OpenSSH does. One that is not
@@ -223,7 +223,7 @@ static bool check_one(const char *what, const char *tmpdir, bool warn)
     if (NULL == found) {
         return unresolved(what, tmpdir, tmpdir, ENOMEM, warn);
     }
-    while (NULL == realpath(found, resolved)) {
+    while (NULL == (resolved = realpath(found, NULL))) {
         const int err = errno;
 
         p = strrchr(found, '/');
@@ -231,14 +231,18 @@ static bool check_one(const char *what, const char *tmpdir, bool warn)
             /* a path that cannot be resolved - a loop of links, a
              * directory we may not search, a name too long - is not one
              * we can judge, and nor is a relative one that is not there */
-            const bool ok = unresolved(what, tmpdir, found, err, warn);
+            ok = unresolved(what, tmpdir, found, err, warn);
             free(found);
             return ok;
         }
         exists = false;
         if (p == found) {
             /* only the root is there */
-            pmix_string_copy(resolved, "/", sizeof(resolved));
+            resolved = strdup("/");
+            if (NULL == resolved) {
+                free(found);
+                return unresolved(what, tmpdir, tmpdir, ENOMEM, warn);
+            }
             break;
         }
         *p = '\0';
@@ -246,9 +250,11 @@ static bool check_one(const char *what, const char *tmpdir, bool warn)
     free(found);
 
     if (0 == strcmp(resolved, "/")) {
+        free(resolved);
         return check_dir(what, tmpdir, "/", exists, warn);
     }
     if (!check_dir(what, tmpdir, "/", false, warn)) {
+        free(resolved);
         return false;
     }
     /* each directory below the root, the last being the tmpdir itself */
@@ -258,12 +264,14 @@ static bool check_one(const char *what, const char *tmpdir, bool warn)
         }
         resolved[i] = '\0';
         if (!check_dir(what, tmpdir, resolved, false, warn)) {
-            resolved[i] = '/';
+            free(resolved);
             return false;
         }
         resolved[i] = '/';
     }
-    return check_dir(what, tmpdir, resolved, exists, warn);
+    ok = check_dir(what, tmpdir, resolved, exists, warn);
+    free(resolved);
+    return ok;
 }
 
 /* ptl_base_tmpdir_check: whether to check at all, and whether a failure is
