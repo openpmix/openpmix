@@ -187,8 +187,10 @@ Highlights
   with ``PMIX_ALLOC_EXTEND``, and taken off it with
   ``PMIX_ALLOC_RELEASE``. The new ``PMIX_ALLOC_TIME_LIMIT`` sets the
   limit an existing allocation has from now on, longer or shorter. A
-  scheduler directs a runtime to release resources from a session, or
-  to shorten or set its limit, with the new ``PMIX_SESSION_REDUCE``, the
+  query for ``PMIX_QUERY_DEFAULT_ALLOC_TIME`` returns the limit a new
+  allocation is given when its request names no time. A scheduler
+  directs a runtime to release resources from a session, or to shorten
+  or set its limit, with the new ``PMIX_SESSION_REDUCE``, the
   counterpart of ``PMIX_SESSION_EXTEND``, and a runtime tells the
   scheduler that resources a session gave up have been recovered, while
   the session goes on, with the new ``PMIX_SESSION_RETURNED``.
@@ -540,6 +542,12 @@ Highlights
   by name, and reports the greater of two numbers by value, where it
   compared their bytes.
 
+* **A qualified value is replaced only by one with the same
+  qualifiers.** A value stored under a key with some of the qualifiers
+  of an earlier one replaced it, so the two could not both be read back.
+  A get returns the value with exactly the qualifiers it gives if there
+  is one, and otherwise one that has others as well.
+
 * **Cpusets and topologies are always hwloc's.** Each is taken as
   hwloc's whatever its ``source`` says, NULL included, so a topology
   equals its own copy and one that ``PMIx_Load_topology`` returned can
@@ -552,6 +560,9 @@ Highlights
   Python run by the progress thread meanwhile -- an event handler, a
   callback, an up-call -- no longer deadlocks against it; and a method
   that must wait for the progress thread refuses a call made on it.
+  Two threads that call ``setup_application``, ``dmodex_request``, or
+  ``collect_inventory`` at once no longer get each other's results, and
+  ``setup_fork`` returns values that are not ASCII.
   Every data type converts in both directions, alone and in arrays,
   with integers checked against their range. ``register_session`` and
   ``deregister_session`` are bound, the ``PMIX_PROC_STATE_*`` constants
@@ -631,7 +642,9 @@ Highlights
   ``python3`` on ``PATH``, and a tarball now finds Cython when it is
   installed only as a Python package. ``pmixcc`` and ``pmix.pc`` carry
   the flags a static link needs, including those of ``lz4``, ``zstd``,
-  ``zlib-ng``, and ``libesmtp``, and configure completes on OpenBSD.
+  ``zlib-ng``, and ``libesmtp``, and configure completes on OpenBSD. The
+  library builds on GNU/Hurd, which sets no limit on the length of a
+  path.
 
 * **Documentation.** 277 new man pages cover the public API,
   ``docs/how-things-work`` describes the major subsystems, and the
